@@ -2,6 +2,8 @@
 
 During product discovery, the most useful contribution is **one task that exposed a difference in behavior**. A short, reproducible example is enough. You don't need to install anything or write a test in a particular format.
 
+**Anyone can open an issue.** During product discovery, only repository collaborators can open pull requests. If you'd like to work on a change, describe it in an issue before writing code so a maintainer can discuss the approach with you.
+
 ## Share a case
 
 [Search existing issues](https://github.com/ivanhxlabs/evalspan/issues) or [open a new one](https://github.com/ivanhxlabs/evalspan/issues/new). Copy the prompts below and fill in what you know:
@@ -24,8 +26,12 @@ Issues and pull requests are public. Use invented data, minimal snippets and fak
 
 ## Propose a change
 
-- For a documentation fix, open a focused pull request. Check links and label illustrative results as examples.
+- For a documentation fix, link to the page and suggest the corrected wording.
 - For a design proposal, start with the decision or failure it addresses. Explain what an existing tool can already do, what remains unproven and how to test the difference.
 - Before introducing a runner, language dependency or public file format, discuss the trade-offs in an issue. The [product brief](docs/product-brief.md) lists the current goals and open questions.
 
-In a pull request, summarize the change, how you checked it and any remaining uncertainty. Distinguish documentation or source review from an actual run.
+## For collaborators
+
+Work on a branch and open a pull request into `main`. GitHub requires [verified commit signatures](https://docs.github.com/en/authentication/managing-commit-signature-verification/signing-commits) on every branch. A `Signed-off-by` line alone isn't a signature.
+
+Keep the pull request focused. Summarize the change, how you checked it and any remaining uncertainty. For documentation, check links and label illustrative results as examples. Distinguish documentation or source review from an actual run.
