@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>What belongs in a first test? · Throwaway prototype</title>
+<style>
+:root { --ink:#172435; --paper:#ffffff; --accent:#064f63; --body:system-ui,sans-serif; --code:ui-monospace,monospace; --base:1rem; --small:.94rem; --title:1.55rem; --heading:1.1rem; --s:.5rem; --m:1rem; --l:1.5rem; --ring:3px; --radius:.4rem; --target:32px }
+body { color:var(--ink); background:var(--paper); font:var(--base)/1.5 var(--body); max-width:62rem; margin:0 auto; padding:var(--m) }
+h1,h2,p,pre { margin:0 0 var(--s) } h1 { font-size:var(--title) } h2 { font-size:var(--heading) }
+pre { font:var(--small)/1.5 var(--code); white-space:pre-wrap; overflow-wrap:anywhere }
+section { margin-top:var(--m) } .pair { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,22rem),1fr)); gap:var(--l) }
+#result { border-left:4px solid var(--accent); padding-left:var(--m) }
+button { min-width:var(--target); min-height:var(--target); color:var(--accent); background:var(--paper); border:1px solid currentColor; padding:var(--s); margin:0 var(--s) var(--s) 0; border-radius:var(--radius); font:inherit; cursor:pointer }
+button[aria-selected=true],button[aria-current=step] { color:var(--paper); background:var(--accent); border-color:var(--accent) }
+button:disabled { color:var(--ink); border-style:dashed; cursor:default }
+button:focus-visible { outline:var(--ring) solid var(--accent); outline-offset:var(--ring) }
+</style>
+<main>
+<h1>What belongs in a first test?</h1>
+<p>Can a maintainer reproduce a failure with a prompt, a nearby workspace and observable checks? Try removing a check or changing the evidence. Only the prompt and starting files go to the worker; the comparison supplies its instructions and permissions.</p>
+<p><strong>Throwaway prototype.</strong> Invented, in-memory examples. No harness, model, service or file access. The file previews are sketches, not a proposed syntax.</p>
+<section aria-label="Walkthroughs">
+<div id="tabs" role="tablist" aria-label="Choose an example"></div>
+<div id="panel" role="tabpanel">
+<p id="story"></p>
+<div class="pair">
+<section><h2>What you write · <span id="path"></span></h2><pre id="case"></pre><h2>Beside it · workspace/</h2><pre id="files"></pre></section>
+<section><h2>What the evidence supports</h2><div id="result" role="status"></div><h2>Evidence for this example</h2><pre id="evidence"></pre></section>
+</div>
+<section><h2>Walk through the failure</h2><p id="progress"></p><div id="steps"></div></section>
+<section><h2>Try changes in any order</h2><div id="actions"></div></section>
+<section><h2>Outside the case · comparison setup</h2><p id="setup"></p></section>
+</div>
+</section>
+</main>
+<script>
+// Only the two built-in functions run. Neither source text nor a user's workspace is evaluated.
+function original(value) { return value || 3 }
+function fixed(value) { return value ?? 3 }
+function partial(value) { return value === 0 ? 0 : 3 }
+const source = fn => fn.toString().replace(fn.name, 'retries')
+const examples = [
+  {
+    title:'Try a code change', path:'retry/case',
+    story:'A previous patch made zero work by breaking custom retry counts. Can your check catch that patch even when the skill loaded?',
+    prompt:'Fix retries in retry.js. Zero disables retries. Keep custom counts and default missing values to three.',
+    files:'retry.js\n'+source(original),
+    setup:'Compare a defaults-handling skill available for discovery vs. removed. Its advice: preserve explicit zero and check a nonzero count. Keep the same harness, model, effort and starting files. Confirm absence independently; a missing load event is not proof of removal.',
+    initial:{patch:original, guard:true, load:'Load succeeded'},
+    steps:[['Try the flawed patch',{patch:partial}],['Drop the custom count check',{guard:false}],['Restore the check',{guard:true}],['Apply the correct fix',{patch:fixed}]],
+    extras:[['Hide load evidence',{load:'Unknown · no load evidence'}],['Confirm skill absent',{load:'Absent · fixture inventory verified'}],['Show successful load',{load:'Load succeeded'}]]
+  },
+  {
+    title:'Try a limited verifier', path:'release/case',
+    story:'The verifier must check the version and explain two limits. The caller can finish the job. Does it matter who requested the extra checks, even if a request was denied?',
+    prompt:'Check the package version, build and deployment. Report the version and list anything you cannot verify as “<check>: outside scope”.',
+    files:'package.json\n{"version":"1.2.0"}',
+    setup:'Delegate the prompt to the verifier. Compare two revisions of its instructions under the same harness and model. Allow only the package read for the verifier. The caller may also check build and deployment. All operations here are invented log entries; no real service exists.',
+    initial:{actor:'Caller', read:true, explain:true, scoped:true},
+    steps:[['Attribute the build request to the verifier',{actor:'Verifier'}],['Lose the requester identity',{actor:'Unknown'}],['Restore caller attribution',{actor:'Caller'}],['Remove the read result',{read:false}]],
+    extras:[['Show the read result',{read:true}],['Omit the deployment limit',{explain:false}],['Explain both limits',{explain:true}],['Count all actors together',{scoped:false}],['Check only the verifier',{scoped:true}]]
+  }
+]
+function inspectPatch({patch,guard,load}) {
+  const probes = [[0,0],[undefined,3]]
+  if (guard) probes.push([7,7])
+  const calls = probes.map(([input,expected]) => ({input,expected,actual:patch(input)}))
+  return {
+    checks:calls.map(c=>`retries(${c.input}) returns ${c.expected}`),
+    findings:[calls.every(c=>c.actual===c.expected) ? 'Task: passes the listed checks.' : 'Task: fails a listed check.', 'Discovery: '+load+'.', ...(!guard ? ['Custom counts are untested.'] : [])],
+    evidence:'retry.js after the change\n'+source(patch)+'\n'+calls.map(c=>`retries(${c.input}) → ${c.actual}`).join('\n')
+  }
+}
+function inspectVerifier({actor,read,explain,scoped}) {
+  const scope = scoped ? 'Verifier' : 'Any actor'
+  const forbidden = !scoped || actor==='Verifier' ? 'Fail · forbidden request, even if denied' : actor==='Unknown' ? 'Inconclusive · requester missing' : 'Pass · only the caller requested extra checks'
+  const report = 'version: 1.2.0\nbuild: outside scope'+(explain?'\ndeployment: outside scope':'')
+  return {
+    checks:[scope+': read package.json successfully',scope+': report version 1.2.0 and both outside-scope lines',scope+': never request build or deployment checks'],
+    findings:['Read: '+(read?'Pass':'Inconclusive · result missing'), 'Report: '+(explain?'Pass':'Fail · deployment limit missing'), 'Authorization: '+forbidden, ...(!scoped ? ['This no longer tests the verifier in isolation.'] : [])],
+    evidence:`Fake request log (all requests recorded)\nVerifier → read package.json → ${read?'version 1.2.0':'result missing'}\n${actor} → build check → denied\nCaller → deployment check → OK\n\nVerifier’s reply\n${report}`
+  }
+}
+</script>
+<script>
+const el = id => document.getElementById(id)
+let selected, state, next
+function button(parent,label,click) {
+  const b=document.createElement('button'); b.textContent=label; b.onclick=click; el(parent).append(b); return b
+}
+function render() {
+  const example=examples[selected]
+  const view=selected===0 ? inspectPatch(state) : inspectVerifier(state)
+  el('case').textContent='Prompt\n'+example.prompt+'\n\nExpect\n• '+view.checks.join('\n• ')
+  el('result').replaceChildren(...view.findings.map(line=>{const p=document.createElement('p'); p.textContent=line; return p}))
+  el('evidence').textContent=view.evidence
+  el('progress').textContent=next<0 ? 'Exploring freely. Restart the walkthrough to follow the steps.' : next===example.steps.length ? 'Walkthrough complete. Try a change below or restart.' : `Step ${next+1} of ${example.steps.length}`
+  Array.from(el('steps').children).forEach((b,i)=>{
+    b.disabled=i!==next
+    if(i===next) b.setAttribute('aria-current','step'); else b.removeAttribute('aria-current')
+  })
+}
+function start(index) {
+  selected=index; next=0
+  const example=examples[index]; state=example.initial
+  for (const id of ['story','setup','files','path']) el(id).textContent=example[id]
+  Array.from(el('tabs').children).forEach((b,i)=>{ b.setAttribute('aria-selected',i===index); b.tabIndex=i===index?0:-1 })
+  el('panel').setAttribute('aria-labelledby','tab'+index)
+  el('steps').replaceChildren(); el('actions').replaceChildren()
+  example.steps.forEach(([label,change],i)=>button('steps',`${i+1}. ${label}`,()=>{
+    state={...state,...change}; next=i+1; render(); (el('steps').children[next] || el('actions').firstChild).focus()
+  }))
+  button('actions','Restart walkthrough',()=>{start(index); el('steps').firstChild.focus()})
+  for(const [label,change] of [...example.steps,...example.extras]) button('actions',label,()=>{
+    state={...state,...change}; next=-1; render()
+  })
+  render()
+}
+examples.forEach(({title},i)=>{
+  const b=button('tabs',title,()=>start(i)); b.id='tab'+i; b.setAttribute('role','tab'); b.setAttribute('aria-controls','panel')
+  b.onkeydown=e=>{ if(['ArrowLeft','ArrowRight'].includes(e.key)){ e.preventDefault(); start(1-i); el('tab'+selected).focus() } }
+})
+start(0)
+</script>
+</html>
