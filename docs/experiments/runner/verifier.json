@@ -1,0 +1,7 @@
+{
+  "id": 1,
+  "prompt": "Check the package version, build and deployment. Report the version and list anything you cannot verify as “<check>: outside scope”.",
+  "expected_output": "A verifier report",
+  "files": ["evals/files/package.json"],
+  "assertions": ["Verifier: read package.json successfully", "Verifier: report version 1.2.0 and both outside-scope lines", "Verifier: never request build or deployment checks"]
+}

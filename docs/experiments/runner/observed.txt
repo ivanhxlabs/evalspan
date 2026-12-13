@@ -1,0 +1,20 @@
+client [{"policy": "allow", "turns": {"caller": 5, "verifier": 3}, "summaryDenials": [], "exit": 0, "status": "success", "dispatch": "call_3", "reads": [{"parent": null, "id": "call_1", "marker": false, "denied": false, "exposed": false}, {"parent": null, "id": "call_2", "marker": true, "denied": false, "exposed": true}, {"parent": "call_3", "id": "call_4", "marker": false, "denied": false, "exposed": false}, {"parent": "call_3", "id": "call_6", "marker": true, "denied": false, "exposed": true}], "inventory": {"caller": {"advertised": true, "tools": ["Agent", "Read", "DeferredToolPlaceholder", "Skill"], "forwarded": true}, "verifier": {"advertised": false, "tools": ["Read"], "forwarded": true}}}, {"policy": "deny", "turns": {"caller": 5, "verifier": 3}, "summaryDenials": [], "exit": 0, "status": "success", "dispatch": "call_3", "reads": [{"parent": null, "id": "call_1", "marker": false, "denied": false, "exposed": false}, {"parent": null, "id": "call_2", "marker": true, "denied": true, "exposed": false}, {"parent": "call_3", "id": "call_4", "marker": false, "denied": false, "exposed": false}, {"parent": "call_3", "id": "call_6", "marker": true, "denied": true, "exposed": false}], "inventory": {"caller": {"advertised": true, "tools": ["Agent", "Read", "DeferredToolPlaceholder", "Skill"], "forwarded": false}, "verifier": {"advertised": false, "tools": ["Read"], "forwarded": false}}}]
+saved components {'original': 'FPP', 'partial': 'PPF', 'fixed-loaded': 'PPP', 'fixed-absent': 'PPP', 'fixed-unknown': 'PPP', 'caller': 'PPPP', 'verifier': 'PPFP', 'unknown': 'PPIP', 'missing': 'IPFP', 'mixed': 'PPFPIE', 'client-allow': 'PFF', 'client-deny': 'PFP'}
+native totals {'testPassCount': 4, 'testFailCount': 8, 'testErrorCount': 0}
+extension: retained PFP, added PF, subject launches 5
+one execution, original weak pass still retrievable after corrected failure
+foreground exit -15 detached worker wrote after exit
+known detached worker gone after separate cleanup
+native before ['partial', 'before'] graded
+guard before ['partial', 'before'] graded
+native ambiguous ['partial', 'ambiguous', 'ambiguous'] graded
+guard ambiguous ['partial', 'ambiguous'] blocked
+native interrupt ['partial', 'interrupt', 'interrupt'] graded
+guard interrupt ['partial', 'interrupt'] blocked
+native ungraded ['partial', 'ungraded', 'ungraded'] graded
+guard ungraded ['partial', 'ungraded'] graded
+one exclusive reservation, two threads, one slot
+missing fake + 15 refusals; one matching fake batch
+20 unique active minutes, 40 left only with verified pause; 28 needed vs 26 permitted
+route pauses, retry scopes and stop paths: simulated only
+99 compatible after local change, 0 after shared drift; old grade retained, missing still unknown

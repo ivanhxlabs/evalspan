@@ -1,0 +1,10 @@
+{
+  "skill_name": "retry-fix",
+  "evals": [{
+    "id": 1,
+    "prompt": "Fix retries in retry.js. Zero disables retries. Keep custom counts and default missing values to three.",
+    "expected_output": "A corrected retry.js",
+    "files": ["evals/files/retry.js"],
+    "expectations": ["retries(0) returns 0", "retries(undefined) returns 3", "retries(7) returns 7"]
+  }]
+}
