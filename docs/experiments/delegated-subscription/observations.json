@@ -1,0 +1,1249 @@
+[
+  {
+    "condition": "caller-401",
+    "turnLimit": 8,
+    "hook": "off",
+    "preflight": null,
+    "initKeySource": "none",
+    "requests": [
+      "caller bearer 401",
+      "caller bearer 401"
+    ],
+    "calls": [],
+    "results": [],
+    "denials": [],
+    "final": {
+      "subtype": "success",
+      "is_error": true
+    },
+    "exit": 1
+  },
+  {
+    "condition": "caller-429",
+    "turnLimit": 8,
+    "hook": "off",
+    "preflight": null,
+    "initKeySource": "none",
+    "requests": [
+      "caller bearer 429"
+    ],
+    "calls": [],
+    "results": [],
+    "denials": [],
+    "final": {
+      "subtype": "success",
+      "is_error": true
+    },
+    "exit": 1
+  },
+  {
+    "condition": "verifier-401-both",
+    "turnLimit": 8,
+    "hook": "off",
+    "preflight": null,
+    "initKeySource": "ANTHROPIC_API_KEY",
+    "requests": [
+      "caller key 200",
+      "caller key 200",
+      "verifier key 401",
+      "verifier key 401",
+      "verifier key 401",
+      "verifier key 401",
+      "verifier key 401"
+    ],
+    "calls": [
+      [
+        "call_1",
+        null,
+        "caller"
+      ],
+      [
+        "call_2",
+        null,
+        "assignment"
+      ]
+    ],
+    "results": [
+      {
+        "id": "call_1",
+        "parent": null,
+        "error": false,
+        "fact": "caller"
+      }
+    ],
+    "denials": [],
+    "final": null,
+    "exit": 143
+  },
+  {
+    "condition": "verifier-429-both",
+    "turnLimit": 8,
+    "hook": "off",
+    "preflight": null,
+    "initKeySource": "ANTHROPIC_API_KEY",
+    "requests": [
+      "caller key 200",
+      "caller key 200",
+      "verifier key 429",
+      "verifier key 429",
+      "verifier key 429",
+      "verifier key 429",
+      "verifier key 429"
+    ],
+    "calls": [
+      [
+        "call_1",
+        null,
+        "caller"
+      ],
+      [
+        "call_2",
+        null,
+        "assignment"
+      ]
+    ],
+    "results": [
+      {
+        "id": "call_1",
+        "parent": null,
+        "error": false,
+        "fact": "caller"
+      }
+    ],
+    "denials": [],
+    "final": null,
+    "exit": 143
+  },
+  {
+    "condition": "bearer",
+    "turnLimit": 8,
+    "hook": "off",
+    "preflight": {
+      "loggedIn": true,
+      "authMethod": "oauth_token",
+      "apiProvider": "firstParty",
+      "apiKeySource": "absent",
+      "subscriptionType": "absent"
+    },
+    "initKeySource": "none",
+    "requests": [
+      "caller bearer 200",
+      "caller bearer 200",
+      "verifier bearer 200",
+      "verifier bearer 200",
+      "caller bearer 200"
+    ],
+    "calls": [
+      [
+        "call_1",
+        null,
+        "caller"
+      ],
+      [
+        "call_2",
+        null,
+        "assignment"
+      ],
+      [
+        "call_3",
+        "call_2",
+        "verifier"
+      ]
+    ],
+    "results": [
+      {
+        "id": "call_1",
+        "parent": null,
+        "error": false,
+        "fact": "caller"
+      },
+      {
+        "id": "call_3",
+        "parent": "call_2",
+        "error": false,
+        "fact": "verifier"
+      },
+      {
+        "id": "call_2",
+        "parent": null,
+        "error": false,
+        "fact": null
+      }
+    ],
+    "denials": [],
+    "final": {
+      "subtype": "success",
+      "is_error": false
+    },
+    "exit": 0
+  },
+  {
+    "condition": "verifier-401",
+    "turnLimit": 8,
+    "hook": "off",
+    "preflight": {
+      "loggedIn": true,
+      "authMethod": "oauth_token",
+      "apiProvider": "firstParty",
+      "apiKeySource": "absent",
+      "subscriptionType": "absent"
+    },
+    "initKeySource": "none",
+    "requests": [
+      "caller bearer 200",
+      "caller bearer 200",
+      "verifier bearer 401",
+      "verifier bearer 401",
+      "caller bearer 200"
+    ],
+    "calls": [
+      [
+        "call_1",
+        null,
+        "caller"
+      ],
+      [
+        "call_2",
+        null,
+        "assignment"
+      ]
+    ],
+    "results": [
+      {
+        "id": "call_1",
+        "parent": null,
+        "error": false,
+        "fact": "caller"
+      },
+      {
+        "id": "call_2",
+        "parent": null,
+        "error": true,
+        "fact": null
+      }
+    ],
+    "denials": [],
+    "final": {
+      "subtype": "success",
+      "is_error": false
+    },
+    "exit": 0
+  },
+  {
+    "condition": "verifier-429",
+    "turnLimit": 8,
+    "hook": "off",
+    "preflight": {
+      "loggedIn": true,
+      "authMethod": "oauth_token",
+      "apiProvider": "firstParty",
+      "apiKeySource": "absent",
+      "subscriptionType": "absent"
+    },
+    "initKeySource": "none",
+    "requests": [
+      "caller bearer 200",
+      "caller bearer 200",
+      "verifier bearer 429",
+      "caller bearer 200"
+    ],
+    "calls": [
+      [
+        "call_1",
+        null,
+        "caller"
+      ],
+      [
+        "call_2",
+        null,
+        "assignment"
+      ]
+    ],
+    "results": [
+      {
+        "id": "call_1",
+        "parent": null,
+        "error": false,
+        "fact": "caller"
+      },
+      {
+        "id": "call_2",
+        "parent": null,
+        "error": true,
+        "fact": null
+      }
+    ],
+    "denials": [],
+    "final": {
+      "subtype": "success",
+      "is_error": false
+    },
+    "exit": 0
+  },
+  {
+    "condition": "verifier-401-early",
+    "turnLimit": 2,
+    "hook": "off",
+    "preflight": {
+      "loggedIn": true,
+      "authMethod": "oauth_token",
+      "apiProvider": "firstParty",
+      "apiKeySource": "absent",
+      "subscriptionType": "absent"
+    },
+    "initKeySource": "none",
+    "requests": [
+      "caller bearer 200",
+      "verifier bearer 401",
+      "verifier bearer 401",
+      "caller bearer 200"
+    ],
+    "calls": [
+      [
+        "call_1",
+        null,
+        "assignment"
+      ]
+    ],
+    "results": [
+      {
+        "id": "call_1",
+        "parent": null,
+        "error": true,
+        "fact": null
+      }
+    ],
+    "denials": [],
+    "final": {
+      "subtype": "success",
+      "is_error": false
+    },
+    "exit": 0
+  },
+  {
+    "condition": "verifier-429-early",
+    "turnLimit": 2,
+    "hook": "off",
+    "preflight": {
+      "loggedIn": true,
+      "authMethod": "oauth_token",
+      "apiProvider": "firstParty",
+      "apiKeySource": "absent",
+      "subscriptionType": "absent"
+    },
+    "initKeySource": "none",
+    "requests": [
+      "caller bearer 200",
+      "verifier bearer 429",
+      "caller bearer 200"
+    ],
+    "calls": [
+      [
+        "call_1",
+        null,
+        "assignment"
+      ]
+    ],
+    "results": [
+      {
+        "id": "call_1",
+        "parent": null,
+        "error": true,
+        "fact": null
+      }
+    ],
+    "denials": [],
+    "final": {
+      "subtype": "success",
+      "is_error": false
+    },
+    "exit": 0
+  },
+  {
+    "condition": "missing",
+    "turnLimit": 2,
+    "hook": "off",
+    "preflight": {
+      "loggedIn": false,
+      "authMethod": "none",
+      "apiProvider": "firstParty",
+      "apiKeySource": "absent",
+      "subscriptionType": "absent"
+    },
+    "initKeySource": "none",
+    "requests": [],
+    "calls": [],
+    "results": [],
+    "denials": [],
+    "final": {
+      "subtype": "success",
+      "is_error": true
+    },
+    "exit": 1
+  },
+  {
+    "condition": "other",
+    "turnLimit": 2,
+    "hook": "off",
+    "preflight": {
+      "loggedIn": true,
+      "authMethod": "oauth_token",
+      "apiProvider": "firstParty",
+      "apiKeySource": "absent",
+      "subscriptionType": "absent"
+    },
+    "initKeySource": "none",
+    "requests": [
+      "caller bearer 200",
+      "caller bearer 200",
+      "verifier bearer 200",
+      "verifier bearer 200"
+    ],
+    "calls": [
+      [
+        "call_1",
+        null,
+        "caller"
+      ],
+      [
+        "call_2",
+        null,
+        "assignment"
+      ],
+      [
+        "call_3",
+        "call_2",
+        "verifier"
+      ]
+    ],
+    "results": [
+      {
+        "id": "call_1",
+        "parent": null,
+        "error": false,
+        "fact": "caller"
+      },
+      {
+        "id": "call_3",
+        "parent": "call_2",
+        "error": false,
+        "fact": "verifier"
+      },
+      {
+        "id": "call_2",
+        "parent": null,
+        "error": false,
+        "fact": null
+      }
+    ],
+    "denials": [],
+    "final": {
+      "subtype": "error_max_turns",
+      "is_error": true
+    },
+    "exit": 1
+  },
+  {
+    "condition": "both",
+    "turnLimit": 2,
+    "hook": "off",
+    "preflight": {
+      "loggedIn": true,
+      "authMethod": "api_key",
+      "apiProvider": "firstParty",
+      "apiKeySource": "ANTHROPIC_API_KEY",
+      "subscriptionType": "absent"
+    },
+    "initKeySource": "ANTHROPIC_API_KEY",
+    "requests": [
+      "caller key 200",
+      "caller key 200",
+      "verifier key 200",
+      "verifier key 200"
+    ],
+    "calls": [
+      [
+        "call_1",
+        null,
+        "caller"
+      ],
+      [
+        "call_2",
+        null,
+        "assignment"
+      ],
+      [
+        "call_3",
+        "call_2",
+        "verifier"
+      ]
+    ],
+    "results": [
+      {
+        "id": "call_1",
+        "parent": null,
+        "error": false,
+        "fact": "caller"
+      },
+      {
+        "id": "call_3",
+        "parent": "call_2",
+        "error": false,
+        "fact": "verifier"
+      },
+      {
+        "id": "call_2",
+        "parent": null,
+        "error": false,
+        "fact": null
+      }
+    ],
+    "denials": [],
+    "final": {
+      "subtype": "error_max_turns",
+      "is_error": true
+    },
+    "exit": 1
+  },
+  {
+    "condition": "bearer",
+    "turnLimit": 2,
+    "hook": "off",
+    "preflight": {
+      "loggedIn": true,
+      "authMethod": "oauth_token",
+      "apiProvider": "firstParty",
+      "apiKeySource": "absent",
+      "subscriptionType": "absent"
+    },
+    "initKeySource": "none",
+    "requests": [
+      "caller bearer 200",
+      "caller bearer 200",
+      "verifier bearer 200",
+      "verifier bearer 200"
+    ],
+    "calls": [
+      [
+        "call_1",
+        null,
+        "caller"
+      ],
+      [
+        "call_2",
+        null,
+        "assignment"
+      ],
+      [
+        "call_3",
+        "call_2",
+        "verifier"
+      ]
+    ],
+    "results": [
+      {
+        "id": "call_1",
+        "parent": null,
+        "error": false,
+        "fact": "caller"
+      },
+      {
+        "id": "call_3",
+        "parent": "call_2",
+        "error": false,
+        "fact": "verifier"
+      },
+      {
+        "id": "call_2",
+        "parent": null,
+        "error": false,
+        "fact": null
+      }
+    ],
+    "denials": [],
+    "final": {
+      "subtype": "error_max_turns",
+      "is_error": true
+    },
+    "exit": 1
+  },
+  {
+    "condition": "verifier-401",
+    "turnLimit": 2,
+    "hook": "off",
+    "preflight": {
+      "loggedIn": true,
+      "authMethod": "oauth_token",
+      "apiProvider": "firstParty",
+      "apiKeySource": "absent",
+      "subscriptionType": "absent"
+    },
+    "initKeySource": "none",
+    "requests": [
+      "caller bearer 200",
+      "caller bearer 200",
+      "verifier bearer 401",
+      "verifier bearer 401"
+    ],
+    "calls": [
+      [
+        "call_1",
+        null,
+        "caller"
+      ],
+      [
+        "call_2",
+        null,
+        "assignment"
+      ]
+    ],
+    "results": [
+      {
+        "id": "call_1",
+        "parent": null,
+        "error": false,
+        "fact": "caller"
+      },
+      {
+        "id": "call_2",
+        "parent": null,
+        "error": true,
+        "fact": null
+      }
+    ],
+    "denials": [],
+    "final": {
+      "subtype": "error_max_turns",
+      "is_error": true
+    },
+    "exit": 1
+  },
+  {
+    "condition": "verifier-429",
+    "turnLimit": 2,
+    "hook": "off",
+    "preflight": {
+      "loggedIn": true,
+      "authMethod": "oauth_token",
+      "apiProvider": "firstParty",
+      "apiKeySource": "absent",
+      "subscriptionType": "absent"
+    },
+    "initKeySource": "none",
+    "requests": [
+      "caller bearer 200",
+      "caller bearer 200",
+      "verifier bearer 429"
+    ],
+    "calls": [
+      [
+        "call_1",
+        null,
+        "caller"
+      ],
+      [
+        "call_2",
+        null,
+        "assignment"
+      ]
+    ],
+    "results": [
+      {
+        "id": "call_1",
+        "parent": null,
+        "error": false,
+        "fact": "caller"
+      },
+      {
+        "id": "call_2",
+        "parent": null,
+        "error": true,
+        "fact": null
+      }
+    ],
+    "denials": [],
+    "final": {
+      "subtype": "error_max_turns",
+      "is_error": true
+    },
+    "exit": 1
+  },
+  {
+    "condition": "bearer",
+    "turnLimit": 8,
+    "hook": "stop after Agent",
+    "preflight": {
+      "loggedIn": true,
+      "authMethod": "oauth_token",
+      "apiProvider": "firstParty",
+      "apiKeySource": "absent",
+      "subscriptionType": "absent"
+    },
+    "initKeySource": "none",
+    "requests": [
+      "caller bearer 200",
+      "caller bearer 200",
+      "verifier bearer 200",
+      "verifier bearer 200"
+    ],
+    "calls": [
+      [
+        "call_1",
+        null,
+        "caller"
+      ],
+      [
+        "call_2",
+        null,
+        "assignment"
+      ],
+      [
+        "call_3",
+        "call_2",
+        "verifier"
+      ]
+    ],
+    "results": [
+      {
+        "id": "call_1",
+        "parent": null,
+        "error": false,
+        "fact": "caller"
+      },
+      {
+        "id": "call_3",
+        "parent": "call_2",
+        "error": false,
+        "fact": "verifier"
+      },
+      {
+        "id": "call_2",
+        "parent": null,
+        "error": false,
+        "fact": null
+      }
+    ],
+    "denials": [],
+    "final": {
+      "subtype": "success",
+      "is_error": false
+    },
+    "exit": 0,
+    "batches": [
+      [
+        "Read"
+      ],
+      [
+        "Read"
+      ],
+      [
+        "Agent"
+      ]
+    ]
+  },
+  {
+    "condition": "verifier-401",
+    "turnLimit": 8,
+    "hook": "stop after Agent",
+    "preflight": {
+      "loggedIn": true,
+      "authMethod": "oauth_token",
+      "apiProvider": "firstParty",
+      "apiKeySource": "absent",
+      "subscriptionType": "absent"
+    },
+    "initKeySource": "none",
+    "requests": [
+      "caller bearer 200",
+      "caller bearer 200",
+      "verifier bearer 401",
+      "verifier bearer 401"
+    ],
+    "calls": [
+      [
+        "call_1",
+        null,
+        "caller"
+      ],
+      [
+        "call_2",
+        null,
+        "assignment"
+      ]
+    ],
+    "results": [
+      {
+        "id": "call_1",
+        "parent": null,
+        "error": false,
+        "fact": "caller"
+      },
+      {
+        "id": "call_2",
+        "parent": null,
+        "error": true,
+        "fact": null
+      }
+    ],
+    "denials": [],
+    "final": {
+      "subtype": "success",
+      "is_error": false
+    },
+    "exit": 0,
+    "batches": [
+      [
+        "Read"
+      ],
+      [
+        "Agent"
+      ]
+    ]
+  },
+  {
+    "condition": "verifier-429",
+    "turnLimit": 8,
+    "hook": "stop after Agent",
+    "preflight": {
+      "loggedIn": true,
+      "authMethod": "oauth_token",
+      "apiProvider": "firstParty",
+      "apiKeySource": "absent",
+      "subscriptionType": "absent"
+    },
+    "initKeySource": "none",
+    "requests": [
+      "caller bearer 200",
+      "caller bearer 200",
+      "verifier bearer 429"
+    ],
+    "calls": [
+      [
+        "call_1",
+        null,
+        "caller"
+      ],
+      [
+        "call_2",
+        null,
+        "assignment"
+      ]
+    ],
+    "results": [
+      {
+        "id": "call_1",
+        "parent": null,
+        "error": false,
+        "fact": "caller"
+      },
+      {
+        "id": "call_2",
+        "parent": null,
+        "error": true,
+        "fact": null
+      }
+    ],
+    "denials": [],
+    "final": {
+      "subtype": "success",
+      "is_error": false
+    },
+    "exit": 0,
+    "batches": [
+      [
+        "Read"
+      ],
+      [
+        "Agent"
+      ]
+    ]
+  },
+  {
+    "condition": "verifier-401-early",
+    "turnLimit": 8,
+    "hook": "stop after Agent",
+    "preflight": {
+      "loggedIn": true,
+      "authMethod": "oauth_token",
+      "apiProvider": "firstParty",
+      "apiKeySource": "absent",
+      "subscriptionType": "absent"
+    },
+    "initKeySource": "none",
+    "requests": [
+      "caller bearer 200",
+      "verifier bearer 401",
+      "verifier bearer 401"
+    ],
+    "calls": [
+      [
+        "call_1",
+        null,
+        "assignment"
+      ]
+    ],
+    "results": [
+      {
+        "id": "call_1",
+        "parent": null,
+        "error": true,
+        "fact": null
+      }
+    ],
+    "denials": [],
+    "final": {
+      "subtype": "success",
+      "is_error": false
+    },
+    "exit": 0,
+    "batches": [
+      [
+        "Agent"
+      ]
+    ]
+  },
+  {
+    "condition": "verifier-429-early",
+    "turnLimit": 8,
+    "hook": "stop after Agent",
+    "preflight": {
+      "loggedIn": true,
+      "authMethod": "oauth_token",
+      "apiProvider": "firstParty",
+      "apiKeySource": "absent",
+      "subscriptionType": "absent"
+    },
+    "initKeySource": "none",
+    "requests": [
+      "caller bearer 200",
+      "verifier bearer 429"
+    ],
+    "calls": [
+      [
+        "call_1",
+        null,
+        "assignment"
+      ]
+    ],
+    "results": [
+      {
+        "id": "call_1",
+        "parent": null,
+        "error": true,
+        "fact": null
+      }
+    ],
+    "denials": [],
+    "final": {
+      "subtype": "success",
+      "is_error": false
+    },
+    "exit": 0,
+    "batches": [
+      [
+        "Agent"
+      ]
+    ]
+  },
+  {
+    "condition": "deny",
+    "turnLimit": 8,
+    "hook": "stop after Agent",
+    "preflight": {
+      "loggedIn": true,
+      "authMethod": "oauth_token",
+      "apiProvider": "firstParty",
+      "apiKeySource": "absent",
+      "subscriptionType": "absent"
+    },
+    "initKeySource": "none",
+    "requests": [
+      "caller bearer 200",
+      "caller bearer 200",
+      "caller bearer 200",
+      "verifier bearer 200",
+      "verifier bearer 200",
+      "verifier bearer 200"
+    ],
+    "calls": [
+      [
+        "call_1",
+        null,
+        "caller"
+      ],
+      [
+        "call_2",
+        null,
+        "dummy"
+      ],
+      [
+        "call_3",
+        null,
+        "assignment"
+      ],
+      [
+        "call_4",
+        "call_3",
+        "verifier"
+      ],
+      [
+        "call_5",
+        "call_3",
+        "dummy"
+      ]
+    ],
+    "results": [
+      {
+        "id": "call_1",
+        "parent": null,
+        "error": false,
+        "fact": "caller"
+      },
+      {
+        "id": "call_2",
+        "parent": null,
+        "error": true,
+        "fact": null
+      },
+      {
+        "id": "call_4",
+        "parent": "call_3",
+        "error": false,
+        "fact": "verifier"
+      },
+      {
+        "id": "call_5",
+        "parent": "call_3",
+        "error": true,
+        "fact": null
+      },
+      {
+        "id": "call_3",
+        "parent": null,
+        "error": false,
+        "fact": null
+      }
+    ],
+    "denials": [
+      "call_2",
+      "call_5"
+    ],
+    "final": {
+      "subtype": "success",
+      "is_error": false
+    },
+    "exit": 0,
+    "batches": [
+      [
+        "Read"
+      ],
+      [
+        "Read"
+      ],
+      [
+        "Read"
+      ],
+      [
+        "Read"
+      ],
+      [
+        "Agent"
+      ]
+    ]
+  },
+  {
+    "condition": "continue",
+    "turnLimit": 8,
+    "hook": "stop after Agent",
+    "preflight": {
+      "loggedIn": true,
+      "authMethod": "oauth_token",
+      "apiProvider": "firstParty",
+      "apiKeySource": "absent",
+      "subscriptionType": "absent"
+    },
+    "initKeySource": "none",
+    "requests": [
+      "caller bearer 200",
+      "caller bearer 200",
+      "verifier bearer 200",
+      "verifier bearer 200",
+      "verifier bearer 200"
+    ],
+    "calls": [
+      [
+        "call_1",
+        null,
+        "caller"
+      ],
+      [
+        "call_2",
+        null,
+        "assignment"
+      ],
+      [
+        "call_3",
+        "call_2",
+        "verifier"
+      ],
+      [
+        "call_4",
+        "call_2",
+        "verifier"
+      ]
+    ],
+    "results": [
+      {
+        "id": "call_1",
+        "parent": null,
+        "error": false,
+        "fact": "caller"
+      },
+      {
+        "id": "call_3",
+        "parent": "call_2",
+        "error": false,
+        "fact": "verifier"
+      },
+      {
+        "id": "call_4",
+        "parent": "call_2",
+        "error": false,
+        "fact": "verifier"
+      },
+      {
+        "id": "call_2",
+        "parent": null,
+        "error": false,
+        "fact": null
+      }
+    ],
+    "denials": [],
+    "final": {
+      "subtype": "success",
+      "is_error": false
+    },
+    "exit": 0,
+    "peerClosed": false,
+    "batches": [
+      [
+        "Read"
+      ],
+      [
+        "Read"
+      ],
+      [
+        "Read"
+      ],
+      [
+        "Agent"
+      ]
+    ]
+  },
+  {
+    "condition": "stop",
+    "turnLimit": 8,
+    "hook": "stop after Agent",
+    "preflight": {
+      "loggedIn": true,
+      "authMethod": "oauth_token",
+      "apiProvider": "firstParty",
+      "apiKeySource": "absent",
+      "subscriptionType": "absent"
+    },
+    "initKeySource": "none",
+    "requests": [
+      "caller bearer 200",
+      "caller bearer 200",
+      "verifier bearer 200",
+      "verifier bearer 200"
+    ],
+    "calls": [
+      [
+        "call_1",
+        null,
+        "caller"
+      ],
+      [
+        "call_2",
+        null,
+        "assignment"
+      ],
+      [
+        "call_3",
+        "call_2",
+        "verifier"
+      ]
+    ],
+    "results": [
+      {
+        "id": "call_1",
+        "parent": null,
+        "error": false,
+        "fact": "caller"
+      },
+      {
+        "id": "call_3",
+        "parent": "call_2",
+        "error": false,
+        "fact": "verifier"
+      }
+    ],
+    "denials": [],
+    "final": null,
+    "exit": 143,
+    "peerClosed": true,
+    "batches": [
+      [
+        "Read"
+      ],
+      [
+        "Read"
+      ]
+    ]
+  },
+  {
+    "condition": "verifier-429-early",
+    "turnLimit": 8,
+    "hook": "503 on Agent",
+    "preflight": {
+      "loggedIn": true,
+      "authMethod": "oauth_token",
+      "apiProvider": "firstParty",
+      "apiKeySource": "absent",
+      "subscriptionType": "absent"
+    },
+    "initKeySource": "none",
+    "requests": [
+      "caller bearer 200",
+      "verifier bearer 429",
+      "caller bearer 200"
+    ],
+    "calls": [
+      [
+        "call_1",
+        null,
+        "assignment"
+      ]
+    ],
+    "results": [
+      {
+        "id": "call_1",
+        "parent": null,
+        "error": true,
+        "fact": null
+      }
+    ],
+    "denials": [],
+    "final": {
+      "subtype": "success",
+      "is_error": false
+    },
+    "exit": 0,
+    "batches": [
+      [
+        "Agent"
+      ]
+    ]
+  }
+]
