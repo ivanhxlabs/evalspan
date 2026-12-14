@@ -1,0 +1,48 @@
+PASS raw input exists at in-memory observation boundary; upstream not controlled
+PASS synthetic redacted staging temp scanned before database write
+PASS redaction failure withholds input before sensitive write
+PASS independent safe fact retained; sensitive record absent
+PASS redaction failure scanned live database files before normal write
+PASS redacted first write: live db and WAL contain no sentinels
+PASS injected rollback returns redacted error
+PASS failed transaction not committed; live files scanned
+PASS post-close db files contain no sentinels
+PASS legacy browse read-only without migration or db change
+PASS child issued persistent session-scoped grants and separate raw file
+PASS issued view succeeds before expiry
+PASS authorized diagnostics reads separate raw file before expiry
+PASS wrong session denied diagnostics
+PASS ordinary view token denied diagnostics
+PASS previously issued view denied after downtime before unlink
+PASS previously issued diagnostics denied after downtime before unlink
+PASS raw diagnostic still exists during expired access checks
+PASS interrupted pre-rename publish leaves temp but no final
+PASS retry publishes by same-directory rename
+inventory before cleanup: [a.final b.final index.copy recovery.copy]
+PASS selective cleanup incomplete: failed artifact, index and recovery copies remain
+PASS full cleanup verified by directory re-inventory
+NOTE deletion verification covers this synthetic directory only, not filesystem recovery, backups, logs, process memory or external resources
+PASS raw input exists at in-memory observation boundary; upstream not controlled
+PASS synthetic redacted staging temp scanned before database write
+PASS redaction failure withholds input before sensitive write
+PASS independent safe fact retained; sensitive record absent
+PASS redaction failure scanned live database files before normal write
+PASS redacted first write: live db and WAL contain no sentinels
+PASS injected rollback returns redacted error
+PASS failed transaction not committed; live files scanned
+PASS post-close db files contain no sentinels
+PASS legacy browse read-only without migration or db change
+PASS child issued persistent session-scoped grants and separate raw file
+PASS issued view succeeds before expiry
+PASS authorized diagnostics reads separate raw file before expiry
+PASS wrong session denied diagnostics
+PASS ordinary view token denied diagnostics
+PASS previously issued view denied after downtime before unlink
+PASS previously issued diagnostics denied after downtime before unlink
+PASS raw diagnostic still exists during expired access checks
+PASS interrupted pre-rename publish leaves temp but no final
+PASS retry publishes by same-directory rename
+inventory before cleanup: [a.final b.final index.copy recovery.copy]
+PASS selective cleanup incomplete: failed artifact, index and recovery copies remain
+PASS full cleanup verified by directory re-inventory
+NOTE deletion verification covers this synthetic directory only, not filesystem recovery, backups, logs, process memory or external resources

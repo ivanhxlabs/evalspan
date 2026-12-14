@@ -1,0 +1,20 @@
+27.2.1
+Darwin 27.2.0 arm64
+stalled owner: no listener, no takeover after idle interval
+8 contenders/1 owner; 12 read RPCs; private modes; wrong session denied; read did not start HTTP
+on-demand IPv4 loopback; GET accepted with expected scope; 5 denied; POST accepted with expected scope; 5 denied; only authorized POST mutated fake state
+attached request survived idle interval; idle exit; reads fail closed with SQLite still present
+idle drain: offline reattach could not bypass retiring lock holder; new owner only after exit
+real kernel peer credential rejected under deliberately mismatched UID policy; same-UID normal control passed
+Linux 7.0.14-linuxkit aarch64
+PRETTY_NAME="Ubuntu 26.04.1 LTS"
+stalled owner: no listener, no takeover after idle interval
+8 contenders/1 owner; 12 read RPCs; private modes; wrong session denied; read did not start HTTP
+on-demand IPv4 loopback; GET accepted with expected scope; 5 denied; POST accepted with expected scope; 5 denied; only authorized POST mutated fake state
+attached request survived idle interval; idle exit; reads fail closed with SQLite still present
+idle drain: offline reattach could not bypass retiring lock holder; new owner only after exit
+real kernel peer credential rejected under deliberately mismatched UID policy; same-UID normal control passed
+Linux 7.0.14-linuxkit aarch64
+PRETTY_NAME="Ubuntu 26.04.1 LTS"
+alternate UID: socket-unavailable
+alternate UID: denied-peer

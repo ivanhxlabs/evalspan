@@ -1,0 +1,15 @@
+container 082be40b99aeaa26815a35045f048b70285cb08d38fdca45bed8ef56e0abd085 aarch64
+GUEST child pid 29
+TERMINAL_WAITING_APPROVAL_REQUEST
+GUEST before hangup id=terminal-job state=approved receipt=
+GUEST closing PTY master
+completed terminal-jobGUEST child wait <nil>
+GUEST signal marker "" err=open /tmp/terminal-hup.txt: no such file or directory
+independent fake operation receipt:
+fake-receipt-terminal-job
+id=terminal-job state=completed receipt=fake-receipt-terminal-job
+id=terminal-job state=completed receipt=fake-receipt-terminal-job
+2026/12/14 13:57:10 LISTEN 127.0.0.1:18765
+2026/12/14 13:57:10 APPROVED id=terminal-job fake bounded work 5s
+2026/12/14 13:57:15 RECEIPT id=terminal-job receipt=fake-receipt-terminal-job error=<nil>
+cleanup: container removed on exit

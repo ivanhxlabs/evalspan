@@ -1,0 +1,33 @@
+MAC server pid 19980
+PTY output: b'TERMINAL_WAITING\r\n'
+PTY controller exit waitstatus: 1 signal: 1 exit: None
+MAC server after PTY hangup poll= None
+MAC Chrome pid 19982
+MAC during work: id=browser-job state=approved receipt=
+MAC Chrome killed returncode -9
+MAC independent operation receipt file: fake-receipt-browser-job
+MAC reattach: id=browser-job state=completed receipt=fake-receipt-browser-job
+MAC reattach again: id=browser-job state=completed receipt=fake-receipt-browser-job
+MAC log:
+2026/12/14 14:54:43 LISTEN 127.0.0.1:18765
+2026/12/14 14:54:44 APPROVED id=browser-job fake bounded work 5s
+2026/12/14 14:54:44 CLIENT_DISCONNECTED id=browser-job err=context canceled
+2026/12/14 14:54:49 RECEIPT id=browser-job receipt=fake-receipt-browser-job error=<nil>
+
+LINUX container cd5dcb15eb25e2ca17d6c3f1cbc0c4afe252e0aa0faf81283b56b2e514df1381
+LINUX architecture: aarch64
+PTY output: b'TERMINAL_WAITING\r\n'
+PTY controller exit waitstatus: 1 signal: 1 exit: None
+LINUX server running after host PTY hangup: true
+LINUX protocol-only fake client:
+id=linux-job state=approved receipt=
+Terminated
+id=linux-job state=completed receipt=fake-receipt-linux-job
+id=linux-job state=completed receipt=fake-receipt-linux-job
+LINUX independent operation receipt file: fake-receipt-linux-job
+LINUX log:
+2026/12/14 13:54:49 LISTEN 127.0.0.1:18765
+2026/12/14 13:54:50 APPROVED id=linux-job fake bounded work 5s
+2026/12/14 13:54:51 CLIENT_DISCONNECTED id=linux-job err=context canceled
+2026/12/14 13:54:55 RECEIPT id=linux-job receipt=fake-receipt-linux-job error=<nil>
+cleanup: server stopped, Chrome process group killed, container removed, private Chrome profile deleted

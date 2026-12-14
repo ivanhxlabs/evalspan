@@ -1,0 +1,38 @@
+MAC server pid 21033
+PTY output b'TERMINAL_WAITING_APPROVAL_REQUEST\r\n'
+APPROVAL OBSERVED BEFORE HANGUP
+PTY process status 33024 signal None exit 129
+MAC HUP marker: hangup
+MAC independent receipt: fake-receipt-terminal-job
+MAC reattach: id=terminal-job state=completed receipt=fake-receipt-terminal-job
+MAC reattach: id=terminal-job state=completed receipt=fake-receipt-terminal-job
+MAC server log:
+2026/12/14 14:56:37 LISTEN 127.0.0.1:18765
+2026/12/14 14:56:38 APPROVED id=terminal-job fake bounded work 5s
+2026/12/14 14:56:38 CLIENT_DISCONNECTED id=terminal-job err=context canceled
+2026/12/14 14:56:43 RECEIPT id=terminal-job receipt=fake-receipt-terminal-job error=<nil>
+
+LINUX container c454e0280026fd8d66278500442781e85c8e61e1ef5facd993fcc1f27922ffcc arch aarch64
+LINUX browser inventory:
+chromium: not in PATH
+chromium-browser: not in PATH
+google-chrome: not in PATH
+google-chrome-stable: not in PATH
+firefox: not in PATH
+playwright: not in PATH
+CHECK /usr/bin
+CHECK /opt
+ABSENT /root/.cache/ms-playwright
+ABSENT /ms-playwright
+PTY output b'TERMINAL_WAITING_APPROVAL_REQUEST\r\n'
+APPROVAL OBSERVED BEFORE HANGUP
+PTY process status 1 signal 1 exit None
+LINUX guest HUP marker: absent
+LINUX independent receipt: fake-receipt-terminal-job
+LINUX reattach: id=terminal-job state=completed receipt=fake-receipt-terminal-job
+LINUX reattach: id=terminal-job state=completed receipt=fake-receipt-terminal-job
+LINUX server log:
+2026/12/14 13:56:43 LISTEN 127.0.0.1:18765
+2026/12/14 13:56:43 APPROVED id=terminal-job fake bounded work 5s
+2026/12/14 13:56:48 RECEIPT id=terminal-job receipt=fake-receipt-terminal-job error=<nil>
+CLEANUP server stopped, container removed

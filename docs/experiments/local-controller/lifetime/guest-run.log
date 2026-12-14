@@ -1,0 +1,15 @@
+container 5e6cffda641545c3259f63cea546a360dc1aa18b805f31ab27e93128fb82dfbd aarch64
+GUEST child pid 28
+GUEST before hangup id=terminal-job state=approved receipt=
+GUEST closing PTY master
+GUEST child wait exit status 129
+GUEST signal marker "hangup" err=<nil>
+independent fake operation receipt:
+fake-receipt-terminal-job
+id=terminal-job state=completed receipt=fake-receipt-terminal-job
+id=terminal-job state=completed receipt=fake-receipt-terminal-job
+2026/12/14 13:57:29 LISTEN 127.0.0.1:18765
+2026/12/14 13:57:29 APPROVED id=terminal-job fake bounded work 5s
+2026/12/14 13:57:29 CLIENT_DISCONNECTED id=terminal-job err=context canceled
+2026/12/14 13:57:34 RECEIPT id=terminal-job receipt=fake-receipt-terminal-job error=<nil>
+cleanup: container removed on exit
