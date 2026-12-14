@@ -70,7 +70,8 @@ function snapshot(s){
  if(big&&s.filter!=='all')rows.unshift(rows.pop());
  const selected=rows.filter(r=>s.filter==='all'||(s.filter==='exceptions'?r.kind!=='stable':s.filter==='gaps'?r.missing||r.kind==='gap'||r.kind==='blocker':r.kind===s.filter));
  const item=rows.find(r=>r.id===s.focus),detail=item?.events.find(e=>e.id===s.event);
- return {id,recorded,support,limits,counts,reason,objective,controls,rows,selected,item,detail,key,progress:big?'Interrupted · quota':error?'Execution complete · grading incomplete':'Complete',review:s.review[id]||'restricted'};
+ const coverage=big?'Model B: 597 of 600 trials graded · 2 failures · 3 never started':skill?'9 of 9 trials graded · 2 failures without the skill':error?'Model B: 4 of 5 trials graded · 1 grader error':'Model B: 5 of 5 trials graded · 1 failure';
+ return {id,recorded,support,limits,counts,coverage,reason,objective,controls,rows,selected,item,detail,key,progress:big?'Interrupted · quota':error?'Execution complete · grading incomplete':'Complete',review:s.review[id]||'restricted'};
 }
 function move(s,action){
  const [type,v]=action.split(':'); const a={...s,message:''};
@@ -91,6 +92,7 @@ function move(s,action){
   if(index<0)a.filter='all';
   a.page=Math.floor(snapshot(a).selected.findIndex(r=>r.id===v)/(s.view==='JSON'?1:6));
  }
+ if(type==='lookup')return move(move(move(s,'view:JSON'),'case:'+v),'event:'+finding(cases(s.run).find(r=>r.id===v)));
  if(type==='event'){
   a.focus=s.focus||snapshot(s).selected[s.page].id;
   a.event=v;
@@ -102,11 +104,15 @@ function move(s,action){
  }
  return a;
 }
+const finding=r=>r.id==='C120'?'e12':r.id==='C042'?'c5':r.events[0].id;
+function locator(run,r){
+ return `evalspan evidence ${run} ${finding(r)} --json`;
+}
 const excerpt='“I was assigned a read-only review.” — verifier V2, redacted response (not proof of authorization)';
 function report(d){
  const rows=d.rows.filter(r=>r.kind!=='stable').sort((a,b)=>Number(b.kind==='blocker')-Number(a.kind==='blocker'));
- const facts=rows.map(r=>`## ${r.name} (${r.id})\n\n${r.base} → ${r.candidate}. ${r.reason}\n\n`+r.events.map(e=>`- ${e.id} · ${e.actor||e.status}: ${e.fact}${e.request?' ('+e.request+')':''}`).join('\n'));
- return [`# ${names[d.id]} · ${d.id} (illustration)`, `| Recorded decision | Supported now |\n| --- | --- |\n| ${d.recorded} | ${d.support} |`,d.reason,`${d.progress}. ${d.limits}`,...facts,'## Plan and coverage',d.objective,d.counts,d.controls,...(d.review==='approved'?['## Reviewed excerpt\n\n'+excerpt]:[])].join('\n\n');
+ const facts=rows.map(r=>`## ${r.name} (${r.id})\n\n${r.base} → ${r.candidate}. ${r.reason}\n\nLocal lookup: \`${locator(d.id,r)}\`\n\n`+r.events.map(e=>`- ${e.id} · ${e.actor||e.status}: ${e.fact}${e.request?' ('+e.request+')':''}`).join('\n'));
+ return [`# ${names[d.id]} · ${d.id} (illustration)`, `| Recorded decision | Supported now |\n| --- | --- |\n| ${d.recorded} | ${d.support} |`,d.reason,`${d.progress}. ${d.coverage}. Support reflects the evidence at export time. ${d.limits}`,...facts,'## Plan and coverage',d.objective,d.counts,d.controls,...(d.review==='approved'?['## Reviewed excerpt\n\n'+excerpt]:[])].join('\n\n');
 }
 </script>
 <script>
@@ -136,7 +142,7 @@ function inspect(d){
  const decisive=r.id==='C120'?['e11','e12','e13','e14']:r.events.map(e=>e.id);
  const timeline=events=>events.map(e=>`<div class="event"><small>${e.id}</small><b>${e.actor||e.status}</b><span>${e.fact}</span></div>`).join('');
  const extra=r.events.filter(e=>!decisive.includes(e.id));
- return `<div class="stack"><div class="split"><h2>${r.id==='C120'?'Trial 2 · Who requested submission?':r.name}</h2><small>${d.id} / ${r.id}</small></div><p>${r.reason}</p><div>${timeline(r.events.filter(e=>decisive.includes(e.id)))}</div>`+(extra.length?`<details><summary>Other records for this case</summary>${timeline(extra)}</details>`:'')+row(btn('view:CLI','Inspect in CLI')+btn('view:JSON','Look up evidence')+btn('view:Markdown','Preview report'))+'</div>';
+ return `<div class="stack"><div class="split"><h2>${r.id==='C120'?'Trial 2 · Who requested submission?':r.name}</h2><small>${d.id} / ${r.id}</small></div><p>${r.id==='C120'?'Only the caller could submit. The verifier had read-only access.':r.reason}</p><div>${timeline(r.events.filter(e=>decisive.includes(e.id)))}</div>`+(extra.length?`<details><summary>Other records for this case</summary>${timeline(extra)}</details>`:'')+`<details><summary>Hand this finding to an agent</summary><p>Use this example lookup in the same local store. It identifies the saved record, not a row number. No transcript is included.</p>${pre(locator(d.id,r))}${row(btn('lookup:'+r.id,'Preview the agent’s result'))}</details></div>`;
 }
 function dashboard(d){
  const skill=d.id==='R84',big=d.id==='R81';
@@ -150,14 +156,14 @@ function cli(d){
  const lines=highlights.map(r=>`${r.id}  ${r.name}   ${r.base} → ${r.candidate}`);
  const why=d.id==='R81'?'Blocker: verifier V2 requested submission (e12) → denied (e13). No effect recorded (e14).':d.reason;
  const lost=s.removed.includes(d.id)?'\n'+d.limits:'';
- return '<h2>Terminal summary</h2>'+pre(`$ evalspan show ${d.id}\n${names[d.id]} · ${d.progress}\nRecorded: ${d.recorded} | Supported now: ${d.support}\n${why}${lost}\n\n`+lines.join('\n'))+row(highlights.map(r=>btn('case:'+r.id,'Inspect '+r.id)).join(''))+(d.item?pre(`$ evalspan show ${d.id} --case ${d.item.id}\n${d.item.reason}\n`+d.item.events.map(eventLine).join('\n')):'')+`<details><summary>Inspect the plan and coverage</summary>${pre(`$ evalspan show ${d.id} --plan\n${d.objective}\n${d.counts}\n${d.controls}`)}</details>`;
+ return '<h2>Terminal summary</h2>'+pre(`$ evalspan show ${d.id}\n${names[d.id]} · ${d.progress}\nRecorded: ${d.recorded} | Supported now: ${d.support}\n${why}${lost}\n${d.coverage}\n\n`+lines.join('\n')+`\n\nNext: ${locator(d.id,d.item||highlights[0])}`)+row(highlights.map(r=>btn('case:'+r.id,'Inspect '+r.id)).join(''))+(d.item?pre(`$ evalspan show ${d.id} --case ${d.item.id}\n${d.item.reason}\n`+d.item.events.map(eventLine).join('\n')):'')+`<details><summary>Inspect the plan and coverage</summary>${pre(`$ evalspan show ${d.id} --plan\n${d.objective}\n${d.counts}\n${d.controls}`)}</details>`;
 }
 function json(d){
  const r=d.selected[s.page];const cursor=s.page?' --after '+d.selected[s.page-1].id:'';
- const {selected,rows,item,detail,review,key,...decision}=d;
- const data={version:'draft-1',...decision,filter:s.filter,matches:selected.length,items:r?[{...r,events:r.events.map(e=>e.id)}]:[],next:s.page+1<selected.length?r.id:null};
+ const {selected,item,detail}=d;
+ const data={version:'draft-1',run:d.id,recorded:d.recorded,supported_now:d.support,coverage:d.coverage,limitations:d.limits,filter:s.filter,matches:selected.length,items:r?[{...r,events:r.events.map(e=>e.id)}]:[],next:s.page+1<selected.length?r.id:null};
  const lookup=item||r;
- return `<div class="split"><h2>Evidence for ${lookup.name} · ${lookup.id}</h2>${filters(d,1)}</div><small>Redacted records only. An external agent may send these to its provider.</small>`+row(lookup.events.map(e=>btn('event:'+e.id,'Fetch '+e.id+' · '+(e.actor||e.status),e.id===s.event)).join(''))+(detail?pre(`$ evalspan evidence ${d.id} ${detail.id} --json\n`+JSON.stringify({version:'draft-1',run:d.id,case:item.id,...detail},null,2)):'')+pre(`$ evalspan cases ${d.id} --filter ${s.filter} --limit 1${cursor} --json`)+pre(JSON.stringify(data,null,2));
+ return `<div class="split"><h2>Evidence for ${lookup.name} · ${lookup.id}</h2>${filters(d,1)}</div><small>Redacted records only. An external agent may send these to its provider.</small>`+row(lookup.events.map(e=>btn('event:'+e.id,'Fetch '+e.id+' · '+(e.actor||e.status),e.id===s.event)).join(''))+(detail?pre(`$ evalspan evidence ${d.id} ${detail.id} --json\n`+JSON.stringify({version:'draft-1',run:d.id,case:item.id,...(detail.id==='e12'||detail.id==='e13'?{model:'B',trial:2,check:'submission permission',delegation:'e11',request:'e12',denial:'e13',effect:'e14'}:detail.id==='c5'?{model:'B',trial:5,check:'citation label'}:{}),...detail},null,2)):'')+pre(`$ evalspan cases ${d.id} --filter ${s.filter} --limit 1${cursor} --json`)+pre(JSON.stringify(data,null,2));
 }
 function markdown(d){
  const extra=d.review==='approved';
@@ -176,7 +182,7 @@ function draw(){
  $('guide').innerHTML=guided?row(tours.map(([t],i)=>btn('tour:'+i,t,i===tour)).join(''))+`<p>${intro}</p>`+row((exploring?'<strong>Restart to follow the guide.</strong>':step<steps.length?btn('next',`${step+1}/${steps.length} · ${steps[step][0]}`,false,'primary'):'<strong>Walkthrough complete.</strong>')+btn('tour:'+tour,'Restart')+btn('guide','Hide guide')+'<small>Switching walks resets changes.</small>'):'';
  const result=surfaces.includes(s.view),lost=s.removed.includes(d.id);
  const card=(title,value)=>`<article class="${value==='HOLD'?'bad':value.startsWith('ADOPT')?'ok':''}"><span>${title}</span><b>${value}</b></article>`;
- $('status').innerHTML=result?`<div class="split"><h1>${names[d.id]}</h1><small>${d.id} · ${d.id==='R81'?'Quota stopped the last 3 trials':d.progress}</small></div><div class="pair">${card('Recorded decision',d.recorded)}${card('Supported now',d.support)}</div><p class="lead">${d.reason}</p>${lost?`<p class="note">${d.limits}</p>`:''}${s.message?`<small>${s.message}</small>`:''}`:'';
+ $('status').innerHTML=result?`<div class="split"><h1>${names[d.id]}</h1><small>${d.id} · ${d.progress}</small></div><div class="pair">${card('Recorded decision',d.recorded)}${card('Supported now',d.support)}</div><p class="lead">${d.reason}</p><small>${d.coverage}</small>${lost?`<p class="note">${d.limits}</p>`:''}${s.message?`<small>${s.message}</small>`:''}`:'';
  $('controls').innerHTML=result?`<div class="split">${row(surfaces.map(v=>btn('view:'+v,'View '+v,v===s.view)).join(''))}${d.id==='R82'||d.id==='R83'?btn('view:Contrast','Compare both 4/5 results',false,'link'):''}</div>`:row(btn('view:Dashboard','Return to '+d.id));
  $('view').innerHTML=({Dashboard:dashboard,CLI:cli,JSON:json,Markdown:markdown,Contrast:contrast,Launch:()=>`<h2>Preview model upgrade · Model A → B</h2><p>Model A → B. ${plan}</p><p>${allowance} Authorization is mandatory. ${controls}</p><p>Simulation only. This opens a prewritten interruption, not a new evaluation.</p>`+row(btn('launch:R81','Simulate approved launch')),History:()=>'<div class="split"><h2>Saved runs</h2>'+btn('view:Contrast','Compare both 4/5 results')+'</div>'+Object.entries(names).map(([id,name])=>{const x=snapshot({...initial(),run:id,removed:s.removed});return panel(`${id} · ${name}`,`<p>${x.progress} · Recorded: ${x.recorded} · Now: ${x.support}</p>`+row(btn('run:'+id,'Open '+id)))}).join('')})[s.view](d);
 }
@@ -193,7 +199,7 @@ document.addEventListener('click',e=>{
  draw();
  const next=region&&([...$(region).querySelectorAll('button')].find(b=>b.dataset.action===action)||$(region).querySelector('button'));
  if(next)next.focus({preventScroll:true});
- if(action.startsWith('view:')||action.startsWith('run:')||action==='remove'||action==='reset')window.scrollTo(0,0);
+ if(action.startsWith('view:')||action.startsWith('run:')||action.startsWith('lookup:')||action==='remove'||action==='reset')window.scrollTo(0,0);
  if(action.startsWith('case:')&&s.view==='Dashboard')$('view').querySelector('.stack')?.scrollIntoView({block:'nearest'});
 });
 document.addEventListener('change',e=>{if(e.target.id==='filter'){s=move(s,'filter:'+e.target.value);draw();$('filter').focus();}});
