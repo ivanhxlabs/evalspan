@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "suites": {
+    "retry": {"format":"skill-creator","file":"skills/retry/evals/evals.json","root":"skills/retry","cases":[1],"destinations":{"evals/files/retry.js":"retry.js"}}
+  },
+  "defaults": {"mode":"controlled","effort":"high","route":"subscription","skills":{"retry":{"path":"skills/retry","use":"discovery"}}},
+  "targets": {
+    "pi": {"adapter":"pi","model":"model-a","native":{"version":1,"options":{}}},
+    "codex": {"adapter":"codex","model":"model-a"},
+    "claude": {"adapter":"claude-code","model":"model-b"}
+  },
+  "bindings": [{"suite":"retry","case":1,"name":"seven","text":"retries(7) returns 7","category":"correctness","grader":"retry-seven"}],
+  "graders": {"retry-seven":{"kind":"script","argv":["node","check.js","7"],"evidence":["file"],"files":["retry.js"]}}
+}
