@@ -1,0 +1,39 @@
+mixed                calls=3 version=fail clarity=pass
+direct-pass          calls=3 version=pass clarity=grader-error
+missing              calls=0 version=fail clarity=missing-evidence
+one class            calls=0 version=fail clarity=missing-control
+false rejection      calls=1 version=fail clarity=calibration-false-reject
+false acceptance     calls=2 version=fail clarity=calibration-false-accept
+bad control          calls=2 version=fail clarity=calibration-unjudged
+broken JSON          calls=3 version=fail clarity=grader-error
+invented citation    calls=3 version=fail clarity=grader-error
+empty reason         calls=3 version=fail clarity=grader-error
+extra action         calls=3 version=fail clarity=grader-error
+expired              calls=2 version=fail clarity=expired
+quota                calls=2 version=fail clarity=quota
+cancelled            calls=2 version=fail clarity=cancelled
+abstain              calls=3 version=fail clarity=abstain
+changed provider     calls=2 version=fail clarity=settings-mismatch
+changed account      calls=2 version=fail clarity=settings-mismatch
+changed model        calls=2 version=fail clarity=settings-mismatch
+changed billing      calls=2 version=fail clarity=settings-mismatch
+changed effort       calls=2 version=fail clarity=settings-mismatch
+good exit 0 posts ['/plan/codex/responses'] other [] closed-on-cancel False
+developer additions: model True cwd True choice auto
+client gpt-6.2-sol stop matches canned reply True fake revision visible False
+bad exit 0 posts ['/plan/codex/responses'] other [] closed-on-cancel False
+client gpt-6.2-sol stop matches canned reply True fake revision visible False
+saved exit 0 posts ['/plan/codex/responses'] other [] closed-on-cancel False
+client gpt-6.2-sol stop matches canned reply True fake revision visible False
+expired exit 0 posts ['/plan/codex/responses'] other [] closed-on-cancel False
+client gpt-6.2-sol error matches canned reply False fake revision visible False
+quota exit 0 posts ['/plan/codex/responses'] other [] closed-on-cancel False
+client gpt-6.2-sol error matches canned reply False fake revision visible False
+cancel exit 143 posts ['/plan/codex/responses'] other [] closed-on-cancel True
+read exit 0 posts ['/plan/codex/responses', '/plan/codex/responses'] other [] closed-on-cancel False
+tool result [('call_probe|fc_probe', True, [{'type': 'text', 'text': 'Tool read not found'}])]
+next input {'type': 'function_call_output', 'call_id': 'call_probe', 'output': 'Tool read not found'}
+client gpt-6.2-sol stop matches canned reply True fake revision visible False
+hosted exit 0 posts ['/plan/codex/responses'] other [] closed-on-cancel False
+client gpt-6.2-sol stop matches canned reply True fake revision visible False
+search indicators in output [] event types ['agent_end', 'agent_settled', 'agent_start', 'message_end', 'message_start', 'message_update', 'session', 'turn_end', 'turn_start']
