@@ -1,0 +1,28 @@
+darwin arm64 go1.27.5
+delete rawControl=true buffers=map[probe.db:8 probe.db-journal:27 stage.tmp:2] markerHits=map[probe.db:7 probe.db-journal:8 stage.tmp:8] filteredBuffers=map[]
+delete rawControl=false buffers=map[probe.db:8 probe.db-journal:27 stage.tmp:2] markerHits=map[] filteredBuffers=map[probe.db:2 probe.db-journal:2 stage.tmp:2]
+wal rawControl=true buffers=map[probe.db:4 probe.db-journal:2 probe.db-wal:13 stage.tmp:2] markerHits=map[probe.db:3 probe.db-wal:7 stage.tmp:8] filteredBuffers=map[]
+wal rawControl=false buffers=map[probe.db:4 probe.db-journal:2 probe.db-wal:13 stage.tmp:2] markerHits=map[] filteredBuffers=map[probe.db:1 probe.db-wal:2 stage.tmp:2]
+same client after downtime: both reads denied before unlink; already delivered: safe synthetic
+redactor exited mid-filter: safe fact retained; zero payload rows
+files: [a.tmp index.db]
+files: [a.copy b.copy b.file index.db recovery.db]
+selective incomplete: current index denies A; stale snapshot permits A and A copy survives; B accessible
+files: [b.copy b.file index.db]
+files: [b.copy index.db]
+full deletion incomplete: B revoked; index and B copy survive
+files: []
+linux arm64 go1.27.5
+delete rawControl=true buffers=map[probe.db:8 probe.db-journal:27 stage.tmp:2] markerHits=map[probe.db:7 probe.db-journal:8 stage.tmp:8] filteredBuffers=map[]
+delete rawControl=false buffers=map[probe.db:8 probe.db-journal:27 stage.tmp:2] markerHits=map[] filteredBuffers=map[probe.db:2 probe.db-journal:2 stage.tmp:2]
+wal rawControl=true buffers=map[probe.db:4 probe.db-journal:2 probe.db-wal:13 stage.tmp:2] markerHits=map[probe.db:3 probe.db-wal:7 stage.tmp:8] filteredBuffers=map[]
+wal rawControl=false buffers=map[probe.db:4 probe.db-journal:2 probe.db-wal:13 stage.tmp:2] markerHits=map[] filteredBuffers=map[probe.db:1 probe.db-wal:2 stage.tmp:2]
+same client after downtime: both reads denied before unlink; already delivered: safe synthetic
+redactor exited mid-filter: safe fact retained; zero payload rows
+files: [a.tmp index.db]
+files: [a.copy b.copy b.file index.db recovery.db]
+selective incomplete: current index denies A; stale snapshot permits A and A copy survives; B accessible
+files: [b.copy b.file index.db]
+files: [b.copy index.db]
+full deletion incomplete: B revoked; index and B copy survive
+files: []

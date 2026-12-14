@@ -1,0 +1,79 @@
+disconnect: False
+Linux 7.0.14-linuxkit aarch64
+PRETTY_NAME="Ubuntu 26.04.1 LTS"
+c2fcdb27ae4f634765c1e205f71d5c29856a7506985a79561d108b4862ca483d  /app
+bonding_masters
+erspan0
+gre0
+gretap0
+ip6_vti0
+ip6gre0
+ip6tnl0
+ip_vti0
+lo
+sit0
+tunl0
+Linux 7.0.14-linuxkit aarch64
+PRETTY_NAME="Ubuntu 24.04.3 LTS"
+Chromium 141.0.7390.37
+/ms-playwright/chromium-1194/chrome-linux/chrome
+bonding_masters
+erspan0
+gre0
+gretap0
+ip6_vti0
+ip6gre0
+ip6tnl0
+ip_vti0
+lo
+sit0
+tunl0
+during: id=browser-job state=approved receipt=
+active worker: /app fake-operation browser-job
+browser still running at completion
+worker file: fake-receipt-browser-job
+reattach: id=browser-job state=completed receipt=fake-receipt-browser-job
+reattach: id=browser-job state=completed receipt=fake-receipt-browser-job
+2026/12/14 17:16:47 LISTEN 127.0.0.1:18765
+2026/12/14 17:16:47 APPROVED id=browser-job fake bounded work 5s
+2026/12/14 17:16:52 RECEIPT id=browser-job receipt=fake-receipt-browser-job error=<nil>
+disconnect: True
+Linux 7.0.14-linuxkit aarch64
+PRETTY_NAME="Ubuntu 26.04.1 LTS"
+c2fcdb27ae4f634765c1e205f71d5c29856a7506985a79561d108b4862ca483d  /app
+bonding_masters
+erspan0
+gre0
+gretap0
+ip6_vti0
+ip6gre0
+ip6tnl0
+ip_vti0
+lo
+sit0
+tunl0
+Linux 7.0.14-linuxkit aarch64
+PRETTY_NAME="Ubuntu 24.04.3 LTS"
+Chromium 141.0.7390.37
+/ms-playwright/chromium-1194/chrome-linux/chrome
+bonding_masters
+erspan0
+gre0
+gretap0
+ip6_vti0
+ip6gre0
+ip6tnl0
+ip_vti0
+lo
+sit0
+tunl0
+during: id=browser-job state=approved receipt=
+active worker: /app fake-operation browser-job
+browser exit: 137
+worker file: fake-receipt-browser-job
+reattach: id=browser-job state=completed receipt=fake-receipt-browser-job
+reattach: id=browser-job state=completed receipt=fake-receipt-browser-job
+2026/12/14 17:16:53 LISTEN 127.0.0.1:18765
+2026/12/14 17:16:53 APPROVED id=browser-job fake bounded work 5s
+2026/12/14 17:16:53 CLIENT_DISCONNECTED id=browser-job err=context canceled
+2026/12/14 17:16:58 RECEIPT id=browser-job receipt=fake-receipt-browser-job error=<nil>
