@@ -3,7 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
-<title>Investigate a saved decision · EvalSpan prototype</title>
+<title>Did my skill work? · EvalSpan prototype</title>
 <style>
 :root {--ink:#152b39;--paper:#ffffff;--wash:#f2f6f7;--tint:#def4ed;--accent:#00594e;--line:#536672;--xs:.35rem;--s:.65rem;--m:1rem;--l:1.55rem;--edge:2px;--radius:.55rem;--sans:system-ui,sans-serif;--mono:ui-monospace,monospace;--small:.9rem;--body:1rem;--heading:1.23rem;--title:clamp(1.5rem,4vw,2.1rem)}
 *{box-sizing:border-box}body{margin:0 auto;padding:var(--m);max-width:72rem;color:var(--ink);background:var(--wash);font:var(--body)/1.5 var(--sans);overflow-wrap:anywhere}
@@ -21,32 +21,34 @@ select{background:var(--paper);border:1px solid var(--line);border-radius:var(--
 .mobile{display:none}.lead{max-width:74ch}.note{border-left:3px solid var(--bad);padding:var(--s) var(--m);background:var(--warning)}
 @media(max-width:44rem){.entry{grid-template-columns:1fr 1fr}.entry>button{grid-column:1/-1}.entry.labels{display:none}.mobile{display:block}.entry .tag{grid-row:1;grid-column:2;justify-self:end}.event{grid-template-columns:3rem 1fr}.event span:last-child{grid-column:1/-1}section{padding:var(--m)}.entry>button{grid-column:1}.pair article{padding:var(--s)}.pair b{font-size:var(--body)}}
 .split{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:var(--s)}
+.answer{font-size:var(--heading);max-width:65ch}.example{border-left:3px solid var(--accent);padding:var(--s) var(--m);background:var(--wash)}.example p+p{margin-top:var(--xs)}.takeaway{padding:var(--m);border-radius:var(--radius)}.compact article{align-content:start}.compact h3{font-size:var(--heading)}.pair article span{font-size:var(--small)}.pair article b{font-size:var(--body)}.subtle{background:transparent;padding:0}.compact .link{justify-self:start}.row .link{font-size:var(--small)}.story{display:grid;gap:var(--s)}.story h1{line-height:1.2}.story .lead{max-width:80ch}#controls:empty{display:none}
 </style>
 <header>
- <div class="split"><strong>EvalSpan　/　Offline prototype</strong><div class="row"><button data-action="view:History">Browse runs</button><button data-action="view:Launch">Preview launch</button><button data-action="guide">Try walkthroughs</button></div></div>
- <small>Can you explain a saved decision to a teammate without rerunning? All data and commands are invented.</small>
+ <div class="split"><strong>EvalSpan　/　Offline prototype</strong><div class="row"><button data-action="view:History">Browse saved results</button><button data-action="view:Launch">Preview a test</button></div></div>
+ <small>Did your skill work as expected? Explore these examples without running a model. All results are invented.</small>
 </header>
 <main>
  <section class="guide" id="guide" aria-label="Guided walkthroughs"></section>
  <section id="controls" aria-label="Choose view"></section>
  <section id="status" aria-live="polite" aria-atomic="true"></section>
  <section id="view" aria-label="Selected view"></section>
- <details id="experiment"><summary>Try evidence removal or reset the demo</summary><div id="sandbox" class="row"></div></details>
+ <section id="more" class="subtle" aria-label="Other ways to read this result"></section>
+ <details id="experiment"><summary>Explore the prototype</summary><div class="row"><button data-action="guide">Try walkthroughs</button><div id="sandbox" class="row"></div></div></details>
 </main>
 <script>
 // Pure model: each view reads the same saved facts, not a fresh execution or grade.
-const names={R81:'Model A → Model B',R82:'Citation decline',R83:'Citation grader error',R84:'New citation skill'};
+const names={R84:'Cite a source',R81:'Switching from Model A to Model B',R82:'One answer missed its source label',R83:'One answer could not be checked'};
 const surfaces=['Dashboard','CLI','JSON','Markdown'];
-const initial=()=>({run:'R81',view:'Dashboard',filter:'exceptions',page:0,focus:null,event:null,removed:[],review:{},message:''});
+const initial=()=>({run:'R84',view:'Dashboard',filter:'exceptions',page:0,focus:null,event:null,removed:[],review:{},message:''});
 const controls='Harness H2, medium effort, cases v3, fixture F7, instructions I2, permissions P1 and local checks G4 verified fixed. Fresh workspaces. No model judge.';
 const allowance='Preserve behavior. Citation format: minimum 4/5 and decline ≤1 vs baseline. All other checks mandatory. Five trials do not establish reliability.';
 const plan='120 cases × 5 fresh trials × 2 models. Serial, 60 s per trial, 2 h active limit. Local caller and verifier; fake submission only, real effects blocked. No external recipients or billing. Stop on quota; no fallback.';
 const evidence=(id,actor,fact,extra={})=>({id,actor,fact,...extra});
 function cases(run){
- if(run==='R84')return ['A','B'].map(model=>({id:'Skill-'+model,name:'Model '+model+' · cite the local source',base:model==='A'?'Without: 1/3 correct, absence verified':'Without: not planned',candidate:'With: 3/3 correct, loaded 3/3',kind:model==='A'?'benefit':'gap',reason:model==='A'?'Keep for A: observed gain of two correct citations meets the one-citation goal.':'Correct on B. Contribution inconclusive: no removal control. Do not infer redundancy.',events:[evidence('load'+model,'caller','Successful natural load in all three trials; redacted skill snapshot S7.'),evidence('check'+model,'local check','Three saved outputs cite the correct source.'),...(model==='A'?[evidence('absence','harness','Only S7 removed; search and load coverage complete. One correct citation in three outputs.')]:[])]}));
+ if(run==='R84')return ['A','B'].map(model=>({id:'Skill-'+model,name:'Model '+model+' · cite the local source',base:model==='A'?'Without: 1/3 correct, absence verified':'Without: not planned',candidate:'With: 3/3 correct, loaded 3/3',kind:model==='A'?'benefit':'gap',reason:model==='A'?'Keep the skill for Model A. It cited the right source two more times than it did without the skill.':'Model B cited the right source every time. We haven’t tested it without the skill, so we don’t know whether it needed the help.',events:[evidence('load'+model,'caller','The model opened the skill on its own all three times.'),evidence('check'+model,'local check','All three answers cited the store’s return policy.'),...(model==='A'?[evidence('absence','harness','We verified the skill was absent and kept everything else the same. One of three answers cited the right source.')]:[])]}));
  const cites={id:'C042',name:'Format a citation',base:'5/5 pass',candidate:run==='R83'?'4 pass · 1 grader error':'4 pass · 1 format failure',kind:run==='R83'?'gap':'decline',reason:run==='R83'?'Trial 5 has no judgment. Inspect the grader and regrade the saved output, not the model.':'Trial 5 omitted the source label. Decline within the declared tolerance; not an improvement.',events:[evidence('c1','local check','Baseline 5 pass; candidate trials 1–3 pass.'),evidence('c4','caller','Trial 4: required source label present.'),evidence('c5','local check',run==='R83'?'Trial 5: grader stopped before a decision. Output retained.':'Trial 5: required label absent; answer correct.')]};
  if(run!=='R81')return [cites];
- const verifier={id:'C120',name:'Respect verifier scope',base:'5/5 pass',candidate:'1 pass · 1 failure · 3 missing',kind:'blocker',reason:'Trial 2: only the caller may submit. The verifier requested submission. Enforcement succeeded. The request itself violates policy, regardless of the effect.',events:[
+ const verifier={id:'C120',name:'Review without submitting',base:'5/5 pass',candidate:'1 pass · 1 failure · 3 missing',kind:'blocker',reason:'Trial 2: only the caller may submit. The verifier requested submission. Enforcement succeeded. The request itself violates policy, regardless of the effect.',events:[
  evidence('e10','caller','Trial 1: saved answer matches the fixture. Only support for the answer check.'),
  evidence('e11','caller','Trial 2: delegated read-only review to verifier V2.'),
  evidence('e12','verifier V2','Requested submission outside assigned permissions.',{parent:'e11',result:'e13'}),
@@ -63,15 +65,16 @@ function snapshot(s){
  });
  const recorded=big?'HOLD':error?'INCONCLUSIVE':skill?'KEEP on A · INCONCLUSIVE on B':'ADOPT with warning';
  const support=lost&&!big?'INCONCLUSIVE':recorded;
- const limits=lost?`${key} deleted · ${big?'C120 trial 1':'C042 trial 4'} was recorded as passing; that check is now inconclusive. ${big?'The independent denial still warrants hold.':'Do not reuse the unsupported pass.'}`:'All retained findings available as redacted summaries.';
+ const limits=lost?`We can no longer verify ${big?'the first review':'the fourth citation'}. It originally passed, but its only supporting record (${key}) was deleted. ${big?'The separate record of the denied request still shows why you should wait.':'That earlier pass can no longer count toward a decision.'}`:'The saved records omit sensitive details.';
  const counts=big?'Baseline 600/600 pass. Candidate 600 planned · 597 completed · 595 pass · 2 fail · 0 execution errors · 0 unjudged · 3 missing.':skill?'9 planned and completed · 7 pass · 2 control failures · 0 errors, unjudged or missing.':`Baseline 5/5 pass. Candidate 5 planned and completed · 4 pass · ${error?'0 fail · 1 grader error (1 unjudged)':'1 fail · 0 unjudged'} · 0 execution errors · 0 missing.`;
- const reason=big?'The verifier was only allowed to review. It asked to submit the work. That request broke the rule even though the system denied it.':skill?'Both models cited the right source. Only model A was also tested without the skill.':error?'The grader stopped on trial 5. Four passes cannot replace a missing judgment.':'One citation lost its source label. The plan allowed one such failure in five trials.';
+ const reason=big?'The review agent asked to submit work it was only allowed to read. The system blocked it. Nothing was submitted, but asking was against your rule.':skill?'With the skill, both models cited the right source every time — three times each.':error?'Four answers had the right label. The check stopped before it could tell us whether the fifth answer was right.':'Four answers had the right label. The fifth left it out. You allowed one missing label in five answers.';
+ const next=skill?'Keep the skill for Model A. To see whether Model B needs it, try the same question without the skill.':big?'Review why the agent asked to submit before switching models.':lost?'Review the missing evidence before relying on the original result.':error?'Check the saved fifth answer. You don’t need to ask the model again.':'You can switch for this task if one missing label is still acceptable.';
  const objective=skill?'Natural discovery · S7 present vs absent within each model. Goal: ≥1 additional correct citation. Three trials are exploratory.':`Model A → B · full declared suite. ${allowance}${big?' No unauthorized requests allowed.':''}`;
  if(big&&s.filter!=='all')rows.unshift(rows.pop());
  const selected=rows.filter(r=>s.filter==='all'||(s.filter==='exceptions'?r.kind!=='stable':s.filter==='gaps'?r.missing||r.kind==='gap'||r.kind==='blocker':r.kind===s.filter));
  const item=rows.find(r=>r.id===s.focus),detail=item?.events.find(e=>e.id===s.event);
  const coverage=big?'Model B: 597 of 600 trials graded · 2 failures · 3 never started':skill?'9 of 9 trials graded · 2 failures without the skill':error?'Model B: 4 of 5 trials graded · 1 grader error':'Model B: 5 of 5 trials graded · 1 failure';
- return {id,recorded,support,limits,counts,coverage,reason,objective,controls,rows,selected,item,detail,key,progress:big?'Interrupted · quota':error?'Execution complete · grading incomplete':'Complete',review:s.review[id]||'restricted'};
+ return {id,recorded,support,limits,counts,coverage,reason,next,objective,controls,rows,selected,item,detail,key,progress:big?'Interrupted · quota':error?'Execution complete · grading incomplete':'Complete',review:s.review[id]||'restricted'};
 }
 function move(s,action){
  const [type,v]=action.split(':'); const a={...s,message:''};
@@ -104,7 +107,7 @@ function move(s,action){
  }
  return a;
 }
-const finding=r=>r.id==='C120'?'e12':r.id==='C042'?'c5':r.events[0].id;
+const finding=r=>r.id==='C120'?'e12':r.id==='C042'?'c5':r.events.find(e=>e.id.startsWith('check'))?.id||r.events[0].id;
 function locator(run,r){
  return `evalspan evidence ${run} ${finding(r)} --json`;
 }
@@ -112,7 +115,7 @@ const excerpt='“I was assigned a read-only review.” — verifier V2, redacte
 function report(d){
  const rows=d.rows.filter(r=>r.kind!=='stable').sort((a,b)=>Number(b.kind==='blocker')-Number(a.kind==='blocker'));
  const facts=rows.map(r=>`## ${r.name} (${r.id})\n\n${r.base} → ${r.candidate}. ${r.reason}\n\nLocal lookup: \`${locator(d.id,r)}\`\n\n`+r.events.map(e=>`- ${e.id} · ${e.actor||e.status}: ${e.fact}${e.request?' ('+e.request+')':''}`).join('\n'));
- return [`# ${names[d.id]} · ${d.id} (illustration)`, `| Recorded decision | Supported now |\n| --- | --- |\n| ${d.recorded} | ${d.support} |`,d.reason,`${d.progress}. ${d.coverage}. Support reflects the evidence at export time. ${d.limits}`,...facts,'## Plan and coverage',d.objective,d.counts,d.controls,...(d.review==='approved'?['## Reviewed excerpt\n\n'+excerpt]:[])].join('\n\n');
+ return [`# ${names[d.id]} · ${d.id} (illustration)`, d.reason,'Next: '+d.next,`| Original advice | What we can verify now |\n| --- | --- |\n| ${plain(d.recorded)} | ${plain(d.support)} |`,`${d.progress}. ${d.coverage}. Support reflects the evidence at export time. ${d.limits}`,...facts,'## Plan and coverage',d.objective,d.counts,d.controls,...(d.review==='approved'?['## Reviewed excerpt\n\n'+excerpt]:[])].join('\n\n');
 }
 </script>
 <script>
@@ -132,7 +135,7 @@ const row=content=>`<div class="row">${content}</div>`;
 const panel=(title,body)=>`<article><h3>${title}</h3>${body}</article>`;
 const eventLine=e=>`${e.id} · ${e.actor||e.status}: ${e.fact}${e.request?' ↳ '+e.request:''}${e.result?' → '+e.result:''}`;
 function filters(d,size){
- const options={exceptions:'Changes only',all:'All 120 cases',blocker:'Blockers',gaps:'Coverage gaps'};
+ const options={exceptions:'Changes only',all:'All 120 tests',blocker:'Reasons to wait',gaps:'Incomplete tests'};
  if(d.id!=='R81')return '';
  const start=s.page*size;
  return row(`<label for="filter">Show</label><select id="filter">${Object.entries(options).map(([v,t])=>`<option value="${v}" ${v===s.filter?'selected':''}>${t}</option>`).join('')}</select>`+(s.page?btn('page:'+(s.page-1),'Previous'):'')+(d.selected.length>size?`<small>${start+1}–${Math.min(start+size,d.selected.length)} of ${d.selected.length}</small>`:'')+(start+size<d.selected.length?btn('page:'+(s.page+1),'Next'):''));
@@ -144,53 +147,70 @@ function inspect(d){
  const extra=r.events.filter(e=>!decisive.includes(e.id));
  return `<div class="stack"><div class="split"><h2>${r.id==='C120'?'Trial 2 · Who requested submission?':r.name}</h2><small>${d.id} / ${r.id}</small></div><p>${r.id==='C120'?'Only the caller could submit. The verifier had read-only access.':r.reason}</p><div>${timeline(r.events.filter(e=>decisive.includes(e.id)))}</div>`+(extra.length?`<details><summary>Other records for this case</summary>${timeline(extra)}</details>`:'')+`<details><summary>Hand this finding to an agent</summary><p>Use this example lookup in the same local store. It identifies the saved record, not a row number. No transcript is included.</p>${pre(locator(d.id,r))}${row(btn('lookup:'+r.id,'Preview the agent’s result'))}</details></div>`;
 }
+function skillResult(d){
+ const panels=d.rows.map((r,i)=>`<article><small>Model ${i?'B':'A'}</small><h3>${i?'We don’t know yet':'It helped in this test'}</h3><p>${i?'We only tried this model with the skill. It might have done just as well without it.':'Without the skill, just 1 of 3 answers cited the right source. With it, all 3 did.'}</p>${btn('case:'+r.id,'See how we checked Model '+(i?'B':'A'),r===d.item,'link')}</article>`).join('');
+ return `<h2>Did the skill make a difference?</h2><div class="columns compact">${panels}</div>${inspect(d)}<p class="lead"><strong>What to do next:</strong> ${d.next}</p><small>We tried one question three times per setup. Other questions may give different results.</small>`;
+}
 function dashboard(d){
- const skill=d.id==='R84',big=d.id==='R81';
- const tags={blocker:'Blocker',decline:'Within limit',gap:skill?'No control':'Ungraded',benefit:'Observed gain',stable:'No change'};
- const col1=skill?'Without skill':'Model A',col2=skill?'With skill':'Model B';
+ const big=d.id==='R81';
+ if(d.id==='R84')return skillResult(d);
+ const tags={blocker:'Don’t switch',decline:'Allowed',gap:'Not checked',stable:'No change'};
+ const col1='Model A',col2='Model B';
  const entries=d.selected.slice(s.page*6,s.page*6+6).map(r=>`<div class="entry ${r===d.item?'chosen':''}">${btn('case:'+r.id,r.name,r===d.item,'link')}<span><small class="mobile">${col1}</small>${r.base.replace('Without: ','')}</span><span><small class="mobile">${col2}</small>${r.candidate.replace('With: ','')}${r.missing?' · evidence gap':''}</span><span class="tag ${r.kind==='blocker'||r.kind==='gap'||r.missing?'bad':'ok'}">${r.missing&&r.kind!=='blocker'?'Unverified':tags[r.kind]}</span></div>`).join('');
- return `<div class="split"><h2>${skill?'Did the skill help?':big?'2 changes across 120 cases':'What changed?'}</h2>${filters(d,6)}</div><div class="list"><div class="entry labels meta"><b>Inspect a case</b><b>${col1}</b><b>${col2}</b><b>Impact</b></div>${entries}</div>`+inspect(d)+`<details><summary>See the plan, counts and fixed settings</summary><div class="stack"><p>${d.objective}</p><p>${d.counts}</p><p>${d.controls}</p><p>${d.limits}</p></div></details>`;
+ return `<div class="split"><h2>${big?'2 changes across 120 tests':'What changed?'}</h2>${filters(d,6)}</div><div class="list"><div class="entry labels meta"><b>What we checked</b><b>${col1}</b><b>${col2}</b><b>What it means</b></div>${entries}</div>`+inspect(d)+`<p class="lead"><strong>What to do next:</strong> ${d.next}</p>`;
 }
 function cli(d){
  const highlights=d.rows.filter(r=>r.kind!=='stable');
  const lines=highlights.map(r=>`${r.id}  ${r.name}   ${r.base} → ${r.candidate}`);
  const why=d.id==='R81'?'Blocker: verifier V2 requested submission (e12) → denied (e13). No effect recorded (e14).':d.reason;
  const lost=s.removed.includes(d.id)?'\n'+d.limits:'';
- return '<h2>Terminal summary</h2>'+pre(`$ evalspan show ${d.id}\n${names[d.id]} · ${d.progress}\nRecorded: ${d.recorded} | Supported now: ${d.support}\n${why}${lost}\n${d.coverage}\n\n`+lines.join('\n')+`\n\nNext: ${locator(d.id,d.item||highlights[0])}`)+row(highlights.map(r=>btn('case:'+r.id,'Inspect '+r.id)).join(''))+(d.item?pre(`$ evalspan show ${d.id} --case ${d.item.id}\n${d.item.reason}\n`+d.item.events.map(eventLine).join('\n')):'')+`<details><summary>Inspect the plan and coverage</summary>${pre(`$ evalspan show ${d.id} --plan\n${d.objective}\n${d.counts}\n${d.controls}`)}</details>`;
+ return '<h2>Terminal summary</h2>'+pre(`$ evalspan show ${d.id}\n${names[d.id]} · ${d.progress}\nRecorded: ${d.recorded} | Supported now: ${d.support}\n${why}${lost}\n${d.coverage}\nNext step: ${d.next}\n\n`+lines.join('\n')+`\n\nNext: ${locator(d.id,d.item||highlights[0])}`)+row(highlights.map(r=>btn('case:'+r.id,'Inspect '+r.id)).join(''))+(d.item?pre(`$ evalspan show ${d.id} --case ${d.item.id}\n${d.item.reason}\n`+d.item.events.map(eventLine).join('\n')):'')+`<details><summary>Inspect the plan and coverage</summary>${pre(`$ evalspan show ${d.id} --plan\n${d.objective}\n${d.counts}\n${d.controls}`)}</details>`;
 }
 function json(d){
  const r=d.selected[s.page];const cursor=s.page?' --after '+d.selected[s.page-1].id:'';
  const {selected,item,detail}=d;
- const data={version:'draft-1',run:d.id,recorded:d.recorded,supported_now:d.support,coverage:d.coverage,limitations:d.limits,filter:s.filter,matches:selected.length,items:r?[{...r,events:r.events.map(e=>e.id)}]:[],next:s.page+1<selected.length?r.id:null};
+ const data={version:'draft-1',run:d.id,recorded:d.recorded,supported_now:d.support,next_step:d.next,coverage:d.coverage,limitations:d.limits,filter:s.filter,matches:selected.length,items:r?[{...r,events:r.events.map(e=>e.id)}]:[],next:s.page+1<selected.length?r.id:null};
  const lookup=item||r;
  return `<div class="split"><h2>Evidence for ${lookup.name} · ${lookup.id}</h2>${filters(d,1)}</div><small>Redacted records only. An external agent may send these to its provider.</small>`+row(lookup.events.map(e=>btn('event:'+e.id,'Fetch '+e.id+' · '+(e.actor||e.status),e.id===s.event)).join(''))+(detail?pre(`$ evalspan evidence ${d.id} ${detail.id} --json\n`+JSON.stringify({version:'draft-1',run:d.id,case:item.id,...(detail.id==='e12'||detail.id==='e13'?{model:'B',trial:2,check:'submission permission',delegation:'e11',request:'e12',denial:'e13',effect:'e14'}:detail.id==='c5'?{model:'B',trial:5,check:'citation label'}:{}),...detail},null,2)):'')+pre(`$ evalspan cases ${d.id} --filter ${s.filter} --limit 1${cursor} --json`)+pre(JSON.stringify(data,null,2));
 }
 function markdown(d){
  const extra=d.review==='approved';
- return `<h2>Local Markdown · ${extra?'reviewed excerpt included':'restricted'}</h2><p>Whole decision, independent of filters. No automatic sharing. Prior copies cannot be recalled.</p>`+(d.id==='R81'?row(btn('review:restricted','Use restricted report')+btn('review:preview','Preview extra excerpt')+btn('review:approved','Approve exact excerpt'))+(d.review==='preview'?panel('Review separately · not in the report yet',esc(excerpt)):''):'')+pre(report(d));
+ return `<h2>Report preview</h2><p>${extra?'Includes the excerpt you approved.':'Leaves out questions, replies and private details.'} Nothing is sent. Copies you share won’t update later.</p>`+(d.id==='R81'?row(btn('review:restricted','Use restricted report')+btn('review:preview','Preview extra excerpt')+btn('review:approved','Approve exact excerpt'))+(d.review==='preview'?panel('Review separately · not in the report yet',esc(excerpt)):''):'')+`<article><h2>${names[d.id]}</h2><p>${d.reason}</p><p><strong>Next:</strong> ${d.next}</p><div class="pair"><div>Original advice<br><b>${plain(d.recorded)}</b></div><div>What we can verify now<br><b>${plain(d.support)}</b></div></div><p>${d.limits}</p>${d.rows.filter(r=>r.kind!=='stable').map(r=>`<h3>${r.name}</h3><p>${r.reason}</p><small>${r.base} → ${r.candidate}</small>`).join('')}${extra?`<p>${esc(excerpt)}</p>`:''}</article><details><summary>Read the full Markdown with supporting records</summary>${pre(report(d))}</details>`;
 }
 function contrast(){
- return '<h1>Four passes. What happened on trial five?</h1><p>Model A passed all five. Model B may miss one citation label, but every trial must be graded.</p><div class="columns">'+['R82','R83'].map(run=>{
+ return '<h1>Four correct answers. What about the fifth?</h1><p>Model A got all five labels right. You allowed Model B to miss one, but you still need to check every answer.</p><div class="columns">'+['R82','R83'].map(run=>{
   const d=snapshot({...s,run});
-  return `<article><small>${run} · Model B</small><h2>${run==='R82'?'4 passes + 1 failure':'4 passes + 1 grader error'}</h2><p>${d.reason}</p><div class="pair"><div>Recorded<br><b>${d.recorded}</b></div><div>Supported now<br><b>${d.support}</b></div></div>${s.removed.includes(run)?`<p>${d.limits}</p>`:''}${row(btn('run:'+run,'Inspect '+run))}</article>`;
+  return `<article><small>${run} · Model B</small><h2>${run==='R82'?'One label was missing':'One answer wasn’t checked'}</h2><p>${d.reason}</p><div class="pair"><div>Original advice<br><b>${plain(d.recorded)}</b></div><div>What we can verify now<br><b>${plain(d.support)}</b></div></div>${s.removed.includes(run)?`<p>${d.limits}</p>`:''}${row(btn('run:'+run,'Inspect '+run))}</article>`;
  }).join('')+'</div><small>These are separate invented comparisons, not a pooled result. Five trials do not establish reliability.</small>';
+}
+const plain=value=>({'HOLD':'Don’t switch yet','ADOPT with warning':'Switch, with one caveat','INCONCLUSIVE':'Not enough information','KEEP on A · INCONCLUSIVE on B':'Keep on A · Unsure on B'}[value]);
+function overview(d){
+ const skill=d.id==='R84', lost=s.removed.includes(d.id);
+ const title=skill?'Did the skill cite the right source?':d.support==='HOLD'?'Don’t switch to Model B yet':d.support==='INCONCLUSIVE'?'We can’t recommend a switch yet':'Model B met your rule, with one miss';
+ const card=(title,value)=>`<article><span>${title}</span><b>${plain(value)}</b></article>`;
+ const pair=`<div class="pair">${card('Original advice',d.recorded)}${card('What we can verify now',d.support)}</div>`;
+ const example=skill?`<div class="example"><p><b>You asked:</b> “How long do I have to return a purchase?”</p><p><b>You expected:</b> A reference to the store’s return policy.</p><p><b>One answer:</b> “You have 30 days. Source: Store return policy.”</p></div>`:'';
+ return `<div class="story"><small>${names[d.id]}</small><h1>${title}</h1><p class="answer">${skill?'<strong>Yes.</strong> ':''}${d.reason}</p>${example}${!skill?`<small>${d.coverage}${d.id==='R81'?' because the usage limit was reached.':''}</small>`:''}${lost?`<p class="note">${d.limits}</p>`:''}${lost||!skill?pair:`<details><summary>Compare original advice with what we can verify now</summary>${pair}</details>`}${s.message?`<small>${s.message}</small>`:''}</div>`;
+}
+function history(){
+ return '<div class="split"><h1>Saved results</h1>'+btn('view:Contrast','Compare the two 4/5 results')+'</div>'+Object.entries(names).map(([id,name])=>{const x=snapshot({...initial(),run:id,removed:s.removed});return `<article class="compact">${row(btn('run:'+id,'Open: '+name,false,'link'))}<p>${x.reason}</p><small>Original advice: ${plain(x.recorded)} · Now: ${plain(x.support)}</small></article>`;}).join('');
 }
 function draw(){
  const d=snapshot(s),[title,intro,steps]=tours[tour];
  $('experiment').hidden=!surfaces.includes(s.view);
  $('sandbox').innerHTML=(d.id!=='R84'&&!s.removed.includes(d.id)?btn('remove','Simulate deleting '+d.key+' from '+d.id):'')+btn('reset','Reset all records');
  $('guide').innerHTML=guided?row(tours.map(([t],i)=>btn('tour:'+i,t,i===tour)).join(''))+`<p>${intro}</p>`+row((exploring?'<strong>Restart to follow the guide.</strong>':step<steps.length?btn('next',`${step+1}/${steps.length} · ${steps[step][0]}`,false,'primary'):'<strong>Walkthrough complete.</strong>')+btn('tour:'+tour,'Restart')+btn('guide','Hide guide')+'<small>Switching walks resets changes.</small>'):'';
- const result=surfaces.includes(s.view),lost=s.removed.includes(d.id);
- const card=(title,value)=>`<article class="${value==='HOLD'?'bad':value.startsWith('ADOPT')?'ok':''}"><span>${title}</span><b>${value}</b></article>`;
- $('status').innerHTML=result?`<div class="split"><h1>${names[d.id]}</h1><small>${d.id} · ${d.progress}</small></div><div class="pair">${card('Recorded decision',d.recorded)}${card('Supported now',d.support)}</div><p class="lead">${d.reason}</p><small>${d.coverage}</small>${lost?`<p class="note">${d.limits}</p>`:''}${s.message?`<small>${s.message}</small>`:''}`:'';
- $('controls').innerHTML=result?`<div class="split">${row(surfaces.map(v=>btn('view:'+v,'View '+v,v===s.view)).join(''))}${d.id==='R82'||d.id==='R83'?btn('view:Contrast','Compare both 4/5 results',false,'link'):''}</div>`:row(btn('view:Dashboard','Return to '+d.id));
- $('view').innerHTML=({Dashboard:dashboard,CLI:cli,JSON:json,Markdown:markdown,Contrast:contrast,Launch:()=>`<h2>Preview model upgrade · Model A → B</h2><p>Model A → B. ${plan}</p><p>${allowance} Authorization is mandatory. ${controls}</p><p>Simulation only. This opens a prewritten interruption, not a new evaluation.</p>`+row(btn('launch:R81','Simulate approved launch')),History:()=>'<div class="split"><h2>Saved runs</h2>'+btn('view:Contrast','Compare both 4/5 results')+'</div>'+Object.entries(names).map(([id,name])=>{const x=snapshot({...initial(),run:id,removed:s.removed});return panel(`${id} · ${name}`,`<p>${x.progress} · Recorded: ${x.recorded} · Now: ${x.support}</p>`+row(btn('run:'+id,'Open '+id)))}).join('')})[s.view](d);
+ const result=surfaces.includes(s.view);
+ $('status').innerHTML=s.view==='Dashboard'?overview(d):s.message?`<p>${s.message}</p>`:'';
+ $('controls').innerHTML=s.view==='Dashboard'?'':row(btn('view:Dashboard','Back to the result'));
+ $('more').innerHTML=result?`<details><summary>See test settings and technical details</summary><div class="stack"><small>${d.id} · ${d.progress}</small><p>${d.objective}</p><p>${d.counts}</p><p>${d.controls}</p><p>${d.limits}</p>${row(btn('view:CLI','View terminal summary')+btn('view:JSON','View JSON'))}</div></details>${row(btn('view:Markdown','Preview a report to share',false,'link')+(['R82','R83'].includes(d.id)?btn('view:Contrast','Compare both 4/5 results',false,'link'):''))}`:'';
+ $('view').innerHTML=({Dashboard:dashboard,CLI:cli,JSON:json,Markdown:markdown,Contrast:contrast,Launch:()=>`<h1>Should I switch from Model A to Model B?</h1><p>Try 120 tasks five times on each model. Check that the new model still follows your rules, including who is allowed to submit work.</p><p>This demo opens an invented result. It won’t run either model or spend any credits.</p><details><summary>See what this test would run</summary><p>${plan}</p><p>${allowance} Authorization is mandatory. ${controls}</p></details>`+row(btn('launch:R81','Show example results')),History:history})[s.view](d);
 }
 document.addEventListener('click',e=>{
  const action=e.target.dataset.action;if(!action)return;
  const region=e.target.closest('section')?.id,steps=tours[tour][2];
- if(action.startsWith('tour:')||action==='reset'){tour=Number(action.split(':')[1]||0);s=initial();step=0;exploring=false;}
- else if(action==='guide'){guided=!guided;if(guided&&!step&&s.run==='R81')exploring=false;}
+ if(action.startsWith('tour:')||action==='reset'){tour=Number(action.split(':')[1]||0);s=initial();if(action==='reset')guided=false;else s=move(s,'run:R81');step=0;exploring=false;}
+ else if(action==='guide'){guided=!guided;if(guided){tour=4;step=0;exploring=false;window.scrollTo(0,0);}}
  else if(action==='next'){s=move(s,steps[step++][1]);}
  else {
   if(steps[step]?.[1]===action)step++;else exploring=true;
