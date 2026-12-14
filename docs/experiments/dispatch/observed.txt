@@ -1,0 +1,22 @@
+lost reply; two concurrent resubmissions; changed scope | fake: trial | cleanup verified
+stalled owner beyond 150 ms; no socket; contender refused | fake: none | cleanup verified
+two independent owners racing for last attempt | fake: trial | cleanup verified
+old owner awake after handoff; old permit unusable | fake: none | cleanup verified
+SIGKILL before | fake: trial | cleanup verified
+SIGKILL after | fake: none | cleanup verified
+SIGKILL unregistered | fake: trial | cleanup verified
+SIGKILL completed | fake: trial,judge | cleanup verified
+transient retry only; no replay of completed failure | fake: trial,retry | cleanup verified
+trial: drift and revoked queued release | fake: none | cleanup verified
+retry: drift and revoked queued release | fake: trial | cleanup verified
+judge: drift and revoked queued release | fake: trial | cleanup verified
+opposite order: admitted trial before revocation | fake: trial | cleanup verified
+retry: depleted allowance; no unreserved release | fake: trial | cleanup verified
+judge: depleted allowance; no unreserved release | fake: trial | cleanup verified
+overlap, crash, uncertain teardown, verified pause, deadline | fake: trial,trial | cleanup verified
+clock discontinuity: no automatic grant; attempts preserved | fake: trial | cleanup verified
+  fake: detached tick after foreground gone; further dispatch refused
+detached writer: stop | fake: trial | cleanup verified
+  fake: detached tick after foreground gone; further dispatch refused
+  fake: one new trial after both reconciled; no old permit replay
+detached writer: pre-registration death | fake: trial,trial | cleanup verified
