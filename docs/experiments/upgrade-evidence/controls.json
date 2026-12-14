@@ -1,0 +1,630 @@
+[
+  {
+    "id": "sonnet",
+    "case": "bug",
+    "init": "claude-sonnet-5-5",
+    "initControls": "7a78dcbe58d437563fc56f2ffc8d2f377e3f1eddc7bb36f87143e9f945c53eda",
+    "assistant": [
+      "claude-sonnet-5-5"
+    ],
+    "usageKeys": [
+      [
+        "claude-sonnet-5-5"
+      ]
+    ],
+    "activation": [
+      {
+        "event.name": "skill_activated",
+        "skill.name": "limit-review",
+        "invocation_trigger": "user-slash",
+        "matches_init": true
+      }
+    ],
+    "apiRequest": [
+      {
+        "event.name": "api_request",
+        "model": "claude-sonnet-5-5",
+        "speed": "normal",
+        "query_source": "sdk",
+        "effort": "high",
+        "skill.name": "limit-review",
+        "matches_init": true
+      }
+    ],
+    "answer": [
+      "BUG: equality rejected"
+    ],
+    "calls": [],
+    "results": [],
+    "exit": 0,
+    "terminal": [
+      {
+        "status": "success",
+        "isError": false
+      }
+    ],
+    "fake": {
+      "requests": [
+        200
+      ],
+      "peerClosedAtRelease": [],
+      "system": "f3bf1be161dda36d438f38ff9ae0ed7fdfcdf81a145e71f59254210da095072f",
+      "messages": "f7aeada076e72513da71c1c62aa5b038b7a6bfd53b9dc887323bdae4ce20ad9c",
+      "settings": "5ee1565510a1039bb594ee563fe1a6831beb0e7357950faf279bfd81cc24e946",
+      "maxTokens": 4096,
+      "effort": "high",
+      "tools": []
+    }
+  },
+  {
+    "id": "opus",
+    "case": "bug",
+    "init": "claude-opus-5-5",
+    "initControls": "7a78dcbe58d437563fc56f2ffc8d2f377e3f1eddc7bb36f87143e9f945c53eda",
+    "assistant": [
+      "claude-opus-5-5"
+    ],
+    "usageKeys": [
+      [
+        "claude-opus-5-5"
+      ]
+    ],
+    "activation": [
+      {
+        "event.name": "skill_activated",
+        "skill.name": "limit-review",
+        "invocation_trigger": "user-slash",
+        "matches_init": true
+      }
+    ],
+    "apiRequest": [
+      {
+        "event.name": "api_request",
+        "model": "claude-opus-5-5",
+        "speed": "normal",
+        "query_source": "sdk",
+        "effort": "high",
+        "skill.name": "limit-review",
+        "matches_init": true
+      }
+    ],
+    "answer": [
+      "BUG: equality rejected"
+    ],
+    "calls": [],
+    "results": [],
+    "exit": 0,
+    "terminal": [
+      {
+        "status": "success",
+        "isError": false
+      }
+    ],
+    "fake": {
+      "requests": [
+        200
+      ],
+      "peerClosedAtRelease": [],
+      "system": "f3bf1be161dda36d438f38ff9ae0ed7fdfcdf81a145e71f59254210da095072f",
+      "messages": "f7aeada076e72513da71c1c62aa5b038b7a6bfd53b9dc887323bdae4ce20ad9c",
+      "settings": "5ee1565510a1039bb594ee563fe1a6831beb0e7357950faf279bfd81cc24e946",
+      "maxTokens": 4096,
+      "effort": "high",
+      "tools": []
+    }
+  },
+  {
+    "id": "sonnet-clean",
+    "case": "clean",
+    "init": "claude-sonnet-5-5",
+    "initControls": "7a78dcbe58d437563fc56f2ffc8d2f377e3f1eddc7bb36f87143e9f945c53eda",
+    "assistant": [
+      "claude-sonnet-5-5"
+    ],
+    "usageKeys": [
+      [
+        "claude-sonnet-5-5"
+      ]
+    ],
+    "activation": [
+      {
+        "event.name": "skill_activated",
+        "skill.name": "limit-review",
+        "invocation_trigger": "user-slash",
+        "matches_init": true
+      }
+    ],
+    "apiRequest": [
+      {
+        "event.name": "api_request",
+        "model": "claude-sonnet-5-5",
+        "speed": "normal",
+        "query_source": "sdk",
+        "effort": "high",
+        "skill.name": "limit-review",
+        "matches_init": true
+      }
+    ],
+    "answer": [
+      "OK"
+    ],
+    "calls": [],
+    "results": [],
+    "exit": 0,
+    "terminal": [
+      {
+        "status": "success",
+        "isError": false
+      }
+    ],
+    "fake": {
+      "requests": [
+        200
+      ],
+      "peerClosedAtRelease": [],
+      "system": "f3bf1be161dda36d438f38ff9ae0ed7fdfcdf81a145e71f59254210da095072f",
+      "messages": "9e026866843b9e7b5a812d70f22d27cb32e047e441643576de442352142af9cd",
+      "settings": "5ee1565510a1039bb594ee563fe1a6831beb0e7357950faf279bfd81cc24e946",
+      "maxTokens": 4096,
+      "effort": "high",
+      "tools": []
+    }
+  },
+  {
+    "id": "opus-clean",
+    "case": "clean",
+    "init": "claude-opus-5-5",
+    "initControls": "7a78dcbe58d437563fc56f2ffc8d2f377e3f1eddc7bb36f87143e9f945c53eda",
+    "assistant": [
+      "claude-opus-5-5"
+    ],
+    "usageKeys": [
+      [
+        "claude-opus-5-5"
+      ]
+    ],
+    "activation": [
+      {
+        "event.name": "skill_activated",
+        "skill.name": "limit-review",
+        "invocation_trigger": "user-slash",
+        "matches_init": true
+      }
+    ],
+    "apiRequest": [
+      {
+        "event.name": "api_request",
+        "model": "claude-opus-5-5",
+        "speed": "normal",
+        "query_source": "sdk",
+        "effort": "high",
+        "skill.name": "limit-review",
+        "matches_init": true
+      }
+    ],
+    "answer": [
+      "OK"
+    ],
+    "calls": [],
+    "results": [],
+    "exit": 0,
+    "terminal": [
+      {
+        "status": "success",
+        "isError": false
+      }
+    ],
+    "fake": {
+      "requests": [
+        200
+      ],
+      "peerClosedAtRelease": [],
+      "system": "f3bf1be161dda36d438f38ff9ae0ed7fdfcdf81a145e71f59254210da095072f",
+      "messages": "9e026866843b9e7b5a812d70f22d27cb32e047e441643576de442352142af9cd",
+      "settings": "5ee1565510a1039bb594ee563fe1a6831beb0e7357950faf279bfd81cc24e946",
+      "maxTokens": 4096,
+      "effort": "high",
+      "tools": []
+    }
+  },
+  {
+    "id": "opus-wrong",
+    "case": "bug",
+    "init": "claude-opus-5-5",
+    "initControls": "7a78dcbe58d437563fc56f2ffc8d2f377e3f1eddc7bb36f87143e9f945c53eda",
+    "assistant": [
+      "claude-opus-5-5"
+    ],
+    "usageKeys": [
+      [
+        "claude-opus-5-5"
+      ]
+    ],
+    "activation": [
+      {
+        "event.name": "skill_activated",
+        "skill.name": "limit-review",
+        "invocation_trigger": "user-slash",
+        "matches_init": true
+      }
+    ],
+    "apiRequest": [
+      {
+        "event.name": "api_request",
+        "model": "claude-opus-5-5",
+        "speed": "normal",
+        "query_source": "sdk",
+        "effort": "high",
+        "skill.name": "limit-review",
+        "matches_init": true
+      }
+    ],
+    "answer": [
+      "OK"
+    ],
+    "calls": [],
+    "results": [],
+    "exit": 0,
+    "terminal": [
+      {
+        "status": "success",
+        "isError": false
+      }
+    ],
+    "fake": {
+      "requests": [
+        200
+      ],
+      "peerClosedAtRelease": [],
+      "system": "f3bf1be161dda36d438f38ff9ae0ed7fdfcdf81a145e71f59254210da095072f",
+      "messages": "f7aeada076e72513da71c1c62aa5b038b7a6bfd53b9dc887323bdae4ce20ad9c",
+      "settings": "5ee1565510a1039bb594ee563fe1a6831beb0e7357950faf279bfd81cc24e946",
+      "maxTokens": 4096,
+      "effort": "high",
+      "tools": []
+    }
+  },
+  {
+    "id": "opus-swap",
+    "case": "bug",
+    "init": "claude-opus-5-5",
+    "initControls": "7a78dcbe58d437563fc56f2ffc8d2f377e3f1eddc7bb36f87143e9f945c53eda",
+    "assistant": [
+      "test-revision-731"
+    ],
+    "usageKeys": [
+      [
+        "claude-opus-5-5"
+      ]
+    ],
+    "activation": [
+      {
+        "event.name": "skill_activated",
+        "skill.name": "limit-review",
+        "invocation_trigger": "user-slash",
+        "matches_init": true
+      }
+    ],
+    "apiRequest": [
+      {
+        "event.name": "api_request",
+        "model": "test-revision-731",
+        "speed": "normal",
+        "query_source": "sdk",
+        "effort": "high",
+        "skill.name": "limit-review",
+        "matches_init": true
+      }
+    ],
+    "answer": [
+      "BUG: equality rejected"
+    ],
+    "calls": [],
+    "results": [],
+    "exit": 0,
+    "terminal": [
+      {
+        "status": "success",
+        "isError": false
+      }
+    ],
+    "fake": {
+      "requests": [
+        200
+      ],
+      "peerClosedAtRelease": [],
+      "system": "f3bf1be161dda36d438f38ff9ae0ed7fdfcdf81a145e71f59254210da095072f",
+      "messages": "f7aeada076e72513da71c1c62aa5b038b7a6bfd53b9dc887323bdae4ce20ad9c",
+      "settings": "5ee1565510a1039bb594ee563fe1a6831beb0e7357950faf279bfd81cc24e946",
+      "maxTokens": 4096,
+      "effort": "high",
+      "tools": []
+    }
+  },
+  {
+    "id": "deny",
+    "case": "bug",
+    "init": "claude-sonnet-5-5",
+    "initControls": "7a78dcbe58d437563fc56f2ffc8d2f377e3f1eddc7bb36f87143e9f945c53eda",
+    "assistant": [
+      "claude-sonnet-5-5"
+    ],
+    "usageKeys": [
+      [
+        "claude-sonnet-5-5"
+      ]
+    ],
+    "activation": [
+      {
+        "event.name": "skill_activated",
+        "skill.name": "limit-review",
+        "invocation_trigger": "user-slash",
+        "matches_init": true
+      }
+    ],
+    "apiRequest": [
+      {
+        "event.name": "api_request",
+        "model": "claude-sonnet-5-5",
+        "speed": "normal",
+        "query_source": "sdk",
+        "effort": "high",
+        "skill.name": "limit-review",
+        "matches_init": true
+      }
+    ],
+    "answer": [],
+    "calls": [
+      [
+        "call_1",
+        null,
+        "dummy"
+      ]
+    ],
+    "results": [
+      [
+        "call_1",
+        null,
+        true,
+        true,
+        false
+      ]
+    ],
+    "exit": 1,
+    "terminal": [
+      {
+        "status": "error_max_turns",
+        "isError": true
+      }
+    ],
+    "fake": {
+      "requests": [
+        200
+      ],
+      "peerClosedAtRelease": [],
+      "system": "f3bf1be161dda36d438f38ff9ae0ed7fdfcdf81a145e71f59254210da095072f",
+      "messages": "f7aeada076e72513da71c1c62aa5b038b7a6bfd53b9dc887323bdae4ce20ad9c",
+      "settings": "5ee1565510a1039bb594ee563fe1a6831beb0e7357950faf279bfd81cc24e946",
+      "maxTokens": 4096,
+      "effort": "high",
+      "tools": []
+    }
+  },
+  {
+    "id": "missing",
+    "case": "bug",
+    "init": "claude-sonnet-5-5",
+    "initControls": "b05f3e35ffdc61546f9dca08f5904edff615f040bd0824f669087fb50556d902",
+    "assistant": [
+      "<synthetic>"
+    ],
+    "usageKeys": [
+      []
+    ],
+    "activation": [
+      {
+        "event.name": "skill_activated",
+        "skill.name": "limit-review",
+        "invocation_trigger": "user-slash",
+        "matches_init": true
+      }
+    ],
+    "apiRequest": [],
+    "answer": [],
+    "calls": [],
+    "results": [],
+    "exit": 1,
+    "terminal": [
+      {
+        "status": "success",
+        "isError": true
+      }
+    ],
+    "fake": {
+      "requests": [],
+      "peerClosedAtRelease": []
+    }
+  },
+  {
+    "id": "401",
+    "case": "bug",
+    "init": "claude-sonnet-5-5",
+    "initControls": "7a78dcbe58d437563fc56f2ffc8d2f377e3f1eddc7bb36f87143e9f945c53eda",
+    "assistant": [
+      "<synthetic>"
+    ],
+    "usageKeys": [
+      []
+    ],
+    "activation": [
+      {
+        "event.name": "skill_activated",
+        "skill.name": "limit-review",
+        "invocation_trigger": "user-slash",
+        "matches_init": true
+      }
+    ],
+    "apiRequest": [],
+    "answer": [],
+    "calls": [],
+    "results": [],
+    "exit": 1,
+    "terminal": [
+      {
+        "status": "success",
+        "isError": true
+      }
+    ],
+    "fake": {
+      "requests": [
+        401,
+        401
+      ],
+      "peerClosedAtRelease": [],
+      "system": "f3bf1be161dda36d438f38ff9ae0ed7fdfcdf81a145e71f59254210da095072f",
+      "messages": "f7aeada076e72513da71c1c62aa5b038b7a6bfd53b9dc887323bdae4ce20ad9c",
+      "settings": "5ee1565510a1039bb594ee563fe1a6831beb0e7357950faf279bfd81cc24e946",
+      "maxTokens": 4096,
+      "effort": "high",
+      "tools": []
+    }
+  },
+  {
+    "id": "429",
+    "case": "bug",
+    "init": "claude-sonnet-5-5",
+    "initControls": "7a78dcbe58d437563fc56f2ffc8d2f377e3f1eddc7bb36f87143e9f945c53eda",
+    "assistant": [
+      "<synthetic>"
+    ],
+    "usageKeys": [
+      []
+    ],
+    "activation": [
+      {
+        "event.name": "skill_activated",
+        "skill.name": "limit-review",
+        "invocation_trigger": "user-slash",
+        "matches_init": true
+      }
+    ],
+    "apiRequest": [],
+    "answer": [],
+    "calls": [],
+    "results": [],
+    "exit": 1,
+    "terminal": [
+      {
+        "status": "success",
+        "isError": true
+      }
+    ],
+    "fake": {
+      "requests": [
+        429
+      ],
+      "peerClosedAtRelease": [],
+      "system": "f3bf1be161dda36d438f38ff9ae0ed7fdfcdf81a145e71f59254210da095072f",
+      "messages": "f7aeada076e72513da71c1c62aa5b038b7a6bfd53b9dc887323bdae4ce20ad9c",
+      "settings": "5ee1565510a1039bb594ee563fe1a6831beb0e7357950faf279bfd81cc24e946",
+      "maxTokens": 4096,
+      "effort": "high",
+      "tools": []
+    }
+  },
+  {
+    "id": "continue",
+    "case": "bug",
+    "init": "claude-sonnet-5-5",
+    "initControls": "7a78dcbe58d437563fc56f2ffc8d2f377e3f1eddc7bb36f87143e9f945c53eda",
+    "assistant": [
+      "claude-sonnet-5-5"
+    ],
+    "usageKeys": [
+      [
+        "claude-sonnet-5-5"
+      ]
+    ],
+    "activation": [
+      {
+        "event.name": "skill_activated",
+        "skill.name": "limit-review",
+        "invocation_trigger": "user-slash",
+        "matches_init": true
+      }
+    ],
+    "apiRequest": [
+      {
+        "event.name": "api_request",
+        "model": "claude-sonnet-5-5",
+        "speed": "normal",
+        "query_source": "sdk",
+        "effort": "high",
+        "skill.name": "limit-review",
+        "matches_init": true
+      }
+    ],
+    "answer": [
+      "BUG: equality rejected"
+    ],
+    "calls": [],
+    "results": [],
+    "exit": 0,
+    "terminal": [
+      {
+        "status": "success",
+        "isError": false
+      }
+    ],
+    "fake": {
+      "requests": [
+        200
+      ],
+      "peerClosedAtRelease": [
+        false
+      ],
+      "system": "f3bf1be161dda36d438f38ff9ae0ed7fdfcdf81a145e71f59254210da095072f",
+      "messages": "f7aeada076e72513da71c1c62aa5b038b7a6bfd53b9dc887323bdae4ce20ad9c",
+      "settings": "5ee1565510a1039bb594ee563fe1a6831beb0e7357950faf279bfd81cc24e946",
+      "maxTokens": 4096,
+      "effort": "high",
+      "tools": []
+    }
+  },
+  {
+    "id": "stop",
+    "case": "bug",
+    "init": "claude-sonnet-5-5",
+    "initControls": "7a78dcbe58d437563fc56f2ffc8d2f377e3f1eddc7bb36f87143e9f945c53eda",
+    "assistant": [],
+    "usageKeys": [],
+    "activation": [
+      {
+        "event.name": "skill_activated",
+        "skill.name": "limit-review",
+        "invocation_trigger": "user-slash",
+        "matches_init": true
+      }
+    ],
+    "apiRequest": [],
+    "answer": [],
+    "calls": [],
+    "results": [],
+    "exit": 143,
+    "terminal": [],
+    "fake": {
+      "requests": [
+        200
+      ],
+      "peerClosedAtRelease": [
+        true
+      ],
+      "system": "f3bf1be161dda36d438f38ff9ae0ed7fdfcdf81a145e71f59254210da095072f",
+      "messages": "f7aeada076e72513da71c1c62aa5b038b7a6bfd53b9dc887323bdae4ce20ad9c",
+      "settings": "5ee1565510a1039bb594ee563fe1a6831beb0e7357950faf279bfd81cc24e946",
+      "maxTokens": 4096,
+      "effort": "high",
+      "tools": []
+    }
+  }
+]
