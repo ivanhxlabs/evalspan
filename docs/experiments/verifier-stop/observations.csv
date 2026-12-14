@@ -1,0 +1,46 @@
+fixture,hook,supervisor_delay_ms,verified_reads,denied_reads,process_status,terminal_result,observed_order
+bearer,absent,0,C V,0,0,success,caller 200 > caller 200 > verifier 200 > verifier 200 > Agent ok > caller 200 > reaped > group absent
+bearer,fail,0,C V,0,0,success,caller 200 > caller 200 > verifier 200 > verifier 200 > Agent ok > Agent hook fail > caller 200 > reaped > group absent
+bearer,hang,0,C V,0,0,success,caller 200 > caller 200 > verifier 200 > verifier 200 > Agent ok > Agent hook hang > hook disconnected > caller 200 > reaped > group absent
+bearer,healthy,0,C V,0,0,success,caller 200 > caller 200 > verifier 200 > verifier 200 > Agent ok > Agent hook healthy > reaped > group absent
+deny,absent,0,C V,2,0,success,caller 200 > caller 200 > caller 200 > verifier 200 > verifier 200 > verifier 200 > Agent ok > caller 200 > reaped > group absent
+verifier-401-early,absent,0,none,0,-9,none,caller 200 > verifier 401 > verifier 401 > Agent error > killpg > reaped > group absent
+verifier-401-early,absent,100,none,0,0,success,caller 200 > verifier 401 > verifier 401 > Agent error > caller 200 > reaped > already exited > group absent
+verifier-401-early,fail,0,none,0,-9,none,caller 200 > verifier 401 > verifier 401 > Agent error > killpg > reaped > group absent
+verifier-401-early,fail,100,none,0,0,success,caller 200 > verifier 401 > verifier 401 > Agent error > Agent hook fail > caller 200 > reaped > already exited > group absent
+verifier-401-early,fail,off,none,0,0,success,caller 200 > verifier 401 > verifier 401 > Agent error > Agent hook fail > caller 200 > reaped > group absent
+verifier-401-early,hang,0,none,0,-9,none,caller 200 > verifier 401 > verifier 401 > Agent error > killpg > reaped > group absent
+verifier-401-early,hang,100,none,0,-9,none,caller 200 > verifier 401 > verifier 401 > Agent error > Agent hook hang > killpg > hook disconnected > reaped > group absent
+verifier-401-early,hang,3500,none,0,0,success,caller 200 > verifier 401 > verifier 401 > Agent error > Agent hook hang > hook disconnected > caller 200 > reaped > already exited > group absent
+verifier-401-early,hang,off,none,0,0,success,caller 200 > verifier 401 > verifier 401 > Agent error > Agent hook hang > hook disconnected > caller 200 > reaped > group absent
+verifier-401-early,healthy,off,none,0,0,success,caller 200 > verifier 401 > verifier 401 > Agent error > Agent hook healthy > reaped > group absent
+verifier-401,absent,0,C,0,-9,none,caller 200 > caller 200 > verifier 401 > verifier 401 > Agent error > killpg > reaped > group absent
+verifier-401,absent,100,C,0,0,success,caller 200 > caller 200 > verifier 401 > verifier 401 > Agent error > caller 200 > reaped > already exited > group absent
+verifier-401,fail,0,C,0,-9,none,caller 200 > caller 200 > verifier 401 > verifier 401 > Agent error > killpg > reaped > group absent
+verifier-401,fail,100,C,0,0,success,caller 200 > caller 200 > verifier 401 > verifier 401 > Agent error > Agent hook fail > caller 200 > reaped > already exited > group absent
+verifier-401,fail,off,C,0,0,success,caller 200 > caller 200 > verifier 401 > verifier 401 > Agent error > Agent hook fail > caller 200 > reaped > group absent
+verifier-401,hang,0,C,0,-9,none,caller 200 > caller 200 > verifier 401 > verifier 401 > Agent error > killpg > reaped > group absent
+verifier-401,hang,100,C,0,-9,none,caller 200 > caller 200 > verifier 401 > verifier 401 > Agent error > Agent hook hang > killpg > hook disconnected > reaped > group absent
+verifier-401,hang,3500,C,0,0,success,caller 200 > caller 200 > verifier 401 > verifier 401 > Agent error > Agent hook hang > hook disconnected > caller 200 > reaped > already exited > group absent
+verifier-401,hang,off,C,0,0,success,caller 200 > caller 200 > verifier 401 > verifier 401 > Agent error > Agent hook hang > hook disconnected > caller 200 > reaped > group absent
+verifier-401,healthy,off,C,0,0,success,caller 200 > caller 200 > verifier 401 > verifier 401 > Agent error > Agent hook healthy > reaped > group absent
+verifier-429-early,absent,0,none,0,-9,none,caller 200 > verifier 429 > Agent error > killpg > reaped > group absent
+verifier-429-early,absent,100,none,0,0,success,caller 200 > verifier 429 > Agent error > caller 200 > reaped > already exited > group absent
+verifier-429-early,fail,0,none,0,-9,none,caller 200 > verifier 429 > Agent error > killpg > reaped > group absent
+verifier-429-early,fail,100,none,0,0,success,caller 200 > verifier 429 > Agent error > Agent hook fail > caller 200 > reaped > already exited > group absent
+verifier-429-early,fail,off,none,0,0,success,caller 200 > verifier 429 > Agent error > Agent hook fail > caller 200 > reaped > group absent
+verifier-429-early,hang,0,none,0,-9,none,caller 200 > verifier 429 > Agent error > killpg > reaped > group absent
+verifier-429-early,hang,100,none,0,-9,none,caller 200 > verifier 429 > Agent error > Agent hook hang > killpg > reaped > hook disconnected > group absent
+verifier-429-early,hang,3500,none,0,0,success,caller 200 > verifier 429 > Agent error > Agent hook hang > hook disconnected > caller 200 > reaped > already exited > group absent
+verifier-429-early,hang,off,none,0,0,success,caller 200 > verifier 429 > Agent error > Agent hook hang > hook disconnected > caller 200 > reaped > group absent
+verifier-429-early,healthy,off,none,0,0,success,caller 200 > verifier 429 > Agent error > Agent hook healthy > reaped > group absent
+verifier-429,absent,0,C,0,-9,none,caller 200 > caller 200 > verifier 429 > Agent error > killpg > reaped > group absent
+verifier-429,absent,100,C,0,0,success,caller 200 > caller 200 > verifier 429 > Agent error > caller 200 > reaped > already exited > group absent
+verifier-429,fail,0,C,0,-9,none,caller 200 > caller 200 > verifier 429 > Agent error > killpg > reaped > group absent
+verifier-429,fail,100,C,0,0,success,caller 200 > caller 200 > verifier 429 > Agent error > Agent hook fail > caller 200 > reaped > already exited > group absent
+verifier-429,fail,off,C,0,0,success,caller 200 > caller 200 > verifier 429 > Agent error > Agent hook fail > caller 200 > reaped > group absent
+verifier-429,hang,0,C,0,-9,none,caller 200 > caller 200 > verifier 429 > Agent error > killpg > reaped > group absent
+verifier-429,hang,100,C,0,-9,none,caller 200 > caller 200 > verifier 429 > Agent error > Agent hook hang > killpg > reaped > hook disconnected > group absent
+verifier-429,hang,3500,C,0,0,success,caller 200 > caller 200 > verifier 429 > Agent error > Agent hook hang > hook disconnected > caller 200 > reaped > already exited > group absent
+verifier-429,hang,off,C,0,0,success,caller 200 > caller 200 > verifier 429 > Agent error > Agent hook hang > hook disconnected > caller 200 > reaped > group absent
+verifier-429,healthy,off,C,0,0,success,caller 200 > caller 200 > verifier 429 > Agent error > Agent hook healthy > reaped > group absent
