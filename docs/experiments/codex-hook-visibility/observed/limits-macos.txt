@@ -1,0 +1,17 @@
+
+## gpt-6.2-sol
+200 KB patch                                         exit 0 1.1s | rule: looks complete | whole patch in telemetry: [True]
+100 KB result, max_bytes default                     exit 0 1.1s | rule: looks complete | kept 2086 truncated flag True
+100 KB result, max_bytes 1000000                     exit 0 1.1s | rule: looks complete | kept 100106 truncated flag False
+receiver accepts and never answers                   exit 0 5.7s | rule: ['no start', 'does not end with a completed response'] | timed out: False
+model service reports a hosted search, disabled      exit 0 0.6s | rule: looks complete | stream: ['web_search'] telemetry tools: [] offered: False
+model service reports a hosted search, live          exit 0 0.6s | rule: looks complete | stream: ['web_search'] telemetry tools: [] offered: False
+delegation that works                                exit 0 0.6s | rule: ['model asked twice with no tool result between'] | [('/root', 'spawn_agent')] arguments: ['{"task_name": "check", "message": "CHILD-BRIEF", "fork_turns']
+
+## gpt-5.5
+200 KB patch                                         exit 0 1.1s | rule: looks complete | whole patch in telemetry: [True]
+100 KB result, max_bytes default                     exit 0 1.1s | rule: looks complete | kept 2086 truncated flag True
+100 KB result, max_bytes 1000000                     exit 0 1.1s | rule: looks complete | kept 100106 truncated flag False
+receiver accepts and never answers                   exit 0 5.7s | rule: ['no start', 'does not end with a completed response'] | timed out: False
+model service reports a hosted search, disabled      exit 0 0.6s | rule: looks complete | stream: ['web_search'] telemetry tools: [] offered: False
+model service reports a hosted search, live          exit 0 0.6s | rule: looks complete | stream: ['web_search'] telemetry tools: [] offered: True

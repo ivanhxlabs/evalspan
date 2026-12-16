@@ -1,0 +1,45 @@
+
+## gpt-6.2-sol
+neither    model input same as without recorders: True | command environment same: True | stream same: [('command_execution', 0), ('command_execution', 1), ('command_execution', 0)]
+hooks      model input same as without recorders: True | command environment same: True | stream same: [('command_execution', 0), ('command_execution', 1), ('command_execution', 0)]
+telemetry  model input same as without recorders: True | command environment same: True | stream same: [('command_execution', 0), ('command_execution', 1), ('command_execution', 0)]
+both       model input same as without recorders: True | command environment same: True | stream same: [('command_execution', 0), ('command_execution', 1), ('command_execution', 0)]
+neither    30 commands, 5 runs: median 1.2 s, all [1.2, 1.2, 1.2, 1.2, 1.2]
+hooks      30 commands, 5 runs: median 2.2 s, all [2.2, 2.2, 2.2, 2.2, 2.2]
+telemetry  30 commands, 5 runs: median 1.2 s, all [1.2, 1.2, 1.2, 1.2, 1.2]
+both       30 commands, 5 runs: median 2.2 s, all [2.2, 2.2, 2.2, 2.2, 2.2]
+
+## gpt-5.5
+neither    model input same as without recorders: True | command environment same: True | stream same: [('command_execution', 0), ('command_execution', 1), ('command_execution', 0)]
+hooks      model input same as without recorders: True | command environment same: True | stream same: [('command_execution', 0), ('command_execution', 1), ('command_execution', 0)]
+telemetry  model input same as without recorders: True | command environment same: True | stream same: [('command_execution', 0), ('command_execution', 1), ('command_execution', 0)]
+both       model input same as without recorders: True | command environment same: True | stream same: [('command_execution', 0), ('command_execution', 1), ('command_execution', 0)]
+neither    30 commands, 5 runs: median 1.2 s, all [1.2, 1.2, 1.2, 1.2, 1.2]
+hooks      30 commands, 5 runs: median 1.7 s, all [1.7, 1.7, 1.7, 1.7, 2.2]
+telemetry  30 commands, 5 runs: median 1.2 s, all [1.2, 1.2, 1.2, 1.2, 1.2]
+both       30 commands, 5 runs: median 1.7 s, all [1.7, 1.7, 1.7, 1.7, 1.7]
+
+## order, four commands started together; the first takes longest
+neither    stream started ['p2', 'p3', 'p1', 'p0'] | hook records [] | telemetry as sent [] | by start time []
+neither    stream started ['p0', 'p1', 'p3', 'p2'] | hook records [] | telemetry as sent [] | by start time []
+neither    stream started ['p2', 'p3', 'p1', 'p0'] | hook records [] | telemetry as sent [] | by start time []
+hooks      stream started ['p0', 'p2', 'p1', 'p3'] | hook records ['p0', 'p3', 'p1', 'p2'] | telemetry as sent [] | by start time []
+hooks      stream started ['p2', 'p3', 'p0', 'p1'] | hook records ['p1', 'p3', 'p0', 'p2'] | telemetry as sent [] | by start time []
+hooks      stream started ['p2', 'p3', 'p0', 'p1'] | hook records ['p2', 'p0', 'p1', 'p3'] | telemetry as sent [] | by start time []
+telemetry  stream started ['p2', 'p0', 'p1', 'p3'] | hook records [] | telemetry as sent ['p3', 'p2', 'p1', 'p0'] | by start time ['p3', 'p1', 'p0', 'p2']
+telemetry  stream started ['p2', 'p1', 'p3', 'p0'] | hook records [] | telemetry as sent ['p3', 'p2', 'p1', 'p0'] | by start time ['p3', 'p2', 'p0', 'p1']
+telemetry  stream started ['p3', 'p1', 'p2', 'p0'] | hook records [] | telemetry as sent ['p3', 'p2', 'p1', 'p0'] | by start time ['p0', 'p2', 'p1', 'p3']
+both       stream started ['p1', 'p3', 'p2', 'p0'] | hook records ['p0', 'p3', 'p1', 'p2'] | telemetry as sent ['p3', 'p2', 'p1', 'p0'] | by start time ['p0', 'p1', 'p3', 'p2']
+both       stream started ['p3', 'p0', 'p1', 'p2'] | hook records ['p2', 'p1', 'p3', 'p0'] | telemetry as sent ['p3', 'p2', 'p1', 'p0'] | by start time ['p0', 'p2', 'p1', 'p3']
+both       stream started ['p2', 'p3', 'p1', 'p0'] | hook records ['p2', 'p1', 'p0', 'p3'] | telemetry as sent ['p3', 'p2', 'p1', 'p0'] | by start time ['p2', 'p0', 'p3', 'p1']
+
+## other settings the user may have
+nothing else                                                   hooks 2/2 | telemetry 2/2 | exit 0 | -
+user config has an otlp-http exporter elsewhere                hooks 2/2 | telemetry 2/2 | exit 0 | -
+user config has an otlp-grpc exporter                          hooks 0/2 | telemetry 0/2 | exit 1 | ['Error loading config.toml: wanted exactly 1 element, more than 1 element']
+same, plus --ignore-user-config                                hooks 2/2 | telemetry 2/2 | exit 0 | -
+trial ~/.zshenv prints text                                    hooks 2/2 | telemetry 2/2 | exit 0 | -
+trial ~/.zshenv exits 3                                        hooks 0/2 | telemetry 2/2 | exit 0 | -
+project config turns telemetry off                             hooks 2/2 | telemetry 2/2 | exit 0 | -
+skill_invocation event: [{'skill.name': 'span-local', 'skill.scope': 'repo', 'skill.invocation_type': 'implicit'}] | agent_name on the caller: {'/root'}
+user prompt text in telemetry: False
