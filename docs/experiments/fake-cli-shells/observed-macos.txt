@@ -1,0 +1,49 @@
+# shells.sh
+bash -c                            span-tracker=REAL uuidgen=REAL jq=REAL token=unset
+bash -lc                           span-tracker=REAL uuidgen=REAL jq=REAL token=unset
+zsh -c                             span-tracker=fake uuidgen=fake jq=fake token=fake-token
+zsh -lc                            span-tracker=fake uuidgen=REAL jq=REAL token=fake-token
+zsh -c, ZDOTDIR elsewhere          span-tracker=REAL uuidgen=REAL jq=REAL token=unset
+bash -c, BASH_ENV=~/.zshenv        span-tracker=fake uuidgen=fake jq=fake token=fake-token
+sh -c, BASH_ENV=~/.zshenv          span-tracker=REAL uuidgen=REAL jq=REAL token=unset
+bash -c, fake dir first in env PATH span-tracker=fake uuidgen=fake jq=fake token=unset
+bash -lc, fake dir first in env PATH span-tracker=fake uuidgen=REAL jq=REAL token=unset
+zsh -lc, fake dir first in env PATH span-tracker=fake uuidgen=REAL jq=REAL token=fake-token
+
+# harness.py
+pi     default                                      span-tracker=REAL uuidgen=REAL jq=REAL ran=REAL token=unset shell=/bin/bash flags=hBc  [model requests: 2]
+pi     shellPath=zsh                                span-tracker=fake uuidgen=fake jq=fake ran=FAKE token=fake-token shell=/bin/zsh flags=569X  [model requests: 2]
+pi     shellCommandPrefix=. ~/.zshenv               span-tracker=fake uuidgen=fake jq=fake ran=FAKE token=fake-token shell=/bin/bash flags=hBc  [model requests: 2]
+pi     env BASH_ENV=~/.zshenv                       span-tracker=fake uuidgen=fake jq=fake ran=FAKE token=fake-token shell=/bin/bash flags=hBc  [model requests: 2]
+pi     env PATH with fake dir first                 span-tracker=fake uuidgen=fake jq=fake ran=FAKE token=unset shell=/bin/bash flags=hBc  [model requests: 2]
+pi     shellPath=zsh, but env ZDOTDIR elsewhere     span-tracker=REAL uuidgen=REAL jq=REAL ran=REAL token=unset shell=/bin/zsh flags=569X  [model requests: 2]
+pi     shellPath=zsh, project sets bash, --approve  span-tracker=REAL uuidgen=REAL jq=REAL ran=REAL token=unset shell=/bin/bash flags=hBc  [model requests: 2]
+pi     shellPath=zsh, project sets bash, no --approve span-tracker=fake uuidgen=fake jq=fake ran=FAKE token=fake-token shell=/bin/zsh flags=569X  [model requests: 2]
+pi     RPC bash, default                            span-tracker=REAL uuidgen=REAL jq=REAL ran=REAL token=unset shell=/bin/bash flags=hBc  [model requests: 0]
+pi     RPC bash, shellPath=zsh                      span-tracker=fake uuidgen=fake jq=fake ran=FAKE token=fake-token shell=/bin/zsh flags=569X  [model requests: 0]
+pi     started from ~/.zshenv environment           span-tracker=fake uuidgen=fake jq=fake ran=FAKE token=fake-token shell=/bin/bash flags=hBc  [model requests: 2]
+pi     same, project sets shell prefix, --approve   span-tracker=REAL uuidgen=REAL jq=REAL /bin/bash: line 1: span-tracker: command not found\nran= token=fake-token shell=/bin/bash flags=hBc  [model requests: 2]
+pi     RPC bash, started from ~/.zshenv env         span-tracker=fake uuidgen=fake jq=fake ran=FAKE token=fake-token shell=/bin/bash flags=hBc  [model requests: 0]
+pi     shellPath=zsh, extension replaces bash       span-tracker=REAL uuidgen=REAL jq=REAL ran=REAL token=unset shell=/bin/bash flags=hBc  [model requests: 2]
+pi     RPC bash, shellPath=zsh, same extension      span-tracker=fake uuidgen=fake jq=fake ran=FAKE token=fake-token shell=/bin/zsh flags=569X  [model requests: 0]
+codex  default                                      span-tracker=fake uuidgen=REAL jq=REAL ran=FAKE token=fake-token shell=/bin/zsh flags=569Xl  [model requests: 2]
+codex  model asks login=false                       span-tracker=fake uuidgen=fake jq=fake ran=FAKE token=fake-token shell=/bin/zsh flags=569X  [model requests: 2]
+codex  allow_login_shell=false                      span-tracker=fake uuidgen=fake jq=fake ran=FAKE token=fake-token shell=/bin/zsh flags=569X  [model requests: 2]
+codex  shell_snapshot off                           span-tracker=fake uuidgen=REAL jq=REAL ran=FAKE token=fake-token shell=/bin/zsh flags=569Xl  [model requests: 2]
+codex  allow_login_shell=false, snapshot off        span-tracker=fake uuidgen=fake jq=fake ran=FAKE token=fake-token shell=/bin/zsh flags=569X  [model requests: 2]
+codex  allow_login_shell=false, model asks login    NO RESULT exit=0: refused, stderr says "login shell is disabled by config"
+codex  started from ~/.zshenv environment           span-tracker=fake uuidgen=REAL jq=REAL ran=FAKE token=fake-token shell=/bin/zsh flags=569Xl  [model requests: 2]
+codex  same, allow_login_shell=false                span-tracker=fake uuidgen=fake jq=fake ran=FAKE token=fake-token shell=/bin/zsh flags=569X  [model requests: 2]
+claude default                                      span-tracker=REAL uuidgen=REAL jq=REAL ran=REAL token=fake-token shell=/bin/zsh flags=569X  [model requests: 2]
+claude env SHELL=/bin/bash                          span-tracker=REAL uuidgen=REAL jq=REAL ran=REAL token=unset shell=/bin/bash flags=hBc  [model requests: 2]
+claude env PATH with fake dir first                 span-tracker=fake uuidgen=fake jq=fake ran=FAKE token=fake-token shell=/bin/zsh flags=569X  [model requests: 2]
+claude started from ~/.zshenv environment           span-tracker=fake uuidgen=fake jq=fake ran=FAKE token=fake-token shell=/bin/zsh flags=569X  [model requests: 2]
+pi     recipe, separate home                        span-tracker=fake uuidgen=fake jq=fake ran=FAKE token=fake-token shell=/bin/bash flags=hBc  [model requests: 2]
+pi     recipe, separate home edits PATH             span-tracker=fake uuidgen=fake jq=fake ran=FAKE token=fake-token shell=/bin/bash flags=hBc  [model requests: 2]
+pi     recipe, separate home aliases the command    span-tracker=fake uuidgen=fake jq=fake ran=FAKE token=fake-token shell=/bin/bash flags=hBc  [model requests: 2]
+codex  recipe, separate home                        span-tracker=fake uuidgen=fake jq=fake ran=FAKE token=fake-token shell=/bin/zsh flags=569X  [model requests: 2]
+codex  recipe, separate home edits PATH             span-tracker=REAL uuidgen=fake jq=fake ran=REAL token=fake-token shell=/bin/zsh flags=569X  [model requests: 2]
+codex  recipe, separate home aliases the command    span-tracker=fake uuidgen=fake jq=fake ran=FAKE token=fake-token shell=/bin/zsh flags=569X  [model requests: 2]
+claude recipe, separate home                        span-tracker=fake uuidgen=fake jq=fake ran=FAKE token=fake-token shell=/bin/zsh flags=569Xl  [model requests: 2]
+claude recipe, separate home edits PATH             span-tracker=fake uuidgen=fake jq=fake ran=FAKE token=fake-token shell=/bin/zsh flags=569X  [model requests: 2]
+claude recipe, separate home aliases the command    span-tracker=REAL uuidgen=fake jq=fake ran=REAL token=fake-token shell=/bin/zsh flags=569Xl  [model requests: 2]
