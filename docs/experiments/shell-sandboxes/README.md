@@ -109,7 +109,7 @@ By reading the 257 cases at `5ea31ae2a38302265f05c8f75f617f1165e5e6c1`, without 
 - 170 list `Bash`. None grants a domain, so they were all written for a shell with the network off.
 - The 4 cases that list web tools don't list `Bash`.
 - 1 case describes a local server, which needs loopback and not an external network.
-- 88 of the 170 install at least one fake that keeps state under the trial home. The other 4 cases with fakes don't list `Bash`.
+- 101 of the 170 install at least one fake that keeps state under the trial home. An [earlier count](https://github.com/ivanhxlabs/evalspan/issues/85#issuecomment-7770223917) of 92 missed 9 cases that install one through a shared script.
 - 26 of the 170 have a check that mentions commits or reads `.git`, by text search.
 
 ## Limits
@@ -119,6 +119,7 @@ By reading the 257 cases at `5ea31ae2a38302265f05c8f75f617f1165e5e6c1`, without 
 - The sandbox covers shell commands. File and web tools, hooks and MCP servers run outside it on Claude Code.
 - Claude Code's documentation says its sandbox [isn't a security boundary](https://code.claude.com/docs/en/sandboxing). This shows it stops accidents, not attacks.
 - The suite's own fakes weren't run.
+- The earlier [request-visibility tests](../codex-hook-visibility/README.md) used `workspace-write`, not this permission profile.
 
 ## Reproduce
 
