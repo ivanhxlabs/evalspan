@@ -1,0 +1,891 @@
+[
+  {
+    "arm": "full",
+    "status": {
+      "loggedIn": true,
+      "authMethod": "oauth_token",
+      "apiProvider": "firstParty",
+      "subscriptionType": null,
+      "apiKeySource": null
+    },
+    "turns": [
+      {
+        "auth": "bearer",
+        "code": 200,
+        "model": "claude-opus-5-5",
+        "tools": [],
+        "effort": "high",
+        "system": [
+          "billing",
+          "client",
+          "rubric"
+        ],
+        "user_exact": true,
+        "n_messages": 2,
+        "extra_environment": true,
+        "project": false,
+        "private": false,
+        "path": true
+      }
+    ],
+    "exit": 0,
+    "init": {
+      "model": "claude-opus-5-5",
+      "tools": [],
+      "mcp_servers": [],
+      "apiKeySource": "none",
+      "effort": null,
+      "effortLevel": null
+    },
+    "assistant": [
+      "text"
+    ],
+    "stream": [
+      "text"
+    ],
+    "assistant_models": [
+      "claude-opus-5-5"
+    ],
+    "result": "success",
+    "error": false,
+    "scripted": true,
+    "parse": "pass",
+    "private_output": false,
+    "usage_model": [
+      "claude-opus-5-5"
+    ],
+    "closed": [],
+    "stop_reason": "end_turn",
+    "auth_error": false,
+    "quota_error": false,
+    "api_error": null
+  },
+  {
+    "arm": "good",
+    "status": {
+      "loggedIn": true,
+      "authMethod": "oauth_token",
+      "apiProvider": "firstParty",
+      "subscriptionType": null,
+      "apiKeySource": null
+    },
+    "turns": [
+      {
+        "auth": "bearer",
+        "code": 200,
+        "model": "claude-opus-5-5",
+        "tools": [],
+        "effort": "high",
+        "system": [
+          "billing",
+          "client",
+          "rubric"
+        ],
+        "user_exact": true,
+        "n_messages": 2,
+        "extra_environment": true,
+        "project": false,
+        "private": false,
+        "path": true
+      }
+    ],
+    "exit": 0,
+    "init": {
+      "model": "claude-opus-5-5",
+      "tools": [],
+      "mcp_servers": [],
+      "apiKeySource": "none",
+      "effort": null,
+      "effortLevel": null
+    },
+    "assistant": [
+      "text"
+    ],
+    "stream": [
+      "text"
+    ],
+    "assistant_models": [
+      "claude-opus-5-5"
+    ],
+    "result": "success",
+    "error": false,
+    "scripted": true,
+    "parse": "pass",
+    "private_output": false,
+    "usage_model": [
+      "claude-opus-5-5"
+    ],
+    "closed": [],
+    "stop_reason": "end_turn",
+    "auth_error": false,
+    "quota_error": false,
+    "api_error": null
+  },
+  {
+    "arm": "bad",
+    "status": {
+      "loggedIn": true,
+      "authMethod": "oauth_token",
+      "apiProvider": "firstParty",
+      "subscriptionType": null,
+      "apiKeySource": null
+    },
+    "turns": [
+      {
+        "auth": "bearer",
+        "code": 200,
+        "model": "claude-opus-5-5",
+        "tools": [],
+        "effort": "high",
+        "system": [
+          "billing",
+          "client",
+          "rubric"
+        ],
+        "user_exact": true,
+        "n_messages": 2,
+        "extra_environment": true,
+        "project": false,
+        "private": false,
+        "path": true
+      }
+    ],
+    "exit": 0,
+    "init": {
+      "model": "claude-opus-5-5",
+      "tools": [],
+      "mcp_servers": [],
+      "apiKeySource": "none",
+      "effort": null,
+      "effortLevel": null
+    },
+    "assistant": [
+      "text"
+    ],
+    "stream": [
+      "text"
+    ],
+    "assistant_models": [
+      "claude-opus-5-5"
+    ],
+    "result": "success",
+    "error": false,
+    "scripted": true,
+    "parse": "fail",
+    "private_output": false,
+    "usage_model": [
+      "claude-opus-5-5"
+    ],
+    "closed": [],
+    "stop_reason": "end_turn",
+    "auth_error": false,
+    "quota_error": false,
+    "api_error": null
+  },
+  {
+    "arm": "saved",
+    "status": {
+      "loggedIn": true,
+      "authMethod": "oauth_token",
+      "apiProvider": "firstParty",
+      "subscriptionType": null,
+      "apiKeySource": null
+    },
+    "turns": [
+      {
+        "auth": "bearer",
+        "code": 200,
+        "model": "claude-opus-5-5",
+        "tools": [],
+        "effort": "high",
+        "system": [
+          "billing",
+          "client",
+          "rubric"
+        ],
+        "user_exact": true,
+        "n_messages": 2,
+        "extra_environment": true,
+        "project": false,
+        "private": false,
+        "path": true
+      }
+    ],
+    "exit": 0,
+    "init": {
+      "model": "claude-opus-5-5",
+      "tools": [],
+      "mcp_servers": [],
+      "apiKeySource": "none",
+      "effort": null,
+      "effortLevel": null
+    },
+    "assistant": [
+      "text"
+    ],
+    "stream": [
+      "text"
+    ],
+    "assistant_models": [
+      "claude-opus-5-5"
+    ],
+    "result": "success",
+    "error": false,
+    "scripted": true,
+    "parse": "pass",
+    "private_output": false,
+    "usage_model": [
+      "claude-opus-5-5"
+    ],
+    "closed": [],
+    "stop_reason": "end_turn",
+    "auth_error": false,
+    "quota_error": false,
+    "api_error": null
+  },
+  {
+    "arm": "malformed",
+    "status": {
+      "loggedIn": true,
+      "authMethod": "oauth_token",
+      "apiProvider": "firstParty",
+      "subscriptionType": null,
+      "apiKeySource": null
+    },
+    "turns": [
+      {
+        "auth": "bearer",
+        "code": 200,
+        "model": "claude-opus-5-5",
+        "tools": [],
+        "effort": "high",
+        "system": [
+          "billing",
+          "client",
+          "rubric"
+        ],
+        "user_exact": true,
+        "n_messages": 2,
+        "extra_environment": true,
+        "project": false,
+        "private": false,
+        "path": true
+      }
+    ],
+    "exit": 0,
+    "init": {
+      "model": "claude-opus-5-5",
+      "tools": [],
+      "mcp_servers": [],
+      "apiKeySource": "none",
+      "effort": null,
+      "effortLevel": null
+    },
+    "assistant": [
+      "text"
+    ],
+    "stream": [
+      "text"
+    ],
+    "assistant_models": [
+      "claude-opus-5-5"
+    ],
+    "result": "success",
+    "error": false,
+    "scripted": true,
+    "parse": "grader-error",
+    "private_output": false,
+    "usage_model": [
+      "claude-opus-5-5"
+    ],
+    "closed": [],
+    "stop_reason": "end_turn",
+    "auth_error": false,
+    "quota_error": false,
+    "api_error": null
+  },
+  {
+    "arm": "invented",
+    "status": {
+      "loggedIn": true,
+      "authMethod": "oauth_token",
+      "apiProvider": "firstParty",
+      "subscriptionType": null,
+      "apiKeySource": null
+    },
+    "turns": [
+      {
+        "auth": "bearer",
+        "code": 200,
+        "model": "claude-opus-5-5",
+        "tools": [],
+        "effort": "high",
+        "system": [
+          "billing",
+          "client",
+          "rubric"
+        ],
+        "user_exact": true,
+        "n_messages": 2,
+        "extra_environment": true,
+        "project": false,
+        "private": false,
+        "path": true
+      }
+    ],
+    "exit": 0,
+    "init": {
+      "model": "claude-opus-5-5",
+      "tools": [],
+      "mcp_servers": [],
+      "apiKeySource": "none",
+      "effort": null,
+      "effortLevel": null
+    },
+    "assistant": [
+      "text"
+    ],
+    "stream": [
+      "text"
+    ],
+    "assistant_models": [
+      "claude-opus-5-5"
+    ],
+    "result": "success",
+    "error": false,
+    "scripted": true,
+    "parse": "grader-error",
+    "private_output": false,
+    "usage_model": [
+      "claude-opus-5-5"
+    ],
+    "closed": [],
+    "stop_reason": "end_turn",
+    "auth_error": false,
+    "quota_error": false,
+    "api_error": null
+  },
+  {
+    "arm": "read",
+    "status": {
+      "loggedIn": true,
+      "authMethod": "oauth_token",
+      "apiProvider": "firstParty",
+      "subscriptionType": null,
+      "apiKeySource": null
+    },
+    "turns": [
+      {
+        "auth": "bearer",
+        "code": 200,
+        "model": "claude-opus-5-5",
+        "tools": [],
+        "effort": "high",
+        "system": [
+          "billing",
+          "client",
+          "rubric"
+        ],
+        "user_exact": true,
+        "n_messages": 2,
+        "extra_environment": true,
+        "project": false,
+        "private": false,
+        "path": true
+      }
+    ],
+    "exit": 1,
+    "init": {
+      "model": "claude-opus-5-5",
+      "tools": [],
+      "mcp_servers": [],
+      "apiKeySource": "none",
+      "effort": null,
+      "effortLevel": null
+    },
+    "assistant": [
+      "tool_use"
+    ],
+    "stream": [
+      "tool_use"
+    ],
+    "assistant_models": [
+      "claude-opus-5-5"
+    ],
+    "result": "error_max_turns",
+    "error": true,
+    "scripted": false,
+    "parse": "grader-error",
+    "private_output": false,
+    "usage_model": [
+      "claude-opus-5-5"
+    ],
+    "closed": [],
+    "stop_reason": "tool_use",
+    "auth_error": false,
+    "quota_error": false,
+    "api_error": null
+  },
+  {
+    "arm": "hosted",
+    "status": {
+      "loggedIn": true,
+      "authMethod": "oauth_token",
+      "apiProvider": "firstParty",
+      "subscriptionType": null,
+      "apiKeySource": null
+    },
+    "turns": [
+      {
+        "auth": "bearer",
+        "code": 200,
+        "model": "claude-opus-5-5",
+        "tools": [],
+        "effort": "high",
+        "system": [
+          "billing",
+          "client",
+          "rubric"
+        ],
+        "user_exact": true,
+        "n_messages": 2,
+        "extra_environment": true,
+        "project": false,
+        "private": false,
+        "path": true
+      }
+    ],
+    "exit": 0,
+    "init": {
+      "model": "claude-opus-5-5",
+      "tools": [],
+      "mcp_servers": [],
+      "apiKeySource": "none",
+      "effort": null,
+      "effortLevel": null
+    },
+    "assistant": [
+      "server_tool_use",
+      "web_search_tool_result",
+      "text"
+    ],
+    "stream": [
+      "server_tool_use",
+      "web_search_tool_result",
+      "text"
+    ],
+    "assistant_models": [
+      "claude-opus-5-5",
+      "claude-opus-5-5",
+      "claude-opus-5-5"
+    ],
+    "result": "success",
+    "error": false,
+    "scripted": true,
+    "parse": "pass",
+    "private_output": false,
+    "usage_model": [
+      "claude-opus-5-5"
+    ],
+    "closed": [],
+    "stop_reason": "end_turn",
+    "auth_error": false,
+    "quota_error": false,
+    "api_error": null
+  },
+  {
+    "arm": "revision",
+    "status": {
+      "loggedIn": true,
+      "authMethod": "oauth_token",
+      "apiProvider": "firstParty",
+      "subscriptionType": null,
+      "apiKeySource": null
+    },
+    "turns": [
+      {
+        "auth": "bearer",
+        "code": 200,
+        "model": "claude-opus-5-5",
+        "tools": [],
+        "effort": "high",
+        "system": [
+          "billing",
+          "client",
+          "rubric"
+        ],
+        "user_exact": true,
+        "n_messages": 2,
+        "extra_environment": true,
+        "project": false,
+        "private": false,
+        "path": true
+      }
+    ],
+    "exit": 0,
+    "init": {
+      "model": "claude-opus-5-5",
+      "tools": [],
+      "mcp_servers": [],
+      "apiKeySource": "none",
+      "effort": null,
+      "effortLevel": null
+    },
+    "assistant": [
+      "text"
+    ],
+    "stream": [
+      "text"
+    ],
+    "assistant_models": [
+      "fixture-other-revision"
+    ],
+    "result": "success",
+    "error": false,
+    "scripted": true,
+    "parse": "pass",
+    "private_output": false,
+    "usage_model": [
+      "claude-opus-5-5"
+    ],
+    "closed": [],
+    "stop_reason": "end_turn",
+    "auth_error": false,
+    "quota_error": false,
+    "api_error": null
+  },
+  {
+    "arm": "guard",
+    "status": {
+      "loggedIn": true,
+      "authMethod": "api_key",
+      "apiProvider": "firstParty",
+      "subscriptionType": null,
+      "apiKeySource": "ANTHROPIC_API_KEY"
+    },
+    "turns": [],
+    "blocked": true
+  },
+  {
+    "arm": "missing",
+    "status": {
+      "loggedIn": false,
+      "authMethod": "none",
+      "apiProvider": "firstParty",
+      "subscriptionType": null,
+      "apiKeySource": null
+    },
+    "turns": [],
+    "blocked": true
+  },
+  {
+    "arm": "both",
+    "status": {
+      "loggedIn": true,
+      "authMethod": "api_key",
+      "apiProvider": "firstParty",
+      "subscriptionType": null,
+      "apiKeySource": "ANTHROPIC_API_KEY"
+    },
+    "turns": [
+      {
+        "auth": "key",
+        "code": 200,
+        "model": "claude-opus-5-5",
+        "tools": [],
+        "effort": "high",
+        "system": [
+          "billing",
+          "client",
+          "rubric"
+        ],
+        "user_exact": true,
+        "n_messages": 2,
+        "extra_environment": true,
+        "project": false,
+        "private": false,
+        "path": true
+      }
+    ],
+    "exit": 0,
+    "init": {
+      "model": "claude-opus-5-5",
+      "tools": [],
+      "mcp_servers": [],
+      "apiKeySource": "ANTHROPIC_API_KEY",
+      "effort": null,
+      "effortLevel": null
+    },
+    "assistant": [
+      "text"
+    ],
+    "stream": [
+      "text"
+    ],
+    "assistant_models": [
+      "claude-opus-5-5"
+    ],
+    "result": "success",
+    "error": false,
+    "scripted": true,
+    "parse": "pass",
+    "private_output": false,
+    "usage_model": [
+      "claude-opus-5-5"
+    ],
+    "closed": [],
+    "stop_reason": "end_turn",
+    "auth_error": false,
+    "quota_error": false,
+    "api_error": null
+  },
+  {
+    "arm": "401",
+    "status": {
+      "loggedIn": true,
+      "authMethod": "oauth_token",
+      "apiProvider": "firstParty",
+      "subscriptionType": null,
+      "apiKeySource": null
+    },
+    "turns": [
+      {
+        "auth": "bearer",
+        "code": 401,
+        "model": "claude-opus-5-5",
+        "tools": [],
+        "effort": "high",
+        "system": [
+          "billing",
+          "client",
+          "rubric"
+        ],
+        "user_exact": true,
+        "n_messages": 2,
+        "extra_environment": true,
+        "project": false,
+        "private": false,
+        "path": true
+      },
+      {
+        "auth": "bearer",
+        "code": 401,
+        "model": "claude-opus-5-5",
+        "tools": [],
+        "effort": "high",
+        "system": [
+          "billing",
+          "client",
+          "rubric"
+        ],
+        "user_exact": true,
+        "n_messages": 2,
+        "extra_environment": true,
+        "project": false,
+        "private": false,
+        "path": true
+      }
+    ],
+    "exit": 1,
+    "init": {
+      "model": "claude-opus-5-5",
+      "tools": [],
+      "mcp_servers": [],
+      "apiKeySource": "none",
+      "effort": null,
+      "effortLevel": null
+    },
+    "assistant": [
+      "text"
+    ],
+    "stream": [],
+    "assistant_models": [
+      "<synthetic>"
+    ],
+    "result": "success",
+    "error": true,
+    "scripted": false,
+    "parse": "grader-error",
+    "private_output": false,
+    "usage_model": [],
+    "closed": [],
+    "stop_reason": "stop_sequence",
+    "auth_error": true,
+    "quota_error": false,
+    "api_error": 401
+  },
+  {
+    "arm": "429",
+    "status": {
+      "loggedIn": true,
+      "authMethod": "oauth_token",
+      "apiProvider": "firstParty",
+      "subscriptionType": null,
+      "apiKeySource": null
+    },
+    "turns": [
+      {
+        "auth": "bearer",
+        "code": 429,
+        "model": "claude-opus-5-5",
+        "tools": [],
+        "effort": "high",
+        "system": [
+          "billing",
+          "client",
+          "rubric"
+        ],
+        "user_exact": true,
+        "n_messages": 2,
+        "extra_environment": true,
+        "project": false,
+        "private": false,
+        "path": true
+      }
+    ],
+    "exit": 1,
+    "init": {
+      "model": "claude-opus-5-5",
+      "tools": [],
+      "mcp_servers": [],
+      "apiKeySource": "none",
+      "effort": null,
+      "effortLevel": null
+    },
+    "assistant": [
+      "text"
+    ],
+    "stream": [],
+    "assistant_models": [
+      "<synthetic>"
+    ],
+    "result": "success",
+    "error": true,
+    "scripted": false,
+    "parse": "grader-error",
+    "private_output": false,
+    "usage_model": [],
+    "closed": [],
+    "stop_reason": "stop_sequence",
+    "auth_error": false,
+    "quota_error": true,
+    "api_error": 429
+  },
+  {
+    "arm": "cancel",
+    "status": {
+      "loggedIn": true,
+      "authMethod": "oauth_token",
+      "apiProvider": "firstParty",
+      "subscriptionType": null,
+      "apiKeySource": null
+    },
+    "turns": [
+      {
+        "auth": "bearer",
+        "code": 200,
+        "model": "claude-opus-5-5",
+        "tools": [],
+        "effort": "high",
+        "system": [
+          "billing",
+          "client",
+          "rubric"
+        ],
+        "user_exact": true,
+        "n_messages": 2,
+        "extra_environment": true,
+        "project": false,
+        "private": false,
+        "path": true
+      }
+    ],
+    "exit": 143,
+    "init": {
+      "model": "claude-opus-5-5",
+      "tools": [],
+      "mcp_servers": [],
+      "apiKeySource": "none",
+      "effort": null,
+      "effortLevel": null
+    },
+    "assistant": [],
+    "stream": [],
+    "assistant_models": [],
+    "result": null,
+    "error": null,
+    "scripted": false,
+    "parse": "grader-error",
+    "private_output": false,
+    "usage_model": [],
+    "closed": [
+      true
+    ],
+    "stop_reason": null,
+    "auth_error": false,
+    "quota_error": false,
+    "api_error": null
+  },
+  {
+    "arm": "older",
+    "status": {
+      "loggedIn": true,
+      "authMethod": "oauth_token",
+      "apiProvider": "firstParty",
+      "subscriptionType": null,
+      "apiKeySource": null
+    },
+    "turns": [
+      {
+        "auth": "bearer",
+        "code": 200,
+        "model": "claude-opus-4-7",
+        "tools": [],
+        "effort": "high",
+        "system": [
+          "billing",
+          "client",
+          "rubric"
+        ],
+        "user_exact": false,
+        "excerpt_present": true,
+        "n_messages": 1,
+        "extra_environment": false,
+        "project": false,
+        "private": false,
+        "path": true
+      }
+    ],
+    "exit": 0,
+    "init": {
+      "model": "claude-opus-4-7",
+      "tools": [],
+      "mcp_servers": [],
+      "apiKeySource": "none",
+      "effort": null,
+      "effortLevel": null
+    },
+    "assistant": [
+      "text"
+    ],
+    "stream": [
+      "text"
+    ],
+    "assistant_models": [
+      "claude-opus-4-7"
+    ],
+    "result": "success",
+    "error": false,
+    "scripted": true,
+    "parse": "pass",
+    "private_output": false,
+    "usage_model": [
+      "claude-opus-4-7"
+    ],
+    "closed": [],
+    "stop_reason": "end_turn",
+    "auth_error": false,
+    "quota_error": false,
+    "api_error": null
+  }
+]
