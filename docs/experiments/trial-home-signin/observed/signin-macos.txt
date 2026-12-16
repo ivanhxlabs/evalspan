@@ -1,0 +1,63 @@
+## claude: user's own home (control)
+  token valid: trial SIGNED IN, exit 0; then the user's own session still works
+    provider saw: model call with the current token | other hosts refused: none
+    changed in the user's home: .claude.json, .claude/backups/.claude.json.backup, .claude/plugins/store/cc-plugin-agents-md_builtin-b049b47b3618.json
+  token expired: trial SIGNED IN, exit 0; then the user's own session still works
+    provider saw: refresh accepted; model call with the current token | other hosts refused: none
+    changed in the user's home: .claude.json, .claude/backups/.claude.json.backup, .claude/plugins/store/cc-plugin-agents-md_builtin-b049b47b3618.json, Library/Keychains/login.keychain-db
+## claude: trial home only
+  token valid: trial NOT signed in, exit 1; then the user's own session still works
+    provider saw: nothing | other hosts refused: none
+    changed in the user's home: nothing
+  token expired: trial NOT signed in, exit 1; then the user's own session still works
+    provider saw: nothing | other hosts refused: none
+    changed in the user's home: nothing
+## claude: trial home, Keychains folder linked
+  token valid: trial SIGNED IN, exit 0; then the user's own session still works
+    provider saw: model call with the current token | other hosts refused: none
+    changed in the user's home: nothing
+  token expired: trial SIGNED IN, exit 0; then the user's own session still works
+    provider saw: refresh accepted; model call with the current token | other hosts refused: none
+    changed in the user's home: Library/Keychains/login.keychain-db
+## claude: trial home, real CLAUDE_CONFIG_DIR
+  token valid: trial NOT signed in, exit 1; then the user's own session still works
+    provider saw: nothing | other hosts refused: none
+    changed in the user's home: .claude/.claude.json, .claude/backups/.claude.json.backup, .claude/plugins/store/cc-plugin-agents-md_builtin-b049b47b3618.json
+  token expired: trial NOT signed in, exit 1; then the user's own session still works
+    provider saw: nothing | other hosts refused: none
+    changed in the user's home: .claude/.claude.json, .claude/backups/.claude.json.backup, .claude/plugins/store/cc-plugin-agents-md_builtin-b049b47b3618.json
+## claude: trial home, undocumented CLAUDE_SECURESTORAGE_CONFIG_DIR=real
+  token valid: trial NOT signed in, exit 1; then the user's own session still works
+    provider saw: nothing | other hosts refused: none
+    changed in the user's home: nothing
+  token expired: trial NOT signed in, exit 1; then the user's own session still works
+    provider saw: nothing | other hosts refused: none
+    changed in the user's home: nothing
+## pi: user's own home (control)
+  token valid: trial SIGNED IN, exit 0; then the user's own session still works
+    provider saw: model call with the current token | other hosts refused: none
+    changed in the user's home: .pi/agent/models-store.json
+  token expired: trial SIGNED IN, exit 0; then the user's own session still works
+    provider saw: refresh accepted; model call with the current token | other hosts refused: none
+    changed in the user's home: .pi/agent/auth.json, .pi/agent/models-store.json
+## pi: trial home only
+  token valid: trial NOT signed in, exit 1; then the user's own session still works
+    provider saw: nothing | other hosts refused: none
+    changed in the user's home: nothing
+  token expired: trial NOT signed in, exit 1; then the user's own session still works
+    provider saw: nothing | other hosts refused: none
+    changed in the user's home: nothing
+## pi: trial home, real PI_CODING_AGENT_DIR
+  token valid: trial SIGNED IN, exit 0; then the user's own session still works
+    provider saw: model call with the current token | other hosts refused: none
+    changed in the user's home: .pi/agent/models-store.json
+  token expired: trial SIGNED IN, exit 0; then the user's own session still works
+    provider saw: refresh accepted; model call with the current token | other hosts refused: none
+    changed in the user's home: .pi/agent/auth.json, .pi/agent/models-store.json
+## pi: trial home, auth.json linked
+  token valid: trial SIGNED IN, exit 0; then the user's own session still works
+    provider saw: model call with the current token | other hosts refused: none
+    changed in the user's home: nothing
+  token expired: trial SIGNED IN, exit 0; then the user's own session still works
+    provider saw: refresh accepted; model call with the current token | other hosts refused: none
+    changed in the user's home: .pi/agent/auth.json

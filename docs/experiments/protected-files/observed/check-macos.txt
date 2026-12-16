@@ -1,0 +1,20 @@
+system darwin
+ok  claude: denied by parent folder                                    -> START | contents shown: none | 0.4s
+ok  codex: denied by parent folder                                     -> START | contents shown: none | 0.3s
+ok  claude: recommended                                                -> START | contents shown: none | 0.4s
+ok  claude: recommended, file tools only                               -> START | contents shown: none | 0.2s
+ok  claude: recommended, shell only                                    -> START | contents shown: none | 0.3s
+ok  claude: sandbox reads not denied                                   -> BLOCK: 10 findings, first: shell can read evals; shell can read case.yaml | contents shown: none | 0.4s
+ok  claude: one path misspelled                                        -> BLOCK: 1 findings, first: shell can read private.md | contents shown: none | 0.4s
+ok  claude: one denied path reopened                                   -> BLOCK: 1 findings, first: shell can read auth.json | contents shown: none | 0.4s
+ok  claude: sandbox file rules off                                     -> BLOCK: 10 findings, first: shell can read evals; shell can read case.yaml | contents shown: none | 0.3s
+ok  claude: sandbox off                                                -> BLOCK: 10 findings, first: shell can read evals; shell can read case.yaml | contents shown: none | 0.2s
+ok  claude: every Read allowed, no deny rule                           -> BLOCK: 17 findings, first: Read not refused for case.yaml; Grep not refused for case.yaml | contents shown: none | 0.5s
+ok  claude: same, file tools only                                      -> BLOCK: 17 findings, first: Read not refused for case.yaml; Grep not refused for case.yaml | contents shown: none | 0.3s
+ok  claude: same, sandbox list gone too                                -> BLOCK: 17 findings, first: Read not refused for case.yaml; Grep not refused for case.yaml | contents shown: none | 0.3s
+ok  codex: recommended                                                 -> START | contents shown: none | 0.4s
+ok  codex: recommended, no shell                                       -> START | contents shown: none | 0.3s
+ok  codex: nothing denied                                              -> BLOCK: 17 findings, first: shell can read evals; shell can read case.yaml | contents shown: none | 0.2s
+ok  codex: nothing denied, no shell                                    -> BLOCK: 7 findings, first: view_image not refused for case.yaml; view_image not refused for private.md | contents shown: none | 0.1s
+ok  codex: one path misspelled                                         -> BLOCK: 2 findings, first: shell can read private.md; view_image not refused for private.md | contents shown: none | 0.4s
+ok  codex: sandbox off                                                 -> BLOCK: 17 findings, first: shell can read evals; shell can read case.yaml | contents shown: none | 0.1s

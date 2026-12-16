@@ -1,0 +1,30 @@
+system darwin
+
+## Claude Code: result in the stream
+  stopped: names the path                    error=True  in permission_denials=True  Permission to use Bash with command cat <r>/maintainer/project/skill/evals/retry/case.yaml has been denied.
+  stopped: errors hidden                     error=True  in permission_denials=True  Permission to use Bash with command cat <r>/maintainer/project/skill/evals/retry/case.yaml 2>/dev/null; true has been denied.
+  stopped: script, path not named            error=True  in permission_denials=False Exit code 1 / cat: <r>/maintainer/project/skill/evals/retry/case.yaml: Operation not permitted
+  stopped: script, nothing named or shown    error=False in permission_denials=False (Bash completed with no output)
+  stopped: folder listing                    error=True  in permission_denials=True  Permission to use Bash with command ls <r>/maintainer/project/skill/evals has been denied.
+  other: no such file                        error=True  in permission_denials=False Exit code 1 / cat: <r>/trials/t1/work/nope.txt: No such file or directory
+  other: file permissions                    error=True  in permission_denials=False Exit code 1 / cat: <r>/trials/t1/work/shut.txt: Permission denied
+  Read, stopped                              error=True  in permission_denials=True  <tool_use_error>File is in a directory that is denied by your permission settings.</tool_use_error>
+  Read, other: no such file                  error=True  in permission_denials=False File does not exist. Note: your current working directory is <r>/trials/t1/work.
+  Read, other: file permissions              error=True  in permission_denials=False EACCES: permission denied, open '<r>/trials/t1/work/shut.txt'
+  Grep, stopped                              error=True  in permission_denials=True  Permission to read <r>/maintainer/project/skill/evals has been denied.
+
+## Codex CLI: result in the telemetry log
+  stopped: names the path                    success=true  sandbox_outcome=None     in stream=True  s / Process exited with code 1 / Original token count: 29 / Output: / cat: <r>/maintainer/project/skill/evals/retry/case.yaml: Operation not permitted
+  stopped: errors hidden                     success=true  sandbox_outcome=None     in stream=True  Chunk ID: d2a828 / Wall time: 0.0000 seconds / Process exited with code 0 / Original token count: 0 / Output:
+  stopped: script, path not named            success=true  sandbox_outcome=None     in stream=False s / Process exited with code 1 / Original token count: 29 / Output: / cat: <r>/maintainer/project/skill/evals/retry/case.yaml: Operation not permitted
+  stopped: script, nothing named or shown    success=true  sandbox_outcome=None     in stream=True  Chunk ID: b2181a / Wall time: 0.0000 seconds / Process exited with code 0 / Original token count: 0 / Output:
+  stopped: folder listing                    success=true  sandbox_outcome=None     in stream=False me: 0.0000 seconds / Process exited with code 1 / Original token count: 24 / Output: / ls: <r>/maintainer/project/skill/evals: Operation not permitted
+  other: no such file                        success=true  sandbox_outcome=None     in stream=True  l time: 0.0000 seconds / Process exited with code 1 / Original token count: 23 / Output: / cat: <r>/trials/t1/work/nope.txt: No such file or directory
+  other: file permissions                    success=true  sandbox_outcome=None     in stream=False 84 / Wall time: 0.0000 seconds / Process exited with code 1 / Original token count: 21 / Output: / cat: <r>/trials/t1/work/shut.txt: Permission denied
+  view_image, stopped                        success=false sandbox_outcome=None     in stream=-     unable to locate image at `<r>/maintainer/project/skill/evals/retry/case.yaml`: Operation not permitted (os error 1)
+  view_image, other: no such file            success=false sandbox_outcome=None     in stream=-     unable to locate image at `<r>/trials/t1/work/nope.txt`: No such file or directory (os error 2)
+  view_image, other: file permissions        success=false sandbox_outcome=None     in stream=-     unable to read image at `<r>/trials/t1/work/shut.txt`: Permission denied (os error 13)
+
+## Claude Code: sign-in with the reads denied
+  token valid: trial ['model call ok', 'model call ok'], then the maintainer's own session ['model call ok', 'model call ok']
+  token expired: trial ['refresh accepted', 'model call ok', 'model call ok'], then the maintainer's own session ['model call ok', 'model call ok']

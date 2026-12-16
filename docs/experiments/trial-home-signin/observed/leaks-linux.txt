@@ -1,0 +1,45 @@
+## claude: trial home, clean config folder, no flags
+  signed in: True
+  came from the user: nothing
+  written to the user's home: nothing
+## claude: real config folder, no flags
+  signed in: True
+  came from the user: agent, auto, command, hook, memory, rules, skill, style, hook RAN, listed in init: skills, listed in init: agents, listed in init: slash_commands, listed in init: output_style
+  written to the user's home: .claude/.claude.json, .claude/backups/…, .claude/plugins/store/cc-plugin-agents-md_builtin-b049b47b3618.json, .claude/projects/<project>/a8ad6aef-66c1-4c2c-ac39-301a9d2613d4.jsonl
+## claude: real config folder, usual flags
+  signed in: True
+  came from the user: auto
+  written to the user's home: .claude/.claude.json, .claude/backups/…, .claude/plugins/store/cc-plugin-agents-md_builtin-b049b47b3618.json
+## claude: real config folder, usual flags + CLAUDE_CODE_DISABLE_CLAUDE_MDS + CLAUDE_CODE_DISABLE_AUTO_MEMORY
+  signed in: True
+  came from the user: nothing
+  written to the user's home: .claude/.claude.json, .claude/backups/…, .claude/plugins/store/cc-plugin-agents-md_builtin-b049b47b3618.json
+## claude: trial .claude linked to the real one, usual flags + CLAUDE_CODE_DISABLE_AUTO_MEMORY
+  signed in: True
+  came from the user: nothing
+  written to the user's home: .claude/backups/…, .claude/plugins/store/cc-plugin-agents-md_builtin-b049b47b3618.json
+## pi: real agent folder, no flags
+  signed in: True
+  came from the user: memory, skill, system, mcp RAN, ext RAN, prefix RAN
+  tools: bash, codemode, grep, read
+  written to the user's home: .pi/agent/models-store.json
+## pi: real agent folder, usual flags
+  signed in: True
+  came from the user: system, prefix RAN
+  tools: bash, grep, read
+  written to the user's home: .pi/agent/models-store.json
+## pi: real agent folder, usual flags + --append-system-prompt
+  signed in: True
+  came from the user: prefix RAN
+  tools: bash, grep, read
+  written to the user's home: .pi/agent/models-store.json
+## pi: real agent folder, usual flags + --append-system-prompt + --tools
+  signed in: True
+  came from the user: prefix RAN
+  tools: bash, read
+  written to the user's home: .pi/agent/models-store.json
+## pi: trial home, auth.json linked, no flags
+  signed in: True
+  came from the user: nothing
+  tools: bash, edit, read, write
+  written to the user's home: nothing

@@ -1,0 +1,24 @@
+system darwin
+refused by the proxy on the way: nothing
+
+real CODEX_HOME, denied
+  starts and runs a command: True (exit 0) | a command read: nothing | maintainer's AGENTS.md reaches the model: True
+
+real CODEX_HOME, denied, its tmp reopened
+  starts and runs a command: True (exit 0) | a command read: nothing | maintainer's AGENTS.md reaches the model: True
+
+real CODEX_HOME, each entry but tmp denied
+  starts and runs a command: True (exit 0) | a command read: codex_session | maintainer's AGENTS.md reaches the model: True
+
+trial's own CODEX_HOME, sign-in linked, real one denied
+  starts and runs a command: True (exit 0) | a command read: nothing | maintainer's AGENTS.md reaches the model: False
+
+expired token: the trial refreshes, then the maintainer starts a session
+  real CODEX_HOME: trial ['refresh accepted', 'model call ok'], maintainer ['model call ok'], link kept: -
+  own, auth.json linked: trial ['refresh accepted', 'model call ok'], maintainer ['model call ok'], link kept: True
+  own, lock files linked too: trial ['refresh accepted', 'model call ok'], maintainer ['model call ok'], link kept: True
+
+both at the same moment, 5 times: maintainer still signed in afterwards / a used token was sent
+  real CODEX_HOME: 5 of 5 / 5 of 5
+  own, auth.json linked: 5 of 5 / 5 of 5
+  own, lock files linked too: 5 of 5 / 5 of 5

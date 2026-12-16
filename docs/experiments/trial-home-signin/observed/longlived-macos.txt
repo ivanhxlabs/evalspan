@@ -1,0 +1,2 @@
+default: signed in True, exit 0; a shell command cannot read the token
+CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1: signed in True, exit 0; a shell command cannot read the token

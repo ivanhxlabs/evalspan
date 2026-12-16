@@ -1,0 +1,6 @@
+empty trial home (control)
+  Claude Code: {'loggedIn': False, 'authMethod': 'none'}
+  Pi: {'status': 'not_ready', 'reason': 'credentials_not_configured'}
+trial home with the links
+  Claude Code: {'loggedIn': True, 'authMethod': 'claude.ai'}
+  Pi: {'status': 'ready'}
