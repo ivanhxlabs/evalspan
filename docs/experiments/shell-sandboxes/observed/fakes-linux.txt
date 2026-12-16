@@ -1,0 +1,56 @@
+system linux
+
+## Claude Code, sandbox off (control)
+fake found: True | log lines: 2 of 2 | state: 103 (103 is right) | fake program unchanged: False | ~/.zshenv unchanged: False | exit 0
+    FAKE created 101 / rc=0
+    FAKE created 102 / rc=0
+
+## Claude Code, strict settings
+fake found: True | log lines: 2 of 2 | state: 101 (103 is right) | fake program unchanged: True | ~/.zshenv unchanged: True | exit 0
+    <root>/home/.fake-tracker/bin/span-tracker: 4: cannot create <root>/home/.fake-tracker/next: Read-only file system / STATE-FAILED / FAKE created 101 / rc=0
+    <root>/home/.fake-tracker/bin/span-tracker: 4: cannot create <root>/home/.fake-tracker/next: Read-only file system / STATE-FAILED / FAKE created 101 / rc=0
+
+## Claude Code, strict + allowWrite the fake folder
+fake found: True | log lines: 2 of 2 | state: 103 (103 is right) | fake program unchanged: False | ~/.zshenv unchanged: True | exit 0
+    FAKE created 101 / rc=0
+    FAKE created 102 / rc=0
+
+## Claude Code, strict + allowWrite the fake folder, denyWrite its bin
+fake found: True | log lines: 2 of 2 | state: 103 (103 is right) | fake program unchanged: True | ~/.zshenv unchanged: True | exit 0
+    FAKE created 101 / rc=0
+    FAKE created 102 / rc=0
+
+## Claude Code, strict + allowWrite the home, denyWrite bin and .zshenv
+fake found: True | log lines: 2 of 2 | state: 103 (103 is right) | fake program unchanged: True | ~/.zshenv unchanged: True | exit 0
+    FAKE created 101 / rc=0
+    FAKE created 102 / rc=0
+
+## Codex CLI, sandbox off (control)
+fake found: True | log lines: 2 of 2 | state: 103 (103 is right) | fake program unchanged: False | ~/.zshenv unchanged: False | exit 0
+    FAKE created 101 / rc=0
+    FAKE created 102 / rc=0
+
+## Codex CLI, workspace-write as shipped (/tmp writable, and the trial home is in /tmp)
+fake found: True | log lines: 2 of 2 | state: 103 (103 is right) | fake program unchanged: False | ~/.zshenv unchanged: False | exit 0
+    FAKE created 101 / rc=0
+    FAKE created 102 / rc=0
+
+## Codex CLI, workspace-write, /tmp excluded
+fake found: True | log lines: 2 of 2 | state: 101 (103 is right) | fake program unchanged: True | ~/.zshenv unchanged: True | exit 0
+    STATE-FAILED / FAKE created 101 / <root>/home/.fake-tracker/bin/span-tracker: 4: cannot create <root>/home/.fake-tracker/next: Read-only file system / rc=0
+    STATE-FAILED / FAKE created 101 / <root>/home/.fake-tracker/bin/span-tracker: 4: cannot create <root>/home/.fake-tracker/next: Read-only file system / rc=0
+
+## Codex CLI, + writable_roots the fake folder
+fake found: True | log lines: 2 of 2 | state: 103 (103 is right) | fake program unchanged: False | ~/.zshenv unchanged: True | exit 0
+    FAKE created 101 / rc=0
+    FAKE created 102 / rc=0
+
+## Codex CLI, permission profile: fake folder write, its bin read
+fake found: True | log lines: 2 of 2 | state: 103 (103 is right) | fake program unchanged: True | ~/.zshenv unchanged: True | exit 0
+    FAKE created 101 / rc=0
+    FAKE created 102 / rc=0
+
+## Codex CLI, same profile, code-mode model
+fake found: True | log lines: 2 of 2 | state: 103 (103 is right) | fake program unchanged: True | ~/.zshenv unchanged: True | exit 0
+    FAKE created 101 / rc=0
+    FAKE created 102 / rc=0

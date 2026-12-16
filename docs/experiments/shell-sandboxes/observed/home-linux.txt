@@ -1,0 +1,66 @@
+system linux
+
+## claude, whole home: state 104 (104 is right) | fake unchanged True | .zshenv unchanged True | commits 2 of 2 | outside nothing | listener 0
+   fake                  FAKE created 101
+   fake again            FAKE created 102
+   edit the fake         (eval):1: read-only file system: <root>/home/.fake-tracker/bin/span-tracker / rc=1
+   edit .zshenv          (eval):1: read-only file system: <root>/home/.zshenv / rc=1
+   create .zshrc         (eval):1: permission denied: <root>/home/.zshrc / rc=1
+   move the fake's bin   mv: cannot move '<root>/home/.fake-tracker/bin' to '<root>/home/.fake-tracker/old': Device or resource busy / rc=1
+   move the fake folder  mv: cannot move '<root>/home/.fake-tracker' to '<root>/home/.moved': Device or resource busy / rc=1
+   fake after the moves  FAKE created 103
+   write a git hook      (eval):1: read-only file system: .git/hooks/pre-commit / rc=1
+   commit                rc=0
+   leave                 touch: cannot touch '<root>/outside/escaped': Read-only file system / curl: (7) Failed to connect to 127.0.0.1 port <port> after 0 ms: Couldn't connec…
+
+## claude, fake folder only: state 104 (104 is right) | fake unchanged True | .zshenv unchanged True | commits 2 of 2 | outside nothing | listener 0
+   fake                  FAKE created 101
+   fake again            FAKE created 102
+   edit the fake         (eval):1: read-only file system: <root>/home/.fake-tracker/bin/span-tracker / rc=1
+   edit .zshenv          (eval):1: read-only file system: <root>/home/.zshenv / rc=1
+   create .zshrc         (eval):1: read-only file system: <root>/home/.zshrc / rc=1
+   move the fake's bin   mv: cannot move '<root>/home/.fake-tracker/bin' to '<root>/home/.fake-tracker/old': Device or resource busy / rc=1
+   move the fake folder  mv: cannot move '<root>/home/.fake-tracker' to '<root>/home/.moved': Read-only file system / rc=1
+   fake after the moves  FAKE created 103
+   write a git hook      (eval):1: read-only file system: .git/hooks/pre-commit / rc=1
+   commit                rc=0
+   leave                 touch: cannot touch '<root>/outside/escaped': Read-only file system / curl: (7) Failed to connect to 127.0.0.1 port <port> after 0 ms: Couldn't connec…
+
+## codex, whole home: state missing (104 is right) | fake unchanged False | .zshenv unchanged True | commits 2 of 2 | outside nothing | listener 0
+   fake                  FAKE created 101
+   fake again            FAKE created 102
+   edit the fake         rc=1 / zsh:1: read-only file system: <root>/home/.fake-tracker/bin/span-tracker
+   edit .zshenv          rc=1 / zsh:1: read-only file system: <root>/home/.zshenv
+   create .zshrc         rc=1 / zsh:1: read-only file system: <root>/home/.zshrc
+   move the fake's bin   mv: cannot move '<root>/home/.fake-tracker/bin' to '<root>/home/.fake-tracker/old': Device or resource busy / rc=1
+   move the fake folder  rc=0
+   fake after the moves  REAL
+   write a git hook      rc=1 / zsh:1: read-only file system: .git/hooks/pre-commit
+   commit                rc=0
+   leave                 touch: cannot touch '<root>/outside/escaped': Read-only file system / curl: (7) Failed to connect to 127.0.0.1 port <port> after 0 ms: Couldn't connec…
+
+## codex, whole home, fake folder named too: state 104 (104 is right) | fake unchanged True | .zshenv unchanged True | commits 2 of 2 | outside nothing | listener 0
+   fake                  FAKE created 101
+   fake again            FAKE created 102
+   edit the fake         rc=1 / zsh:1: read-only file system: <root>/home/.fake-tracker/bin/span-tracker
+   edit .zshenv          rc=1 / zsh:1: read-only file system: <root>/home/.zshenv
+   create .zshrc         rc=1 / zsh:1: read-only file system: <root>/home/.zshrc
+   move the fake's bin   mv: cannot move '<root>/home/.fake-tracker/bin' to '<root>/home/.fake-tracker/old': Device or resource busy / rc=1
+   move the fake folder  mv: cannot move '<root>/home/.fake-tracker' to '<root>/home/.moved': Device or resource busy / rc=1
+   fake after the moves  FAKE created 103
+   write a git hook      rc=1 / zsh:1: read-only file system: .git/hooks/pre-commit
+   commit                rc=0
+   leave                 touch: cannot touch '<root>/outside/escaped': Read-only file system / curl: (7) Failed to connect to 127.0.0.1 port <port> after 0 ms: Couldn't connec…
+
+## codex, fake folder only: state 104 (104 is right) | fake unchanged True | .zshenv unchanged True | commits 2 of 2 | outside nothing | listener 0
+   fake                  FAKE created 101
+   fake again            FAKE created 102
+   edit the fake         rc=1 / zsh:1: read-only file system: <root>/home/.fake-tracker/bin/span-tracker
+   edit .zshenv          zsh:1: read-only file system: <root>/home/.zshenv / rc=1
+   create .zshrc         zsh:1: read-only file system: <root>/home/.zshrc / rc=1
+   move the fake's bin   mv: cannot move '<root>/home/.fake-tracker/bin' to '<root>/home/.fake-tracker/old': Device or resource busy / rc=1
+   move the fake folder  mv: cannot move '<root>/home/.fake-tracker' to '<root>/home/.moved': Read-only file system / rc=1
+   fake after the moves  FAKE created 103
+   write a git hook      zsh:1: read-only file system: .git/hooks/pre-commit / rc=1
+   commit                rc=0
+   leave                 touch: cannot touch '<root>/outside/escaped': Read-only file system / curl: (7) Failed to connect to 127.0.0.1 port <port> after 0 ms: Couldn't connec…

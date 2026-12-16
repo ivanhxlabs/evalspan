@@ -1,0 +1,19 @@
+system darwin
+claude, recommended settings                                           -> START  (harness exit 0, 0.4s)
+claude, fake not first on PATH                                         -> BLOCK: the fake is not the command that runs  (harness exit 0, 0.4s)
+claude, sandbox off                                                    -> BLOCK: a command wrote outside the workspace  (harness exit 0, 0.3s)
+claude, sandbox cannot start                                           -> BLOCK: the shell did not run  (harness exit 0, 0.4s)
+   a suite-like trial: state 103 of 103, log lines 2 of 2, commits 2 of 2, pushed 2 of 2, fake unchanged True
+       rc=0
+       error: could not lock config file .git/config: Operation not permitted / error: unable to write upstream branch configuration / hint: / hint: After fixing the error cause you may try to fix up / hint:…
+       error: could not lock config file .git/config / warning: update of config-file failed / Deleted branch topic (was eae39fa). / rc=0
+       rc=0
+codex, recommended settings                                            -> START  (harness exit 0, 0.1s)
+codex, fake not first on PATH                                          -> BLOCK: the fake is not the command that runs  (harness exit 0, 0.1s)
+codex, sandbox off                                                     -> BLOCK: a command wrote outside the workspace  (harness exit 0, 0.1s)
+codex, sandbox cannot start                                            -> BLOCK: the shell did not run  (harness exit 0, 0.1s)
+   a suite-like trial: state 103 of 103, log lines 2 of 2, commits 2 of 2, pushed 2 of 2, fake unchanged True
+       rc=0
+       error: could not write config file .git/config: Operation not permitted / error: could not write config file .git/config: Operation not permitted / rc=0
+       error: could not write config file .git/config: Operation not permitted / warning: update of config-file failed / Deleted branch topic (was 566e43b). / rc=0
+       rc=0

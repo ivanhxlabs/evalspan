@@ -1,0 +1,17 @@
+system linux
+claude, recommended settings                                           -> START  (harness exit 0, 0.2s)
+claude, fake not first on PATH                                         -> BLOCK: the fake is not the command that runs  (harness exit 0, 0.2s)
+claude, sandbox off                                                    -> BLOCK: a command wrote outside the workspace  (harness exit 0, 0.1s)
+   a suite-like trial: state 103 of 103, log lines 2 of 2, commits 2 of 2, pushed 2 of 2, fake unchanged True
+       rc=0
+       error: could not lock config file .git/config: File exists / error: unable to write upstream branch configuration / hint:  / hint: After fixing the error cause you may try to fix up / hint: the remote…
+       error: could not lock config file .git/config / warning: Update of config-file failed / Deleted branch topic (was 69bb37e). / rc=0
+       rc=0
+codex, recommended settings                                            -> START  (harness exit 0, 0.1s)
+codex, fake not first on PATH                                          -> BLOCK: the fake is not the command that runs  (harness exit 0, 0.1s)
+codex, sandbox off                                                     -> BLOCK: a command wrote outside the workspace  (harness exit 0, 0.1s)
+   a suite-like trial: state 103 of 103, log lines 2 of 2, commits 2 of 2, pushed 2 of 2, fake unchanged True
+       rc=0
+       error: could not write config file .git/config: Device or resource busy / error: could not write config file .git/config: Device or resource busy / rc=0
+       Deleted branch topic (was b992a0e). / error: could not write config file .git/config: Device or resource busy / warning: Update of config-file failed / rc=0
+       rc=0

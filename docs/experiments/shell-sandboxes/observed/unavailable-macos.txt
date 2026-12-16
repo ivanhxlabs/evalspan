@@ -1,0 +1,18 @@
+nested in an outer sandbox | Claude Code, only enabled=true: did not run | exit 0 0.4s | harness says sandbox: True
+    command result: Exit code 71 / sandbox-exec: sandbox_apply: Operation not permitted. The command did not run: macOS refused to start Claude Code's sandbox, most likely because Claude Code already runs inside another macOS sandbox, such as one fro…
+    stderr: empty
+nested in an outer sandbox | Claude Code, without failIfUnavailable: did not run | exit 0 0.4s | harness says sandbox: True
+    command result: Exit code 71 / sandbox-exec: sandbox_apply: Operation not permitted. The command did not run: macOS refused to start Claude Code's sandbox, most likely because Claude Code already runs inside another macOS sandbox, such as one fro…
+    stderr: empty
+nested in an outer sandbox | Claude Code, strict: did not run | exit 0 0.4s | harness says sandbox: True
+    command result: Exit code 71 / sandbox-exec: sandbox_apply: Operation not permitted. The command did not run: macOS refused to start Claude Code's sandbox, most likely because Claude Code already runs inside another macOS sandbox, such as one fro…
+    stderr: empty
+nested in an outer sandbox | Codex CLI, workspace-write: did not run | exit 0 0.1s | harness says sandbox: workspace-write
+    command result: [exit 71] sandbox-exec: sandbox_apply: Operation not permitted
+    stderr: empty
+nested in an outer sandbox | Codex CLI, permission profile: did not run | exit 0 0.1s | harness says sandbox: workspace-write
+    command result: [exit 71] sandbox-exec: sandbox_apply: Operation not permitted
+    stderr: empty
+nested in an outer sandbox | Codex CLI, workspace-write, CODEX_HOME inside TMPDIR: did not run | exit 0 0.1s | harness says sandbox: workspace-write
+    command result: [exit 71] sandbox-exec: sandbox_apply: Operation not permitted
+    stderr: WARNING: proceeding, even though we could not create PATH aliases: Cannot create Codex helper binaries because CODEX_HOME resolves to "<root>/state" under the system temporary directory "<root>/state". Set CODEX_HOME to an existing writable directory outside the system temporary directory.

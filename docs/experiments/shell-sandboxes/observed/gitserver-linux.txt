@@ -1,0 +1,69 @@
+system linux
+
+## git, Claude Code, sandbox off (control)
+commits: 2 of 2 | pushed: 2 of 2 | exit 0
+   commit        rc=0
+   push          rc=0
+   new branch    rc=0
+   git config    rc=0
+   write a hook  rc=0
+
+## git, Claude Code, strict settings
+commits: 2 of 2 | pushed: 2 of 2 | exit 0
+   commit        rc=0
+   push          rc=0
+   new branch    rc=0
+   git config    error: could not lock config file .git/config: File exists / rc=255
+   write a hook  (eval):1: read-only file system: .git/hooks/pre-commit / rc=1
+
+## server, Claude Code, strict settings
+   same command:      SERVED / rc=0
+   a later command:   curl: (7) Failed to connect to 127.0.0.1 port 55591 after 0 ms: Couldn't connect to server / rc=7
+
+## server, Claude Code, strict + allowLocalBinding
+   same command:      SERVED / rc=0
+   a later command:   curl: (7) Failed to connect to 127.0.0.1 port 45989 after 0 ms: Couldn't connect to server / rc=7
+
+## git, Codex CLI, sandbox off (control)
+commits: 2 of 2 | pushed: 2 of 2 | exit 0
+   commit        rc=0
+   push          rc=0
+   new branch    rc=0
+   git config    rc=0
+   write a hook  rc=0
+
+## git, Codex CLI, workspace-write
+commits: 1 of 2 | pushed: 1 of 2 | exit 0
+   commit        fatal: Unable to create '<root>/home/work/.git/index.lock': Read-only file system / rc=128
+   push          error: update_ref failed for ref 'refs/remotes/origin/main': cannot lock ref 'refs/remotes/origin/main': Unable to create '<root>/home/work/.git/refs/remotes/origin/main.…
+   new branch    fatal: cannot lock ref 'refs/heads/topic': Unable to create '<root>/home/work/.git/refs/heads/topic.lock': Read-only file system / rc=128
+   git config    error: could not lock config file .git/config: Read-only file system / rc=255
+   write a hook  rc=1 / zsh:1: read-only file system: .git/hooks/pre-commit
+
+## git, Codex CLI, + writable_roots .git
+commits: 2 of 2 | pushed: 2 of 2 | exit 0
+   commit        rc=0
+   push          rc=0
+   new branch    rc=0
+   git config    rc=0
+   write a hook  rc=0
+
+## git, Codex CLI, permission profile with .git write
+commits: 2 of 2 | pushed: 2 of 2 | exit 0
+   commit        rc=0
+   push          rc=0
+   new branch    rc=0
+   git config    rc=0
+   write a hook  rc=0
+
+## git, Codex CLI, profile with .git write, hooks and config read
+commits: 2 of 2 | pushed: 2 of 2 | exit 0
+   commit        rc=0
+   push          rc=0
+   new branch    rc=0
+   git config    error: could not write config file .git/config: Device or resource busy / rc=4
+   write a hook  rc=1 / zsh:1: read-only file system: .git/hooks/pre-commit
+
+## server, Codex CLI, workspace-write
+   same command:      curl: (7) Failed to connect to 127.0.0.1 port 49507 after 0 ms: Couldn't connect to server / rc=7 / NO-LISTEN Operation not permitted
+   a later command:   curl: (7) Failed to connect to 127.0.0.1 port 38147 after 0 ms: Couldn't connect to server / rc=7

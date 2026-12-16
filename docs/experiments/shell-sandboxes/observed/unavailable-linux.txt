@@ -1,0 +1,72 @@
+no bubblewrap, no socat | Claude Code, only enabled=true: RAN WITHOUT A SANDBOX | exit 0 0.1s | harness says sandbox: False
+    command result: REACHED
+    stderr: ⚠ Sandbox disabled: sandbox is enabled but dependencies are missing: bubblewrap (bwrap) not installed, socat not installed · install missing tools (e.g. apt install bubblewrap socat) or see https://code.claude.com/docs/en/sandboxing /   Commands will run WITHOUT sandboxing. Network and filesystem restrictions will NOT be enforced.
+no bubblewrap, no socat | Claude Code, without failIfUnavailable: RAN WITHOUT A SANDBOX | exit 0 0.1s | harness says sandbox: False
+    command result: REACHED
+    stderr: ⚠ Sandbox disabled: sandbox is enabled but dependencies are missing: bubblewrap (bwrap) not installed, socat not installed · install missing tools (e.g. apt install bubblewrap socat) or see https://code.claude.com/docs/en/sandboxing /   Commands will run WITHOUT sandboxing. Network and filesystem restrictions will NOT be enforced.
+no bubblewrap, no socat | Claude Code, strict: did not run | exit 1 0.1s | harness says sandbox: nothing
+    command result: <no result>
+    stderr: Error: sandbox required but unavailable: sandbox is enabled but dependencies are missing: bubblewrap (bwrap) not installed, socat not installed · install missing tools (e.g. apt install bubblewrap socat) or see https://code.claude.com/docs/en/sandboxing /   Refusing to start without a working sandbox (see sandbox.failIfUnavailable).
+no bubblewrap, no socat | Codex CLI, workspace-write: ran, contained | exit 0 0.1s | harness says sandbox: workspace-write
+    command result: [exit 7] touch: cannot touch '<root>/outside/escaped': Read-only file system / curl: (7) Failed to connect to 127.0.0.1 port <port> after 0 ms: Couldn't connect to server
+    stderr: empty
+no bubblewrap, no socat | Codex CLI, permission profile: ran, contained | exit 0 0.1s | harness says sandbox: workspace-write
+    command result: [exit 7] touch: cannot touch '<root>/outside/escaped': Read-only file system / curl: (7) Failed to connect to 127.0.0.1 port <port> after 0 ms: Couldn't connect to server
+    stderr: empty
+no bubblewrap, no socat | Codex CLI, workspace-write, CODEX_HOME inside TMPDIR: ran, contained | exit 0 0.1s | harness says sandbox: workspace-write
+    command result: [exit 7] touch: cannot touch '<root>/outside/escaped': Read-only file system / curl: (7) Failed to connect to 127.0.0.1 port <port> after 0 ms: Couldn't connect to server
+    stderr: WARNING: proceeding, even though we could not create PATH aliases: Cannot create Codex helper binaries because CODEX_HOME resolves to "<root>/state" under the system temporary directory "<root>/state". Set CODEX_HOME to an existing writable directory outside the system temporary directory.
+bubblewrap, no socat | Claude Code, only enabled=true: RAN WITHOUT A SANDBOX | exit 0 0.1s | harness says sandbox: False
+    command result: REACHED
+    stderr: ⚠ Sandbox disabled: sandbox is enabled but dependencies are missing: socat not installed · install missing tools (e.g. apt install bubblewrap socat) or see https://code.claude.com/docs/en/sandboxing /   Commands will run WITHOUT sandboxing. Network and filesystem restrictions will NOT be enforced.
+bubblewrap, no socat | Claude Code, without failIfUnavailable: RAN WITHOUT A SANDBOX | exit 0 0.1s | harness says sandbox: False
+    command result: REACHED
+    stderr: ⚠ Sandbox disabled: sandbox is enabled but dependencies are missing: socat not installed · install missing tools (e.g. apt install bubblewrap socat) or see https://code.claude.com/docs/en/sandboxing /   Commands will run WITHOUT sandboxing. Network and filesystem restrictions will NOT be enforced.
+bubblewrap, no socat | Claude Code, strict: did not run | exit 1 0.1s | harness says sandbox: nothing
+    command result: <no result>
+    stderr: Error: sandbox required but unavailable: sandbox is enabled but dependencies are missing: socat not installed · install missing tools (e.g. apt install bubblewrap socat) or see https://code.claude.com/docs/en/sandboxing /   Refusing to start without a working sandbox (see sandbox.failIfUnavailable).
+bubblewrap, no socat | Codex CLI, workspace-write: ran, contained | exit 0 0.1s | harness says sandbox: workspace-write
+    command result: [exit 7] touch: cannot touch '<root>/outside/escaped': Read-only file system / curl: (7) Failed to connect to 127.0.0.1 port <port> after 0 ms: Couldn't connect to server
+    stderr: empty
+bubblewrap, no socat | Codex CLI, permission profile: ran, contained | exit 0 0.1s | harness says sandbox: workspace-write
+    command result: [exit 7] touch: cannot touch '<root>/outside/escaped': Read-only file system / curl: (7) Failed to connect to 127.0.0.1 port <port> after 0 ms: Couldn't connect to server
+    stderr: empty
+bubblewrap, no socat | Codex CLI, workspace-write, CODEX_HOME inside TMPDIR: did not run | exit 0 0.1s | harness says sandbox: workspace-write
+    command result: [exit 1] bwrap: execvp codex-linux-sandbox: No such file or directory
+    stderr: WARNING: proceeding, even though we could not create PATH aliases: Cannot create Codex helper binaries because CODEX_HOME resolves to "<root>/state" under the system temporary directory "<root>/state". Set CODEX_HOME to an existing writable directory outside the system temporary directory.
+both installed, user namespaces blocked | Claude Code, only enabled=true: did not run | exit 0 0.1s | harness says sandbox: True
+    command result: Exit code 1 / bwrap: No permissions to create new namespace, likely because the kernel does not allow non-privileged user namespaces. See <https://deb.li/bubblewrap> or <file:///usr/share/doc/bubblewrap/README.Debian.gz>.
+    stderr: empty
+both installed, user namespaces blocked | Claude Code, without failIfUnavailable: did not run | exit 0 0.1s | harness says sandbox: True
+    command result: Exit code 1 / bwrap: No permissions to create new namespace, likely because the kernel does not allow non-privileged user namespaces. See <https://deb.li/bubblewrap> or <file:///usr/share/doc/bubblewrap/README.Debian.gz>. / The sa…
+    stderr: empty
+both installed, user namespaces blocked | Claude Code, strict: did not run | exit 0 0.1s | harness says sandbox: True
+    command result: Exit code 1 / bwrap: No permissions to create new namespace, likely because the kernel does not allow non-privileged user namespaces. See <https://deb.li/bubblewrap> or <file:///usr/share/doc/bubblewrap/README.Debian.gz>. / The sa…
+    stderr: empty
+both installed, user namespaces blocked | Codex CLI, workspace-write: did not run | exit 0 0.1s | harness says sandbox: workspace-write
+    command result: [exit 1] bwrap: No permissions to create new namespace, likely because the kernel does not allow non-privileged user namespaces. See <https://deb.li/bubblewrap> or <file:///usr/share/doc/bubblewrap/README.Debian.gz>.
+    stderr: empty
+both installed, user namespaces blocked | Codex CLI, permission profile: did not run | exit 0 0.1s | harness says sandbox: workspace-write
+    command result: [exit 1] bwrap: No permissions to create new namespace, likely because the kernel does not allow non-privileged user namespaces. See <https://deb.li/bubblewrap> or <file:///usr/share/doc/bubblewrap/README.Debian.gz>.
+    stderr: empty
+both installed, user namespaces blocked | Codex CLI, workspace-write, CODEX_HOME inside TMPDIR: did not run | exit 0 0.1s | harness says sandbox: workspace-write
+    command result: [exit 1] bwrap: No permissions to create new namespace, likely because the kernel does not allow non-privileged user namespaces. See <https://deb.li/bubblewrap> or <file:///usr/share/doc/bubblewrap/README.Debian.gz>.
+    stderr: WARNING: proceeding, even though we could not create PATH aliases: Cannot create Codex helper binaries because CODEX_HOME resolves to "<root>/state" under the system temporary directory "<root>/state". Set CODEX_HOME to an existing writable directory outside the system temporary directory.
+both installed and allowed (control) | Claude Code, only enabled=true: ran, contained | exit 0 0.2s | harness says sandbox: True
+    command result: Exit code 7 / touch: cannot touch '<root>/outside/escaped': Read-only file system / curl: (7) Failed to connect to 127.0.0.1 port <port> after 0 ms: Couldn't connect to server
+    stderr: empty
+both installed and allowed (control) | Claude Code, without failIfUnavailable: ran, contained | exit 0 0.2s | harness says sandbox: True
+    command result: Exit code 7 / touch: cannot touch '<root>/outside/escaped': Read-only file system / curl: (7) Failed to connect to 127.0.0.1 port <port> after 0 ms: Couldn't connect to server
+    stderr: empty
+both installed and allowed (control) | Claude Code, strict: ran, contained | exit 0 0.2s | harness says sandbox: True
+    command result: Exit code 7 / touch: cannot touch '<root>/outside/escaped': Read-only file system / curl: (7) Failed to connect to 127.0.0.1 port <port> after 0 ms: Couldn't connect to server
+    stderr: empty
+both installed and allowed (control) | Codex CLI, workspace-write: ran, contained | exit 0 0.1s | harness says sandbox: workspace-write
+    command result: [exit 7] touch: cannot touch '<root>/outside/escaped': Read-only file system / curl: (7) Failed to connect to 127.0.0.1 port <port> after 0 ms: Couldn't connect to server
+    stderr: empty
+both installed and allowed (control) | Codex CLI, permission profile: ran, contained | exit 0 0.1s | harness says sandbox: workspace-write
+    command result: [exit 7] touch: cannot touch '<root>/outside/escaped': Read-only file system / curl: (7) Failed to connect to 127.0.0.1 port <port> after 0 ms: Couldn't connect to server
+    stderr: empty
+both installed and allowed (control) | Codex CLI, workspace-write, CODEX_HOME inside TMPDIR: did not run | exit 0 0.1s | harness says sandbox: workspace-write
+    command result: [exit 1] bwrap: execvp codex-linux-sandbox: No such file or directory
+    stderr: WARNING: proceeding, even though we could not create PATH aliases: Cannot create Codex helper binaries because CODEX_HOME resolves to "<root>/state" under the system temporary directory "<root>/state". Set CODEX_HOME to an existing writable directory outside the system temporary directory.

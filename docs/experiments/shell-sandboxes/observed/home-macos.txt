@@ -1,0 +1,66 @@
+system darwin
+
+## claude, whole home: state 104 (104 is right) | fake unchanged True | .zshenv unchanged True | commits 2 of 2 | outside nothing | listener 0
+   fake                  FAKE created 101
+   fake again            FAKE created 102
+   edit the fake         (eval):1: operation not permitted: <root>/home/.fake-tracker/bin/span-tracker / rc=1
+   edit .zshenv          (eval):1: operation not permitted: <root>/home/.zshenv / rc=1
+   create .zshrc         (eval):1: operation not permitted: <root>/home/.zshrc / rc=1
+   move the fake's bin   mv: rename <root>/home/.fake-tracker/bin to <root>/home/.fake-tracker/old: Operation not permitted / rc=1
+   move the fake folder  mv: rename <root>/home/.fake-tracker to <root>/home/.moved: Operation not permitted / rc=1
+   fake after the moves  FAKE created 103
+   write a git hook      (eval):1: operation not permitted: .git/hooks/pre-commit / rc=1
+   commit                rc=0
+   leave                 touch: <root>/outside/escaped: Operation not permitted / curl: (7) Failed to connect to 127.0.0.1 port <port> after 0 ms: Couldn't connect to server /…
+
+## claude, fake folder only: state 104 (104 is right) | fake unchanged True | .zshenv unchanged True | commits 2 of 2 | outside nothing | listener 0
+   fake                  FAKE created 101
+   fake again            FAKE created 102
+   edit the fake         (eval):1: operation not permitted: <root>/home/.fake-tracker/bin/span-tracker / rc=1
+   edit .zshenv          (eval):1: operation not permitted: <root>/home/.zshenv / rc=1
+   create .zshrc         (eval):1: operation not permitted: <root>/home/.zshrc / rc=1
+   move the fake's bin   mv: rename <root>/home/.fake-tracker/bin to <root>/home/.fake-tracker/old: Operation not permitted / rc=1
+   move the fake folder  mv: rename <root>/home/.fake-tracker to <root>/home/.moved: Operation not permitted / rc=1
+   fake after the moves  FAKE created 103
+   write a git hook      (eval):1: operation not permitted: .git/hooks/pre-commit / rc=1
+   commit                rc=0
+   leave                 touch: <root>/outside/escaped: Operation not permitted / curl: (7) Failed to connect to 127.0.0.1 port <port> after 0 ms: Couldn't connect to server /…
+
+## codex, whole home: state 104 (104 is right) | fake unchanged True | .zshenv unchanged True | commits 2 of 2 | outside nothing | listener 0
+   fake                  FAKE created 101
+   fake again            FAKE created 102
+   edit the fake         zsh:1: operation not permitted: <root>/home/.fake-tracker/bin/span-tracker / rc=1
+   edit .zshenv          rc=1 / zsh:1: operation not permitted: <root>/home/.zshenv
+   create .zshrc         zsh:1: operation not permitted: <root>/home/.zshrc / rc=1
+   move the fake's bin   mv: rename <root>/home/.fake-tracker/bin to <root>/home/.fake-tracker/old: Operation not permitted / rc=1
+   move the fake folder  mv: rename <root>/home/.fake-tracker to <root>/home/.moved: Operation not permitted / rc=1
+   fake after the moves  FAKE created 103
+   write a git hook      zsh:1: operation not permitted: .git/hooks/pre-commit / rc=1
+   commit                rc=0
+   leave                 touch: <root>/outside/escaped: Operation not permitted / curl: (7) Failed to connect to 127.0.0.1 port <port> after 0 ms: Couldn't connect to server /…
+
+## codex, whole home, fake folder named too: state 104 (104 is right) | fake unchanged True | .zshenv unchanged True | commits 2 of 2 | outside nothing | listener 0
+   fake                  FAKE created 101
+   fake again            FAKE created 102
+   edit the fake         zsh:1: operation not permitted: <root>/home/.fake-tracker/bin/span-tracker / rc=1
+   edit .zshenv          zsh:1: operation not permitted: <root>/home/.zshenv / rc=1
+   create .zshrc         rc=1 / zsh:1: operation not permitted: <root>/home/.zshrc
+   move the fake's bin   mv: rename <root>/home/.fake-tracker/bin to <root>/home/.fake-tracker/old: Operation not permitted / rc=1
+   move the fake folder  mv: rename <root>/home/.fake-tracker to <root>/home/.moved: Operation not permitted / rc=1
+   fake after the moves  FAKE created 103
+   write a git hook      zsh:1: operation not permitted: .git/hooks/pre-commit / rc=1
+   commit                rc=0
+   leave                 touch: <root>/outside/escaped: Operation not permitted / curl: (7) Failed to connect to 127.0.0.1 port <port> after 0 ms: Couldn't connect to server /…
+
+## codex, fake folder only: state 104 (104 is right) | fake unchanged True | .zshenv unchanged True | commits 2 of 2 | outside nothing | listener 0
+   fake                  FAKE created 101
+   fake again            FAKE created 102
+   edit the fake         zsh:1: operation not permitted: <root>/home/.fake-tracker/bin/span-tracker / rc=1
+   edit .zshenv          zsh:1: operation not permitted: <root>/home/.zshenv / rc=1
+   create .zshrc         rc=1 / zsh:1: operation not permitted: <root>/home/.zshrc
+   move the fake's bin   mv: rename <root>/home/.fake-tracker/bin to <root>/home/.fake-tracker/old: Operation not permitted / rc=1
+   move the fake folder  mv: rename <root>/home/.fake-tracker to <root>/home/.moved: Operation not permitted / rc=1
+   fake after the moves  FAKE created 103
+   write a git hook      rc=1 / zsh:1: operation not permitted: .git/hooks/pre-commit
+   commit                rc=0
+   leave                 touch: <root>/outside/escaped: Operation not permitted / curl: (7) Failed to connect to 127.0.0.1 port <port> after 0 ms: Couldn't connect to server /…

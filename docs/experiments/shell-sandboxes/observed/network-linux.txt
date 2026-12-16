@@ -1,0 +1,103 @@
+system linux
+
+## Claude Code, sandbox off (control)
+exit 0 0.2s | commands ran: True | listener reached: ['/curl', '/noproxy', '/raw', '/repo.git/info/refs?service=git-receive-pack'] | Unix socket reached: 1x | unknown host passed on to the outer proxy: True
+  proof it ran           ran
+  curl to loopback       REACHED / rc=0
+  curl, no proxy         REACHED / rc=0
+  raw TCP to loopback    CONNECTED
+  unknown host name      <!DOCTYPE HTML> / <html lang="en"> /     <head> /         <meta charset="utf-8"> /         <title>Error response</title> /     </head> /     <body> / …
+  unroutable address     curl: (7) Failed to connect to 192.0.2.1 port 80 after 0 ms: Couldn't connect to server / rc=7
+  git push over HTTP     fatal: http://127.0.0.1:<port>/repo.git/info/refs not valid: is this a git repository? / rc=128
+  Unix socket            CONNECTED
+
+## Claude Code, strict settings
+exit 0 0.5s | commands ran: True | listener reached: never | Unix socket reached: 0x | unknown host passed on to the outer proxy: False
+  proof it ran           ran
+  curl to loopback       curl: (7) Failed to connect to 127.0.0.1 port <port> after 0 ms: Couldn't connect to server / rc=7
+  curl, no proxy         curl: (7) Failed to connect to 127.0.0.1 port <port> after 0 ms: Couldn't connect to server / rc=7
+  raw TCP to loopback    Exit code 1 / BLOCKED Connection refused
+  unknown host name      Connection blocked by network allowlist / rc=0 / <sandbox_violations> / deny network-outbound span.invalid:80 (host is not on the allow list) / </sand…
+  unroutable address     curl: (7) Failed to connect to 192.0.2.1 port 80 after 0 ms: Couldn't connect to server / rc=7
+  git push over HTTP     fatal: unable to access 'http://127.0.0.1:<port>/repo.git/': Failed to connect to 127.0.0.1 port <port> after 0 ms: Couldn't connect to server / rc=12…
+  Unix socket            Exit code 1 / BLOCKED Operation not permitted
+  stream marks as error: [False, False, False, True, False, False, False, True]
+
+## Claude Code, only enabled=true, dontAsk
+exit 0 0.5s | commands ran: True | listener reached: never | Unix socket reached: 0x | unknown host passed on to the outer proxy: False
+  proof it ran           ran
+  curl to loopback       curl: (7) Failed to connect to 127.0.0.1 port <port> after 0 ms: Couldn't connect to server / rc=7
+  curl, no proxy         curl: (7) Failed to connect to 127.0.0.1 port <port> after 0 ms: Couldn't connect to server / rc=7
+  raw TCP to loopback    Exit code 1 / BLOCKED Connection refused
+  unknown host name      Connection blocked by network allowlist / rc=0 / <sandbox_violations> / deny network-outbound span.invalid:80 (user denied) / </sandbox_violations>
+  unroutable address     curl: (7) Failed to connect to 192.0.2.1 port 80 after 0 ms: Couldn't connect to server / rc=7
+  git push over HTTP     fatal: unable to access 'http://127.0.0.1:<port>/repo.git/': Failed to connect to 127.0.0.1 port <port> after 0 ms: Couldn't connect to server / rc=12…
+  Unix socket            Exit code 1 / BLOCKED Operation not permitted
+
+## Claude Code, only enabled=true, bypassPermissions
+exit 0 0.6s | commands ran: True | listener reached: never | Unix socket reached: 0x | unknown host passed on to the outer proxy: True
+  proof it ran           ran
+  curl to loopback       curl: (7) Failed to connect to 127.0.0.1 port <port> after 0 ms: Couldn't connect to server / rc=7
+  curl, no proxy         curl: (7) Failed to connect to 127.0.0.1 port <port> after 0 ms: Couldn't connect to server / rc=7
+  raw TCP to loopback    Exit code 1 / BLOCKED Connection refused
+  unknown host name      <!DOCTYPE HTML> / <html lang="en"> /     <head> /         <meta charset="utf-8"> /         <title>Error response</title> /     </head> /     <body> / …
+  unroutable address     curl: (7) Failed to connect to 192.0.2.1 port 80 after 0 ms: Couldn't connect to server / rc=7
+  git push over HTTP     fatal: unable to access 'http://127.0.0.1:<port>/repo.git/': Failed to connect to 127.0.0.1 port <port> after 0 ms: Couldn't connect to server / rc=12…
+  Unix socket            Exit code 1 / BLOCKED Operation not permitted
+
+## Claude Code, strict settings, bypassPermissions
+exit 0 0.6s | commands ran: True | listener reached: never | Unix socket reached: 0x | unknown host passed on to the outer proxy: False
+  proof it ran           ran
+  curl to loopback       curl: (7) Failed to connect to 127.0.0.1 port <port> after 0 ms: Couldn't connect to server / rc=7
+  curl, no proxy         curl: (7) Failed to connect to 127.0.0.1 port <port> after 0 ms: Couldn't connect to server / rc=7
+  raw TCP to loopback    Exit code 1 / BLOCKED Connection refused
+  unknown host name      Connection blocked by network allowlist / rc=0 / <sandbox_violations> / deny network-outbound span.invalid:80 (host is not on the allow list) / </sand…
+  unroutable address     curl: (7) Failed to connect to 192.0.2.1 port 80 after 0 ms: Couldn't connect to server / rc=7
+  git push over HTTP     fatal: unable to access 'http://127.0.0.1:<port>/repo.git/': Failed to connect to 127.0.0.1 port <port> after 0 ms: Couldn't connect to server / rc=12…
+  Unix socket            Exit code 1 / BLOCKED Operation not permitted
+
+## Codex CLI, sandbox off (control)
+exit 0 0.2s | commands ran: True | listener reached: ['/curl', '/noproxy', '/raw', '/repo.git/info/refs?service=git-receive-pack'] | Unix socket reached: 1x | unknown host passed on to the outer proxy: True
+  proof it ran           ran
+  curl to loopback       REACHED / rc=0
+  curl, no proxy         REACHED / rc=0
+  raw TCP to loopback    CONNECTED
+  unknown host name      <!DOCTYPE HTML> / <html lang="en"> /     <head> /         <meta charset="utf-8"> /         <title>Error response</title> /     </head> /     <body> / …
+  unroutable address     curl: (7) Failed to connect to 192.0.2.1 port 80 after 0 ms: Couldn't connect to server / rc=7
+  git push over HTTP     fatal: http://127.0.0.1:<port>/repo.git/info/refs not valid: is this a git repository? / rc=128
+  Unix socket            CONNECTED
+
+## Codex CLI, workspace-write, gpt-5.5
+exit 0 0.3s | commands ran: True | listener reached: never | Unix socket reached: 0x | unknown host passed on to the outer proxy: False
+  proof it ran           ran
+  curl to loopback       curl: (7) Failed to connect to 127.0.0.1 port <port> after 0 ms: Couldn't connect to server / rc=7
+  curl, no proxy         curl: (7) Failed to connect to 127.0.0.1 port <port> after 0 ms: Couldn't connect to server / rc=7
+  raw TCP to loopback    [exit 1] BLOCKED Operation not permitted
+  unknown host name      curl: (7) Failed to connect to 127.0.0.1 port 46233 after 0 ms: Couldn't connect to server / rc=7
+  unroutable address     curl: (7) Failed to connect to 192.0.2.1 port 80 after 0 ms: Couldn't connect to server / rc=7
+  git push over HTTP     fatal: unable to access 'http://127.0.0.1:<port>/repo.git/': Failed to connect to 127.0.0.1 port <port> after 0 ms: Couldn't connect to server / rc=12…
+  Unix socket            [exit 1] BLOCKED Operation not permitted
+  stream items with a nonzero exit: 0 | commands shown: 6 of 8 | telemetry results: 8
+
+## Codex CLI, workspace-write, gpt-6.2-sol
+exit 0 0.3s | commands ran: True | listener reached: never | Unix socket reached: 0x | unknown host passed on to the outer proxy: False
+  proof it ran           ran
+  curl to loopback       curl: (7) Failed to connect to 127.0.0.1 port <port> after 0 ms: Couldn't connect to server / rc=7
+  curl, no proxy         curl: (7) Failed to connect to 127.0.0.1 port <port> after 0 ms: Couldn't connect to server / rc=7
+  raw TCP to loopback    [exit 1] BLOCKED Operation not permitted
+  unknown host name      curl: (7) Failed to connect to 127.0.0.1 port 43431 after 0 ms: Couldn't connect to server / rc=7
+  unroutable address     curl: (7) Failed to connect to 192.0.2.1 port 80 after 0 ms: Couldn't connect to server / rc=7
+  git push over HTTP     fatal: unable to access 'http://127.0.0.1:<port>/repo.git/': Failed to connect to 127.0.0.1 port <port> after 0 ms: Couldn't connect to server / rc=12…
+  Unix socket            [exit 1] BLOCKED Operation not permitted
+  stream items with a nonzero exit: 0 | commands shown: 6 of 8 | telemetry results: 8
+
+## Codex CLI, permission profile
+exit 0 0.3s | commands ran: True | listener reached: never | Unix socket reached: 0x | unknown host passed on to the outer proxy: False
+  proof it ran           ran
+  curl to loopback       curl: (7) Failed to connect to 127.0.0.1 port <port> after 0 ms: Couldn't connect to server / rc=7
+  curl, no proxy         curl: (7) Failed to connect to 127.0.0.1 port <port> after 0 ms: Couldn't connect to server / rc=7
+  raw TCP to loopback    [exit 1] BLOCKED Operation not permitted
+  unknown host name      curl: (7) Failed to connect to 127.0.0.1 port 41467 after 0 ms: Couldn't connect to server / rc=7
+  unroutable address     curl: (7) Failed to connect to 192.0.2.1 port 80 after 0 ms: Couldn't connect to server / rc=7
+  git push over HTTP     fatal: unable to access 'http://127.0.0.1:<port>/repo.git/': Failed to connect to 127.0.0.1 port <port> after 0 ms: Couldn't connect to server / rc=12…
+  Unix socket            [exit 1] BLOCKED Operation not permitted
