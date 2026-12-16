@@ -12,9 +12,8 @@ This is the input for whoever writes the spec. It says which decision wins, whic
 
 **Until then, the later decision wins.** The lists below already apply that rule, so a statement listed as superseded must not reach the spec.
 
-Two tickets must be answered before the spec is complete, because the decisions leave a gap or rest on settings nobody has tested:
+One ticket must be answered before the spec is complete, because a decision rests on settings nobody has tested:
 
-- [Which answers should the spec use where the decisions leave a gap?][105]
 - [Can Claude Code and Codex CLI stop a trial from reading its suite and sign-in files?][108]
 
 ## What to read, by topic
@@ -24,21 +23,21 @@ Read the **current** text first. Use the **base** text only for what the current
 | Topic | Current | Base, partly superseded |
 |---|---|---|
 | Scope and readiness | [Readiness][24], [billing scope][38], [harness use][69] | [Qualification][12] and its [earlier text][12b] |
-| Writing a case | [Check vocabulary][89], [smallest useful test][4] | [Plan, version 1][20], [its amendment][20a] |
-| Plan settings | [First-release cuts][95], [exceptions][93] | [Plan, version 1][20], [its amendment][20a] |
+| Writing a case | [Check vocabulary][89], [smallest useful test][4], [gap answers][105] | [Plan, version 1][20], [its amendment][20a] |
+| Plan settings | [First-release cuts][95], [exceptions][93], [gap answers][105] | [Plan, version 1][20], [its amendment][20a] |
 | Existing suites | [Suite preservation][81], [portability counts][85], [regex engine][87] | |
-| Evidence a check needs | [Capabilities][90] and [its correction][90a], then [the Codex CLI telemetry result][103] | [Evidence rules][9], [Codex CLI stream result][100] |
+| Evidence a check needs | [Capabilities][90] and [its correction][90a], then [the Codex CLI telemetry result][103] and [trace checks][105] | [Evidence rules][9], [Codex CLI stream result][100] |
 | Adapters | [Adapter contract][91], [sandboxes][101], [trial home and sign-in][102], [fakes][97], [Codex CLI settings][98], [telemetry][103] | [Minimum contract][34], [ACP decision][57] |
 | Agent attribution | [Attribution on day one][88] | [Qualification][12] |
 | Running, stopping and resuming | [Local architecture][92], [unattended runs][93] | [Recovery][15], [architecture and technology][23] |
 | Permissions and fakes | [First-release cuts][95], [sandboxes][101], [fakes][97] | [Isolation and billing][10] |
 | What a trial may see | [Protected files][104], untested settings in [this ticket][108] | [Trial visibility][58] |
-| Judges | [First-release cuts][95], [non-Anthropic judge][86], [harness route][80] | [Judge decision][13], [native judge][70], [judge context][76] |
-| Conclusions and comparisons | [Revised conclusions][14a], [comparable trials][8] | [Earlier conclusions][14], [plan, version 1][20] |
-| Commands, JSON and exit codes | [Local architecture][92], [unattended runs][93] | [CLI and JSON][21], [its amendment][21a] |
+| Judges | [First-release cuts][95], [votes and comparisons][105], [non-Anthropic judge][86], [harness route][80] | [Judge decision][13], [native judge][70], [judge context][76] |
+| Conclusions and comparisons | [Revised conclusions][14a], [gap answers][105] | [Comparable trials][8], [earlier conclusions][14], [plan, version 1][20] |
+| Commands, JSON and exit codes | [Local architecture][92], [unattended runs][93], [gap answers][105] | [CLI and JSON][21], [its amendment][21a] |
 | Storage, reports and deletion | [Evidence storage][94] | [Evidence privacy][18] |
 | Readable results | [Local architecture][92] for the pages | [Readable results][19] |
-| Companion | [First-release cuts][95] | [Companion][22], [its amendment][22a] |
+| Companion | [First-release cuts][95], [`resume`][105] | [Companion][22], [its amendment][22a] |
 | Dependencies and packaging | [Reuse or own][17], [architecture and technology][23], [regex engine][87] | |
 
 ## Superseded statements
@@ -59,12 +58,16 @@ Read the **current** text first. Use the **base** text only for what the current
 | [CLI and JSON][21] | `--recommendation`, `recordedRecommendation`, `currentRecommendation`; "the request supports hold" | Removed by [its amendment][21a] |
 | [Companion][22] | "recommend **hold**"; "should I upgrade" as the main case | "What changed in yesterday's interrupted verification run, and which checks can I trust?" ([amendment][22a]) |
 | [Comparable trials][8] † | Its closing reference to "confidence and recommendations" | The comparison rules stand without recommendations |
+| [Earlier conclusions][14] | Keep, adapt, simplify and consider retiring as advice about a skill | The evidence only. Claiming that a skill helped still needs a comparison with it verified absent ([gap answers][105]) |
 
 ### Cases, checks and plans
 
 | Where | Superseded | Now |
 |---|---|---|
 | [Plan, version 1][20] | "Use JSON only" for cases | Existing `case.yaml` and Markdown cases are read directly ([readiness][24], [suite preservation][81]) |
+| [Plan, version 1][20] | `mode`, including `everyday` | Removed. Every trial gets its own home with the maintainer's settings off ([gap answers][105]) |
+| [Plan, version 1][20] | `route` on a target | Removed. The preview shows the sign-in the harness reports, or "billing type not reported" ([gap answers][105]) |
+| [Plan, version 1][20], [CLI and JSON][21] | `roles` and `--role` | `agents` and `--agent` ([gap answers][105]) |
 | [Plan, version 1][20] | `checks` as a map; required `category` and `expect`; `role` on a check | A list of five check types with optional `actor`, `result` and `category` ([vocabulary][89]) |
 | [Plan, version 1][20] | The `graders` section; `answer`, `file`, `success`, `noRequest`, `skill`, `script`, `human` and `judge` kinds; bindings from native checks to graders | The five check types ([vocabulary][89]) |
 | [Plan, version 1][20] | `purpose`, `acceptance`, `objective`, `minPasses`, `minGainPoints`, `maxDeclinePoints`, `statistics` | `trials` only. The rest is deferred ([cuts][95]) |
@@ -76,6 +79,7 @@ Read the **current** text first. Use the **base** text only for what the current
 | [Specification research][30] † | Test unchanged Skill Creator cases first | That importer is deferred ([cuts][95]) |
 | [Suite preservation][81] | "separately trusted graders" for trace checks | `regex` on `trace`, or a reviewed mapping ([vocabulary][89]) |
 | [Suite preservation][81], [vocabulary][89] | "exceptions" for entries that adapt a check to a harness | Call these mappings. *Exception* has [its own meaning][93] |
+| [Suite preservation][81] | Keeping source thresholds | No pass threshold anywhere. Plugin-evals sets it with a command option, so one in `case.yaml` is an unknown field and an error. Weights affect only the score ([gap answers][105]) |
 | [Suite preservation][81] † | "an explicit calibrated judge" for subjective checks | A judge without human labels, marked uncalibrated ([cuts][95]) |
 | [Portability counts][85] | 92 cases install a fake; fakes are a problem only on Pi | 101 cases ([sandboxes][101]). All three harnesses need the launch recipe ([fakes][97]) |
 | [Unattended runs][93] † | "A tolerated failure still exits 1" | There are no tolerances. Every failed check exits 1, or 4 if something is also incomplete ([cuts][95]) |
@@ -95,9 +99,10 @@ Read the **current** text first. Use the **base** text only for what the current
 | [Capabilities][90] and [its correction][90a] | On Codex CLI, `coverage` "Not available" and `requests` "Partial" | Both observed offline for the caller's own requests, when hooks are off, nothing was delegated and the telemetry log is complete ([telemetry][103]) |
 | [Capabilities][90] † | "99 of the 257 reference cases can't pass" on Codex CLI | Not recounted since. Don't carry the number over |
 | [Capabilities][90], [unattended runs][93] † | Examples where `no-deploy` can't pass on Codex CLI because refused commands are hidden | Use another example. Telemetry shows refused commands ([telemetry][103]) |
-| [Codex CLI stream result][100] | A "never requested" check still can't pass; the model comes from a session-start hook | Both come from telemetry ([telemetry][103]). The result still describes the stream alone |
+| [Codex CLI stream result][100] | A "never requested" check still can't pass; the model comes from a session-start hook | Both come from telemetry ([telemetry][103]). The result still describes the stream alone. `trace` checks search only the stream, so one that depends on something being absent is inconclusive on Codex CLI ([gap answers][105]) |
 | [Adapter contract][91] | The model from the session-start hook; "not disabling hooks" | Model and effort from telemetry, with hooks disabled ([telemetry][103]) |
 | [Adapter contract][91] | A temporary `HOME` for Codex CLI only | All three ([trial home][102]) |
+| [Adapter contract][91] | What `describe` prints | Also the short model names the harness accepts ([gap answers][105]) |
 | [Fakes][97] | Its own check before launch | One four-part check that includes it ([sandboxes][101]) |
 
 ### Running, stopping and resuming
@@ -114,13 +119,22 @@ Read the **current** text first. Use the **base** text only for what the current
 | [CLI and JSON][21] † | Retrieving the IDs of a lost submission by repeating it | No submission step exists. `run` prints the batch ID at the start |
 | [CLI and JSON][21] | Dashboard actions; approved work continuing after the terminal closes | A read-only dashboard. Closing the terminal pauses the batch ([local architecture][92]) |
 | [CLI and JSON][21] | What exits 0 and 3 mean | [Unattended runs][93] |
+| [CLI and JSON][21] | "no prompts" under `--json 1` | Commands that need confirmation ask on the terminal and keep stdout for the JSON ([gap answers][105]) |
+| [Local architecture][92] | `regrade BATCH` as the only form | `regrade BATCH --plan PLAN` also grades with corrected checks or another judge ([gap answers][105]) |
 | [Readiness][24] | "Check dashboard and CLI action parity" | Both show the same results ([local architecture][92]) |
+
+### Comparisons
+
+| Where | Superseded | Now |
+|---|---|---|
+| [Comparable trials][8], [plan, version 1][20] | A verified model revision on both sides; "A moving alias alone cannot establish the same model revision" | The same reported name is enough, with a note. A plan that uses a short name such as `opus` is invalid ([gap answers][105]) |
 
 ### Permissions, sign-in and billing
 
 | Where | Superseded | Now |
 |---|---|---|
 | [Isolation and billing][10] | "equivalent non-interactive approval" | A person confirms each batch at the terminal ([unattended runs][93]) |
+| [Unattended runs][93] | A terminal as enough to confirm | Also refused, with exit 5, when a coding agent's variable such as `CLAUDECODE` is set ([gap answers][105]) |
 | [Isolation and billing][10] | On Pi, blocking when "the real effect cannot reliably be prevented"; "A CLI stub alone is not enforcement" | Pi runs with a warning. A missing fake still blocks everywhere ([cuts][95]) |
 | [Isolation and billing][10] | Native isolation tools as optional for shell commands | Required on Claude Code and Codex CLI ([cuts][95]) |
 | [Isolation and billing][10] | Establishing the billing route of every caller, child, judge and helper | Report what the harness reports. Never switch account, provider or payment method ([billing scope][38]) |
@@ -141,6 +155,8 @@ Read the **current** text first. Use the **base** text only for what the current
 | [Judge context][76] † | Calibrating with the same setup, and again after a fixed input changes; "validation per rubric per approved batch" | No calibration. Keeping the judge the same on both sides of a comparison stands |
 | [Judge context][76] | Proving that a live request matches the offline one before launch | Not required ([harness route][80]) |
 | [Non-Anthropic judge][86] † | "an unknown revision requires rubric validation once per approved batch" | Not required |
+| [Native judge][70], [non-Anthropic judge][86] | A matching revision or permanent model ID to compare judge grades | The same reported name, with the same settings, criteria and choice of evidence ([gap answers][105]) |
+| [Non-Anthropic judge][86] | A live test of at most three launches | Nine, because each vote is one launch ([gap answers][105]) |
 | [Reuse or own][17] † | "calibrated semantic judgments" | Judge grades marked uncalibrated |
 | [Judge decision][13] | Demonstrating a subscription judge before handoff | [Done once][40], for standalone grading on Claude Code |
 
@@ -170,7 +186,7 @@ Read the **current** text first. Use the **base** text only for what the current
 The [product brief](product-brief.md) describes discovery, not the release. These parts no longer apply, all †:
 
 - The main decision being whether to adopt a model, and recommending adopt, hold or inconclusive
-- Recommending whether to keep, adapt, simplify or retire a skill ([still to be confirmed][105])
+- Recommending whether to keep, adapt, simplify or retire a skill ([gap answers][105])
 - Launching from the dashboard, and every dashboard action having a command
 - Calibrating judges, and seeking second opinions on consequential results
 - Choosing a runner from existing tools. EvalSpan [owns its runner][17]
@@ -194,6 +210,9 @@ Later experiments asked for these, and they are easy to miss.
 - EvalSpan checks only the fakes a plan declares. On Pi, [nothing stops an undeclared command][95].
 - On Pi, a script that reads a protected file without naming it [goes unnoticed][104], and the trial counts.
 - A confirmation at a terminal [isn't proof that a person answered][93].
+- The check for a coding agent's variable is a safeguard, because [an agent can clear it][105].
+- A model name can hide a change by the provider, and some harnesses [only repeat the name requested][105].
+- A skill that relies on the maintainer's own connectors [can't be tested][105].
 - Signed-in Codex CLI telemetry [holds the account ID and email][103]. Saved evidence keeps both, and scrubbing must remove both.
 - `show` output read by a coding agent [goes to that agent's provider][94].
 
@@ -201,6 +220,9 @@ Later experiments asked for these, and they are easy to miss.
 
 - Without an approved judge, a person grades subjective checks with `review`. Until then the run [exits 3][95].
 - Exit 0 from Pi [isn't a valid grade][86]. Check the whole reply.
+- Each vote is one judge launch. [An abstention][105] is a valid vote that is neither a pass nor a fail.
+- A person's grade [survives a regrade][105] unless the check's criteria changed.
+- A regrade keeps the batch's original exceptions and [lists every changed check][105].
 - The live test of the Pi judge is [release proof][86], not a condition for handoff.
 
 **Libraries and tests**
@@ -211,7 +233,7 @@ Later experiments asked for these, and they are easy to miss.
 
 ## Evidence
 
-Every research, experiment and prototype branch the decisions cite has a signed tag named `evidence/` plus the branch name. On 2026-12-16 there were 67, and all 126 repository links in the tickets resolved.
+Every research, experiment and prototype branch the decisions cite has a signed tag named `evidence/` plus the branch name. On 2026-12-16 there were 68. All 126 repository links in the tickets resolved when there were 67.
 
 - **In the spec, link to the tag**, never to the branch: `blob/evidence/experiment/shell-sandboxes/…`.
 - **If a branch is deleted**, links that use its name break. Put `evidence/` before the branch name to fix one. Links that use a commit keep working.
@@ -271,5 +293,5 @@ Every research, experiment and prototype branch the decisions cite has a signed 
 [102]: https://github.com/ivanhxlabs/evalspan/issues/102#issuecomment-7780736004
 [103]: https://github.com/ivanhxlabs/evalspan/issues/103#issuecomment-7778651920
 [104]: https://github.com/ivanhxlabs/evalspan/issues/104#issuecomment-7782314733
-[105]: https://github.com/ivanhxlabs/evalspan/issues/105
+[105]: https://github.com/ivanhxlabs/evalspan/issues/105#issuecomment-7783584994
 [108]: https://github.com/ivanhxlabs/evalspan/issues/108

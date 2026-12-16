@@ -108,7 +108,7 @@ One launch of the harness to fill a trial. A replacement after an interruption i
 _Avoid_: Run, retry
 
 **Confirmation**:
-A person agreeing at the terminal to the exact work or deletion shown.
+A person agreeing at their own terminal to the exact work or deletion shown.
 _Avoid_: Approval, grant, consent
 
 **Batch owner**:
@@ -209,13 +209,21 @@ Proof that a matching request would have been seen if it had happened. Only with
 One assessor's decision on one check in one trial. EvalSpan, a judge or a person can be the assessor, and a later grade never erases an earlier one.
 _Avoid_: Score, verdict
 
+**Regrade**:
+Grade a batch's saved trials again, with the same checks, corrected ones or another judge, without running new trials.
+_Avoid_: Rerun, rescore
+
 **Judge**:
 A model that grades subjective checks from the criteria and selected evidence, with no tools.
 _Avoid_: Grader, assessor model
 
 **Vote**:
-One reply from a judge. Three valid votes make a grade, decided by two of them.
+One reply from a judge: pass, fail or abstain. Three valid votes make a grade, decided by two that agree on pass or fail.
 _Avoid_: Verdict
+
+**Abstain**:
+A judge saying it can't decide from the evidence. It is a valid vote, but neither a pass nor a fail.
+_Avoid_: Unknown, borderline
 
 **Uncalibrated**:
 Said of a judge's grade when that judge hasn't been tested against answers whose correct grade is known.
