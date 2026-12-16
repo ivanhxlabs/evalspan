@@ -1,0 +1,14 @@
+claude: two sessions in the user's own home (control)
+  of 5: user session worked 5, trial worked 5, user still signed in afterwards 5; refreshes per run [1, 1, 1, 1, 1], reused-token refusals [0, 0, 0, 0, 0]
+claude: user + trial with Keychains linked
+  of 5: user session worked 4, trial worked 3, user still signed in afterwards 2; refreshes per run [1, 1, 1, 1, 1], reused-token refusals [1, 1, 1, 1, 1]
+claude: user + trial with Keychains and .claude linked
+  of 5: user session worked 5, trial worked 5, user still signed in afterwards 5; refreshes per run [1, 1, 1, 1, 1], reused-token refusals [0, 0, 0, 0, 0]
+claude: user + trial with Keychains linked, real CLAUDE_CONFIG_DIR, empty CLAUDE_SECURESTORAGE_CONFIG_DIR
+  of 5: user session worked 3, trial worked 4, user still signed in afterwards 2; refreshes per run [1, 1, 1, 1, 1], reused-token refusals [1, 1, 1, 1, 1]
+pi: two sessions in the user's own home (control)
+  of 5: user session worked 5, trial worked 5, user still signed in afterwards 5; refreshes per run [1, 1, 1, 1, 1], reused-token refusals [0, 0, 0, 0, 0]
+pi: user + trial with the real PI_CODING_AGENT_DIR
+  of 5: user session worked 5, trial worked 5, user still signed in afterwards 5; refreshes per run [1, 1, 1, 1, 1], reused-token refusals [0, 0, 0, 0, 0]
+pi: user + trial with auth.json linked
+  of 5: user session worked 5, trial worked 5, user still signed in afterwards 5; refreshes per run [1, 1, 1, 1, 1], reused-token refusals [0, 0, 0, 0, 0]

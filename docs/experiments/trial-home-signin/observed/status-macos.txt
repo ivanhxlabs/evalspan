@@ -1,0 +1,8 @@
+claude, linked, token valid: exit 0 {'loggedIn': True, 'authMethod': 'claude.ai', 'subscriptionType': 'max'}; provider saw nothing; changed ['.claude']
+claude, linked, token expired: exit 0 {'loggedIn': True, 'authMethod': 'claude.ai', 'subscriptionType': 'max'}; provider saw nothing; changed ['.claude']
+claude, NOT linked, token valid: exit 1 {'loggedIn': False, 'authMethod': 'none'}; provider saw nothing; changed nothing
+claude, NOT linked, token expired: exit 1 {'loggedIn': False, 'authMethod': 'none'}; provider saw nothing; changed nothing
+pi, linked, token valid: exit 0 {'status': 'ready'}; provider saw nothing; changed nothing
+pi, linked, token expired: exit 0 {'status': 'ready'}; provider saw nothing; changed nothing
+pi, NOT linked, token valid: exit 1 {'status': 'not_ready', 'reason': 'credentials_not_configured'}; provider saw nothing; changed nothing
+pi, NOT linked, token expired: exit 1 {'status': 'not_ready', 'reason': 'credentials_not_configured'}; provider saw nothing; changed nothing

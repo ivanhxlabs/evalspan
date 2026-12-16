@@ -1,0 +1,4 @@
+default: signed in True, exit 0; a shell command cannot read the token
+CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1: signed in False, exit 1; a shell command did not run
+ Claude Code could not start: bubblewrap is required for subprocess env scrubbing and isolation. Install with: sudo apt-get install -y bubblewrap, set sandbox.bwrapPath in managed settings, or set CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=0 to disable (loses subprocess isolation).
+ []
