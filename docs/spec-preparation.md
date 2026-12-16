@@ -12,10 +12,10 @@ This is the input for whoever writes the spec. It says which decision wins, whic
 
 **Until then, the later decision wins.** The lists below already apply that rule, so a statement listed as superseded must not reach the spec.
 
-Two tickets must be answered before the spec is complete, because the decisions leave a gap or contradict each other there:
+Two tickets must be answered before the spec is complete, because the decisions leave a gap or rest on settings nobody has tested:
 
-- [What must EvalSpan do when a trial could read the answers to its own case?][104]
 - [Which answers should the spec use where the decisions leave a gap?][105]
+- [Can Claude Code and Codex CLI stop a trial from reading its suite and sign-in files?][108]
 
 ## What to read, by topic
 
@@ -32,7 +32,7 @@ Read the **current** text first. Use the **base** text only for what the current
 | Agent attribution | [Attribution on day one][88] | [Qualification][12] |
 | Running, stopping and resuming | [Local architecture][92], [unattended runs][93] | [Recovery][15], [architecture and technology][23] |
 | Permissions and fakes | [First-release cuts][95], [sandboxes][101], [fakes][97] | [Isolation and billing][10] |
-| What a trial may see | [Trial visibility][58], open question in [this ticket][104] | |
+| What a trial may see | [Protected files][104], untested settings in [this ticket][108] | [Trial visibility][58] |
 | Judges | [First-release cuts][95], [non-Anthropic judge][86], [harness route][80] | [Judge decision][13], [native judge][70], [judge context][76] |
 | Conclusions and comparisons | [Revised conclusions][14a], [comparable trials][8] | [Earlier conclusions][14], [plan, version 1][20] |
 | Commands, JSON and exit codes | [Local architecture][92], [unattended runs][93] | [CLI and JSON][21], [its amendment][21a] |
@@ -125,6 +125,8 @@ Read the **current** text first. Use the **base** text only for what the current
 | [Isolation and billing][10] | Native isolation tools as optional for shell commands | Required on Claude Code and Codex CLI ([cuts][95]) |
 | [Isolation and billing][10] | Establishing the billing route of every caller, child, judge and helper | Report what the harness reports. Never switch account, provider or payment method ([billing scope][38]) |
 | [First-release cuts][95] | The sandbox being on as enough to launch | A check through the harness's own shell must pass first ([sandboxes][101]) |
+| [Trial visibility][58] | "If private material could be reachable and protection cannot be verified, block the affected trial"; on a confirmed breach, stopping all launches | Block only where the harness can deny reads. Pi runs with a warning. A trial that may have read a protected file is set aside, and the batch continues ([protected files][104]) |
+| [Adapter contract][91] | Setting a trial aside only for a different model | Also for a possible read of a protected file ([protected files][104]) |
 | [Isolation and billing][10], [first text][10a] | Everything in the first text that conflicts with the revision | [The revision][10], as changed above |
 
 ### Judges
@@ -184,12 +186,13 @@ Later experiments asked for these, and they are easy to miss.
 
 - Start every harness with the [launch recipe][97]. Codex CLI also needs `allow_login_shell=false`.
 - Use the tested [sandbox settings][101], with approval policy `on-request` on Codex CLI. Open each fake's folder for writing, but keep its program folder read-only.
-- Run the case's setup script first, then link the [sign-in files][102], then run the [four-part check][101].
+- Run the case's setup script first, then link the [sign-in files][102], then run the [four-part check][101] plus a fifth part: [protected and sign-in files can't be read][104].
 - Receive the Codex CLI [telemetry log][103] on the same machine, apply its four-part rule for a complete log, and read hosted web searches from the stream.
 
 **Limits to state plainly**
 
 - EvalSpan checks only the fakes a plan declares. On Pi, [nothing stops an undeclared command][95].
+- On Pi, a script that reads a protected file without naming it [goes unnoticed][104], and the trial counts.
 - A confirmation at a terminal [isn't proof that a person answered][93].
 - Signed-in Codex CLI telemetry [holds the account ID and email][103]. Saved evidence keeps both, and scrubbing must remove both.
 - `show` output read by a coding agent [goes to that agent's provider][94].
@@ -267,5 +270,6 @@ Every research, experiment and prototype branch the decisions cite has a signed 
 [101]: https://github.com/ivanhxlabs/evalspan/issues/101#issuecomment-7779489847
 [102]: https://github.com/ivanhxlabs/evalspan/issues/102#issuecomment-7780736004
 [103]: https://github.com/ivanhxlabs/evalspan/issues/103#issuecomment-7778651920
-[104]: https://github.com/ivanhxlabs/evalspan/issues/104
+[104]: https://github.com/ivanhxlabs/evalspan/issues/104#issuecomment-7782314733
 [105]: https://github.com/ivanhxlabs/evalspan/issues/105
+[108]: https://github.com/ivanhxlabs/evalspan/issues/108

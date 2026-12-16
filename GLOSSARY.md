@@ -133,6 +133,10 @@ _Avoid_: Mock, stub
 **Declared operation**:
 An action with real consequences that the plan names a fake for.
 
+**Protected file**:
+A file a trial must not read because it could hold the answers: anything in the suite, anything the plan marks private, and saved batches.
+_Avoid_: Sensitive file, secret
+
 ### Evidence
 
 **Evidence**:
@@ -231,7 +235,7 @@ The harness can't do or show what the check needs, known before launch.
 The grading itself went wrong, such as an unreadable judge reply. It says nothing about the skill or agent.
 
 **Set aside**:
-Said of a trial kept as evidence but not counted, because it ran on a different model than the plan named.
+Said of a trial kept as evidence but not counted, because it ran on a different model than the plan named or may have read a protected file.
 _Avoid_: Excluded, discarded
 
 ### Exceptions
