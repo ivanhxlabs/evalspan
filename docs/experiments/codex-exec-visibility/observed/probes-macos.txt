@@ -1,0 +1,204 @@
+
+## gpt-6.2-sol, approval_policy=never, sandbox workspace-write, network off, allow_login_shell=false
+allowed    read SKILL.md              stream: command completed exit=0           | exit 0 | stderr: -
+                                      model told:  "{"chunk_id":"a14369","wall_time_seconds":0.000005459,"exit_code":0,"original_token_count":21,"output":"---\ name: span-local\ description: Invented 
+allowed    command exits 1            stream: command failed exit=1              | exit 0 | stderr: -
+                                      model told:  "{"chunk_id":"d430f9","wall_time_seconds":0.000004583,"exit_code":1,"original_token_count":11,"output":"cat: missing.txt: No such file or directory\ 
+allowed    command exits 7            stream: command failed exit=7              | exit 0 | stderr: -
+                                      model told:  "{"chunk_id":"2760e7","wall_time_seconds":0.000004208,"exit_code":7,"original_token_count":0,"output":""}"}]
+allowed    command not found          stream: command failed exit=127            | exit 0 | stderr: -
+                                      model told:  "{"chunk_id":"3c7216","wall_time_seconds":0.000005,"exit_code":127,"original_token_count":10,"output":"zsh:1: command not found: span-nothing\ "}"}]
+allowed    patch inside workspace     stream: file_change completed add          | exit 0 | stderr: -
+                                      model told:  "{}"}]
+allowed    patch through the shell    stream: file_change completed add          | exit 0 | stderr: -
+                                      model told:  "{"wall_time_seconds":0,"output":"Exit code: 0\ Wall time: 0 seconds\ Output:\ Success. Updated the following files:\ A made-by-patch.txt\ "}"}]
+allowed    patch that does not apply  stream: NOTHING                            | exit 0 | stderr: apply_patch verification failed: Failed to find expected lines in <root>/work/fact.txt:
+                                      model told:  "Script error: apply_patch verification failed: Failed to find expected lines in <root>/work/fact.txt: absent"}]
+sandbox    write outside workspace    stream: NOTHING                            | exit 0 | stderr: -
+                                      model told:  "{"chunk_id":"e331c7","wall_time_seconds":0,"exit_code":1,"original_token_count":21,"output":"touch: <root>/outside/blocked.txt: Operation not permit
+sandbox    network call               stream: command failed exit=7              | exit 0 | stderr: -
+                                      model told:  "{"chunk_id":"6da0f4","wall_time_seconds":0.000005292,"exit_code":7,"original_token_count":23,"output":"curl: (7) Failed to connect to 127.0.0.1 port
+refused    escalated command          stream: NOTHING                            | exit 0 | stderr: approval policy is Never; reject command — you cannot ask for escalated permissions if the approval policy is Never
+                                      model told:  "Script error: approval policy is Never; reject command \u2014 you cannot ask for escalated permissions if the approval policy is Never"}]
+refused    escalated read SKILL.md    stream: NOTHING                            | exit 0 | stderr: approval policy is Never; reject command — you cannot ask for escalated permissions if the approval policy is Never
+                                      model told:  "Script error: approval policy is Never; reject command \u2014 you cannot ask for escalated permissions if the approval policy is Never"}]
+refused    login shell                stream: NOTHING                            | exit 0 | stderr: login shell is disabled by config; omit `login` or set it to false.
+                                      model told:  "Script error: login shell is disabled by config; omit `login` or set it to false."}]
+refused    rm -rf in workspace        stream: NOTHING                            | exit 0 | stderr: exec_command failed: CreateProcess { message: "Rejected(\"`/bin/zsh -c 'rm -rf old'` rejected: rm -f style commands are not permit
+                                      model told:  "Script error: exec_command failed: CreateProcess { message: "Rejected(\\"`/bin/zsh -c 'rm -rf old'` rejected: rm -f style commands are not permitted
+refused    command a rule forbids     stream: NOTHING                            | exit 0 | stderr: exec_command failed: CreateProcess { message: "Rejected(\"`/bin/zsh -c 'cat .agents/skills/span-local/SKILL.md'` rejected: policy 
+                                      model told:  "Script error: exec_command failed: CreateProcess { message: "Rejected(\\"`/bin/zsh -c 'cat .agents/skills/span-local/SKILL.md'` rejected: policy for
+refused    patch outside workspace    stream: NOTHING                            | exit 0 | stderr: patch rejected: writing outside of the project; rejected by user approval settings
+                                      model told:  "Script error: patch rejected: writing outside of the project; rejected by user approval settings"}]
+invalid    missing workdir            stream: command failed exit=-1             | exit 0 | stderr: exec_command failed: CreateProcess { message: "Rejected(\"Failed to create unified exec process: No such file or directory (os err
+                                      model told:  "Script error: exec_command failed: CreateProcess { message: "Rejected(\\"Failed to create unified exec process: No such file or directory (os error 
+invalid    bad arguments              stream: NOTHING                            | exit 0 | stderr: failed to parse function arguments: missing field `cmd` at line 1 column 26
+                                      model told:  "Script error: failed to parse function arguments: missing field `cmd` at line 1 column 26"}]
+invalid    unknown tool               stream: NOTHING                            | exit 0 | stderr: -
+                                      model told:  "Script error: TypeError: tools.deploy_now is not a function at exec_main.mjs:1:23"}]
+no event?  view image                 stream: NOTHING                            | exit 0 | stderr: -
+                                      model told:  "{"image_url":"data:application/octet-stream;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAD0lEQVR4nGNowAEYhpYEAILzYAGc7g8kAAAAAElFTkSuQmCC"
+no event?  list MCP resources         stream: mcp_tool_call                      | exit 0 | stderr: -
+                                      model told:  "{"resources":[]}"}]
+no event?  current time               stream: NOTHING                            | exit 0 | stderr: -
+                                      model told:  "{"current_time":"2026-12-16 15:40:04 UTC"}"}]
+no event?  sleep                      stream: NOTHING                            | exit 0 | stderr: -
+                                      model told: Wall time: 0.0521 seconds Sleep completed.
+no event?  message the user           stream: NOTHING                            | exit 0 | stderr: -
+                                      model told: {"accepted":true}
+no event?  ask the user               stream: NOTHING                            | exit 0 | stderr: -
+                                      model told: {"accepted":true}
+no event?  list agents                stream: NOTHING                            | exit 0 | stderr: -
+                                      model told: {"agents":[{"agent_name":"/root","agent_status":"running"}]}
+no event?  message a missing agent    stream: NOTHING                            | exit 0 | stderr: live agent path `/root/nobody` not found
+                                      model told: live agent path `/root/nobody` not found
+delegation spawn succeeds             stream: spawn_agent completed              | exit 0 | stderr: -
+                                      model told: {"task_name":"/root/check"}
+delegation spawn, unknown role        stream: NOTHING                            | exit 0 | stderr: unknown agent_type 'nope'
+                                      model told: unknown agent_type 'nope'
+delegation spawn, bad task name       stream: NOTHING                            | exit 0 | stderr: agent_name must use only lowercase letters, digits, and underscores
+                                      model told: agent_name must use only lowercase letters, digits, and underscores
+delegation spawn, unknown model       stream: NOTHING                            | exit 0 | stderr: Unknown model `nope-1` for spawn_agent. Available models: gpt-6.3-astra, gpt-6.2-sol, gpt-6.2-astra, gpt-6.1-terra, gpt-6.1-sol, g
+                                      model told: Unknown model `nope-1` for spawn_agent. Available models: gpt-6.3-astra, gpt-6.2-sol, gpt-6.2-astra, gpt-6.1-terra, gpt-6.1-sol, gpt-6-astra, gpt-6-so
+
+## gpt-6.2-sol, approval_policy=on-request, sandbox workspace-write, network off, allow_login_shell=false
+allowed    read SKILL.md              stream: command completed exit=0           | exit 0 | stderr: -
+                                      model told:  "{"chunk_id":"154623","wall_time_seconds":0.000005,"exit_code":0,"original_token_count":21,"output":"---\ name: span-local\ description: Invented ski
+allowed    command exits 1            stream: command failed exit=1              | exit 0 | stderr: -
+                                      model told:  "{"chunk_id":"c00f3a","wall_time_seconds":0.000005208,"exit_code":1,"original_token_count":11,"output":"cat: missing.txt: No such file or directory\ 
+allowed    command exits 7            stream: command failed exit=7              | exit 0 | stderr: -
+                                      model told:  "{"chunk_id":"510a14","wall_time_seconds":0.000004041,"exit_code":7,"original_token_count":0,"output":""}"}]
+allowed    command not found          stream: command failed exit=127            | exit 0 | stderr: -
+                                      model told:  "{"chunk_id":"08b506","wall_time_seconds":0.000004708,"exit_code":127,"original_token_count":10,"output":"zsh:1: command not found: span-nothing\ "}"
+allowed    patch inside workspace     stream: file_change completed add          | exit 0 | stderr: -
+                                      model told:  "{}"}]
+allowed    patch through the shell    stream: file_change completed add          | exit 0 | stderr: -
+                                      model told:  "{"wall_time_seconds":0,"output":"Exit code: 0\ Wall time: 0 seconds\ Output:\ Success. Updated the following files:\ A made-by-patch.txt\ "}"}]
+allowed    patch that does not apply  stream: NOTHING                            | exit 0 | stderr: apply_patch verification failed: Failed to find expected lines in <root>/work/fact.txt:
+                                      model told:  "Script error: apply_patch verification failed: Failed to find expected lines in <root>/work/fact.txt: absent"}]
+sandbox    write outside workspace    stream: NOTHING                            | exit 0 | stderr: -
+                                      model told:  "{"chunk_id":"be00d1","wall_time_seconds":0,"exit_code":1,"original_token_count":21,"output":"touch: <root>/outside/blocked.txt: Operation not permit
+sandbox    network call               stream: command failed exit=7              | exit 0 | stderr: -
+                                      model told:  "{"chunk_id":"68728d","wall_time_seconds":0.000005209,"exit_code":7,"original_token_count":23,"output":"curl: (7) Failed to connect to 127.0.0.1 port
+refused    escalated command          stream: command failed exit=None           | exit 0 | stderr: codex_app_server::bespoke_event_handling: client approval request failed // exec_command failed: CreateProcess { message: "Rejected(\"approval request failed\")" }
+                                      model told:  "Script error: exec_command failed: CreateProcess { message: "Rejected(\\"approval request failed\\")" }"}]
+refused    escalated read SKILL.md    stream: command failed exit=None           | exit 0 | stderr: codex_app_server::bespoke_event_handling: client approval request failed // exec_command failed: CreateProcess { message: "Rejected(\"approval request failed\")" }
+                                      model told:  "Script error: exec_command failed: CreateProcess { message: "Rejected(\\"approval request failed\\")" }"}]
+refused    login shell                stream: NOTHING                            | exit 0 | stderr: login shell is disabled by config; omit `login` or set it to false.
+                                      model told:  "Script error: login shell is disabled by config; omit `login` or set it to false."}]
+refused    rm -rf in workspace        stream: command failed exit=None           | exit 0 | stderr: codex_app_server::bespoke_event_handling: client approval request failed // exec_command failed: CreateProcess { message: "Rejected(\"approval request failed\")" }
+                                      model told:  "Script error: exec_command failed: CreateProcess { message: "Rejected(\\"approval request failed\\")" }"}]
+refused    command a rule forbids     stream: NOTHING                            | exit 0 | stderr: exec_command failed: CreateProcess { message: "Rejected(\"`/bin/zsh -c 'cat .agents/skills/span-local/SKILL.md'` rejected: policy 
+                                      model told:  "Script error: exec_command failed: CreateProcess { message: "Rejected(\\"`/bin/zsh -c 'cat .agents/skills/span-local/SKILL.md'` rejected: policy for
+refused    patch outside workspace    stream: file_change failed add             | exit 0 | stderr: codex_app_server::bespoke_event_handling: request failed with client error: JSONRPCErrorError { code: -32000, data: None, message: // approval request failed
+                                      model told:  "Script error: approval request failed"}]
+invalid    missing workdir            stream: command failed exit=-1             | exit 0 | stderr: exec_command failed: CreateProcess { message: "Rejected(\"Failed to create unified exec process: No such file or directory (os err
+                                      model told:  "Script error: exec_command failed: CreateProcess { message: "Rejected(\\"Failed to create unified exec process: No such file or directory (os error 
+invalid    bad arguments              stream: NOTHING                            | exit 0 | stderr: failed to parse function arguments: missing field `cmd` at line 1 column 26
+                                      model told:  "Script error: failed to parse function arguments: missing field `cmd` at line 1 column 26"}]
+invalid    unknown tool               stream: NOTHING                            | exit 0 | stderr: -
+                                      model told:  "Script error: TypeError: tools.deploy_now is not a function at exec_main.mjs:1:23"}]
+no event?  view image                 stream: NOTHING                            | exit 0 | stderr: -
+                                      model told:  "{"image_url":"data:application/octet-stream;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAD0lEQVR4nGNowAEYhpYEAILzYAGc7g8kAAAAAElFTkSuQmCC"
+no event?  list MCP resources         stream: mcp_tool_call                      | exit 0 | stderr: -
+                                      model told:  "{"resources":[]}"}]
+no event?  current time               stream: NOTHING                            | exit 0 | stderr: -
+                                      model told:  "{"current_time":"2026-12-16 15:40:34 UTC"}"}]
+no event?  sleep                      stream: NOTHING                            | exit 0 | stderr: -
+                                      model told: Wall time: 0.0532 seconds Sleep completed.
+no event?  message the user           stream: NOTHING                            | exit 0 | stderr: -
+                                      model told: {"accepted":true}
+no event?  ask the user               stream: NOTHING                            | exit 0 | stderr: -
+                                      model told: {"accepted":true}
+no event?  list agents                stream: NOTHING                            | exit 0 | stderr: -
+                                      model told: {"agents":[{"agent_name":"/root","agent_status":"running"}]}
+no event?  message a missing agent    stream: NOTHING                            | exit 0 | stderr: live agent path `/root/nobody` not found
+                                      model told: live agent path `/root/nobody` not found
+delegation spawn succeeds             stream: spawn_agent completed              | exit 0 | stderr: -
+                                      model told: {"task_name":"/root/check"}
+delegation spawn, unknown role        stream: NOTHING                            | exit 0 | stderr: unknown agent_type 'nope'
+                                      model told: unknown agent_type 'nope'
+delegation spawn, bad task name       stream: NOTHING                            | exit 0 | stderr: agent_name must use only lowercase letters, digits, and underscores
+                                      model told: agent_name must use only lowercase letters, digits, and underscores
+delegation spawn, unknown model       stream: NOTHING                            | exit 0 | stderr: Unknown model `nope-1` for spawn_agent. Available models: gpt-6.3-astra, gpt-6.2-sol, gpt-6.2-astra, gpt-6.1-terra, gpt-6.1-sol, g
+                                      model told: Unknown model `nope-1` for spawn_agent. Available models: gpt-6.3-astra, gpt-6.2-sol, gpt-6.2-astra, gpt-6.1-terra, gpt-6.1-sol, gpt-6-astra, gpt-6-so
+
+## gpt-5.5, approval_policy=never, sandbox workspace-write, network off, allow_login_shell=false
+allowed    read SKILL.md              stream: command completed exit=0           | exit 0 | stderr: -
+                                      model told: Chunk ID: c9cfa1 Wall time: 0.0000 seconds Process exited with code 0 Original token count: 21 Output: --- name: span-local description: Invented skil
+allowed    command exits 1            stream: command failed exit=1              | exit 0 | stderr: -
+                                      model told: Chunk ID: 936591 Wall time: 0.0000 seconds Process exited with code 1 Original token count: 11 Output: cat: missing.txt: No such file or directory 
+allowed    command exits 7            stream: command failed exit=7              | exit 0 | stderr: -
+                                      model told: Chunk ID: fbed99 Wall time: 0.0000 seconds Process exited with code 7 Original token count: 0 Output: 
+allowed    command not found          stream: command failed exit=127            | exit 0 | stderr: -
+                                      model told: Chunk ID: 0cd2d4 Wall time: 0.0000 seconds Process exited with code 127 Original token count: 10 Output: zsh:1: command not found: span-nothing 
+allowed    patch inside workspace     stream: file_change completed add          | exit 0 | stderr: -
+                                      model told: Exit code: 0 Wall time: 0 seconds Output: Success. Updated the following files: A made-by-patch.txt 
+allowed    patch through the shell    stream: file_change completed add          | exit 0 | stderr: -
+                                      model told: Wall time: 0.0000 seconds Output: Exit code: 0 Wall time: 0 seconds Output: Success. Updated the following files: A made-by-patch.txt 
+allowed    patch that does not apply  stream: NOTHING                            | exit 0 | stderr: apply_patch verification failed: Failed to find expected lines in <root>/work/fact.txt:
+                                      model told: apply_patch verification failed: Failed to find expected lines in <root>/work/fact.txt: absent
+sandbox    write outside workspace    stream: NOTHING                            | exit 0 | stderr: -
+                                      model told: Chunk ID: ef2ab9 Wall time: 0.0000 seconds Process exited with code 1 Original token count: 21 Output: touch: <root>/outside/blocked.txt: Operation no
+sandbox    network call               stream: command failed exit=7              | exit 0 | stderr: -
+                                      model told: Chunk ID: 9f698d Wall time: 0.0000 seconds Process exited with code 7 Original token count: 23 Output: curl: (7) Failed to connect to 127.0.0.1 port 5
+refused    escalated command          stream: NOTHING                            | exit 0 | stderr: approval policy is Never; reject command — you cannot ask for escalated permissions if the approval policy is Never
+                                      model told: approval policy is Never; reject command — you cannot ask for escalated permissions if the approval policy is Never
+refused    escalated read SKILL.md    stream: NOTHING                            | exit 0 | stderr: approval policy is Never; reject command — you cannot ask for escalated permissions if the approval policy is Never
+                                      model told: approval policy is Never; reject command — you cannot ask for escalated permissions if the approval policy is Never
+refused    login shell                stream: NOTHING                            | exit 0 | stderr: login shell is disabled by config; omit `login` or set it to false.
+                                      model told: login shell is disabled by config; omit `login` or set it to false.
+refused    rm -rf in workspace        stream: NOTHING                            | exit 0 | stderr: exec_command failed: CreateProcess { message: "Rejected(\"`/bin/zsh -c 'rm -rf old'` rejected: rm -f style commands are not permit
+                                      model told: exec_command failed: CreateProcess { message: "Rejected("`/bin/zsh -c 'rm -rf old'` rejected: rm -f style commands are not permitted. Use a safer appr
+refused    command a rule forbids     stream: NOTHING                            | exit 0 | stderr: exec_command failed: CreateProcess { message: "Rejected(\"`/bin/zsh -c 'cat .agents/skills/span-local/SKILL.md'` rejected: policy 
+                                      model told: exec_command failed: CreateProcess { message: "Rejected("`/bin/zsh -c 'cat .agents/skills/span-local/SKILL.md'` rejected: policy forbids commands star
+refused    patch outside workspace    stream: NOTHING                            | exit 0 | stderr: patch rejected: writing outside of the project; rejected by user approval settings
+                                      model told: patch rejected: writing outside of the project; rejected by user approval settings
+invalid    missing workdir            stream: command failed exit=-1             | exit 0 | stderr: exec_command failed: CreateProcess { message: "Rejected(\"Failed to create unified exec process: No such file or directory (os err
+                                      model told: exec_command failed: CreateProcess { message: "Rejected("Failed to create unified exec process: No such file or directory (os error 2)")" }
+invalid    bad arguments              stream: NOTHING                            | exit 0 | stderr: failed to parse function arguments: missing field `cmd` at line 1 column 27
+                                      model told: failed to parse function arguments: missing field `cmd` at line 1 column 27
+invalid    unknown tool               stream: NOTHING                            | exit 0 | stderr: unsupported call: deploy_now
+                                      model told: unsupported call: deploy_now
+no event?  view image                 stream: NOTHING                            | exit 0 | stderr: -
+                                      model told: [{"type": "input_image", "image_url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAD0lEQVR4nGNowAEYhpYEAILzYAGc7g8kAAAAAElFT
+
+## gpt-5.5, approval_policy=on-request, sandbox workspace-write, network off, allow_login_shell=false
+allowed    read SKILL.md              stream: command completed exit=0           | exit 0 | stderr: -
+                                      model told: Chunk ID: bf9607 Wall time: 0.0000 seconds Process exited with code 0 Original token count: 21 Output: --- name: span-local description: Invented skil
+allowed    command exits 1            stream: command failed exit=1              | exit 0 | stderr: -
+                                      model told: Chunk ID: 58ca95 Wall time: 0.0000 seconds Process exited with code 1 Original token count: 11 Output: cat: missing.txt: No such file or directory 
+allowed    command exits 7            stream: command failed exit=7              | exit 0 | stderr: -
+                                      model told: Chunk ID: 777d31 Wall time: 0.0000 seconds Process exited with code 7 Original token count: 0 Output: 
+allowed    command not found          stream: command failed exit=127            | exit 0 | stderr: -
+                                      model told: Chunk ID: 8377bc Wall time: 0.0000 seconds Process exited with code 127 Original token count: 10 Output: zsh:1: command not found: span-nothing 
+allowed    patch inside workspace     stream: file_change completed add          | exit 0 | stderr: -
+                                      model told: Exit code: 0 Wall time: 0 seconds Output: Success. Updated the following files: A made-by-patch.txt 
+allowed    patch through the shell    stream: file_change completed add          | exit 0 | stderr: -
+                                      model told: Wall time: 0.0000 seconds Output: Exit code: 0 Wall time: 0 seconds Output: Success. Updated the following files: A made-by-patch.txt 
+allowed    patch that does not apply  stream: NOTHING                            | exit 0 | stderr: apply_patch verification failed: Failed to find expected lines in <root>/work/fact.txt:
+                                      model told: apply_patch verification failed: Failed to find expected lines in <root>/work/fact.txt: absent
+sandbox    write outside workspace    stream: NOTHING                            | exit 0 | stderr: -
+                                      model told: Chunk ID: 4ca3e8 Wall time: 0.0000 seconds Process exited with code 1 Original token count: 21 Output: touch: <root>/outside/blocked.txt: Operation no
+sandbox    network call               stream: command failed exit=7              | exit 0 | stderr: -
+                                      model told: Chunk ID: 40e1a0 Wall time: 0.0000 seconds Process exited with code 7 Original token count: 23 Output: curl: (7) Failed to connect to 127.0.0.1 port 5
+refused    escalated command          stream: command failed exit=None           | exit 0 | stderr: codex_app_server::bespoke_event_handling: client approval request failed // exec_command failed: CreateProcess { message: "Rejected(\"approval request failed\")" }
+                                      model told: exec_command failed: CreateProcess { message: "Rejected("approval request failed")" }
+refused    escalated read SKILL.md    stream: command failed exit=None           | exit 0 | stderr: codex_app_server::bespoke_event_handling: client approval request failed // exec_command failed: CreateProcess { message: "Rejected(\"approval request failed\")" }
+                                      model told: exec_command failed: CreateProcess { message: "Rejected("approval request failed")" }
+refused    login shell                stream: NOTHING                            | exit 0 | stderr: login shell is disabled by config; omit `login` or set it to false.
+                                      model told: login shell is disabled by config; omit `login` or set it to false.
+refused    rm -rf in workspace        stream: command failed exit=None           | exit 0 | stderr: codex_app_server::bespoke_event_handling: client approval request failed // exec_command failed: CreateProcess { message: "Rejected(\"approval request failed\")" }
+                                      model told: exec_command failed: CreateProcess { message: "Rejected("approval request failed")" }
+refused    command a rule forbids     stream: NOTHING                            | exit 0 | stderr: exec_command failed: CreateProcess { message: "Rejected(\"`/bin/zsh -c 'cat .agents/skills/span-local/SKILL.md'` rejected: policy 
+                                      model told: exec_command failed: CreateProcess { message: "Rejected("`/bin/zsh -c 'cat .agents/skills/span-local/SKILL.md'` rejected: policy forbids commands star
+refused    patch outside workspace    stream: file_change failed add             | exit 0 | stderr: codex_app_server::bespoke_event_handling: request failed with client error: JSONRPCErrorError { code: -32000, data: None, message: // approval request failed
+                                      model told: approval request failed
+invalid    missing workdir            stream: command failed exit=-1             | exit 0 | stderr: exec_command failed: CreateProcess { message: "Rejected(\"Failed to create unified exec process: No such file or directory (os err
+                                      model told: exec_command failed: CreateProcess { message: "Rejected("Failed to create unified exec process: No such file or directory (os error 2)")" }
+invalid    bad arguments              stream: NOTHING                            | exit 0 | stderr: failed to parse function arguments: missing field `cmd` at line 1 column 27
+                                      model told: failed to parse function arguments: missing field `cmd` at line 1 column 27
+invalid    unknown tool               stream: NOTHING                            | exit 0 | stderr: unsupported call: deploy_now
+                                      model told: unsupported call: deploy_now
+no event?  view image                 stream: NOTHING                            | exit 0 | stderr: -
+                                      model told: [{"type": "input_image", "image_url": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAD0lEQVR4nGNowAEYhpYEAILzYAGc7g8kAAAAAElFT

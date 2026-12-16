@@ -1,0 +1,20 @@
+# model
+trusted by hash, gpt-6.2-sol high                  hook says model='gpt-6.2-sol' | model service got ['gpt-6.2-sol'] ['high'] | hooks that ran: ['ours.out'] | exit 0 | stdout notes: - | stderr: -
+trusted by hash, gpt-5.5 low                       hook says model='gpt-5.5' | model service got ['gpt-5.5'] ['low'] | hooks that ran: ['ours.out'] | exit 0 | stdout notes: - | stderr: -
+trusted by hash, model Codex does not know         hook says model='made-up-model' | model service got ['made-up-model'] ['high'] | hooks that ran: ['ours.out'] | exit 0 | stdout notes: ['Model metadata for `made-up-model` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.'] | stderr: -
+  full input: {"session_id": "01a27f85-e43a-79a2-bfb6-8e62de361e5e", "transcript_path": null, "cwd": "/tmp/codexlab-4tdd7b27/work", "hook_event_name": "SessionStart", "model": "gpt-6.2-sol", "permission_mode": "bypassPermissions", "source": "startup"}
+# trust
+not trusted                                        hook says model=None | model service got ['gpt-6.2-sol'] ['high'] | hooks that ran: none | exit 0 | stdout notes: - | stderr: -
+trust bypass flag                                  hook says model='gpt-6.2-sol' | model service got ['gpt-6.2-sol'] ['high'] | hooks that ran: ['ours.out'] | exit 0 | stdout notes: ['`--dangerously-bypass-hook-trust` is enabled. Enabled hooks may run without review for this invocation.', '`--dangerously-bypass-hook-trust` is enabled. Enabled hooks may run without review for this invocation.'] | stderr: -
+trusted hash is for another command                hook says model=None | model service got ['gpt-6.2-sol'] ['high'] | hooks that ran: none | exit 0 | stdout notes: - | stderr: -
+# hooks the user and project already have (never trusted)
+ours trusted by hash                               hook says model='gpt-6.2-sol' | model service got ['gpt-6.2-sol'] ['high'] | hooks that ran: ['ours.out'] | exit 0 | stdout notes: - | stderr: -
+trust bypass flag                                  hook says model='gpt-6.2-sol' | model service got ['gpt-6.2-sol'] ['high'] | hooks that ran: ['ours.out', 'project.out', 'user.out'] | exit 0 | stdout notes: ['`--dangerously-bypass-hook-trust` is enabled. Enabled hooks may run without review for this invocation.', '`--dangerously-bypass-hook-trust` is enabled. Enabled hooks may run without review for this invocation.'] | stderr: -
+ours by hash, user hook already trusted            hook says model='gpt-6.2-sol' | model service got ['gpt-6.2-sol'] ['high'] | hooks that ran: ['ours.out', 'user.out'] | exit 0 | stdout notes: - | stderr: -
+same, plus --ignore-user-config                    hook says model='gpt-6.2-sol' | model service got ['gpt-6.2-sol'] ['high'] | hooks that ran: ['ours.out'] | exit 0 | stdout notes: - | stderr: ['for this and future chats in the project, including MCP commands outside the sandbox. Explicitly untrusted projects must have their trust setting updated first.']
+# failures
+hook exits 1                                       hook says model=None | model service got ['gpt-6.2-sol'] ['high'] | hooks that ran: none | exit 0 | stdout notes: - | stderr: -
+hook exits 2                                       hook says model=None | model service got ['gpt-6.2-sol'] ['high'] | hooks that ran: none | exit 0 | stdout notes: - | stderr: -
+hook command missing                               hook says model=None | model service got ['gpt-6.2-sol'] ['high'] | hooks that ran: none | exit 0 | stdout notes: - | stderr: -
+hook times out                                     hook says model=None | model service got ['gpt-6.2-sol'] ['high'] | hooks that ran: none | exit 0 | stdout notes: - | stderr: -
+--disable hooks                                    hook says model=None | model service got ['gpt-6.2-sol'] ['high'] | hooks that ran: none | exit 0 | stdout notes: - | stderr: -

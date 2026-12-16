@@ -1,0 +1,6 @@
+offered by default: clock.sleep, collaboration.followup_task, collaboration.interrupt_agent, collaboration.list_agents, collaboration.send_message, collaboration.spawn_agent, collaboration.wait_agent, functions.exec, functions.list_agent_models, functions.request_user_input_async, functions.send_message_to_user_async, functions.wait, in scripts: apply_patch, in scripts: clock__curr_time, in scripts: exec_command, in scripts: list_mcp_resource_templates, in scripts: list_mcp_resources, in scripts: read_mcp_resource, in scripts: view_image, in scripts: write_stdin
+--disable view_image removes: in scripts: view_image
+--disable sleep_tool removes: clock.sleep
+agents.enabled=false removes: collaboration.followup_task, collaboration.interrupt_agent, collaboration.list_agents, collaboration.send_message, collaboration.spawn_agent, collaboration.wait_agent, functions.list_agent_models
+tools.experimental_request_user_input.enabled=false removes: functions.request_user_input_async
+--disable multi_agent --disable multi_agent_v2 removes: nothing

@@ -1,0 +1,9 @@
+approval_policy not set -> escalated command: [("'touch <root>/outside/x'", 'failed', None, '')]
+approval_policy never -> escalated command: NOTHING
+approval_policy on-request -> escalated command: [("'touch <root>/outside/x'", 'failed', None, '')]
+typed into sh, no tty: [('sh', 'completed', 0, '')] | model told d\\":\\"c3a51a\\",\\"wall_time_seconds\\":0.000004666,\\"exit_code\\":0,\\"original_token_count\\":0,\\"output\\":\\"\\"}"}, {"type": "input_text", "text": "Script error:\\nfailed to parse function arguments: missing field `session_id` at line 1 column 79"}]'}
+gpt-6.2-sol no delay -> denied command shown in 0 of 5
+gpt-6.2-sol sleep 0.2 in ~/.zshenv -> denied command shown in 5 of 5
+gpt-5.5 no delay -> denied command shown in 0 of 5
+gpt-5.5 sleep 0.2 in ~/.zshenv -> denied command shown in 5 of 5
+external hosts Codex tried, all refused: ['CONNECT github.com:443']

@@ -1,0 +1,23 @@
+
+## gpt-6.2-sol
+  10 requests, one command each, run 1           ALL SHOWN, IN ORDER | exit 0 | files ['made.txt']
+  10 requests, one command each, run 2           ALL SHOWN, IN ORDER | exit 0 | files ['made.txt']
+  10 requests, one command each, run 3           ALL SHOWN, IN ORDER | exit 0 | files ['made.txt']
+  60 quick commands                              ALL SHOWN, IN ORDER | exit 0 | files []
+  still running when the turn ends               [] | unfinished: ["'sleep 4; echo late > made-late.txt'"] | exit 0 | files []
+  typed into a running shell                     [('sh', 0)] | exit 0 | files []
+      items: [('/usr/bin/zsh -c sh', "sh: 0: can't access tty; job control turned off\r\n$ cat .agents/skills/span-local/SKILL.md\r")]
+  one script, commands in sequence               ALL SHOWN, IN ORDER | exit 0 | files ['made.txt']
+  one script, four commands in parallel          [('sleep 0.1; echo p3', 0), ('sleep 0.2; echo p2', 0), ('sleep 0.3; echo p1', 0), ('sleep 0.4; echo p0', 0)] | exit 0 | files []
+  script ignores the result                      [('cat fact.txt', 0)] | exit 0 | files []
+  script throws after the command                [('cat fact.txt', 0)] | exit 0 | files []
+  script ends without awaiting (quick)           [] | exit 0 | files []
+  script ends without awaiting (1 s)             [] | exit 0 | files []
+  syntax error, nothing runs                     [] | exit 0 | files []
+
+## gpt-5.5
+  10 requests, one command each, run 1           ALL SHOWN, IN ORDER | exit 0 | files ['made.txt']
+  10 requests, one command each, run 2           ALL SHOWN, IN ORDER | exit 0 | files ['made.txt']
+  10 requests, one command each, run 3           ALL SHOWN, IN ORDER | exit 0 | files ['made.txt']
+  60 quick commands                              ALL SHOWN, IN ORDER | exit 0 | files []
+  still running when the turn ends               [] | unfinished: ["'sleep 4; echo late > made-late.txt'"] | exit 0 | files []
