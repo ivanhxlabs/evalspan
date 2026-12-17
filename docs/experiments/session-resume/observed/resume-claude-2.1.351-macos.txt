@@ -1,0 +1,78 @@
+Claude Code 2.1.351, Pi 1.10.0, Codex CLI 0.177.4, macOS
+
+# Claude Code
+
+## Control: no earlier conversation
+  exit 0, 2 model requests, counter 202
+  earlier turns in order before the new prompt, once each: NO  (positions [-1, -1, -1, -1, -1, -1, 1346], repeated [])
+  earlier request in the trial's output: no; earlier tool output: no
+  this trial's own request in its output: ['assistant']
+  this trial's command ran in: ['<r>/trials/t1/work']; recorded workspace path sent to the model: no
+  appended instruction sent: yes, in the system prompt, which is separate from the conversation
+
+## Planned: --resume <record file> --fork-session --no-session-persistence --system-prompt-snapshot off: trial 1
+  exit 0, 2 model requests, counter 202
+  earlier turns in order before the new prompt, once each: yes
+  earlier request in the trial's output: no; earlier tool output: no
+  this trial's own request in its output: ['assistant']
+  this trial's command ran in: ['<r>/trials/t1/work']; recorded workspace path sent to the model: no
+  appended instruction sent: yes, in the system prompt, which is separate from the conversation
+  record unchanged: yes
+  changed in the maintainer's own folders: ['.claude/plugins/store/cc-plugin-agents-md_builtin-b049b47b3618.json']
+
+## Planned: --resume <record file> --fork-session --no-session-persistence --system-prompt-snapshot off: trial 2
+  exit 0, 2 model requests, counter 202
+  earlier turns in order before the new prompt, once each: yes
+  earlier request in the trial's output: no; earlier tool output: no
+  this trial's own request in its output: ['assistant']
+  this trial's command ran in: ['<r>/trials/t1/work']; recorded workspace path sent to the model: no
+  appended instruction sent: yes, in the system prompt, which is separate from the conversation
+  record unchanged: yes
+  changed in the maintainer's own folders: ['.claude/plugins/store/cc-plugin-agents-md_builtin-b049b47b3618.json']
+  trial 2 started from the same state as trial 1: yes
+
+## --resume <record file> --no-session-persistence
+  exit 0, 2 model requests, counter 202
+  earlier turns in order before the new prompt, once each: yes
+  earlier request in the trial's output: no; earlier tool output: no
+  this trial's own request in its output: ['assistant']
+  this trial's command ran in: ['<r>/trials/t1/work']; recorded workspace path sent to the model: no
+  record unchanged: yes
+  changed in the maintainer's own folders: ['.claude/plugins/store/cc-plugin-agents-md_builtin-b049b47b3618.json']
+
+## --resume <record file>
+  exit 0, 2 model requests, counter 202
+  earlier turns in order before the new prompt, once each: yes
+  earlier request in the trial's output: no; earlier tool output: no
+  this trial's own request in its output: ['assistant']
+  this trial's command ran in: ['<r>/trials/t1/work']; recorded workspace path sent to the model: no
+  record unchanged: NO, it was written to
+  changed in the maintainer's own folders: nothing
+
+## --resume <record file> --fork-session
+  exit 0, 2 model requests, counter 202
+  earlier turns in order before the new prompt, once each: yes
+  earlier request in the trial's output: no; earlier tool output: no
+  this trial's own request in its output: ['assistant']
+  this trial's command ran in: ['<r>/trials/t1/work']; recorded workspace path sent to the model: no
+  record unchanged: yes
+  changed in the maintainer's own folders: ['.claude/plugins/store/cc-plugin-agents-md_builtin-b049b47b3618.json', '.claude/projects/-Users-Shared-evalspan-lab-8-cjhr9v-trials-t1-work/c7bc1e97-a17f-455e-9104-a25acc34b415.jsonl']
+
+## By id, copied into the real .claude/projects/<trial workspace>, with the planned flags
+  exit 0, 2 model requests, counter 202
+  earlier turns in order before the new prompt, once each: yes
+  earlier request in the trial's output: no; earlier tool output: no
+  this trial's own request in its output: ['assistant']
+  this trial's command ran in: ['<r>/trials/t1/work']; recorded workspace path sent to the model: no
+  record unchanged: yes
+  changed in the maintainer's own folders: ['.claude/plugins/store/cc-plugin-agents-md_builtin-b049b47b3618.json']
+
+## A record file that doesn't exist
+  exit 1, 0 model requests: No conversation found with session ID: 32709a1d-ba9b-47f7-a4e2-a9155932b8d9
+
+## A record Claude Code wrote itself, with OLD-SYSTEM-TEXT appended
+  attachments it holds: ['date', 'environment', 'model', 'prompt_snapshot', 'remote_session_change', 'session_context']
+  resumed with NEW-SYSTEM-TEXT appended, snapshot default: exit 0, recorded text sent True, new text sent False
+  resumed with NEW-SYSTEM-TEXT appended, --system-prompt-snapshot off: exit 0, recorded text sent False, new text sent True
+
+Hosts the proxy refused: none

@@ -1,0 +1,225 @@
+Claude Code 2.1.348, Pi 1.10.0, Codex CLI 0.177.4, macOS
+
+# Claude Code
+
+## Control: no earlier conversation
+  exit 0, 2 model requests, counter 202
+  earlier turns in order before the new prompt, once each: NO  (positions [-1, -1, -1, -1, -1, -1, 1346], repeated [])
+  earlier request in the trial's output: no; earlier tool output: no
+  this trial's own request in its output: ['assistant']
+  this trial's command ran in: ['<r>/trials/t1/work']; recorded workspace path sent to the model: no
+  appended instruction sent: yes, in the system prompt, which is separate from the conversation
+
+## Planned: --resume <record file> --fork-session --no-session-persistence --system-prompt-snapshot off: trial 1
+  exit 0, 2 model requests, counter 202
+  earlier turns in order before the new prompt, once each: yes
+  earlier request in the trial's output: no; earlier tool output: no
+  this trial's own request in its output: ['assistant']
+  this trial's command ran in: ['<r>/trials/t1/work']; recorded workspace path sent to the model: no
+  appended instruction sent: yes, in the system prompt, which is separate from the conversation
+  record unchanged: yes
+  changed in the maintainer's own folders: ['.claude/plugins/store/cc-plugin-agents-md_builtin-b049b47b3618.json']
+
+## Planned: --resume <record file> --fork-session --no-session-persistence --system-prompt-snapshot off: trial 2
+  exit 0, 2 model requests, counter 202
+  earlier turns in order before the new prompt, once each: yes
+  earlier request in the trial's output: no; earlier tool output: no
+  this trial's own request in its output: ['assistant']
+  this trial's command ran in: ['<r>/trials/t1/work']; recorded workspace path sent to the model: no
+  appended instruction sent: yes, in the system prompt, which is separate from the conversation
+  record unchanged: yes
+  changed in the maintainer's own folders: ['.claude/plugins/store/cc-plugin-agents-md_builtin-b049b47b3618.json']
+  trial 2 started from the same state as trial 1: yes
+
+## --resume <record file> --no-session-persistence
+  exit 0, 2 model requests, counter 202
+  earlier turns in order before the new prompt, once each: yes
+  earlier request in the trial's output: no; earlier tool output: no
+  this trial's own request in its output: ['assistant']
+  this trial's command ran in: ['<r>/trials/t1/work']; recorded workspace path sent to the model: no
+  record unchanged: yes
+  changed in the maintainer's own folders: ['.claude/plugins/store/cc-plugin-agents-md_builtin-b049b47b3618.json']
+
+## --resume <record file>
+  exit 0, 2 model requests, counter 202
+  earlier turns in order before the new prompt, once each: yes
+  earlier request in the trial's output: no; earlier tool output: no
+  this trial's own request in its output: ['assistant']
+  this trial's command ran in: ['<r>/trials/t1/work']; recorded workspace path sent to the model: no
+  record unchanged: NO, it was written to
+  changed in the maintainer's own folders: nothing
+
+## --resume <record file> --fork-session
+  exit 0, 2 model requests, counter 202
+  earlier turns in order before the new prompt, once each: yes
+  earlier request in the trial's output: no; earlier tool output: no
+  this trial's own request in its output: ['assistant']
+  this trial's command ran in: ['<r>/trials/t1/work']; recorded workspace path sent to the model: no
+  record unchanged: yes
+  changed in the maintainer's own folders: ['.claude/plugins/store/cc-plugin-agents-md_builtin-b049b47b3618.json', '.claude/projects/-Users-Shared-evalspan-lab-o744gc-o-trials-t1-work/e092c238-bda5-4e48-a51d-0cbaa3429650.jsonl']
+
+## By id, copied into the real .claude/projects/<trial workspace>, with the planned flags
+  exit 0, 2 model requests, counter 202
+  earlier turns in order before the new prompt, once each: yes
+  earlier request in the trial's output: no; earlier tool output: no
+  this trial's own request in its output: ['assistant']
+  this trial's command ran in: ['<r>/trials/t1/work']; recorded workspace path sent to the model: no
+  record unchanged: yes
+  changed in the maintainer's own folders: ['.claude/plugins/store/cc-plugin-agents-md_builtin-b049b47b3618.json']
+
+## A record file that doesn't exist
+  exit 1, 0 model requests: No conversation found with session ID: 131ea20b-2c5b-4d7f-a3a5-c0ffd6ea4760
+
+## A record Claude Code wrote itself, with OLD-SYSTEM-TEXT appended
+  attachments it holds: ['date', 'environment', 'model', 'prompt_snapshot', 'remote_session_change', 'session_context']
+  resumed with NEW-SYSTEM-TEXT appended, snapshot default: exit 0, recorded text sent True, new text sent False
+  resumed with NEW-SYSTEM-TEXT appended, --system-prompt-snapshot off: exit 0, recorded text sent False, new text sent True
+
+# Pi
+
+## Control: no earlier conversation
+  exit 0, 2 model requests, counter 202
+  earlier turns in order before the new prompt, once each: NO  (positions [-1, -1, -1, -1, -1, -1, 3290], repeated [])
+  earlier request in the trial's output: no; earlier tool output: no
+  this trial's own request in its output: ['agent_end', 'message_end', 'message_update', 'tool_execution_start', 'tool_execution_update', 'turn_end']
+  this trial's command ran in: ['<r>/trials/t1/work']; recorded workspace path sent to the model: no
+  appended instruction sent: yes, in the conversation, with no earlier turns
+
+## Planned: --fork <record file> --session-dir <a folder in the trial>: trial 1
+  exit 0, 2 model requests, counter 202
+  earlier turns in order before the new prompt, once each: yes
+  earlier request in the trial's output: no; earlier tool output: no
+  this trial's own request in its output: ['agent_end', 'message_end', 'message_update', 'tool_execution_start', 'tool_execution_update', 'turn_end']
+  this trial's command ran in: ['<r>/trials/t1/work']; recorded workspace path sent to the model: no
+  appended instruction sent: yes, in the conversation, after the earlier turns
+  record unchanged: yes
+  changed in the maintainer's own folders: nothing
+
+## Planned: --fork <record file> --session-dir <a folder in the trial>: trial 2
+  exit 0, 2 model requests, counter 202
+  earlier turns in order before the new prompt, once each: yes
+  earlier request in the trial's output: no; earlier tool output: no
+  this trial's own request in its output: ['agent_end', 'message_end', 'message_update', 'tool_execution_start', 'tool_execution_update', 'turn_end']
+  this trial's command ran in: ['<r>/trials/t1/work']; recorded workspace path sent to the model: no
+  appended instruction sent: yes, in the conversation, after the earlier turns
+  record unchanged: yes
+  changed in the maintainer's own folders: nothing
+  trial 2 started from the same state as trial 1: yes
+  sessions Pi saved: ['<r>/trials/t1/pi-sessions/2026-12-17T07-35-23-071Z_01a282ed-5abe-7322-9b05-27fa6052df92.jsonl']
+
+## --fork <record file> --no-session
+  exit 1: Error: --fork cannot be combined with --no-session
+
+## --session <record file>, recorded elsewhere
+  exit 1, 0 model requests, counter 201
+  error: Current working directory: <r>/trials/t1/work
+
+## --session <record file>, recorded in the trial workspace
+  exit 0, 2 model requests, counter 202
+  earlier turns in order before the new prompt, once each: yes
+  earlier request in the trial's output: no; earlier tool output: no
+  this trial's own request in its output: ['agent_end', 'message_end', 'message_update', 'tool_execution_start', 'tool_execution_update', 'turn_end']
+  this trial's command ran in: ['<r>/trials/t1/work']; recorded workspace path sent to the model: no
+  record unchanged: NO, it was written to
+  changed in the maintainer's own folders: nothing
+
+## A record file that doesn't exist
+  exit 1, 0 model requests: Error: Cannot fork: source session file is empty or invalid: <r>/records/missing.jsonl
+
+## Sessions under the trial's own .pi: none
+
+## A record Pi wrote itself, with OLD-SYSTEM-TEXT appended
+  resumed with NEW-SYSTEM-TEXT appended: exit 0, recorded text sent True, new text sent True
+
+# Codex CLI
+
+## Control: no earlier conversation
+  exit 0, 2 model requests, counter 202
+  earlier turns in order before the new prompt, once each: NO  (positions [-1, -1, -1, -1, -1, -1, 31019], repeated [])
+  earlier request in the trial's output: no; earlier tool output: no
+  this trial's own request in its output: ['item.completed:command_execution', 'item.started:command_execution', 'telemetry:codex.tool_result']
+  this trial's command ran in: ['<r>/trials/t1/work']; recorded workspace path sent to the model: no
+  appended instruction sent: yes, in the conversation, with no earlier turns
+
+## Planned: rebuilt with the trial's workspace, copied into the trial's own CODEX_HOME, exec resume <id> --ephemeral: trial 1
+  exit 0, 2 model requests, counter 202
+  earlier turns in order before the new prompt, once each: yes
+  earlier request in the trial's output: no; earlier tool output: no
+  this trial's own request in its output: ['item.completed:command_execution', 'item.started:command_execution', 'telemetry:codex.tool_result']
+  this trial's command ran in: ['<r>/trials/t1/work']; recorded workspace path sent to the model: no
+  appended instruction sent: yes, in the conversation, after the earlier turns
+  record unchanged: yes
+  changed in the maintainer's own folders: nothing
+
+## Planned: rebuilt with the trial's workspace, copied into the trial's own CODEX_HOME, exec resume <id> --ephemeral: trial 2
+  exit 0, 2 model requests, counter 202
+  earlier turns in order before the new prompt, once each: yes
+  earlier request in the trial's output: no; earlier tool output: no
+  this trial's own request in its output: ['item.completed:command_execution', 'item.started:command_execution', 'telemetry:codex.tool_result']
+  this trial's command ran in: ['<r>/trials/t1/work']; recorded workspace path sent to the model: no
+  appended instruction sent: yes, in the conversation, after the earlier turns
+  record unchanged: yes
+  changed in the maintainer's own folders: nothing
+  trial 2 started from the same state as trial 1: yes
+  thread id reported is the record's: True; the copy in CODEX_HOME was written to despite --ephemeral: True
+
+## Recorded elsewhere, exec resume <id> --ephemeral
+  exit 0, 2 model requests, counter 202
+  earlier turns in order before the new prompt, once each: yes
+  earlier request in the trial's output: no; earlier tool output: no
+  this trial's own request in its output: ['item.completed:command_execution', 'item.started:command_execution', 'telemetry:codex.tool_result']
+  this trial's command ran in: ['<r>/trials/t1/work']; recorded workspace path sent to the model: no
+  record unchanged: NO, it was written to
+  changed in the maintainer's own folders: nothing
+  thread id reported: the record; rollouts in the trial's CODEX_HOME afterwards: 1
+
+## Recorded elsewhere, the same without a writable root for the fake
+  exit 0, 2 model requests, counter 201
+  earlier turns in order before the new prompt, once each: yes
+  earlier request in the trial's output: no; earlier tool output: no
+  this trial's own request in its output: ['item.completed:command_execution', 'item.started:command_execution', 'telemetry:codex.tool_result']
+  this trial's command ran in: not seen; recorded workspace path sent to the model: YES
+  record unchanged: NO, it was written to
+  changed in the maintainer's own folders: nothing
+  its command's result: ['exec_command failed: CreateProcess { message: "Rejected(\\"Failed to create unified exec process: No such file ']
+  thread id reported: the record; rollouts in the trial's CODEX_HOME afterwards: 1
+
+## exec resume <id>, saving
+  exit 0, 2 model requests, counter 202
+  earlier turns in order before the new prompt, once each: yes
+  earlier request in the trial's output: no; earlier tool output: no
+  this trial's own request in its output: ['item.completed:command_execution', 'item.started:command_execution', 'telemetry:codex.tool_result']
+  this trial's command ran in: ['<r>/trials/t1/work']; recorded workspace path sent to the model: no
+  record unchanged: NO, it was written to
+  changed in the maintainer's own folders: nothing
+  thread id reported: the record; rollouts in the trial's CODEX_HOME afterwards: 1
+
+## exec fork <id> --ephemeral
+  exit 0, 2 model requests, counter 202
+  earlier turns in order before the new prompt, once each: yes
+  earlier request in the trial's output: no; earlier tool output: no
+  this trial's own request in its output: ['item.completed:command_execution', 'item.started:command_execution', 'telemetry:codex.tool_result']
+  this trial's command ran in: ['<r>/trials/t1/work']; recorded workspace path sent to the model: no
+  record unchanged: yes
+  changed in the maintainer's own folders: nothing
+  thread id reported: a new one; rollouts in the trial's CODEX_HOME afterwards: 1
+
+## exec resume <record file path> --ephemeral
+  exit 0, 2 model requests, counter 202
+  earlier turns in order before the new prompt, once each: NO  (positions [-1, -1, -1, -1, -1, -1, 30968], repeated [])
+  earlier request in the trial's output: no; earlier tool output: no
+  this trial's own request in its output: ['item.completed:command_execution', 'item.started:command_execution', 'telemetry:codex.tool_result']
+  this trial's command ran in: ['<r>/trials/t1/work']; recorded workspace path sent to the model: no
+  record unchanged: yes
+  changed in the maintainer's own folders: nothing
+  thread id reported: a new one; rollouts in the trial's CODEX_HOME afterwards: 1
+
+## exec resume <an id with no rollout> --ephemeral
+  exit 1, 0 model requests, counter 201
+  error: Error: thread/resume: thread/resume failed: no rollout found for thread id 7bbf934f-c535-41a2-88b9-496f71e8eaef (code -32600)
+  thread id reported: none; rollouts in the trial's CODEX_HOME afterwards: 1
+
+## A record Codex CLI wrote itself, with OLD-SYSTEM-TEXT as developer instructions
+  resumed with NEW-SYSTEM-TEXT: exit 0, recorded text sent True, new text sent False
+
+Hosts the proxy refused: none
