@@ -427,7 +427,8 @@ func (f *Folder) AppendFile(name string, data []byte) error {
 
 // MakeFilePrivate makes an existing file in the folder readable only by the
 // maintainer, such as one another program wrote to. It refuses a link, a
-// file that isn't regular and one owned by another account.
+// file that isn't regular, and one that another account owns or that the
+// group or others can write.
 func (f *Folder) MakeFilePrivate(name string) error {
 	if err := f.check(); err != nil {
 		return err
@@ -446,8 +447,8 @@ func (f *Folder) MakeFilePrivate(name string) error {
 	if st.Mode&unix.S_IFMT != unix.S_IFREG {
 		return fmt.Errorf("%s isn't a regular file", path)
 	}
-	if int(st.Uid) != os.Geteuid() {
-		return &UnsafeError{Path: path, Reason: fmt.Sprintf("is owned by user %d, not you", st.Uid)}
+	if err := checkOwnerAndMode(path, false, &st); err != nil {
+		return err
 	}
 	return file.Chmod(fileMode)
 }
@@ -457,7 +458,8 @@ func (f *Folder) openForWriting(name string, flag int) (*os.File, error) {
 		return nil, err
 	}
 	path := f.Path(name)
-	fd, err := unix.Openat(f.fd(), name, unix.O_WRONLY|unix.O_CREAT|unix.O_NOFOLLOW|unix.O_CLOEXEC|flag, uint32(fileMode))
+	// O_NONBLOCK: a FIFO planted under this name fails instead of blocking.
+	fd, err := unix.Openat(f.fd(), name, unix.O_WRONLY|unix.O_CREAT|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC|flag, uint32(fileMode))
 	if err != nil {
 		return nil, &os.PathError{Op: "open", Path: path, Err: err}
 	}
@@ -467,9 +469,13 @@ func (f *Folder) openForWriting(name string, flag int) (*os.File, error) {
 		_ = file.Close()
 		return nil, &os.PathError{Op: "stat", Path: path, Err: err}
 	}
-	if st.Mode&unix.S_IFMT != unix.S_IFREG || int(st.Uid) != os.Geteuid() {
+	if st.Mode&unix.S_IFMT != unix.S_IFREG {
 		_ = file.Close()
-		return nil, fmt.Errorf("%s isn't a regular file of yours", path)
+		return nil, fmt.Errorf("%s isn't a regular file", path)
+	}
+	if err := checkOwnerAndMode(path, false, &st); err != nil {
+		_ = file.Close()
+		return nil, err
 	}
 	// The umask may have removed owner access; never leave group or other.
 	if err := file.Chmod(fileMode); err != nil {

@@ -162,6 +162,10 @@ func Begin(h *home.Folder, p *plan.Plan, planSource []byte, getenv func(string) 
 	if err != nil {
 		return nil, err
 	}
+	// The next write makes EvalSpan's folder 0700 again.
+	if err := h.MakePrivate(); err != nil {
+		return nil, err
+	}
 	batches, err := h.Sub(batchesDir, true, false)
 	if err != nil {
 		return nil, err

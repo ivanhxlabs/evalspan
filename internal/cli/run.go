@@ -204,7 +204,7 @@ func runCommand(c commandContext) int {
 	}
 	owner, err := batch.Begin(folder, pr.plan, pr.source, c.env.Getenv, c.env.Stderr)
 	if err != nil {
-		return c.fail(internal("batch_unwritable", "the batch couldn't be saved: %v", err))
+		return c.fail(batchError(err))
 	}
 	defer owner.Close()
 	fmt.Fprintf(c.env.Stderr, "Batch %s\n", owner.ID)
@@ -218,7 +218,7 @@ func runCommand(c commandContext) int {
 			}
 			trial, err := owner.Run(l)
 			if err != nil {
-				return c.fail(internal("batch_unwritable", "the batch couldn't be saved: %v", err))
+				return c.fail(batchError(err))
 			}
 			ev.Trials = append(ev.Trials, trial)
 		}
@@ -226,12 +226,22 @@ func runCommand(c commandContext) int {
 	}
 	result, err := owner.Finish(evals, len(pr.launches))
 	if err != nil {
-		return c.fail(internal("batch_unwritable", "the batch couldn't be saved: %v", err))
+		return c.fail(batchError(err))
 	}
 	if code := c.out.success(c.action, result, formatResult(result)); code != exitOK {
 		return code
 	}
 	return result.ExitCode
+}
+
+// batchError keeps the code and advice for a folder another account can
+// change, and reports anything else as EvalSpan failing to save the batch.
+func batchError(err error) *Error {
+	var unsafe *home.UnsafeError
+	if errors.As(err, &unsafe) {
+		return unsafeHome(unsafe)
+	}
+	return internal("batch_unwritable", "the batch couldn't be saved: %v", err)
 }
 
 func showCommand(c commandContext) int {

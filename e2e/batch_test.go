@@ -172,3 +172,55 @@ func TestEveryExitCodeOfRun(t *testing.T) {
 		})
 	}
 }
+
+func TestARunMakesEvalSpansFolderPrivateAgain(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	replay := s.newReplayAdapter("replay", answerEvents("Port Amsel"), "", 0)
+	replay.register("replay")
+	planPath := s.writePlan("plan.json", planFor(s.writeSuite("evals/geo.json", oneCaseSuite), "replay"))
+	// Others may read EvalSpan's folder; the next write makes it 0700 again.
+	if err := os.Chmod(s.env["EVALSPAN_HOME"], 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Control: preview writes nothing, so the folder stays as it is.
+	if _, res := s.runJSON("preview", planPath); res.exit != 0 {
+		t.Fatalf("preview: exit %d", res.exit)
+	}
+	if info, _ := os.Stat(s.env["EVALSPAN_HOME"]); info.Mode().Perm() != 0o755 {
+		t.Errorf("preview changed the folder to %o", info.Mode().Perm())
+	}
+	if res := s.runAnswering("y\n", "--json", "1", "run", planPath); res.exit != 0 {
+		t.Fatalf("run: exit %d\n%s", res.exit, res.stdout)
+	}
+	if info, _ := os.Stat(s.env["EVALSPAN_HOME"]); info.Mode().Perm() != 0o700 {
+		t.Errorf("after run the folder is %o, want 700", info.Mode().Perm())
+	}
+}
+
+func TestARunRefusesABatchesFolderOthersCanWrite(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	replay := s.newReplayAdapter("replay", answerEvents("Port Amsel"), "", 0)
+	replay.register("replay")
+	planPath := s.writePlan("plan.json", planFor(s.writeSuite("evals/geo.json", oneCaseSuite), "replay"))
+	batches := filepath.Join(s.env["EVALSPAN_HOME"], "batches")
+	if err := os.Mkdir(batches, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(batches, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	res := s.runAnswering("y\n", "--json", "1", "run", planPath)
+	expectError(t, parseEnvelope(t, res.commandOutput), res.commandOutput, 2, "home_writable_by_others")
+	if replay.runs() != 0 {
+		t.Errorf("launched %d", replay.runs())
+	}
+	// Control: once it is private again, the same run launches.
+	if err := os.Chmod(batches, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if res := s.runAnswering("y\n", "--json", "1", "run", planPath); res.exit != 0 || replay.runs() != 1 {
+		t.Errorf("private: exit %d, launches %d", res.exit, replay.runs())
+	}
+}
