@@ -457,7 +457,7 @@ An adapter is a program that runs one harness. Built-in and external ones use th
 - **No `end` means the output was cut off.** Nothing can then be concluded from silence, but a violation already seen still counts.
 - **Adapter errors never fail the skill or agent.** The trial is incomplete.
 - **Harness output is saved unchanged** to the path EvalSpan gives. `translate` reads it, and retranslated events are added beside the old ones.
-- **Registration** binds a name to a program and its arguments, outside any project. An unregistered adapter is never run, not even for `describe`. Built-in names are reserved.
+- **Registration** binds a name to a program and its arguments, outside any project. An unregistered adapter is never run, not even for `describe`. The one exception is the `adapter register` command that registers it, which runs `describe` once and saves nothing if that fails. Built-in names are reserved.
 - **A judge vote is a `run` with no tools.**
 - There is no ACP client.
 
