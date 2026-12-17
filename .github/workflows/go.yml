@@ -1,9 +1,28 @@
 name: Go
 
+# Pull requests run a reduced set of platforms; main, the weekly run and a
+# manual run cover all of them. Workflows skipped by the path filter can't be
+# required status checks.
 on:
   pull_request:
+    paths:
+      - "**.go"
+      - go.mod
+      - go.sum
+      - .golangci.yml
+      - "tools/modules/**"
+      - .github/workflows/go.yml
   push:
     branches: [main]
+    paths:
+      - "**.go"
+      - go.mod
+      - go.sum
+      - .golangci.yml
+      - "tools/modules/**"
+      - .github/workflows/go.yml
+  schedule:
+    - cron: "41 6 * * 1" # weekly, on every platform
   workflow_dispatch:
 
 permissions: {}
@@ -68,19 +87,11 @@ jobs:
         run: tools/modules/test.sh
 
   build:
-    name: Build ${{ matrix.goos }}/${{ matrix.goarch }}
+    name: Cross-build
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { goos: darwin, goarch: arm64 }
-          - { goos: darwin, goarch: amd64 }
-          - { goos: linux, goarch: arm64 }
-          - { goos: linux, goarch: amd64 }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -88,12 +99,15 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - name: Build
+      - name: Build for every released platform
         env:
           CGO_ENABLED: "0"
-          GOOS: ${{ matrix.goos }}
-          GOARCH: ${{ matrix.goarch }}
-        run: go build -trimpath -o "$RUNNER_TEMP/bin/" ./cmd/...
+        run: |
+          for target in darwin/arm64 darwin/amd64 linux/arm64 linux/amd64; do
+            echo "Building $target"
+            GOOS="${target%/*}" GOARCH="${target#*/}" \
+              go build -trimpath -o "$RUNNER_TEMP/bin/$target/" ./cmd/...
+          done
 
   test:
     name: Test on ${{ matrix.os }}
@@ -104,8 +118,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Linux x86-64 and ARM64, macOS ARM64 and macOS x86-64.
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel]
+        # Pull requests: Linux x86-64 and macOS ARM64. Otherwise also Linux ARM64
+        # and macOS x86-64.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04", "macos-15"]' || '["ubuntu-24.04", "ubuntu-24.04-arm", "macos-15", "macos-15-intel"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -133,7 +148,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15]
+        # Pull requests: Linux only. Otherwise also macOS.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04"]' || '["ubuntu-24.04", "macos-15"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -1,9 +1,18 @@
 name: Docs
 
+# Pull requests check only links inside the repository, so a third-party site
+# that is down can't fail them. Main, the weekly run and a manual run also
+# check external links.
 on:
   pull_request:
+    paths:
+      - "**.md"
+      - .github/workflows/docs.yml
   push:
     branches: [main]
+    paths:
+      - "**.md"
+      - .github/workflows/docs.yml
   schedule:
     - cron: "17 6 * * 1" # weekly, to catch links that broke without a change here
   workflow_dispatch:
@@ -27,4 +36,7 @@ jobs:
           persist-credentials: false
       - uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
         with:
-          args: --no-progress --include-fragments './**/*.md'
+          args: >-
+            --no-progress --include-fragments
+            ${{ github.event_name == 'pull_request' && '--offline' || '' }}
+            './**/*.md'
