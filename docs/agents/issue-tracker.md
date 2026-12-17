@@ -1,6 +1,6 @@
 # Issue tracker: GitHub
 
-Issues and specs live in `ivanhxlabs/evalspan`. Use `gh` from the repo root. Before creating an issue, follow [the contribution guide](../../CONTRIBUTING.md) and verify the target with `gh repo view --json nameWithOwner`; in a fork, `gh` can default to the upstream repo.
+Issues and specs live in `ivanhxlabs/evalspan`, except [the first release's spec](../first-release-spec.md). Change that one by pull request. Use `gh` from the repo root. Before creating an issue, follow [the contribution guide](../../CONTRIBUTING.md) and verify the target with `gh repo view --json nameWithOwner`; in a fork, `gh` can default to the upstream repo.
 
 ## Issue operations
 
