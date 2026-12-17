@@ -12,6 +12,13 @@ import (
 
 const usage = `Usage: evalspan [--json 1] COMMAND
 
+Run:
+  preview PLAN                          Show offline what a plan would run
+  run PLAN                              Show the preview, ask you to confirm, then run it
+
+Read:
+  show ID                               Open a batch's result again
+
 Adapters:
   adapter list                          List registered adapters and what each describes
   adapter register NAME PROGRAM [ARG...]  Register PROGRAM, run with ARGs, as adapter NAME
@@ -67,6 +74,10 @@ func Main(args []string, env Env) (code int) {
 	}
 
 	switch req.words[0] {
+	case "preview", "run", "show":
+		action = req.words[0]
+		cmd := map[string]func(commandContext) int{"preview": previewCommand, "run": runCommand, "show": showCommand}[action]
+		return cmd(commandContext{env: env, out: out, action: action, args: req.words[1:], passthrough: req.passthrough})
 	case "adapter":
 		if len(req.words) < 2 {
 			return out.failure("", usageError("missing_command", "adapter needs a command: list, register or remove"))

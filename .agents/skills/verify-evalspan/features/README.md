@@ -6,6 +6,7 @@ This directory is the maintained source for verifying what a maintainer can do w
 
 - A run made by `verify.sh launch` from the checkout under test, with `verify.sh doctor "$RUN"` exiting 0.
 - `EVALSPAN_HOME=$RUN/sandbox/evalspan-home` does not exist yet, so no adapters are registered.
+- `$RUN/fixtures/answer.json` replays one attempt for `run`, and `$RUN/sandbox/work` holds `plan.json` and `evals/geo.json` (see run.md).
 - `$RUN/fixtures/replay.json` holds the valid describe reply (`scripted 0.3.1`, `Replay Harness 7.2.0`, capabilities `answer, requests, results`, setting `effort (low, high)`, short model names `swift, steady`).
 - Never drive the maintainer's own `~/.evalspan` or a real harness adapter.
 
@@ -18,7 +19,7 @@ This directory is the maintained source for verifying what a maintainer can do w
 
 ## Proof and skip reporting
 
-- CLI proof is the step folder: `cmd.txt`, `stdout`, `stderr`, `exit`, `adapters.json.after`.
+- CLI proof is the step folder: `cmd.txt`, `stdout`, `stderr`, `exit`, `adapters.json.after`, and for an `answer` step `terminal`.
 - A mutation also needs a second, read-only view: `adapter list` after `register` or `remove`.
 - Side effects count: the registry file and its permissions, the adapter launch log, and that `$RUN/sandbox/home/.evalspan` was not created when `EVALSPAN_HOME` is set.
 - Name the feature ID and step folder for each claim. Report an entry point you didn't drive as not verified, with the reason.
@@ -34,5 +35,6 @@ Each feature file starts with an H1 and one paragraph on what the maintainer see
 - [Remove an adapter](./adapter-remove.md): `adapter remove`, built-in and unknown names.
 - [EvalSpan's folder](./evalspan-home.md): `EVALSPAN_HOME`, `~/.evalspan`, repository and permission rules.
 - [Output and exit codes](./output-and-exit-codes.md): `--json 1`, `--help`, usage errors, exit codes 0, 2, 5 and 6.
+- [Preview, run and show](./run.md): native suites and plans, the terminal confirmation, strict events, the batch folder, `run` exit codes 0 to 6.
 
-Not built yet, so not mapped: `preview`, `run`, `resume`, `stop`, `delete`, `regrade`, the dashboard and the companion skill (see docs/first-release-spec.md). Add a file here when one ships.
+Not built yet, so not mapped: `resume`, `stop`, `delete`, `regrade`, the built-in adapters, the dashboard and the companion skill (see docs/first-release-spec.md). Add a file here when one ships.

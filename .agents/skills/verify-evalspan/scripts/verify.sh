@@ -6,6 +6,9 @@
 #   verify.sh doctor  RUN                  is this run worth driving?
 #   verify.sh run     RUN LABEL [--] ARG.. run evalspan ARG.. and record evidence
 #   verify.sh exec    RUN LABEL [--] CMD.. run any program in the sandbox env, recorded
+#   verify.sh answer  RUN LABEL TEXT [--] ARG..
+#                                          run evalspan ARG.. with a terminal as stdin and
+#                                          controlling terminal, type TEXT into it, recorded
 #   verify.sh cleanup RUN                  remove the sandbox and binaries, keep evidence
 set -euo pipefail
 
@@ -87,6 +90,35 @@ cmd_launch() {
   "shortModelNames": ["swift", "steady"]
 }}
 JSON
+  # A replay that answers the invented geo case, plus that case and a plan.
+  cat >"$run/fixtures/answer.json" <<'JSON'
+{"describe": {
+  "adapter": {"name": "scripted", "version": "0.3.1"},
+  "harness": {"name": "Replay Harness", "version": "7.2.0"},
+  "contractVersions": [1],
+  "capabilities": ["answer"],
+  "settings": [],
+  "shortModelNames": ["swift"]
+},
+"run": {"harnessOutput": "raw harness output\n", "exit": 0, "events": [
+  {"type":"start","contract":1,"adapter":{"name":"scripted","version":"0.3.1"},"harness":{"name":"Replay Harness","version":"7.2.0"}},
+  {"type":"settings","model":"replay-model-1","effort":"low","tools":[],"skills":[],"permissionMode":"default","invokedSkills":[]},
+  {"type":"message","agent":"caller","text":"The capital of Veloria is Port Amsel.","final":true},
+  {"type":"usage","inputTokens":12,"outputTokens":7,"cost":0,"estimated":false},
+  {"type":"end","status":"completed","reason":"finished","captured":true,"blindSpots":[]}
+]}}
+JSON
+  mkdir -p "$run/sandbox/work/evals"
+  cat >"$run/sandbox/work/evals/geo.json" <<'JSON'
+{"version": 1, "evals": [{"id": 7, "name": "names the capital",
+  "prompt": "What is the capital of the invented country Veloria?",
+  "checks": [{"name": "names-capital", "type": "regex", "pattern": "Port Amsel"}]}]}
+JSON
+  cat >"$run/sandbox/work/plan.json" <<'JSON'
+{"version": 1,
+ "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
+ "targets": {"main": {"adapter": "replay", "model": "replay-model-1"}}}
+JSON
   {
     echo "REPO=$REPO"
     echo "SOURCE_REV=$(source_rev)"
@@ -123,6 +155,8 @@ cmd_doctor() {
 
 # record RUN LABEL PROGRAM ARG..: run in the sandbox env from sandbox/work and
 # write cmd, stdout, stderr, exit and the registry afterwards to evidence.
+# With ANSWER set, stdin is a new terminal that receives ANSWER, and what the
+# command showed on it is saved as `terminal`; stdout and stderr stay files.
 record() {
   local run=$1 label=$2; shift 2
   [ "${1:-}" = "--" ] && shift
@@ -134,7 +168,15 @@ record() {
   mkdir -p "$dir"
   printf '%q ' "$@" >"$dir/cmd.txt"; echo >>"$dir/cmd.txt"
   set +e
-  (cd "$run/sandbox/work" && in_sandbox "$run" "$@") >"$dir/stdout" 2>"$dir/stderr" </dev/null
+  if [ -n "${ANSWER+x}" ]; then
+    printf '%q\n' "$ANSWER" >"$dir/answer.txt"
+    local extra=()
+    # shellcheck disable=SC2206 # NAME=value words, split on purpose
+    [ -n "${ANSWER_ENV:-}" ] && extra=($ANSWER_ENV) && printf 'env: %s\n' "$ANSWER_ENV" >>"$dir/answer.txt"
+    (cd "$run/sandbox/work" && in_sandbox "$run" /usr/bin/env ${extra[@]+"${extra[@]}"} /usr/bin/python3 -I -c "$PTY_HELPER" "$ANSWER" "$dir/terminal" "$@") >"$dir/stdout" 2>"$dir/stderr" </dev/null
+  else
+    (cd "$run/sandbox/work" && in_sandbox "$run" "$@") >"$dir/stdout" 2>"$dir/stderr" </dev/null
+  fi
   code=$?
   set -e
   echo "$code" >"$dir/exit"
@@ -147,7 +189,51 @@ record() {
   echo "== $dir (exit $code)"
   echo "-- stdout"; cat "$dir/stdout"
   echo "-- stderr"; cat "$dir/stderr"
+  if [ -f "$dir/terminal" ]; then echo "-- terminal"; cat "$dir/terminal"; fi
   return 0
+}
+
+# PTY_HELPER ANSWER TERMINAL_LOG PROGRAM ARG..: start PROGRAM in a new session
+# whose controlling terminal is a fresh pseudo-terminal on its stdin, type
+# ANSWER, save everything shown on the terminal and exit with its status.
+# stdout and stderr are inherited, so they stay separate from the terminal.
+# shellcheck disable=SC2016
+PTY_HELPER='
+import os, sys, pty, fcntl, termios, subprocess, select, time
+answer, log, argv = sys.argv[1], sys.argv[2], sys.argv[3:]
+master, slave = pty.openpty()
+def own_terminal():
+    os.setsid()
+    fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+child = subprocess.Popen(argv, stdin=slave, preexec_fn=own_terminal, close_fds=True)
+os.close(slave)
+os.write(master, answer.encode())
+shown = b""
+deadline = time.time() + 120
+while time.time() < deadline:
+    ready, _, _ = select.select([master], [], [], 0.2)
+    if ready:
+        try:
+            chunk = os.read(master, 65536)
+        except OSError:
+            break
+        if not chunk:
+            break
+        shown += chunk
+    elif child.poll() is not None:
+        break
+if child.poll() is None:
+    child.kill()
+code = child.wait()
+open(log, "wb").write(shown.replace(b"\r\n", b"\n"))
+sys.exit(code if code >= 0 else 128 - code)
+'
+
+cmd_answer() {
+  local run label text
+  run=$(need_run "${1:-}"); label=${2:?missing LABEL}; text=${3?missing TEXT}; shift 3
+  [ "${1:-}" = "--" ] && shift
+  ANSWER=$text record "$run" "$label" "$run/bin/evalspan" "$@"
 }
 
 cmd_run() {
@@ -178,6 +264,7 @@ case "${1:-}" in
   doctor) shift; cmd_doctor "$@" ;;
   run) shift; cmd_run "$@" ;;
   exec) shift; cmd_exec "$@" ;;
+  answer) shift; cmd_answer "$@" ;;
   cleanup) shift; cmd_cleanup "$@" ;;
   *) sed -n '2,10p' "$0" >&2; exit 2 ;;
 esac

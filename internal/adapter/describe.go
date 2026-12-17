@@ -131,20 +131,11 @@ func Describe(reg Registration, registeredIn *home.Folder, getenv func(string) s
 	ctx, cancel := context.WithTimeout(context.Background(), describeTimeout)
 	defer cancel()
 
-	args := append(slices.Clone(reg.Args), "describe")
-	cmd := exec.CommandContext(ctx, reg.Program, args...)
-	cmd.Dir = "/"
-	cmd.Env = []string{}
-	for _, k := range passedEnv {
-		if v := getenv(k); v != "" {
-			cmd.Env = append(cmd.Env, k+"="+v)
-		}
-	}
+	cmd := Command(ctx, reg, getenv, "describe")
 	var stdout limitedBuffer
 	stdout.limit = maxDescribeOutput
 	cmd.Stdout = &stdout
 	cmd.Stderr = stderr
-	cmd.WaitDelay = 2 * time.Second
 
 	var err error
 	if registeredIn == nil {
@@ -283,4 +274,32 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 		return 0, errors.New("output too large")
 	}
 	return b.buf.Write(p)
+}
+
+// Command builds the command that runs a registered adapter's subcommand,
+// with only the passed environment variables.
+func Command(ctx context.Context, reg Registration, getenv func(string) string, subcommand string) *exec.Cmd {
+	args := append(slices.Clone(reg.Args), subcommand)
+	cmd := exec.CommandContext(ctx, reg.Program, args...)
+	cmd.Dir = "/"
+	cmd.Env = []string{}
+	for _, k := range passedEnv {
+		if v := getenv(k); v != "" {
+			cmd.Env = append(cmd.Env, k+"="+v)
+		}
+	}
+	cmd.WaitDelay = 2 * time.Second
+	return cmd
+}
+
+// StartRegistered starts cmd only while reg is still the saved registration,
+// so an adapter removed or replaced since it was read is never run.
+// The first error is about the registration, the second about starting.
+func StartRegistered(registeredIn *home.Folder, reg Registration, cmd *exec.Cmd) (regErr, startErr error) {
+	unlock, err := lockRegistration(registeredIn, reg)
+	if err != nil {
+		return err, nil
+	}
+	defer unlock() // Never wait for the program under the registry lock.
+	return nil, cmd.Start()
 }

@@ -7,10 +7,6 @@
 package deps
 
 import (
-	// Patterns that match as JavaScript does.
-	_ "github.com/dlclark/regexp2/v2"
 	// YAML for plugin-evals cases.
 	_ "github.com/goccy/go-yaml"
-	// Confirmations at the maintainer's terminal.
-	_ "golang.org/x/term"
 )

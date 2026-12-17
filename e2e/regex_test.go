@@ -1,0 +1,58 @@
+package e2e
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func TestRegexOnTheFinalAnswerMatchesAsJavaScriptDoes(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name, answer, check, outcome string
+	}{
+		{"found", "Port Amsel", `"pattern": "Amsel"`, "passed"},
+		{"not found", "Lindmark", `"pattern": "Amsel"`, "failed"},
+		{"case needs the i flag", "port amsel", `"pattern": "Port Amsel"`, "failed"},
+		{"i flag", "port amsel", `"pattern": "Port Amsel", "flags": "i"`, "passed"},
+		{"lookbehind", "Port Amsel", `"pattern": "(?<=Port )Amsel"`, "passed"},
+		{"negative lookahead", "Port Amselby", `"pattern": "Amsel(?!by)"`, "failed"},
+		{"not_contains absent", "Lindmark", `"pattern": "Amsel", "match": "not_contains"`, "passed"},
+		{"not_contains present", "Port Amsel", `"pattern": "Amsel", "match": "not_contains"`, "failed"},
+		{"count exact", "a, a, a", `"pattern": "a", "match": "count:3"`, "passed"},
+		{"count one short", "a, a", `"pattern": "a", "match": "count:3"`, "failed"},
+		{"count one over", "a, a, a, a", `"pattern": "a", "match": "count:3"`, "failed"},
+		// Without the u flag an emoji is two code units, so . matches each.
+		{"emoji is two units", "🌋", `"pattern": "^..$"`, "passed"},
+		{"emoji is not one unit", "🌋", `"pattern": "^.$"`, "failed"},
+		{"dot stops at a newline", "Port\nAmsel", `"pattern": "Port.Amsel"`, "failed"},
+		{"s flag", "Port\nAmsel", `"pattern": "Port.Amsel", "flags": "s"`, "passed"},
+		{"runaway search is a grader error", strings.Repeat("a", 40) + "b", `"pattern": "^(a+)+$"`, "grader error"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSandbox(t)
+			replay := s.newReplayAdapter("replay", answerEvents(tc.answer), "", 0)
+			replay.register("replay")
+			suite := strings.Replace(oneCaseSuite, `"pattern": "Port Amsel"`, tc.check, 1)
+			planPath := s.writePlan("plan.json", planFor(s.writeSuite("evals/geo.json", suite), "replay"))
+			res := s.runAnswering("y\n", "--json", "1", "run", planPath)
+			r := decodeResult(t, res.stdout)
+			if got := r.onlyTrial(t).Findings[0]; got.Outcome != tc.outcome {
+				t.Errorf("outcome %q (%s), want %q", got.Outcome, got.Reason, tc.outcome)
+			}
+		})
+	}
+}
+
+func TestAnInvalidPatternIsAnInvalidCase(t *testing.T) {
+	t.Parallel()
+	for _, check := range []string{`"pattern": "Port ("`, `"pattern": "x", "flags": "q"`, `"pattern": "x", "match": "count:many"`} {
+		quoted, _ := json.Marshal(check)
+		t.Run(string(quoted), func(t *testing.T) {
+			t.Parallel()
+			previewError(t, planFor("evals/geo.json", "replay"), strings.Replace(oneCaseSuite, `"pattern": "Port Amsel"`, check, 1), "case_invalid", "names-capital")
+		})
+	}
+}

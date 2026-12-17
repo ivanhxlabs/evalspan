@@ -1,0 +1,156 @@
+package e2e
+
+import (
+	"strings"
+	"testing"
+)
+
+const (
+	evStart    = `{"type":"start","contract":1,"adapter":{"name":"scripted","version":"0.3.1"},"harness":{"name":"Replay Harness","version":"7.2.0"}}`
+	evSettings = `{"type":"settings","model":"replay-model-1","effort":"low","tools":["Read"],"skills":[],"permissionMode":"default","invokedSkills":[]}`
+	evAgent    = `{"type":"agent","id":"a-1","name":"verifier","createdBy":"r-1"}`
+	evRequest  = `{"type":"request","id":"r-1","agent":"caller","tool":"read_file","input":{"path":"notes.txt"},"equivalent":{"tool":"Read","input":{"file_path":"notes.txt"}}}`
+	evResult   = `{"type":"result","request":"r-1","status":"succeeded"}`
+	evRefusal  = `{"type":"refusal","request":"r-1"}`
+	evAnswer   = `{"type":"message","agent":"caller","text":"Port Amsel","final":true}`
+	evUsage    = `{"type":"usage","inputTokens":12,"outputTokens":7,"cost":0.002,"estimated":true}`
+	evEnd      = `{"type":"end","status":"completed","reason":"finished","captured":true,"blindSpots":[]}`
+)
+
+// runEvents runs the one-case plan with an adapter that prints events, and
+// returns the result's only trial and the exit code.
+func runEvents(t *testing.T, events []string, adapterExit int) (resultTrial, runResult, confirmedOutput) {
+	t.Helper()
+	s := newSandbox(t)
+	replay := s.newReplayAdapter("replay", events, "", adapterExit)
+	replay.register("replay")
+	planPath := s.writePlan("plan.json", planFor(s.writeSuite("evals/geo.json", oneCaseSuite), "replay"))
+	res := s.runAnswering("y\n", "--json", "1", "run", planPath)
+	r := decodeResult(t, res.stdout)
+	return r.onlyTrial(t), r, res
+}
+
+func TestAllNineEventKindsAreAcceptedAndSaved(t *testing.T) {
+	t.Parallel()
+	all := []string{evStart, evSettings, evAgent, evRequest, evResult, evRefusal, evAnswer, evUsage, evEnd}
+	trial, r, res := runEvents(t, all, 0)
+	if res.exit != 0 || trial.Status != "completed" {
+		t.Fatalf("exit %d, trial %+v", res.exit, trial)
+	}
+	for _, kind := range []string{"start", "settings", "agent", "request", "result", "refusal", "message", "usage", "end"} {
+		if trial.Events[kind] != 1 {
+			t.Errorf("event %q counted %d times, want 1: %v", kind, trial.Events[kind], trial.Events)
+		}
+	}
+	if r.Outcome != "passed" {
+		t.Errorf("outcome %q", r.Outcome)
+	}
+}
+
+func TestEventsAreReadStrictly(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		events []string
+		says   string
+	}{
+		{"unknown event", []string{evStart, `{"type":"thought","text":"hm"}`, evAnswer, evEnd}, `unknown type "thought"`},
+		{"unknown field", []string{evStart, `{"type":"message","agent":"caller","text":"Port Amsel","final":true,"mood":"calm"}`, evEnd}, `unknown field "mood"`},
+		{"field left out", []string{evStart, `{"type":"message","agent":"caller","text":"Port Amsel"}`, evEnd}, `leaves out field "final"`},
+		{"duplicate key", []string{evStart, `{"type":"message","agent":"caller","agent":"caller","text":"Port Amsel","final":true}`, evEnd}, `duplicate key "agent"`},
+		{"missing names a field it sends", []string{evStart, `{"type":"message","agent":"caller","text":"Port Amsel","final":true,"missing":["text"]}`, evEnd}, `also lists it as missing`},
+		{"missing names an unknown field", []string{evStart, evAnswer, `{"type":"end","status":"completed","reason":"done","captured":true,"blindSpots":[],"missing":["mood"]}`}, `"mood" as missing`},
+		{"not JSON", []string{evStart, `{"type":"message",`, evEnd}, `line 2`},
+		{"wrong type", []string{evStart, `{"type":"message","agent":"caller","text":"Port Amsel","final":"yes"}`, evEnd}, `"final"`},
+		{"result for no request", []string{evStart, evResult, evAnswer, evEnd}, `"r-1"`},
+		{"no start first", []string{evAnswer, evEnd}, `first event must be start`},
+		{"event after end", []string{evStart, evAnswer, evEnd, evUsage}, `after the end`},
+		{"unknown end status", []string{evStart, evAnswer, `{"type":"end","status":"great","reason":"x","captured":true,"blindSpots":[]}`}, `"status"`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			trial, r, res := runEvents(t, tc.events, 0)
+			// An adapter error is incomplete work (exit 3), never a failed check.
+			if res.exit != 3 || r.Outcome != "incomplete" {
+				t.Errorf("exit %d outcome %q, want 3 incomplete", res.exit, r.Outcome)
+			}
+			if trial.Status != "adapter error" || !strings.Contains(trial.Problem, tc.says) {
+				t.Errorf("status %q, problem %q; want it to say %q", trial.Status, trial.Problem, tc.says)
+			}
+			for _, f := range trial.Findings {
+				if f.Outcome == "failed" || f.Outcome == "passed" {
+					t.Errorf("check %s is %s from an adapter error", f.Check, f.Outcome)
+				}
+			}
+		})
+	}
+}
+
+func TestAGapListedInMissingIsAccepted(t *testing.T) {
+	t.Parallel()
+	// The harness doesn't report effort or cost, and says so.
+	settings := `{"type":"settings","model":"replay-model-1","tools":[],"skills":[],"permissionMode":"default","invokedSkills":[],"missing":["effort"]}`
+	usage := `{"type":"usage","inputTokens":12,"outputTokens":7,"estimated":false,"missing":["cost"]}`
+	trial, _, res := runEvents(t, []string{evStart, settings, evAnswer, usage, evEnd}, 0)
+	if res.exit != 0 || trial.Status != "completed" {
+		t.Errorf("exit %d, trial %+v", res.exit, trial)
+	}
+	// Control: the same gaps without listing them are adapter errors.
+	settings = strings.Replace(settings, `,"missing":["effort"]`, "", 1)
+	trial, _, res = runEvents(t, []string{evStart, settings, evAnswer, usage, evEnd}, 0)
+	if res.exit != 3 || trial.Status != "adapter error" || !strings.Contains(trial.Problem, `"effort"`) {
+		t.Errorf("unlisted gap: exit %d, trial %+v", res.exit, trial)
+	}
+}
+
+func TestAnAdapterThatFailsIsNeverAFailedCheck(t *testing.T) {
+	t.Parallel()
+	trial, r, res := runEvents(t, []string{evStart, `{"type":"message","agent":"caller","text":"Lindmark","final":true}`, evEnd}, 9)
+	if res.exit != 3 || trial.Status != "adapter error" || !strings.Contains(trial.Problem, "status 9") || r.Counts["failed"] != 0 {
+		t.Errorf("exit %d, trial %+v, counts %v", res.exit, trial, r.Counts)
+	}
+	// Control: the same wrong answer from an adapter that exits 0 fails.
+	trial, _, res = runEvents(t, []string{evStart, `{"type":"message","agent":"caller","text":"Lindmark","final":true}`, evEnd}, 0)
+	if res.exit != 1 || trial.Findings[0].Outcome != "failed" {
+		t.Errorf("exit %d, trial %+v", res.exit, trial)
+	}
+}
+
+func TestOutputCutOffIsIncomplete(t *testing.T) {
+	t.Parallel()
+	// No end event: nothing can be concluded from silence.
+	trial, r, res := runEvents(t, []string{evStart, evSettings}, 0)
+	if res.exit != 3 || trial.Status != "cut off" || r.Outcome != "incomplete" {
+		t.Errorf("exit %d, trial %+v", res.exit, trial)
+	}
+	if f := trial.Findings[0]; f.Outcome != "inconclusive" {
+		t.Errorf("finding %+v, want inconclusive", f)
+	}
+}
+
+func TestReportedModelIsInTheResult(t *testing.T) {
+	t.Parallel()
+	other := strings.Replace(evSettings, "replay-model-1", "replay-model-2", 1)
+	trial, _, res := runEvents(t, []string{evStart, other, evAnswer, evEnd}, 0)
+	if trial.ReportedModel == nil || *trial.ReportedModel != "replay-model-2" {
+		t.Errorf("reported model = %v", trial.ReportedModel)
+	}
+	if res.exit != 0 {
+		t.Errorf("exit %d", res.exit)
+	}
+}
+
+func TestAFinalAnswerFromAnUnreportedAgentDecidesNothing(t *testing.T) {
+	t.Parallel()
+	unknown := `{"type":"message","text":"Port Amsel","final":true,"missing":["agent"]}`
+	trial, _, res := runEvents(t, []string{evStart, unknown, evEnd}, 0)
+	if res.exit != 3 || trial.Findings[0].Outcome != "inconclusive" {
+		t.Errorf("exit %d, finding %+v", res.exit, trial.Findings[0])
+	}
+	// Control: the same message from the caller decides the check.
+	trial, _, res = runEvents(t, []string{evStart, evAnswer, evEnd}, 0)
+	if res.exit != 0 || trial.Findings[0].Outcome != "passed" {
+		t.Errorf("exit %d, finding %+v", res.exit, trial.Findings[0])
+	}
+}

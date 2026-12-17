@@ -4,19 +4,26 @@
 //
 // Usage:
 //
-//	scripted-adapter --fixture FILE [--log FILE] describe
+//	scripted-adapter --fixture FILE [--log FILE] [--requests FILE] describe|run
 //
 // The fixture is a JSON object. Its "describe" value is printed unchanged by
-// `describe`. With --log, every launch appends its command to that file, so a
-// test can see how often the adapter was started.
+// `describe`. `run` reads one JSON request on stdin, writes the fixture's
+// "run.harnessOutput" to the path the request names, prints each of
+// "run.events" on its own line and exits with "run.exit". An event that is a
+// JSON string is printed verbatim, so a fixture can hold a line that isn't
+// JSON. With --log, every launch appends its command to that file, so a test
+// can see how often the adapter was started. With --requests, `run` appends
+// the request it read, so a test can see what EvalSpan sent.
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
@@ -25,22 +32,35 @@ import (
 type fixture struct {
 	// Describe is printed unchanged, so a fixture can hold a malformed reply.
 	Describe json.RawMessage `json:"describe"`
+	Run      *runFixture     `json:"run"`
+}
+
+type runFixture struct {
+	HarnessOutput string            `json:"harnessOutput"`
+	Events        []json.RawMessage `json:"events"`
+	Exit          int               `json:"exit"`
+}
+
+// runRequest is the part of EvalSpan's request the adapter uses.
+type runRequest struct {
+	HarnessOutput string `json:"harnessOutput"`
 }
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
 }
 
-func run(args []string, stdout, stderr io.Writer) int {
+func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("scripted-adapter", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	fixturePath := flags.String("fixture", "", "JSON fixture to replay")
 	logPath := flags.String("log", "", "file that records each launch")
+	requestsPath := flags.String("requests", "", "file that records each run request")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
 	if flags.NArg() != 1 {
-		fmt.Fprintln(stderr, "scripted-adapter: expected one command: describe")
+		fmt.Fprintln(stderr, "scripted-adapter: expected one command: describe or run")
 		return 2
 	}
 	command := flags.Arg(0)
@@ -71,6 +91,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		return 0
+	case "run":
+		return replay(fx, *requestsPath, stdin, stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "scripted-adapter: unknown command %q\n", command)
 		return 2
@@ -99,4 +121,55 @@ func appendLine(path, line string) error {
 		return err
 	}
 	return f.Close()
+}
+
+func replay(fx fixture, requestsPath string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if fx.Run == nil {
+		fmt.Fprintln(stderr, "scripted-adapter: the fixture has no run")
+		return 1
+	}
+	data, err := io.ReadAll(stdin)
+	if err != nil {
+		fmt.Fprintln(stderr, "scripted-adapter: read request:", err)
+		return 1
+	}
+	if requestsPath != "" {
+		if err := appendLine(requestsPath, strings.TrimRight(string(data), "\n")); err != nil {
+			fmt.Fprintln(stderr, "scripted-adapter:", err)
+			return 1
+		}
+	}
+	// Accept one JSON object and nothing else.
+	var req runRequest
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if err := dec.Decode(&req); err != nil || dec.More() {
+		fmt.Fprintln(stderr, "scripted-adapter: stdin isn't one JSON request")
+		return 1
+	}
+	if req.HarnessOutput == "" {
+		fmt.Fprintln(stderr, "scripted-adapter: the request names no harness output path")
+		return 1
+	}
+	if err := os.WriteFile(req.HarnessOutput, []byte(fx.Run.HarnessOutput), 0o600); err != nil {
+		fmt.Fprintln(stderr, "scripted-adapter: write harness output:", err)
+		return 1
+	}
+	for _, ev := range fx.Run.Events {
+		var line []byte
+		var verbatim string
+		if json.Unmarshal(ev, &verbatim) == nil {
+			line = []byte(verbatim)
+		} else {
+			var compact bytes.Buffer
+			if err := json.Compact(&compact, ev); err != nil {
+				fmt.Fprintln(stderr, "scripted-adapter:", err)
+				return 1
+			}
+			line = compact.Bytes()
+		}
+		if _, err := stdout.Write(append(line, '\n')); err != nil {
+			return 1
+		}
+	}
+	return fx.Run.Exit
 }

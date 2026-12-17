@@ -1,0 +1,125 @@
+package e2e
+
+import (
+	"strings"
+	"testing"
+)
+
+// confirmSetup registers an adapter that would pass, and writes a plan.
+func confirmSetup(t *testing.T) (*sandbox, *replayAdapter, string) {
+	t.Helper()
+	s := newSandbox(t)
+	replay := s.newReplayAdapter("replay", answerEvents("Port Amsel"), "", 0)
+	replay.register("replay")
+	return s, replay, s.writePlan("plan.json", planFor(s.writeSuite("evals/geo.json", oneCaseSuite), "replay"))
+}
+
+func TestRunShowsThePreviewAndAsksOnTheTerminal(t *testing.T) {
+	t.Parallel()
+	s, replay, planPath := confirmSetup(t)
+
+	preview := s.run("preview", planPath)
+	if preview.exit != 0 {
+		t.Fatalf("preview: exit %d\n%s", preview.exit, preview.stderr)
+	}
+	res := s.runAnswering("y\n", "--json", "1", "run", planPath)
+	if res.exit != 0 {
+		t.Fatalf("run: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
+	}
+	// The terminal showed the same preview, then the question.
+	if !strings.Contains(res.terminal, strings.TrimSpace(preview.stdout)) {
+		t.Errorf("the terminal didn't show the preview.\npreview:\n%s\nterminal:\n%s", preview.stdout, res.terminal)
+	}
+	if !strings.Contains(res.terminal, "Launch 1 trials now? [y/N]") {
+		t.Errorf("no question on the terminal:\n%s", res.terminal)
+	}
+	// Neither reached stdout, which holds only the JSON result.
+	if strings.Contains(res.stdout, "[y/N]") || strings.Contains(res.stdout, "Plan ") {
+		t.Errorf("the question reached stdout: %s", res.stdout)
+	}
+	decodeResult(t, res.stdout)
+	if replay.runs() != 1 {
+		t.Errorf("launches = %d, want 1", replay.runs())
+	}
+}
+
+func TestRunWithoutAConfirmationLaunchesNothing(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		answer string
+		env    map[string]string
+		code   string
+	}{
+		{name: "answer no", answer: "n\n", code: "confirmation_declined"},
+		{name: "empty answer", answer: "\n", code: "confirmation_declined"},
+		{name: "other answer", answer: "sure\n", code: "confirmation_declined"},
+		{name: "CLAUDECODE set", answer: "y\n", env: map[string]string{"CLAUDECODE": "1"}, code: "confirmation_refused_agent"},
+		{name: "CODEX_SANDBOX set", answer: "y\n", env: map[string]string{"CODEX_SANDBOX": "seatbelt"}, code: "confirmation_refused_agent"},
+		{name: "PI_CODING_AGENT set", answer: "y\n", env: map[string]string{"PI_CODING_AGENT": "true"}, code: "confirmation_refused_agent"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s, replay, planPath := confirmSetup(t)
+			for k, v := range tc.env {
+				s.env[k] = v
+			}
+			res := s.runAnswering(tc.answer, "--json", "1", "run", planPath)
+			env := parseEnvelope(t, res.commandOutput)
+			expectError(t, env, res.commandOutput, 5, tc.code)
+			if replay.runs() != 0 {
+				t.Errorf("the adapter ran %d times", replay.runs())
+			}
+			if batchLine.MatchString(res.stderr) {
+				t.Errorf("a batch was started: %s", res.stderr)
+			}
+		})
+	}
+	// Control: the same command answered yes, with none of those variables,
+	// launches.
+	s, replay, planPath := confirmSetup(t)
+	if res := s.runAnswering("y\n", "run", planPath); res.exit != 0 || replay.runs() != 1 {
+		t.Errorf("answered yes: exit %d, launches %d", res.exit, replay.runs())
+	}
+}
+
+func TestRunWithoutATerminalIsRefused(t *testing.T) {
+	t.Parallel()
+	s, replay, planPath := confirmSetup(t)
+	env, res := s.runJSON("run", planPath)
+	expectError(t, env, res, 5, "confirmation_needs_terminal")
+	if replay.runs() != 0 {
+		t.Errorf("the adapter ran %d times", replay.runs())
+	}
+	// Plain output says why on stderr and nothing on stdout.
+	res = s.run("run", planPath)
+	if res.exit != 5 || res.stdout != "" || !strings.Contains(res.stderr, "terminal") {
+		t.Errorf("plain: exit %d, stdout %q, stderr %q", res.exit, res.stdout, res.stderr)
+	}
+}
+
+func TestNothingSkipsTheQuestion(t *testing.T) {
+	t.Parallel()
+	s, replay, planPath := confirmSetup(t)
+	for _, flag := range []string{"--yes", "-y", "--confirm", "--no-confirm", "--force"} {
+		env, res := s.runJSON("run", planPath, flag)
+		expectError(t, env, res, 2, "unknown_flag")
+	}
+	for _, v := range []string{"EVALSPAN_CONFIRM", "EVALSPAN_YES", "CI"} {
+		s.env[v] = "1"
+	}
+	env, res := s.runJSON("run", planPath)
+	expectError(t, env, res, 5, "confirmation_needs_terminal")
+	// A plan setting for it is refused by name.
+	s.writePlan("plan.json", `{"version": 1, "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
+	  "targets": {"main": {"adapter": "replay", "model": "replay-model-1"}}, "confirm": false}`)
+	env, res = s.runJSON("run", planPath)
+	expectError(t, env, res, 2, "plan_invalid")
+	if !strings.Contains(env.Error.Message, `"confirm"`) {
+		t.Errorf("the error doesn't name the field: %s", env.Error.Message)
+	}
+	if replay.runs() != 0 {
+		t.Errorf("the adapter ran %d times", replay.runs())
+	}
+}

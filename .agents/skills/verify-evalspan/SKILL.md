@@ -1,13 +1,13 @@
 ---
 name: verify-evalspan
-description: Drive the real `evalspan` CLI (Go executable from cmd/evalspan) in a disposable sandbox and capture stdout, stderr, exit codes and the saved registry as proof. Use when you need to show that an EvalSpan command behaves as the spec says (adapter register, list, remove, --json 1 output, EVALSPAN_HOME handling), before claiming a CLI change works, or when reproducing a reported CLI bug.
+description: Drive the real `evalspan` CLI (Go executable from cmd/evalspan) in a disposable sandbox and capture stdout, stderr, exit codes, what the terminal showed, the saved registry and batch folders as proof. Use when you need to show that an EvalSpan command behaves as the spec says (adapter register, list, remove, preview, run with its confirmation, show, --json 1 output, EVALSPAN_HOME handling), before claiming a CLI change works, or when reproducing a reported CLI bug.
 ---
 
 # Verify EvalSpan
 
-EvalSpan is a Go command-line tool. Its only user surface today is the `evalspan` executable: `adapter list`, `adapter register NAME PROGRAM [ARG...]`, `adapter remove NAME`, `--json 1` and `--help`. No server, dashboard or TUI exists yet. `run`, `preview`, `delete` and the dashboard are in [the spec](../../../docs/first-release-spec.md) but aren't built; don't try to verify them.
+EvalSpan is a Go command-line tool. Its only user surface today is the `evalspan` executable: `adapter list`, `adapter register NAME PROGRAM [ARG...]`, `adapter remove NAME`, `preview PLAN`, `run PLAN` (asks on the terminal), `show ID`, `--json 1` and `--help`. No server, dashboard or TUI exists yet. `resume`, `stop`, `delete`, the built-in adapters and the dashboard are in [the spec](../../../docs/first-release-spec.md) but aren't built; don't try to verify them.
 
-A second executable, `scripted-adapter` (cmd/scripted-adapter), replays a JSON fixture in place of a harness. It is the fake for every adapter path. Never register a real harness (pi, Codex CLI, Claude Code) or anything that calls a model; AGENTS.md requires explicit permission for that.
+A second executable, `scripted-adapter` (cmd/scripted-adapter), replays a JSON fixture in place of a harness: `describe` prints the fixture's reply, and `run` reads EvalSpan's request on stdin and prints the fixture's events. It is the fake for every adapter path. Never register a real harness (pi, Codex CLI, Claude Code) or anything that calls a model; AGENTS.md requires explicit permission for that.
 
 Everything goes through [`scripts/verify.sh`](scripts/verify.sh) (executable, run it from the repo root). Each run lives in its own directory under `/tmp/evalspan-verify/<id>/` (override with `EVALSPAN_VERIFY_ROOT`, which must be outside any Git repository), so parallel runs never share state and the maintainer's `~/.evalspan` is never touched.
 
@@ -49,7 +49,15 @@ Read-only. It checks that both binaries exist, that they were built from the che
 .agents/skills/verify-evalspan/scripts/verify.sh exec "$RUN" LABEL -- PROGRAM [args...]
 ```
 
-`run` starts `$RUN/bin/evalspan` with the arguments; `exec` runs any program (to stage a broken adapter, inspect files, use a different binary). Both run from `$RUN/sandbox/work` with an environment built from scratch (`env -i`): `PATH=$RUN/bin:/usr/bin:/bin`, `LANG=C`, `HOME`, `EVALSPAN_HOME`, `TMPDIR`. Nothing from your shell leaks in, including `CLAUDECODE` or a real `EVALSPAN_HOME`. To change the environment for one step, use `exec` with `/usr/bin/env VAR=value evalspan ...`. stdin is `/dev/null`, so the commands see no terminal; no shipped command asks a question yet. When one does, drive it the way e2e/terminal_test.go does (a PTY with typed input) rather than piping `yes`.
+`run` starts `$RUN/bin/evalspan` with the arguments; `exec` runs any program (to stage a broken adapter, inspect files, use a different binary). Both run from `$RUN/sandbox/work` with an environment built from scratch (`env -i`): `PATH=$RUN/bin:/usr/bin:/bin`, `LANG=C`, `HOME`, `EVALSPAN_HOME`, `TMPDIR`. Nothing from your shell leaks in, including `CLAUDECODE` or a real `EVALSPAN_HOME`. To change the environment for one step, use `exec` with `/usr/bin/env VAR=value evalspan ...`. stdin is `/dev/null`, so the commands see no terminal.
+
+`evalspan run` asks on the terminal before it launches anything. To answer it, use `answer`, which gives the command a fresh pseudo-terminal as stdin and controlling terminal and types TEXT into it. Pass a real newline with `$'y\n'`; a literal `'y\n'` never ends the line and the step hangs until its two-minute limit:
+
+```sh
+.agents/skills/verify-evalspan/scripts/verify.sh answer "$RUN" LABEL $'y\n' -- [evalspan args...]
+```
+
+stdout and stderr stay separate files, and what the terminal showed is saved as `terminal` in the step folder, so you can show the question never reached stdout. To add a variable such as `CLAUDECODE` for one `answer` step, prefix the step with it: `ANSWER_ENV='CLAUDECODE=1' verify.sh answer ...` (space-separated `NAME=value` words).
 
 Prefer `--json 1` for assertions: stdout is exactly one object `{"version":1,"action":...,"ok":...,"data"|"error":{code,message,nextAction}}`. Assert on `error.code` and the exit code, never on message wording. Exit codes: 0 ok, 2 invalid request, 5 refused, 6 EvalSpan failed. Check the plain-text form once per feature too, because that is what a maintainer reads.
 
@@ -71,6 +79,7 @@ Each `run`/`exec` writes `$RUN/evidence/NN-LABEL/`:
 - `cmd.txt`: the exact command, shell-quoted
 - `stdout`, `stderr`, `exit`
 - `adapters.json.after`: the saved registry after the step, or `(no adapters.json)`
+- `terminal` and `answer.txt`, for an `answer` step: what the terminal showed and what was typed
 - `evalspan-home.ls`: `ls -la` of `EVALSPAN_HOME` (permissions: folder `drwx------`, files `-rw-------`)
 
 It also echoes all of this so you can read it at once. Proof standards:
