@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/ivanhxlabs/evalspan/internal/home"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
@@ -111,9 +113,12 @@ func ResolveProgram(program string, getenv func(string) string) (string, error) 
 	return path, nil
 }
 
+// isExecutable reports whether path is a regular file this process may run.
+// Like a shell, it asks the system rather than reading the mode bits, which
+// can grant execution to someone else only.
 func isExecutable(path string) bool {
 	info, err := os.Stat(path)
-	return err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0
+	return err == nil && info.Mode().IsRegular() && unix.Access(path, unix.X_OK) == nil
 }
 
 // passedEnv names the only environment variables an adapter receives. Never

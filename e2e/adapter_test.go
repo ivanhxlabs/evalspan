@@ -447,3 +447,44 @@ func TestRegisterRefusesArgumentsThatAreNotUTF8(t *testing.T) {
 		t.Errorf("launches = %q, want register and list with mode-é", got)
 	}
 }
+
+// A shell skips a PATH entry it can't execute, so register must too.
+func TestRegisterSkipsPathEntriesThisUserCannotRun(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root can run any file with an execute bit")
+	}
+	s := newSandbox(t)
+	replay := s.newScriptedAdapter("replay", validDescribe)
+	for _, dir := range []string{"locked", "open"} {
+		if err := os.Mkdir(filepath.Join(s.dir, dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Executable by the group only, which the owner isn't granted.
+	locked := s.writeFile("locked/replay", "#!/bin/sh\nexit 3\n", 0o700)
+	if err := os.Chmod(locked, 0o070); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(scriptedAdapterBin, filepath.Join(s.dir, "open/replay")); err != nil {
+		t.Fatal(err)
+	}
+	s.env["PATH"] = s.dir + "/locked:" + s.dir + "/open"
+	args := replay.registerArgs("found")
+	args[3] = "replay"
+	env, res := s.runJSON(args...)
+	if !env.OK || res.exit != 0 {
+		t.Fatalf("register: %s %s", res.stdout, res.stderr)
+	}
+	if got := s.list()["found"].Program; got != s.dir+"/open/replay" || replay.launches() != 2 {
+		t.Errorf("registered %q with %d launches, want %s/open/replay", got, replay.launches(), s.dir)
+	}
+
+	// Control: once the owner may run it, the first entry wins and fails.
+	if err := os.Chmod(locked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	args[2] = "first"
+	env, res = s.runJSON(args...)
+	expectError(t, env, res, 2, "adapter_describe_failed")
+}
