@@ -224,3 +224,26 @@ func TestARunRefusesABatchesFolderOthersCanWrite(t *testing.T) {
 		t.Errorf("private: exit %d, launches %d", res.exit, replay.runs())
 	}
 }
+
+func TestALinkInPlaceOfHarnessOutputIsNeverFollowed(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	outside := s.writeFile("outside.txt", "the maintainer's own file\n", 0o644)
+	replay := s.newReplayAdapter("replay", answerEvents("Port Amsel"), "", 0)
+	rel, _ := filepath.Rel(s.dir, replay.fixture)
+	data, _ := os.ReadFile(replay.fixture)
+	s.writeFile(rel, strings.Replace(string(data), `"exit":0`, `"exit":0,"replaceOutputWithLinkTo":"`+outside+`"`, 1), 0o600)
+	replay.register("replay")
+	planPath := s.writePlan("plan.json", planFor(s.writeSuite("evals/geo.json", oneCaseSuite), "replay"))
+
+	res := s.runAnswering("y\n", "--json", "1", "run", planPath)
+	r := decodeResult(t, res.stdout)
+	// The file the link points to is untouched, and the trial says why it
+	// can't be trusted.
+	if info, err := os.Stat(outside); err != nil || info.Mode().Perm() != 0o644 {
+		t.Errorf("the linked file changed: %v %v", info.Mode(), err)
+	}
+	if trial := r.onlyTrial(t); res.exit != 3 || trial.Status != "adapter error" || !strings.Contains(trial.Problem, "harness output") {
+		t.Errorf("exit %d, trial %+v", res.exit, trial)
+	}
+}

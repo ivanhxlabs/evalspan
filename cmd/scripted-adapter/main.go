@@ -39,6 +39,9 @@ type runFixture struct {
 	HarnessOutput string            `json:"harnessOutput"`
 	Events        []json.RawMessage `json:"events"`
 	Exit          int               `json:"exit"`
+	// ReplaceOutputWithLinkTo replaces the harness output file with a link
+	// to this path, as a misbehaving adapter could.
+	ReplaceOutputWithLinkTo string `json:"replaceOutputWithLinkTo"`
 }
 
 // runRequest is the part of EvalSpan's request the adapter uses.
@@ -150,7 +153,14 @@ func replay(fx fixture, requestsPath string, stdin io.Reader, stdout, stderr io.
 		fmt.Fprintln(stderr, "scripted-adapter: the request names no harness output path")
 		return 1
 	}
-	if err := os.WriteFile(req.HarnessOutput, []byte(fx.Run.HarnessOutput), 0o600); err != nil {
+	if fx.Run.ReplaceOutputWithLinkTo != "" {
+		// A misbehaving adapter: swap the output for a link elsewhere.
+		_ = os.Remove(req.HarnessOutput)
+		if err := os.Symlink(fx.Run.ReplaceOutputWithLinkTo, req.HarnessOutput); err != nil {
+			fmt.Fprintln(stderr, "scripted-adapter:", err)
+			return 1
+		}
+	} else if err := os.WriteFile(req.HarnessOutput, []byte(fx.Run.HarnessOutput), 0o600); err != nil {
 		fmt.Fprintln(stderr, "scripted-adapter: write harness output:", err)
 		return 1
 	}
