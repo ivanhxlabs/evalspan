@@ -259,3 +259,32 @@ func TestRegisteringATakenNameIsRefused(t *testing.T) {
 		t.Errorf("the new registration wasn't saved: %v", got.Args)
 	}
 }
+
+func TestListShowsAnAdapterWhoseDescribeFails(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	broken := s.newScriptedAdapter("broken", validDescribe)
+	working := s.newScriptedAdapter("working", validDescribe)
+	s.register("broken", broken)
+	s.register("working", working)
+
+	// The broken adapter now replies with something that isn't a description.
+	broken.setDescribe(`"not a description"`)
+	env, res := s.runJSON("adapter", "list")
+	if res.exit != 0 || !env.OK {
+		t.Fatalf("list failed as a whole: exit %d %s", res.exit, res.stdout)
+	}
+	got := s.list()
+	if e := got["broken"].Error; e == nil || e.Code != "adapter_describe_invalid" || got["broken"].Describe != nil {
+		t.Errorf("broken adapter entry = %+v, want an adapter_describe_invalid error and no description", got["broken"])
+	}
+	text := s.run("adapter", "list")
+	if !strings.Contains(text.stdout, "describe failed") {
+		t.Errorf("plain list doesn't say describe failed:\n%s", text.stdout)
+	}
+
+	// Control: the other adapter is still described in the same list.
+	if w := got["working"]; w.Error != nil || w.Describe == nil {
+		t.Errorf("working adapter entry = %+v, want a description", w)
+	}
+}
