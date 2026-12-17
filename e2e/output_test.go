@@ -111,35 +111,40 @@ func TestInvalidRequestExits2(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t)
 	replay := s.newScriptedAdapter("replay", validDescribe)
-	cases := map[string][]string{
-		"no command":           {},
-		"unknown command":      {"rehearse"},
-		"unknown subcommand":   {"adapter", "rename", "replay"},
-		"unknown flag":         {"adapter", "list", "--shade"},
-		"missing --json value": {"adapter", "list", "--json"},
-		"register no program":  {"adapter", "register", "replay"},
-		"remove no name":       {"adapter", "remove"},
-		"invalid name":         {"adapter", "register", "Replay Adapter", replay.command()[0]},
-		"list with arguments":  {"adapter", "list", "extra"},
+	cases := []struct {
+		name string
+		args []string
+		code string
+	}{
+		{"no command", nil, "missing_command"},
+		{"unknown command", []string{"rehearse"}, "unknown_command"},
+		{"unknown subcommand", []string{"adapter", "rename", "replay"}, "unknown_command"},
+		{"unknown flag", []string{"adapter", "list", "--shade"}, "unknown_flag"},
+		{"register no program", []string{"adapter", "register", "replay"}, "invalid_arguments"},
+		{"remove no name", []string{"adapter", "remove"}, "invalid_arguments"},
+		{"list with arguments", []string{"adapter", "list", "extra"}, "invalid_arguments"},
+		// A name that can't be registered is refused before the program runs.
+		{"invalid name", replay.registerArgs("Replay Adapter"), "invalid_adapter_name"},
 	}
-	for name, args := range cases {
-		t.Run(name, func(t *testing.T) {
-			res := s.run(args...)
-			if res.exit != 2 {
-				t.Errorf("exit = %d, want 2\nstderr: %s", res.exit, res.stderr)
-			}
-			if !strings.HasPrefix(res.stderr, "evalspan: ") && !strings.Contains(res.stderr, "Usage:") {
-				t.Errorf("stderr explains nothing: %q", res.stderr)
-			}
-		})
+	for _, tc := range cases {
+		env, res := s.runJSON(tc.args...)
+		t.Run(tc.name, func(t *testing.T) { expectError(t, env, res, 2, tc.code) })
 	}
+
+	// Without a version, --json falls back to plain output that says why.
+	res := s.run("adapter", "list", "--json")
+	if res.exit != 2 || !strings.Contains(res.stderr, "--json needs a version") || res.stdout != "" {
+		t.Errorf("missing --json value: exit %d, stdout %q, stderr %q", res.exit, res.stdout, res.stderr)
+	}
+
 	if n := replay.launches(); n != 0 {
 		t.Errorf("an invalid request launched the adapter %d times", n)
 	}
 
-	// Control: a valid request exits 0.
-	if res := s.run("adapter", "list"); res.exit != 0 {
-		t.Errorf("valid list exited %d: %s", res.exit, res.stderr)
+	// Control: the same adapter under a valid name is launched and registered.
+	s.register("replay", replay)
+	if replay.launches() != 1 {
+		t.Errorf("a valid register launched the adapter %d times, want 1", replay.launches())
 	}
 }
 
