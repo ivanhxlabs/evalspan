@@ -1,0 +1,14 @@
+# EvalSpan owns its runner and grading. A module whose path matches one of
+# these extended regular expressions (case ignored) fails CI even if someone
+# also adds it to approved.txt.
+
+# Caliper
+caliper
+# Coder Eval
+coder[-_.]?evals?
+# DeepEval
+deep[-_.]?eval
+# Promptfoo
+prompt[-_.]?foo
+# MLflow
+ml[-_.]?flow

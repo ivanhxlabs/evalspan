@@ -18,11 +18,16 @@ reviews:
   enable_prompt_for_ai_agents: true
   fail_commit_status: false
 
+  # Essentials bills every reviewed push, so only the first push is reviewed automatically: open the PR
+  # as a draft and mark it ready when it is. After that, push the fixes together and comment
+  # `@coderabbitai review`. Pushing again while a review runs throws that review away, and it still counts.
   auto_review:
     enabled: true
     drafts: false
+    auto_incremental_review: false
     base_branches: []                       # default branch only; add an integration branch here if one is used
     ignore_title_keywords: ["wip", "do not review"]
+    ignore_usernames: ["dependabot[bot]"]   # action bumps are checked by actionlint and zizmor in CI
 
   path_filters:
     - "!**/go.sum"
@@ -113,11 +118,11 @@ reviews:
     fix_ci: { enabled: false }
     resolve_merge_conflict: { enabled: false }
 
-  tools:
-    golangci-lint: { enabled: true }        # reads the repo's .golangci.yml once #120 adds it
+  tools:                                    # golangci-lint, actionlint and zizmor run in CI with pinned versions
+    golangci-lint: { enabled: false }
     gitleaks: { enabled: true }
-    actionlint: { enabled: true }
-    zizmor: { enabled: true }
+    actionlint: { enabled: false }
+    zizmor: { enabled: false }
     shellcheck: { enabled: true }
     osvScanner: { enabled: true }
     yamllint: { enabled: true }
