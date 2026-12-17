@@ -72,7 +72,11 @@ cmd_launch() {
   mkdir -p "$run"/{bin,fixtures,evidence,sandbox/home,sandbox/tmp,sandbox/work}
   chmod 700 "$run/sandbox/home"
   echo "verify: building into $run/bin" >&2
-  (cd "$REPO" && CGO_ENABLED=0 gocmd build -trimpath -o "$run/bin/" ./cmd/...)
+  if ! (cd "$REPO" && CGO_ENABLED=0 gocmd build -trimpath -o "$run/bin/" ./cmd/...); then
+    # No run.env yet, so cleanup would refuse this run; remove it here.
+    rm -rf "${run:?}"
+    die "build failed; removed $run"
+  fi
   cat >"$run/fixtures/replay.json" <<'JSON'
 {"describe": {
   "adapter": {"name": "scripted", "version": "0.3.1"},
