@@ -24,8 +24,10 @@ query='query($owner:String!,$name:String!,$pr:Int!,$endCursor:String){
       nodes{id isResolved isOutdated path line originalLine
         comments(first:100){totalCount nodes{databaseId author{login} body}}}}}}}'
 
+# Each gh call is captured on its own so that a failed request stops the
+# script under set -e instead of reaching jq -s as an empty list.
 # shellcheck disable=SC2016 # jq variables, not shell
-threads=$(gh api graphql --paginate -F owner="$owner" -F name="$name" -F pr="$pr" -f query="$query" \
+raw_threads=$(gh api graphql --paginate -F owner="$owner" -F name="$name" -F pr="$pr" -f query="$query" \
   --jq '.data.repository.pullRequest.reviewThreads.nodes[]
     | select(.isResolved | not)
     | select(.comments.nodes[0].author.login == "coderabbitai")
@@ -36,17 +38,17 @@ threads=$(gh api graphql --paginate -F owner="$owner" -F name="$name" -F pr="$pr
        title: ($b | capture("(?m)^\\*\\*(?<t>[^<\\n][^\\n]*)\\*\\*$").t? // null),
        prompt: ($b | capture("Prompt to fix issue[\\s\\S]*?```\\n(?<p>[\\s\\S]*?)\\n```").p? // null),
        replies: [.comments.nodes[1:][] | {author: .author.login, body}],
-       replies_truncated: (.comments.totalCount > (.comments.nodes | length))}' \
-  | jq -s .)
+       replies_truncated: (.comments.totalCount > (.comments.nodes | length))}')
+threads=$(printf '%s\n' "$raw_threads" | jq -s .)
 
 head=$(gh pr view "$pr" --json headRefOid --jq .headRefOid)
 
 # shellcheck disable=SC2016 # jq variables, not shell
-body_only=$(gh api --paginate "repos/$repo/pulls/$pr/reviews" \
+raw_reviews=$(gh api --paginate "repos/$repo/pulls/$pr/reviews" \
   --jq '.[] | select(.user.login == "coderabbitai[bot]")
     | {review_id: .id, commit: .commit_id, submitted_at,
-       prompt_all: (.body | capture("Prompt to fix all issues[\\s\\S]*?```\\n(?<p>[\\s\\S]*?)\\n```").p? // "")}' \
-  | jq -s '[.[] | {review_id, commit, submitted_at,
+       prompt_all: (.body | capture("Prompt to fix all issues[\\s\\S]*?```\\n(?<p>[\\s\\S]*?)\\n```").p? // "")}')
+body_only=$(printf '%s\n' "$raw_reviews" | jq -s '[.[] | {review_id, commit, submitted_at,
       sections: (.prompt_all | split("\n---\n") | .[1:]
         | map(sub("\nAfter applying the fix[\\s\\S]*$"; ""))
         | map(select(startswith("Inline comments:") | not)))}
