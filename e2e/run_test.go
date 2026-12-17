@@ -122,7 +122,7 @@ func TestThePlainResultLeadsWithWhatWasAskedExpectedAndSeen(t *testing.T) {
 		if asked < 0 || expected < 0 || seen < 0 || verdict < 0 {
 			t.Fatalf("missing a part:\n%s", out)
 		}
-		if !(asked < expected && expected < seen && seen < verdict) {
+		if asked > expected || expected > seen || seen > verdict {
 			t.Errorf("want asked, expected, seen, then the verdict:\n%s", out)
 		}
 	}

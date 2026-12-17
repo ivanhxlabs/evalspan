@@ -282,6 +282,7 @@ func TestTheSuggestedRegisterCommandQuotesTheName(t *testing.T) {
 	// Control: a plain name needs no quotes.
 	planPath = s.writePlan("plan.json", planFor("evals/geo.json", "ghost"))
 	env, res = s.runJSON("preview", planPath)
+	expectError(t, env, res, 2, "adapter_not_registered")
 	if !strings.Contains(env.Error.NextAction, "evalspan adapter register ghost PROGRAM") {
 		t.Errorf("next action = %q", env.Error.NextAction)
 	}
