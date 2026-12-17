@@ -19,9 +19,7 @@ var adapterCommands = map[string]func(commandContext) int{
 // adapterEntry is one adapter in JSON output: its registration and either
 // what its describe reported or why that failed.
 type adapterEntry struct {
-	Name     string               `json:"name"`
-	Program  string               `json:"program"`
-	Args     []string             `json:"args"`
+	adapter.Registration
 	Describe *adapter.Description `json:"describe,omitempty"`
 	Error    *errorBody           `json:"error,omitempty"`
 }
@@ -66,7 +64,7 @@ func adapterRegister(c commandContext) int {
 		}
 		return c.fail(registryError(err))
 	}
-	entry := adapterEntry{Name: reg.Name, Program: reg.Program, Args: reg.Args, Describe: &desc}
+	entry := adapterEntry{Registration: reg, Describe: &desc}
 	return c.out.success(c.action, entry, fmt.Sprintf("Registered adapter %s.\n\n%s", name, formatEntry(entry)))
 }
 
@@ -84,7 +82,7 @@ func adapterList(c commandContext) int {
 	}
 	entries := []adapterEntry{}
 	for _, reg := range regs {
-		entry := adapterEntry{Name: reg.Name, Program: reg.Program, Args: reg.Args}
+		entry := adapterEntry{Registration: reg}
 		desc, err := adapter.Describe(reg, c.env.Getenv, c.env.Stderr)
 		if err != nil {
 			e := describeError(err)
@@ -133,7 +131,7 @@ func adapterRemove(c commandContext) int {
 	if err != nil {
 		return c.fail(registryError(err))
 	}
-	entry := adapterEntry{Name: removed.Name, Program: removed.Program, Args: removed.Args}
+	entry := adapterEntry{Registration: removed}
 	return c.out.success(c.action, entry, fmt.Sprintf("Removed adapter %s.\n", name))
 }
 
