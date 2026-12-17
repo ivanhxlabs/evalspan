@@ -165,9 +165,16 @@ func TestFailureOfEvalSpanItselfExits6(t *testing.T) {
 		t.Errorf("plain failure: exit %d, stderr %q", res.exit, res.stderr)
 	}
 
-	// Control: with a usable folder, the same request succeeds.
+	if n := replay.launches(); n != 0 {
+		t.Errorf("the adapter was launched %d times although nothing could be saved", n)
+	}
+
+	// Control: with a usable folder, the same request succeeds and is saved.
 	s.env["EVALSPAN_HOME"] = filepath.Join(s.dir, "usable")
 	if env, res := s.runJSON(args...); res.exit != 0 || !env.OK {
 		t.Errorf("exit %d: %s", res.exit, res.stdout)
+	}
+	if _, ok := s.list()["replay"]; !ok {
+		t.Error("the registration wasn't saved")
 	}
 }

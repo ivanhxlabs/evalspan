@@ -51,14 +51,23 @@ func TestEvalspanHomeMovesRegistrations(t *testing.T) {
 func TestEvalspanHomeMustBeAbsolute(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t)
+	replay := s.newScriptedAdapter("replay", validDescribe)
 	s.env["EVALSPAN_HOME"] = "relative/evalspan"
-	env, res := s.runJSON("adapter", "list")
+	env, res := s.runJSON(replay.registerArgs("replay")...)
 	expectError(t, env, res, 2, "invalid_home")
+	// Nothing was created under the working folder, and nothing ran.
+	if _, err := os.Stat(filepath.Join(s.dir, "relative")); !os.IsNotExist(err) {
+		t.Errorf("a relative EVALSPAN_HOME was created under the working folder: %v", err)
+	}
+	if n := replay.launches(); n != 0 {
+		t.Errorf("the adapter was launched %d times", n)
+	}
 
-	// Control: an absolute path works.
+	// Control: an absolute path works and is created.
 	s.env["EVALSPAN_HOME"] = filepath.Join(s.dir, "absolute")
-	if _, res := s.runJSON("adapter", "list"); res.exit != 0 {
-		t.Errorf("absolute EVALSPAN_HOME: exit %d %s", res.exit, res.stdout)
+	s.register("replay", replay)
+	if _, err := os.Stat(s.env["EVALSPAN_HOME"]); err != nil {
+		t.Errorf("absolute EVALSPAN_HOME wasn't created: %v", err)
 	}
 }
 
