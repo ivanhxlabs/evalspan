@@ -2,10 +2,12 @@ package e2e
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -386,5 +388,62 @@ func TestListShowsAnAdapterWhoseDescribeFails(t *testing.T) {
 	// Control: the other adapter is still described in the same list.
 	if w := got["working"]; w.Error != nil || w.Describe == nil {
 		t.Errorf("working adapter entry = %+v, want a description", w)
+	}
+}
+
+// JSON can't hold bytes that aren't UTF-8, so a registration saved from them
+// would name a different argument than the one describe checked.
+func TestRegisterRefusesArgumentsThatAreNotUTF8(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	log := filepath.Join(s.dir, "launches.log")
+	describe := s.writeFile("describe.json", validDescribe, 0o600)
+	program := s.writeFile("echo-adapter", "#!/bin/sh\necho \"$1\" >> '"+log+"'\ncat '"+describe+"'\n", 0o700)
+	launches := func() string {
+		data, err := os.ReadFile(log)
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+
+	env, res := s.runJSON("adapter", "register", "echo", program, "mode-\xff")
+	expectError(t, env, res, 2, "invalid_arguments")
+	if got := launches(); got != "" {
+		t.Errorf("the adapter ran before its arguments were refused: %q", got)
+	}
+	// A program found on PATH in a folder whose name isn't UTF-8. Some
+	// filesystems, such as APFS, can't hold that name at all.
+	badDir := filepath.Join(s.dir, "bin-\xff")
+	switch err := os.Mkdir(badDir, 0o700); {
+	case errors.Is(err, syscall.EILSEQ):
+		t.Log("this filesystem refuses names that aren't UTF-8, so a PATH folder can't have one")
+	case err != nil:
+		t.Fatal(err)
+	default:
+		if err := os.Symlink(program, filepath.Join(badDir, "echo-adapter")); err != nil {
+			t.Fatal(err)
+		}
+		s.env["PATH"] = badDir + ":/usr/bin:/bin"
+		env, res = s.runJSON("adapter", "register", "echo", "echo-adapter", "mode-é")
+		expectError(t, env, res, 2, "invalid_arguments")
+		delete(s.env, "PATH")
+		if got := launches(); got != "" {
+			t.Errorf("the adapter ran before its program was refused: %q", got)
+		}
+	}
+	if got := s.list(); len(got) != 0 {
+		t.Errorf("list = %v, want nothing", got)
+	}
+
+	// Control: UTF-8 outside ASCII is run and saved exactly.
+	if env, res := s.runJSON("adapter", "register", "echo", program, "mode-é"); !env.OK || res.exit != 0 {
+		t.Fatalf("register with UTF-8: %s %s", res.stdout, res.stderr)
+	}
+	if got := s.list()["echo"].Args; len(got) != 1 || got[0] != "mode-é" {
+		t.Errorf("saved args = %q, want [mode-é]", got)
+	}
+	if got := launches(); got != "mode-é\nmode-é\n" {
+		t.Errorf("launches = %q, want register and list with mode-é", got)
 	}
 }

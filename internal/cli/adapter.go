@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/ivanhxlabs/evalspan/internal/adapter"
 	"github.com/ivanhxlabs/evalspan/internal/home"
@@ -32,6 +33,13 @@ func adapterRegister(c commandContext) int {
 	if e := checkName(name); e != nil {
 		return c.fail(e)
 	}
+	// JSON can't hold these bytes, so the saved registration would differ
+	// from the program and arguments describe checked.
+	for _, arg := range c.passthrough {
+		if !utf8.ValidString(arg) {
+			return c.fail(usageError("invalid_arguments", "the program and its arguments must be valid UTF-8, and %q isn't", arg))
+		}
+	}
 	h, e := resolveHome(c.env)
 	if e != nil {
 		return c.fail(e)
@@ -46,6 +54,9 @@ func adapterRegister(c commandContext) int {
 	program, err := adapter.ResolveProgram(c.passthrough[0], c.env.Getenv)
 	if err != nil {
 		return c.fail(invalid("adapter_program_not_found", "%v", err))
+	}
+	if !utf8.ValidString(program) {
+		return c.fail(invalid("invalid_arguments", "the program's path must be valid UTF-8, and %q isn't", program))
 	}
 	reg := adapter.Registration{Name: name, Program: program, Args: append([]string{}, c.passthrough[1:]...)}
 
