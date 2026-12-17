@@ -37,6 +37,6 @@ Preconditions:
 ## Gotchas
 
 - A fresh `EVALSPAN_HOME` is only created on a successful register; a refused first register leaves `(no adapters.json)`, which is the correct result.
-- The adapter runs with `cwd=/` and only `PATH HOME USER LOGNAME LANG LC_* TMPDIR TZ`; it never sees `EVALSPAN_HOME`. A fixture path must be absolute.
+- The adapter runs with `cwd=/` and only `PATH HOME USER LOGNAME LANG LC_ALL LC_CTYPE LC_MESSAGES TMPDIR TZ` (other `LC_*` variables are dropped); it never sees `EVALSPAN_HOME`. A fixture path must be absolute.
 - Flags after PROGRAM belong to the program. `--json 1` must come before `adapter register NAME PROGRAM`, or it is passed to the adapter.
 - `describe` gets 30 seconds and 1 MiB of output. Don't wait 30 seconds to prove the timeout unless the task is about it.
