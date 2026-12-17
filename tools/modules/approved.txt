@@ -1,0 +1,15 @@
+# Modules EvalSpan may depend on, directly or transitively: one module path
+# per line. CI fails on any module in `go list -m all` that isn't here.
+# Before adding one, check that it isn't, doesn't fork and doesn't copy code
+# from a project in blocked.txt.
+
+# Pseudo-terminals for confirmation tests.
+github.com/creack/pty
+# Patterns that match as JavaScript does (spec: v2.14.0).
+github.com/dlclark/regexp2/v2
+# YAML for plugin-evals cases (spec: v1.19.2).
+github.com/goccy/go-yaml
+# File locks, process groups and the Linux subreaper.
+golang.org/x/sys
+# Confirmations at the maintainer's terminal.
+golang.org/x/term
