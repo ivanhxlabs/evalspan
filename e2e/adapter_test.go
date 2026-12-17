@@ -11,7 +11,7 @@ import (
 func TestRegisteredAdapterIsListedUntilRemoved(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t)
-	replay := s.newFakeAdapter("replay", validDescribe)
+	replay := s.newScriptedAdapter("replay", validDescribe)
 
 	if got := s.list(); len(got) != 0 {
 		t.Fatalf("a new EvalSpan folder lists adapters: %v", got)
@@ -44,7 +44,7 @@ func TestRegisteredAdapterIsListedUntilRemoved(t *testing.T) {
 func TestListShowsWhatDescribeReports(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t)
-	replay := s.newFakeAdapter("replay", validDescribe)
+	replay := s.newScriptedAdapter("replay", validDescribe)
 	s.register("replay", replay)
 
 	type description struct {
@@ -130,7 +130,7 @@ func TestDescribeIsReadStrictly(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newSandbox(t)
-			bad := s.newFakeAdapter("bad", tc.describe)
+			bad := s.newScriptedAdapter("bad", tc.describe)
 			env, res := s.runJSON(append([]string{"adapter", "register", "bad"}, bad.command()...)...)
 			expectError(t, env, res, 2, tc.code)
 			if got := s.list(); len(got) != 0 {
@@ -173,7 +173,7 @@ func TestDescribeThatFailsIsNotRegistered(t *testing.T) {
 func TestBuiltInNamesAreReserved(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t)
-	impostor := s.newFakeAdapter("impostor", validDescribe)
+	impostor := s.newScriptedAdapter("impostor", validDescribe)
 	for _, name := range []string{"claude-code", "pi", "codex-cli"} {
 		env, res := s.runJSON(append([]string{"adapter", "register", name}, impostor.command()...)...)
 		expectError(t, env, res, 2, "adapter_name_reserved")
@@ -198,8 +198,8 @@ func TestBuiltInNamesAreReserved(t *testing.T) {
 func TestUnregisteredAdapterIsNeverRun(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t)
-	kept := s.newFakeAdapter("kept", validDescribe)
-	dropped := s.newFakeAdapter("dropped", validDescribe)
+	kept := s.newScriptedAdapter("kept", validDescribe)
+	dropped := s.newScriptedAdapter("dropped", validDescribe)
 	s.register("kept", kept)
 	s.register("dropped", dropped)
 
@@ -235,8 +235,8 @@ func TestUnregisteredAdapterIsNeverRun(t *testing.T) {
 func TestRegisteringATakenNameIsRefused(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t)
-	first := s.newFakeAdapter("first", validDescribe)
-	second := s.newFakeAdapter("second", validDescribe)
+	first := s.newScriptedAdapter("first", validDescribe)
+	second := s.newScriptedAdapter("second", validDescribe)
 	s.register("replay", first)
 
 	env, res := s.runJSON(append([]string{"adapter", "register", "replay"}, second.command()...)...)

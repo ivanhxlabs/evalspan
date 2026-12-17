@@ -11,7 +11,7 @@ import (
 func TestJSONOutputIsOneVersionedObject(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t)
-	replay := s.newFakeAdapter("replay", validDescribe)
+	replay := s.newScriptedAdapter("replay", validDescribe)
 
 	env, res := s.runJSON(append([]string{"adapter", "register", "replay"}, replay.command()...)...)
 	if res.exit != 0 || env.Version != 1 || env.Action != "adapter.register" || !env.OK || env.Data == nil || env.Error != nil {
@@ -50,7 +50,7 @@ func TestUnsupportedJSONVersionIsRefusedBeforeAnythingHappens(t *testing.T) {
 	for _, version := range []string{"2", "0", "1.0", "latest", ""} {
 		t.Run("version "+version, func(t *testing.T) {
 			s := newSandbox(t)
-			replay := s.newFakeAdapter("replay", validDescribe)
+			replay := s.newScriptedAdapter("replay", validDescribe)
 			args := append([]string{"--json", version, "adapter", "register", "replay"}, replay.command()...)
 			res := s.run(args...)
 			env := parseEnvelope(t, res)
@@ -110,7 +110,7 @@ func TestHelpWithJSONIsOneObject(t *testing.T) {
 func TestInvalidRequestExits2(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t)
-	replay := s.newFakeAdapter("replay", validDescribe)
+	replay := s.newScriptedAdapter("replay", validDescribe)
 	cases := map[string][]string{
 		"no command":           {},
 		"unknown command":      {"rehearse"},
@@ -146,7 +146,7 @@ func TestInvalidRequestExits2(t *testing.T) {
 func TestFailureOfEvalSpanItselfExits6(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t)
-	replay := s.newFakeAdapter("replay", validDescribe)
+	replay := s.newScriptedAdapter("replay", validDescribe)
 	// EvalSpan's folder can't be created under a regular file.
 	blocker := s.writeFile("blocker", "not a folder\n", 0o600)
 	s.env["EVALSPAN_HOME"] = filepath.Join(blocker, "evalspan")

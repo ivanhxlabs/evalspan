@@ -161,18 +161,18 @@ func (s *sandbox) writeFile(rel, content string, mode os.FileMode) string {
 	return p
 }
 
-// fakeAdapter is the scripted adapter, set up with a describe fixture and a
-// launch log so a test can see how often it was started.
-type fakeAdapter struct {
+// scriptedAdapter is one registration of the scripted adapter, with its own
+// describe fixture and a launch log so a test can see how often it started.
+type scriptedAdapter struct {
 	s       *sandbox
 	fixture string
 	log     string
 }
 
-// newFakeAdapter writes a fixture whose describe output is the given JSON.
-func (s *sandbox) newFakeAdapter(name, describe string) *fakeAdapter {
+// newScriptedAdapter writes a fixture whose describe output is the given JSON.
+func (s *sandbox) newScriptedAdapter(name, describe string) *scriptedAdapter {
 	s.t.Helper()
-	a := &fakeAdapter{
+	a := &scriptedAdapter{
 		s:       s,
 		fixture: filepath.Join(s.dir, "adapters", name, "fixture.json"),
 		log:     filepath.Join(s.dir, "adapters", name, "launches.log"),
@@ -181,7 +181,7 @@ func (s *sandbox) newFakeAdapter(name, describe string) *fakeAdapter {
 	return a
 }
 
-func (a *fakeAdapter) setDescribe(describe string) {
+func (a *scriptedAdapter) setDescribe(describe string) {
 	a.s.t.Helper()
 	rel, err := filepath.Rel(a.s.dir, a.fixture)
 	if err != nil {
@@ -191,12 +191,12 @@ func (a *fakeAdapter) setDescribe(describe string) {
 }
 
 // command is the program and arguments to register.
-func (a *fakeAdapter) command() []string {
+func (a *scriptedAdapter) command() []string {
 	return []string{scriptedAdapterBin, "--fixture", a.fixture, "--log", a.log}
 }
 
 // launches is how many times the adapter has been started.
-func (a *fakeAdapter) launches() int {
+func (a *scriptedAdapter) launches() int {
 	a.s.t.Helper()
 	data, err := os.ReadFile(a.log)
 	if errors.Is(err, os.ErrNotExist) {
@@ -209,7 +209,7 @@ func (a *fakeAdapter) launches() int {
 }
 
 // register registers the adapter under name and expects success.
-func (s *sandbox) register(name string, a *fakeAdapter) {
+func (s *sandbox) register(name string, a *scriptedAdapter) {
 	s.t.Helper()
 	args := append([]string{"adapter", "register", name}, a.command()...)
 	env, res := s.runJSON(args...)

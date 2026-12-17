@@ -10,7 +10,7 @@ import (
 func TestEvalspanHomeMovesRegistrations(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t)
-	replay := s.newFakeAdapter("replay", validDescribe)
+	replay := s.newScriptedAdapter("replay", validDescribe)
 	defaultHome := filepath.Join(s.env["HOME"], ".evalspan")
 	moved := filepath.Join(s.dir, "elsewhere", "evalspan")
 	other := filepath.Join(s.dir, "other", "evalspan")
@@ -76,7 +76,7 @@ func TestFolderInsideGitRepositoryIsRefused(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newSandbox(t)
-			replay := s.newFakeAdapter("replay", validDescribe)
+			replay := s.newScriptedAdapter("replay", validDescribe)
 			repo := filepath.Join(s.dir, "project")
 			inside := filepath.Join(repo, "tools", "evalspan")
 			outside := filepath.Join(s.dir, "outside", "evalspan")
@@ -139,7 +139,7 @@ func TestDefaultFolderInHomeThatIsARepositoryIsRefused(t *testing.T) {
 func TestFolderIsPrivateWhateverTheUmask(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t)
-	replay := s.newFakeAdapter("replay", validDescribe)
+	replay := s.newScriptedAdapter("replay", validDescribe)
 	// The folder exists already, readable by everyone.
 	if err := os.MkdirAll(s.env["EVALSPAN_HOME"], 0o755); err != nil {
 		t.Fatal(err)
