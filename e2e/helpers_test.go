@@ -195,6 +195,11 @@ func (a *scriptedAdapter) command() []string {
 	return []string{scriptedAdapterBin, "--fixture", a.fixture, "--log", a.log}
 }
 
+// registerArgs are the arguments that register the adapter under name.
+func (a *scriptedAdapter) registerArgs(name string) []string {
+	return append([]string{"adapter", "register", name}, a.command()...)
+}
+
 // launches is how many times the adapter has been started.
 func (a *scriptedAdapter) launches() int {
 	a.s.t.Helper()
@@ -211,7 +216,7 @@ func (a *scriptedAdapter) launches() int {
 // register registers the adapter under name and expects success.
 func (s *sandbox) register(name string, a *scriptedAdapter) {
 	s.t.Helper()
-	args := append([]string{"adapter", "register", name}, a.command()...)
+	args := a.registerArgs(name)
 	env, res := s.runJSON(args...)
 	if res.exit != 0 || !env.OK {
 		s.t.Fatalf("register %s: exit %d\nstdout: %s\nstderr: %s", name, res.exit, res.stdout, res.stderr)

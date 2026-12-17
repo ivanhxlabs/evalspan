@@ -13,7 +13,7 @@ func TestJSONOutputIsOneVersionedObject(t *testing.T) {
 	s := newSandbox(t)
 	replay := s.newScriptedAdapter("replay", validDescribe)
 
-	env, res := s.runJSON(append([]string{"adapter", "register", "replay"}, replay.command()...)...)
+	env, res := s.runJSON(replay.registerArgs("replay")...)
 	if res.exit != 0 || env.Version != 1 || env.Action != "adapter.register" || !env.OK || env.Data == nil || env.Error != nil {
 		t.Errorf("register envelope = %s", res.stdout)
 	}
@@ -51,7 +51,7 @@ func TestUnsupportedJSONVersionIsRefusedBeforeAnythingHappens(t *testing.T) {
 		t.Run("version "+version, func(t *testing.T) {
 			s := newSandbox(t)
 			replay := s.newScriptedAdapter("replay", validDescribe)
-			args := append([]string{"--json", version, "adapter", "register", "replay"}, replay.command()...)
+			args := append([]string{"--json", version}, replay.registerArgs("replay")...)
 			res := s.run(args...)
 			env := parseEnvelope(t, res)
 			expectError(t, env, res, 2, "json_version_unsupported")
@@ -151,7 +151,7 @@ func TestFailureOfEvalSpanItselfExits6(t *testing.T) {
 	blocker := s.writeFile("blocker", "not a folder\n", 0o600)
 	s.env["EVALSPAN_HOME"] = filepath.Join(blocker, "evalspan")
 
-	args := append([]string{"adapter", "register", "replay"}, replay.command()...)
+	args := replay.registerArgs("replay")
 	env, res := s.runJSON(args...)
 	expectError(t, env, res, 6, "home_unavailable")
 

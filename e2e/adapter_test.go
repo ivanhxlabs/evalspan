@@ -131,7 +131,7 @@ func TestDescribeIsReadStrictly(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newSandbox(t)
 			bad := s.newScriptedAdapter("bad", tc.describe)
-			env, res := s.runJSON(append([]string{"adapter", "register", "bad"}, bad.command()...)...)
+			env, res := s.runJSON(bad.registerArgs("bad")...)
 			expectError(t, env, res, 2, tc.code)
 			if got := s.list(); len(got) != 0 {
 				t.Errorf("a rejected adapter was registered: %v", got)
@@ -175,7 +175,7 @@ func TestBuiltInNamesAreReserved(t *testing.T) {
 	s := newSandbox(t)
 	impostor := s.newScriptedAdapter("impostor", validDescribe)
 	for _, name := range []string{"claude-code", "pi", "codex-cli"} {
-		env, res := s.runJSON(append([]string{"adapter", "register", name}, impostor.command()...)...)
+		env, res := s.runJSON(impostor.registerArgs(name)...)
 		expectError(t, env, res, 2, "adapter_name_reserved")
 
 		env, res = s.runJSON("adapter", "remove", name)
@@ -239,7 +239,7 @@ func TestRegisteringATakenNameIsRefused(t *testing.T) {
 	second := s.newScriptedAdapter("second", validDescribe)
 	s.register("replay", first)
 
-	env, res := s.runJSON(append([]string{"adapter", "register", "replay"}, second.command()...)...)
+	env, res := s.runJSON(second.registerArgs("replay")...)
 	expectError(t, env, res, 5, "adapter_already_registered")
 	if n := second.launches(); n != 0 {
 		t.Errorf("the refused adapter was launched %d times", n)

@@ -86,7 +86,7 @@ func TestFolderInsideGitRepositoryIsRefused(t *testing.T) {
 			if err := tc.mark(repo); err != nil {
 				t.Fatal(err)
 			}
-			args := append([]string{"adapter", "register", "replay"}, replay.command()...)
+			args := replay.registerArgs("replay")
 
 			s.env["EVALSPAN_HOME"] = inside
 			env, res := s.runJSON(args...)
@@ -149,7 +149,7 @@ func TestFolderIsPrivateWhateverTheUmask(t *testing.T) {
 	}
 
 	// A permissive umask would leave new files readable by everyone.
-	args := append([]string{"-c", `umask 000; exec "$@"`, "sh", evalspanBin, "adapter", "register", "replay"}, replay.command()...)
+	args := append([]string{"-c", `umask 000; exec "$@"`, "sh", evalspanBin}, replay.registerArgs("replay")...)
 	if res := s.runProgram("/bin/sh", args...); res.exit != 0 {
 		t.Fatalf("register: exit %d %s", res.exit, res.stderr)
 	}
