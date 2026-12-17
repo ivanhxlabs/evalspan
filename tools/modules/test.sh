@@ -10,16 +10,23 @@ allowed=example.org/allowed
 blocked=github.com/promptfoo/promptfoo
 printf '%s\n' "$allowed" "$blocked" > "$tmp/approved.txt"
 
+# refuse MODULE REASON: the audit must refuse MODULE and say REASON, so one
+# rule can't pass for another.
 refuse() {
-	if printf '%s\n' "$1" | "$tmp/check.sh"; then
+	if printf '%s\n' "$1" | "$tmp/check.sh" 2>"$tmp/stderr"; then
 		echo "audit unexpectedly accepted $1 ($2)" >&2
+		exit 1
+	fi
+	if ! grep -F -- "$2" "$tmp/stderr" >/dev/null; then
+		echo "audit refused $1 without saying \"$2\":" >&2
+		cat "$tmp/stderr" >&2
 		exit 1
 	fi
 }
 
 printf '%s\n' "$allowed" | "$tmp/check.sh"
-refuse "$blocked" 'blocked despite approval'
-refuse example.org/unknown 'unapproved'
+refuse "$blocked" "blocked module: $blocked matches"
+refuse example.org/unknown 'module not approved: example.org/unknown'
 
 # An approved dependency replaced by a local directory needs separate approval.
 mkdir "$tmp/local"
@@ -37,9 +44,10 @@ printf 'module %s\n' "$allowed" > "$tmp/local/go.mod"
 )
 
 printf '[\n' > "$tmp/blocked.txt"
-refuse "$allowed" 'invalid blocklist'
+# grep words an invalid pattern differently on each system.
+refuse "$allowed" ''
 rm "$tmp/blocked.txt"
-refuse "$allowed" 'missing blocklist'
+refuse "$allowed" "can't load policy entries from $tmp/blocked.txt"
 cp "$dir/blocked.txt" "$tmp/"
 rm "$tmp/approved.txt"
-refuse "$allowed" 'missing approved list'
+refuse "$allowed" "can't load policy entries from $tmp/approved.txt"
