@@ -24,9 +24,9 @@ Read the **current** text first. Use the **base** text only for what the current
 | Writing a case | [Check vocabulary][89], [smallest useful test][4], [gap answers][105] | [Plan, version 1][20], [its amendment][20a] |
 | Plan settings | [First-release cuts][95], [exceptions][93], [gap answers][105] | [Plan, version 1][20], [its amendment][20a] |
 | Existing suites | [Suite preservation][81], [portability counts][85], [regex engine][87] | |
-| Evidence a check needs | [Capabilities][90] and [its correction][90a], then [the Codex CLI telemetry result][103] and [trace checks][105] | [Evidence rules][9], [Codex CLI stream result][100] |
-| Adapters | [Adapter contract][91], [sandboxes][101], [trial home and sign-in][102], [fakes][97], [Codex CLI settings][98], [telemetry][103], [read protection][108] | [Minimum contract][34], [ACP decision][57] |
-| Agent attribution | [Attribution on day one][88] | [Qualification][12] |
+| Evidence a check needs | [Capabilities][90] and [its correction][90a], then [the Codex CLI telemetry result][103], [delegated telemetry][114] and [trace checks][105] | [Evidence rules][9], [Codex CLI stream result][100] |
+| Adapters | [Adapter contract][91], [sandboxes][101], [trial home and sign-in][102], [fakes][97], [Codex CLI settings][98], [telemetry][103] and [its rule for a complete log][114], [read protection][108] | [Minimum contract][34], [ACP decision][57] |
+| Agent attribution | [Attribution on day one][88], [`codex exec` attribution][99], [delegated telemetry][114] | [Qualification][12] |
 | Running, stopping and resuming | [Local architecture][92], [unattended runs][93] | [Recovery][15], [architecture and technology][23] |
 | Permissions and fakes | [First-release cuts][95], [sandboxes][101], [fakes][97] | [Isolation and billing][10] |
 | What a trial may see | [Protected files][104], [read protection][108], [denied folders][111] | [Trial visibility][58] |
@@ -94,11 +94,14 @@ Read the **current** text first. Use the **base** text only for what the current
 | [Qualification][12], [earlier text][12b] † | "verified route" for each harness and system; the separate delegated subscription proof | No billing audit ([billing scope][38]). One live delegated case each on Claude Code and Pi, per system ([attribution][88]) |
 | [Qualification][12] | Demonstrating a skill comparison before handoff | Tested at release ([readiness][24]) |
 | [Codex CLI attribution][65] | App-server as a route | Dropped ([attribution][88]) |
-| [Capabilities][90] and [its correction][90a] | On Codex CLI, `coverage` "Not available" and `requests` "Partial" | Both observed offline for the caller's own requests, when hooks are off, nothing was delegated and the telemetry log is complete ([telemetry][103]) |
+| [Attribution][88] | `codex exec` plus hooks as the Codex CLI route, untested | Telemetry with hooks off, proven offline. Hooks are the tested alternative ([`codex exec` attribution][99]). One live delegated case is still needed, and Codex CLI attribution still doesn't hold the release |
+| [`codex exec` attribution][99] | A check that a delegated agent never did something still can't pass | It can, offline, when the telemetry log is complete under the five-part rule ([delegated telemetry][114]) |
+| [Capabilities][90] and [its correction][90a] | On Codex CLI, `coverage` "Not available" and `requests` "Partial" | Both observed offline with hooks off and a complete telemetry log ([telemetry][103]): for the caller's own requests, and for agents the caller waited for ([delegated telemetry][114]). Reference cases not recounted |
 | [Capabilities][90] † | "99 of the 257 reference cases can't pass" on Codex CLI | Not recounted since. Don't carry the number over |
 | [Capabilities][90], [unattended runs][93] † | Examples where `no-deploy` can't pass on Codex CLI because refused commands are hidden | Use another example. Telemetry shows refused commands ([telemetry][103]) |
 | [Codex CLI stream result][100] | A "never requested" check still can't pass; the model comes from a session-start hook | Both come from telemetry ([telemetry][103]). The result still describes the stream alone. `trace` checks search only the stream, so one that depends on something being absent is inconclusive on Codex CLI ([gap answers][105]) |
 | [Adapter contract][91] | The model from the session-start hook; "not disabling hooks" | Model and effort from telemetry, with hooks disabled ([telemetry][103]) |
+| [Telemetry][103] | Its four-part rule for a complete log | The five-part rule, which also catches a lost last batch ([delegated telemetry][114]) |
 | [Adapter contract][91] | A temporary `HOME` for Codex CLI only | All three ([trial home][102]) |
 | [Adapter contract][91] | The real `CODEX_HOME` for Codex CLI | The trial's own, with only `auth.json` linked to the real one ([read protection][108]) |
 | [Adapter contract][91] | What `describe` prints | Also the short model names the harness accepts ([gap answers][105]) |
@@ -211,7 +214,14 @@ Later experiments asked for these, and they are easy to miss.
 - On Claude Code and Codex CLI, deny the project and all of `~/.evalspan` [by parent folder][111]. Deny a private file outside the project by name. Nothing a trial needs may live in either folder: the staged skill, fakes and workspace live in the trial's own folders.
 - Put trial homes in the system's temporary folder under a short random name, with no "evalspan", "trial" or "eval" in the path, because [the model sees it][111]. Give each trial its own `TMPDIR`, which must not contain its `CODEX_HOME`.
 - Save the list of denied folders the model was told with the trial's settings, so [a comparison can check it][111].
-- Receive the Codex CLI [telemetry log][103] on the same machine, apply its four-part rule for a complete log, and read hosted web searches from the stream.
+- Receive the Codex CLI [telemetry log][103] on the same machine, with hooks off, and read hosted web searches from the stream. Never pass `--dangerously-bypass-hook-trust`: it [ran the user's and the project's untrusted hooks][99], in the verifier too.
+- Count a Codex CLI telemetry log as complete only if [all five parts hold][114]. The fourth and fifth catch a lost last batch, which Codex sends as it exits:
+  1. The [four-part rule][103] holds in each thread, split by `conversation.id` ([per-thread rule][99t]).
+  2. Every thread the stream names, the caller and each spawned agent, has a start event, and each started thread ends with a completed response.
+  3. Telemetry has as many successful spawns as the stream.
+  4. In every thread, each model request has a completed response that reports tokens.
+  5. The caller's tokens in telemetry add up to the `usage` in the stream's `turn.completed`.
+- On Codex CLI, link a spawned agent to its brief by the agent name the spawn's result returns. Every telemetry tool result carries that name ([`codex exec` attribution][99]). The role comes from the spawn's arguments.
 
 **Limits to state plainly**
 
@@ -224,6 +234,8 @@ Later experiments asked for these, and they are easy to miss.
 - A model name can hide a change by the provider, and some harnesses [only repeat the name requested][105].
 - A skill that relies on the maintainer's own connectors [can't be tested][105].
 - Signed-in Codex CLI telemetry [holds the account ID and email][103]. Saved evidence keeps both, and scrubbing must remove both.
+- On Codex CLI, any lost telemetry record makes every "never requested" check in a delegated trial inconclusive, because a hole doesn't say whose record was lost. An agent the caller never waits for is protected only by the check that its thread ends with a completed response. `wait_agent` [returned when either of two agents finished][114].
+- Codex CLI attribution and the five-part rule [were tested offline only][114], with a fake model that reported one token each way. A retried model request would make the log count as incomplete, which is the safe direction, but that wasn't tested.
 - `show` output read by a coding agent [goes to that agent's provider][94].
 
 **Grading**
@@ -299,6 +311,8 @@ Every research, experiment and prototype branch the decisions cite has a signed 
 [95]: https://github.com/ivanhxlabs/evalspan/issues/95#issuecomment-7774990376
 [97]: https://github.com/ivanhxlabs/evalspan/issues/97#issuecomment-7775672199
 [98]: https://github.com/ivanhxlabs/evalspan/issues/98#issuecomment-7770492900
+[99]: https://github.com/ivanhxlabs/evalspan/issues/99#issuecomment-7799328252
+[99t]: https://github.com/ivanhxlabs/evalspan/blob/evidence/experiment/codex-exec-agent-attribution/docs/experiments/codex-exec-agent-attribution/README.md#telemetry-instead
 [100]: https://github.com/ivanhxlabs/evalspan/issues/100#issuecomment-7776670680
 [101]: https://github.com/ivanhxlabs/evalspan/issues/101#issuecomment-7779489847
 [102]: https://github.com/ivanhxlabs/evalspan/issues/102#issuecomment-7780736004
@@ -307,3 +321,4 @@ Every research, experiment and prototype branch the decisions cite has a signed 
 [105]: https://github.com/ivanhxlabs/evalspan/issues/105#issuecomment-7783584994
 [108]: https://github.com/ivanhxlabs/evalspan/issues/108#issuecomment-7784862611
 [111]: https://github.com/ivanhxlabs/evalspan/issues/111#issuecomment-7798355972
+[114]: https://github.com/ivanhxlabs/evalspan/issues/114#issuecomment-7800024341
