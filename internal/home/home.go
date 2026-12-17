@@ -180,6 +180,9 @@ func (h Home) open() (*Folder, error) {
 				return nil, fmt.Errorf("%s isn't a folder", h.Dir)
 			}
 		}
+		if unsafe := refuseUnopenable(unix.AT_FDCWD, h.Dir, h.Dir, true, err); unsafe != nil {
+			return nil, unsafe
+		}
 		return nil, &os.PathError{Op: "open", Path: h.Dir, Err: err}
 	}
 	folder := &Folder{Dir: h.Dir, f: os.NewFile(uintptr(fd), h.Dir)}
@@ -224,6 +227,20 @@ func checkOwner(path string, folder bool, st *unix.Stat_t) error {
 	return &UnsafeError{Path: path, Folder: folder, Reason: reason}
 }
 
+// refuseUnopenable reports who else can change an item this account isn't
+// allowed to open, so it is refused for that rather than called unreadable.
+// It only ever adds a refusal, so checking by name here is safe.
+func refuseUnopenable(dirfd int, name, path string, folder bool, openErr error) error {
+	if !errors.Is(openErr, unix.EACCES) {
+		return nil
+	}
+	var st unix.Stat_t
+	if unix.Fstatat(dirfd, name, &st, unix.AT_SYMLINK_NOFOLLOW) != nil {
+		return nil
+	}
+	return checkOwner(path, folder, &st)
+}
+
 // Path returns a path inside the folder, for messages.
 func (f *Folder) Path(name string) string {
 	return filepath.Join(f.Dir, name)
@@ -239,6 +256,9 @@ func (f *Folder) OpenFile(name string) (*os.File, error) {
 	path := f.Path(name)
 	fd, err := unix.Openat(f.fd(), name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
+		if unsafe := refuseUnopenable(f.fd(), name, path, false, err); unsafe != nil {
+			return nil, unsafe
+		}
 		return nil, &os.PathError{Op: "open", Path: path, Err: err}
 	}
 	file := os.NewFile(uintptr(fd), path)

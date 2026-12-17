@@ -425,6 +425,30 @@ func TestHomeOthersCanChangeIsRefused(t *testing.T) {
 	}
 }
 
+// A registry EvalSpan can't even open is still refused for who can change
+// it, not reported as unreadable.
+func TestUnopenableRegistryOthersCanChangeIsRefused(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("root can open a file whatever its mode")
+	}
+	s := newSandbox(t)
+	replay := s.newScriptedAdapter("replay", validDescribe)
+	s.register("replay", replay)
+	registry := filepath.Join(s.env["EVALSPAN_HOME"], "adapters.json")
+	chmod(t, registry, 0o020)
+	env, res := s.runJSON("adapter", "list")
+	expectError(t, env, res, 2, "home_writable_by_others")
+
+	// Control: unopenable but writable by no one else is a plain read failure.
+	chmod(t, registry, 0o000)
+	env, res = s.runJSON("adapter", "list")
+	expectError(t, env, res, 6, "registrations_unreadable")
+	if replay.launches() != 1 {
+		t.Errorf("the adapter was launched %d times, want only by register", replay.launches())
+	}
+}
+
 // A folder or registry others can only read is harmless. Writing tightens
 // the folder.
 func TestHomeOthersCanOnlyReadIsAccepted(t *testing.T) {
