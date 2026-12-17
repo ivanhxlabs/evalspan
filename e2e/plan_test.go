@@ -255,3 +255,34 @@ func TestAProjectFileCanNameAnAdapterButNeverRegisterOne(t *testing.T) {
 		t.Errorf("registered: exit %d\n%s", res.exit, res.stdout)
 	}
 }
+
+func TestSuiteAliasesThatDifferOnlyInCaseAreRefused(t *testing.T) {
+	t.Parallel()
+	// Their copies would overwrite each other on a case-insensitive disk.
+	two := `{"version": 1, "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}, "Geo": {"format": "evalspan", "file": "evals/geo.json"}},
+	  "targets": {"main": {"adapter": "replay", "model": "replay-model-1"}}}`
+	previewError(t, two, oneCaseSuite, "plan_invalid", `"Geo"`)
+	// Control: two different aliases preview.
+	s := newSandbox(t)
+	replay := s.newReplayAdapter("replay", answerEvents("Port Amsel"), "", 0)
+	replay.register("replay")
+	s.writeSuite("evals/geo.json", oneCaseSuite)
+	mustPreview(t, s, s.writePlan("plan.json", strings.Replace(two, `"Geo"`, `"geo2"`, 1)))
+}
+
+func TestTheSuggestedRegisterCommandQuotesTheName(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	planPath := s.writePlan("plan.json", planFor(s.writeSuite("evals/geo.json", oneCaseSuite), "ghost; touch owned"))
+	env, res := s.runJSON("preview", planPath)
+	expectError(t, env, res, 2, "adapter_not_registered")
+	if !strings.Contains(env.Error.NextAction, `evalspan adapter register 'ghost; touch owned' PROGRAM`) {
+		t.Errorf("next action = %q", env.Error.NextAction)
+	}
+	// Control: a plain name needs no quotes.
+	planPath = s.writePlan("plan.json", planFor("evals/geo.json", "ghost"))
+	env, res = s.runJSON("preview", planPath)
+	if !strings.Contains(env.Error.NextAction, "evalspan adapter register ghost PROGRAM") {
+		t.Errorf("next action = %q", env.Error.NextAction)
+	}
+}

@@ -110,7 +110,7 @@ func prepare(c commandContext, usage string) (*prepared, *Error) {
 			pr.close()
 			e := invalid("adapter_not_registered", "target %q names adapter %q, which isn't registered", t.Name, t.Adapter)
 			e.Details = map[string]any{"target": t.Name, "adapter": t.Adapter}
-			e.NextAction = "A plan can name an adapter but never register one. Register it yourself with: evalspan adapter register " + t.Adapter + " PROGRAM [ARG...]"
+			e.NextAction = "A plan can name an adapter but never register one. Register it yourself with: evalspan adapter register " + shellQuote(t.Adapter) + " PROGRAM [ARG...]"
 			return nil, e
 		}
 		pr.regs[t.Name] = reg

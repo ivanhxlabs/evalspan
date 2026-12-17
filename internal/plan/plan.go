@@ -136,11 +136,17 @@ func Read(path string) (*Plan, error) {
 	p := &Plan{Path: abs, Trials: f.Trials}
 	dir := filepath.Dir(abs)
 
+	folded := map[string]string{}
 	for _, alias := range sortedKeys(*f.Suites) {
 		entry := (*f.Suites)[alias]
 		if !validName(alias) {
 			return fail("suite alias %q must be letters, digits, hyphens and underscores", alias)
 		}
+		// Each suite's copy is saved under its alias, and a disk may ignore case.
+		if other, ok := folded[strings.ToLower(alias)]; ok {
+			return fail("suite aliases %q and %q differ only in case", other, alias)
+		}
+		folded[strings.ToLower(alias)] = alias
 		if field := unbuilt(entry); field != "" {
 			return notBuilt(field, fmt.Sprintf(" in suite %q", alias))
 		}
