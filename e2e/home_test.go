@@ -434,7 +434,7 @@ func TestHomeOthersCanChangeIsRefused(t *testing.T) {
 				t.Errorf("plain refusal: exit %d, stderr %q", res.exit, res.stderr)
 			}
 			if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != tc.dirMode {
-				t.Errorf("the refused folder's mode changed: %v %v", info.Mode(), err)
+				t.Errorf("the refused folder's mode changed: %v %v", info, err)
 			}
 
 			// Control: the same registry at 0600 in a 0700 folder lists, runs,
@@ -498,7 +498,7 @@ func TestHomeOthersCanOnlyReadIsAccepted(t *testing.T) {
 	}
 	s.register("second", replay)
 	if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o700 {
-		t.Errorf("register didn't tighten the folder: %v %v", info.Mode(), err)
+		t.Errorf("register didn't tighten the folder: %v %v", info, err)
 	}
 }
 

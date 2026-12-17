@@ -80,10 +80,6 @@ func Load(folder *home.Folder) ([]Registration, error) {
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
-	var unsafe *home.UnsafeError
-	if errors.As(err, &unsafe) {
-		return nil, err
-	}
 	if err != nil {
 		return nil, &UnreadableError{Path: path, Err: err}
 	}
