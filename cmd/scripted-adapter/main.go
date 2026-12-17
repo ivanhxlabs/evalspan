@@ -12,12 +12,13 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+
+	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
 
 // fixture is what the adapter replays.
@@ -81,10 +82,8 @@ func readFixture(path string) (fixture, error) {
 	if err != nil {
 		return fixture{}, fmt.Errorf("read fixture: %w", err)
 	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
 	var fx fixture
-	if err := dec.Decode(&fx); err != nil {
+	if err := strictjson.Decode(data, &fx); err != nil {
 		return fixture{}, fmt.Errorf("fixture %s: %w", path, err)
 	}
 	return fx, nil

@@ -85,12 +85,17 @@ func checkKeys(data []byte, t reflect.Type) error {
 var rawMessage = reflect.TypeFor[json.RawMessage]()
 
 // walk reads one value. t is the Go type it decodes into, or nil when the
-// value is kept raw or untyped and its keys aren't checked against fields.
+// value is untyped and its keys aren't checked against fields. A value kept
+// raw is skipped whole: it is passed on unchanged, so it isn't read here.
 func walk(dec *json.Decoder, t reflect.Type, path string) error {
 	for t != nil && t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
-	if t == rawMessage || t != nil && t.Kind() == reflect.Interface {
+	if t == rawMessage {
+		var skipped json.RawMessage
+		return dec.Decode(&skipped)
+	}
+	if t != nil && t.Kind() == reflect.Interface {
 		t = nil
 	}
 	tok, err := dec.Token()
