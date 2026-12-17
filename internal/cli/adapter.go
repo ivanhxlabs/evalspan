@@ -49,7 +49,7 @@ func adapterRegister(c commandContext) int {
 	}
 	reg := adapter.Registration{Name: name, Program: program, Args: append([]string{}, c.passthrough[1:]...)}
 
-	desc, err := adapter.Describe(reg, c.env.Getenv, c.env.Stderr)
+	desc, err := adapter.Describe(reg, nil, c.env.Getenv, c.env.Stderr)
 	if err != nil {
 		e := describeError(err)
 		e.Message += ", so it wasn't registered"
@@ -83,8 +83,15 @@ func adapterList(c commandContext) int {
 	entries := []adapterEntry{}
 	for _, reg := range regs {
 		entry := adapterEntry{Registration: reg}
-		desc, err := adapter.Describe(reg, c.env.Getenv, c.env.Stderr)
+		desc, err := adapter.Describe(reg, &h, c.env.Getenv, c.env.Stderr)
+		if errors.Is(err, adapter.ErrNotRegistered) {
+			continue // Removed or replaced since the list was read.
+		}
 		if err != nil {
+			var de *adapter.DescribeError
+			if !errors.As(err, &de) {
+				return c.fail(registryError(err))
+			}
 			e := describeError(err)
 			entry.Error = &errorBody{Code: e.Code, Message: e.Message}
 		} else {
@@ -116,13 +123,6 @@ func adapterRemove(c commandContext) int {
 	h, e := resolveHome(c.env)
 	if e != nil {
 		return c.fail(e)
-	}
-	regs, err := adapter.Load(h)
-	if err != nil {
-		return c.fail(registryError(err))
-	}
-	if _, ok := adapter.Find(regs, name); !ok {
-		return c.fail(notRegistered(name))
 	}
 	removed, err := adapter.Remove(h, name)
 	if errors.Is(err, adapter.ErrNotRegistered) {

@@ -74,6 +74,24 @@ func TestUnsupportedJSONVersionIsRefusedBeforeAnythingHappens(t *testing.T) {
 	}
 }
 
+func TestAnotherFlagCannotOverrideAnUnsupportedJSONVersion(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	replay := s.newScriptedAdapter("replay", validDescribe)
+	for _, flags := range [][]string{
+		{"--json=2", "--json", "1"},
+		{"--json", "2", "--json=1"},
+		{"--json=1", "--json", "2"},
+	} {
+		res := s.run(append(flags, replay.registerArgs("replay")...)...)
+		expectError(t, parseEnvelope(t, res), res, 2, "json_version_unsupported")
+	}
+	if replay.launches() != 0 || len(s.list()) != 0 {
+		t.Fatal("an unsupported version ran or registered the adapter")
+	}
+	s.register("replay", replay)
+}
+
 func TestEmptyJSONVersionIsRefused(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t)

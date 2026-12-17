@@ -17,7 +17,7 @@ import (
 // Decode reads exactly one JSON value from data into v. Field names must
 // match exactly: encoding/json would otherwise accept "Name" for "name".
 func Decode(data []byte, v any) error {
-	if err := checkKeys(data, reflect.TypeOf(v)); err != nil {
+	if err := checkKeys(data, reflect.TypeOf(v).Elem()); err != nil {
 		return err
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
@@ -72,12 +72,7 @@ func checkKeys(data []byte, t reflect.Type) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
 	if err := walk(dec, t, "$"); err != nil {
-		var syntaxErr *json.SyntaxError
-		if errors.As(err, &syntaxErr) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
-			// Let Decode report malformed JSON in its own words.
-			return nil
-		}
-		return err
+		return explain(err)
 	}
 	return nil
 }
@@ -88,6 +83,7 @@ var rawMessage = reflect.TypeFor[json.RawMessage]()
 // value is untyped and its keys aren't checked against fields. A value kept
 // raw is skipped whole: it is passed on unchanged, so it isn't read here.
 func walk(dec *json.Decoder, t reflect.Type, path string) error {
+	nullable := t != nil && t.Kind() == reflect.Pointer
 	for t != nil && t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
@@ -101,6 +97,10 @@ func walk(dec *json.Decoder, t reflect.Type, path string) error {
 	tok, err := dec.Token()
 	if err != nil {
 		return err
+	}
+	// encoding/json silently leaves primitive fields unchanged for null.
+	if tok == nil && t != nil && !nullable {
+		return fmt.Errorf("%s must be %s, not null", path, jsonKind(t.Kind().String()))
 	}
 	delim, ok := tok.(json.Delim)
 	if !ok {

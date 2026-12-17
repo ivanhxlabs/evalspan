@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -125,6 +126,111 @@ func TestFolderInsideGitRepositoryIsRefused(t *testing.T) {
 	}
 }
 
+func TestHomeFollowsLinksBeforeParentComponents(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	replay := s.newScriptedAdapter("replay", validDescribe)
+	s.writeFile("project/.git", "gitdir: elsewhere\n", 0o600)
+	if err := os.Mkdir(filepath.Join(s.dir, "project/sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(s.dir, "project/data"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("project/sub", filepath.Join(s.dir, "inner")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("inner/../data", filepath.Join(s.dir, "outer")); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"outer", "inner/../data"} {
+		s.env["EVALSPAN_HOME"] = s.dir + "/" + path
+		env, res := s.runJSON(replay.registerArgs("replay")...)
+		expectError(t, env, res, 2, "home_in_repository")
+	}
+	if replay.launches() != 0 {
+		t.Fatal("an unsafe home allowed describe to run")
+	}
+	// Control: the lexically cleaned path is outside the repository.
+	s.env["EVALSPAN_HOME"] = filepath.Join(s.dir, "data")
+	s.register("replay", replay)
+}
+
+func TestProjectCannotSupplyRegistrationsThroughALink(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	replay := s.newScriptedAdapter("replay", validDescribe)
+	s.register("replay", replay)
+	s.writeFile("project/.git", "gitdir: elsewhere\n", 0o600)
+	registry := filepath.Join(s.env["EVALSPAN_HOME"], "adapters.json")
+	projectFile := filepath.Join(s.dir, "project/adapters.json")
+	if err := os.Rename(registry, projectFile); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(projectFile, registry); err != nil {
+		t.Fatal(err)
+	}
+	env, res := s.runJSON("adapter", "list")
+	expectError(t, env, res, 6, "registrations_unreadable")
+	if replay.launches() != 1 {
+		t.Fatal("list ran an adapter supplied by the project")
+	}
+	if err := os.Rename(projectFile, registry); err != nil {
+		t.Fatal(err)
+	}
+	if s.list()["replay"].Describe == nil || replay.launches() != 2 {
+		t.Fatal("list didn't run the adapter from the regular file")
+	}
+}
+
+func TestUnverifiableHomeIsRefusedBeforeExecution(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	replay := s.newScriptedAdapter("replay", validDescribe)
+	link := filepath.Join(s.dir, "loop")
+	if err := os.Symlink("loop", link); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{link, link + "/../data"} {
+		s.env["EVALSPAN_HOME"] = dir
+		env, res := s.runJSON(replay.registerArgs("replay")...)
+		expectError(t, env, res, 6, "home_unavailable")
+	}
+	if replay.launches() != 0 {
+		t.Fatal("an unverifiable home allowed describe to run")
+	}
+	s.env["EVALSPAN_HOME"] = filepath.Join(s.dir, "data")
+	s.register("replay", replay)
+}
+
+func TestCorruptRegistrationsRefuseTheWholeList(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	s.env["PATH"] = s.dir
+	program := s.writeFile("probe", "#!/bin/sh\necho started >> \"$HOME/log\"\necho '"+validDescribe+"'\n", 0o700)
+	for _, data := range []string{
+		`{"version":1}`,
+		`{"version":1,"adapters":null}`,
+		`{"version":1,"adapters":[{"name":"bad","program":"probe","args":[]}]}`,
+		`{"version":1,"adapters":[{"name":"bad","program":"./probe","args":[]}]}`,
+		fmt.Sprintf(`{"version":1,"adapters":[{"name":"bad","program":%q}]}`, program),
+		fmt.Sprintf(`{"version":1,"adapters":[{"name":"bad","program":%q,"args":null}]}`, program),
+		fmt.Sprintf(`{"version":1,"adapters":[{"name":"bad","program":%q,"args":[null]}]}`, program),
+	} {
+		s.writeFile("evalspan-home/adapters.json", data, 0o600)
+		env, res := s.runJSON("adapter", "list")
+		expectError(t, env, res, 6, "registrations_unreadable")
+	}
+	log := filepath.Join(s.env["HOME"], "log")
+	if _, err := os.Stat(log); !os.IsNotExist(err) {
+		t.Fatalf("unexpected probe log: %v", err)
+	}
+	s.writeFile("evalspan-home/adapters.json", fmt.Sprintf(`{"version":1,"adapters":[{"name":"probe","program":%q,"args":[]}]}`, program), 0o600)
+	if s.list()["probe"].Describe == nil {
+		t.Fatal("an absolute program with an empty argument list didn't run")
+	}
+}
+
 func TestDefaultFolderInHomeThatIsARepositoryIsRefused(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t)
@@ -164,10 +270,11 @@ func TestFolderIsPrivateWhateverTheUmask(t *testing.T) {
 	if res := openUmask(evalspanBin, replay.registerArgs("replay")...); res.exit != 0 {
 		t.Fatalf("register: exit %d %s", res.exit, res.stderr)
 	}
+	checkPrivateFolder(t, s.env["EVALSPAN_HOME"])
 	if res := openUmask(evalspanBin, "adapter", "remove", "replay"); res.exit != 0 {
 		t.Fatalf("remove: exit %d %s", res.exit, res.stderr)
 	}
-	s.register("replay", replay)
+	checkPrivateFolder(t, s.env["EVALSPAN_HOME"])
 
 	// Control: under the same umask, a folder and file that EvalSpan didn't
 	// make are open to everyone.
@@ -187,9 +294,12 @@ func TestFolderIsPrivateWhateverTheUmask(t *testing.T) {
 			t.Errorf("control %s has mode %o, want %o", path, info.Mode().Perm(), want)
 		}
 	}
+}
 
+func checkPrivateFolder(t *testing.T, dir string) {
+	t.Helper()
 	var files, dirs int
-	err := filepath.WalkDir(s.env["EVALSPAN_HOME"], func(path string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}

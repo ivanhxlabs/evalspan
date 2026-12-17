@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -38,6 +39,34 @@ func TestRegisteredAdapterIsListedUntilRemoved(t *testing.T) {
 	}
 	if got := s.list(); len(got) != 0 {
 		t.Fatalf("after remove, list = %v, want nothing", got)
+	}
+}
+
+func TestProgramFollowsLinksBeforeParentComponents(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	replay := s.newScriptedAdapter("replay", validDescribe)
+	if err := os.MkdirAll(filepath.Join(s.dir, "actual/sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("actual/sub", filepath.Join(s.dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(scriptedAdapterBin, filepath.Join(s.dir, "actual/replay")); err != nil {
+		t.Fatal(err)
+	}
+	s.writeFile("replay", "#!/bin/sh\nexit 3\n", 0o700)
+	s.env["PATH"] = s.dir + "/link/.."
+	for name, program := range map[string]string{"relative": "link/../replay", "absolute": s.dir + "/link/../replay", "path": "replay"} {
+		args := replay.registerArgs(name)
+		args[3] = program
+		if env, res := s.runJSON(args...); !env.OK || res.exit != 0 {
+			t.Fatalf("register %s: %s", program, res.stdout)
+		}
+	}
+	delete(s.env, "PATH")
+	if entries := s.list(); len(entries) != 3 || replay.launches() != 6 {
+		t.Errorf("the requested executable didn't run for every register and list: %d launches", replay.launches())
 	}
 }
 
@@ -117,6 +146,9 @@ func TestDescribeIsReadStrictly(t *testing.T) {
 	}{
 		{"unknown field", strings.Replace(validDescribe, `"contractVersions"`, `"shade": "teal", "contractVersions"`, 1), "adapter_describe_invalid", "unknown field \"shade\""},
 		{"duplicate key", strings.Replace(validDescribe, `"contractVersions": [1]`, `"contractVersions": [1], "contractVersions": [1]`, 1), "adapter_describe_invalid", "duplicate key \"contractVersions\""},
+		{"null version", strings.Replace(validDescribe, `"7.2.0"`, `null`, 1), "adapter_describe_invalid", "$.harness.version"},
+		{"null contract version", strings.Replace(validDescribe, `[1]`, `[1, null]`, 1), "adapter_describe_invalid", "$.contractVersions[1]"},
+		{"null setting value", strings.Replace(validDescribe, `"low"`, `null`, 1), "adapter_describe_invalid", "$.settings[0].values[0]"},
 		{"missing harness version", strings.Replace(validDescribe, `, "version": "7.2.0"`, ``, 1), "adapter_describe_invalid", "missing harness.version"},
 		{"missing short model names", strings.Replace(validDescribe, `,
   "shortModelNames": ["swift", "steady"]`, ``, 1), "adapter_describe_invalid", "missing shortModelNames"},
@@ -148,6 +180,25 @@ func TestDescribeIsReadStrictly(t *testing.T) {
 	}
 }
 
+func TestDescribeOutputIsBounded(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	// The scripted adapter adds one newline. Both replies are valid JSON.
+	atLimit := strings.Replace(validDescribe, "scripted", "scripted"+strings.Repeat("x", (1<<20)-len(validDescribe)-1), 1)
+	// Put the extra byte inside the object so raw JSON decoding keeps it.
+	replay := s.newScriptedAdapter("replay", "{ "+atLimit[1:])
+	env, res := s.runJSON(replay.registerArgs("replay")...)
+	if env.OK {
+		t.Fatal("registered an adapter that printed more than 1 MiB")
+	}
+	expectError(t, env, res, 2, "adapter_describe_invalid")
+	if len(s.list()) != 0 || replay.launches() != 1 {
+		t.Fatal("expected one rejected describe and no saved registration")
+	}
+	replay.setDescribe(atLimit)
+	s.register("replay", replay)
+}
+
 func TestDescribeThatFailsIsNotRegistered(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t)
@@ -171,6 +222,31 @@ func TestDescribeThatFailsIsNotRegistered(t *testing.T) {
 	env, res = s.runJSON("adapter", "register", "broken", broken)
 	if res.exit != 0 || !env.OK {
 		t.Fatalf("a working adapter wasn't registered: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
+	}
+}
+
+func TestAdapterNamesCanEndInAHyphen(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	replay := s.newScriptedAdapter("replay", validDescribe)
+	for _, name := range []string{"1replay", strings.Repeat("a", 64) + "-"} {
+		env, res := s.runJSON(replay.registerArgs(name)...)
+		expectError(t, env, res, 2, "invalid_adapter_name")
+	}
+	s.register("replay-", replay)
+	s.register(strings.Repeat("a", 63)+"-", replay)
+	if len(s.list()) != 2 || replay.launches() != 4 {
+		t.Fatal("expected only the two valid names to register and run")
+	}
+}
+
+func TestRemoveFromMissingHomeDoesNotCreateIt(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	env, res := s.runJSON("adapter", "remove", "absent")
+	expectError(t, env, res, 2, "adapter_not_registered")
+	if _, err := os.Stat(s.env["EVALSPAN_HOME"]); !os.IsNotExist(err) {
+		t.Fatalf("expected the home to remain absent, got %v", err)
 	}
 }
 
@@ -236,6 +312,30 @@ func TestUnregisteredAdapterIsNeverRun(t *testing.T) {
 	}
 }
 
+func TestListDoesNotLaunchAnAdapterRemovedWhileDescribingAnother(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	// The child inherits HOME but never EVALSPAN_HOME.
+	delete(s.env, "EVALSPAN_HOME")
+	first := s.writeFile("first", "#!/bin/sh\necho '"+validDescribe+"'\n", 0o700)
+	if res := s.run("adapter", "register", "first", first, evalspanBin); res.exit != 0 {
+		t.Fatal(res.stderr)
+	}
+	second := s.newScriptedAdapter("second", validDescribe)
+	s.register("second", second)
+	// The first describe waits for a separate remove process to succeed.
+	// This also rules out holding the registry lock until describe exits.
+	s.writeFile("first", `#!/bin/sh
+set -eu
+"$1" adapter remove second >&2
+echo '`+validDescribe+`'
+`, 0o700)
+	got := s.list()
+	if second.launches() != 1 || len(got) != 1 || got["first"].Describe == nil {
+		t.Fatalf("list after removal: %v; second launched %d times", got, second.launches())
+	}
+}
+
 func TestRegisteringATakenNameIsRefused(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t)
@@ -274,7 +374,7 @@ func TestListShowsAnAdapterWhoseDescribeFails(t *testing.T) {
 	if res.exit != 0 || !env.OK {
 		t.Fatalf("list failed as a whole: exit %d %s", res.exit, res.stdout)
 	}
-	got := s.list()
+	got := listedByName(t, env)
 	if e := got["broken"].Error; e == nil || e.Code != "adapter_describe_invalid" || got["broken"].Describe != nil {
 		t.Errorf("broken adapter entry = %+v, want an adapter_describe_invalid error and no description", got["broken"])
 	}

@@ -37,7 +37,6 @@ func OSEnv() Env {
 // commandLine is the parsed arguments.
 type commandLine struct {
 	json        bool
-	jsonVersion string
 	help        bool
 	words       []string // command words and positional arguments
 	passthrough []string // a program and its arguments, taken verbatim
@@ -56,13 +55,6 @@ func Main(args []string, env Env) (code int) {
 		}
 	}()
 
-	// An unsupported JSON version is refused before anything else happens.
-	if req.json && req.jsonVersion != fmt.Sprint(JSONVersion) {
-		e := invalid("json_version_unsupported", "JSON output version %q isn't supported", req.jsonVersion)
-		e.Details = map[string]any{"supported": []int{JSONVersion}}
-		e.NextAction = fmt.Sprintf("Use --json %d.", JSONVersion)
-		return out.failure("", e)
-	}
 	if req.parseErr != nil {
 		return out.failure("", req.parseErr)
 	}
@@ -123,17 +115,24 @@ func parse(args []string) commandLine {
 		case arg == "--":
 			req.passthrough = append([]string{}, args[i+1:]...)
 			return req
-		case arg == "--json":
-			if i+1 >= len(args) {
-				setErr(usageError("invalid_flag", "--json needs a version, such as --json %d", JSONVersion))
-				continue
+		case arg == "--json" || strings.HasPrefix(arg, "--json="):
+			version := strings.TrimPrefix(arg, "--json=")
+			if arg == "--json" {
+				if i+1 >= len(args) {
+					setErr(usageError("invalid_flag", "--json needs a version, such as --json %d", JSONVersion))
+					continue
+				}
+				i++
+				version = args[i]
 			}
-			i++
 			req.json = true
-			req.jsonVersion = args[i]
-		case strings.HasPrefix(arg, "--json="):
-			req.json = true
-			req.jsonVersion = strings.TrimPrefix(arg, "--json=")
+			if version != fmt.Sprint(JSONVersion) {
+				e := invalid("json_version_unsupported", "JSON output version %q isn't supported", version)
+				e.Details = map[string]any{"supported": []int{JSONVersion}}
+				e.NextAction = fmt.Sprintf("Use --json %d.", JSONVersion)
+				req.parseErr = e
+				return req
+			}
 		case arg == "--help" || arg == "-h":
 			req.help = true
 		case strings.HasPrefix(arg, "-") && arg != "-":

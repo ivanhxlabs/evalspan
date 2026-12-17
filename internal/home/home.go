@@ -59,73 +59,72 @@ func Resolve(getenv func(string) string) (Home, error) {
 		if maintainerHome == "" || !filepath.IsAbs(maintainerHome) {
 			return Home{}, errors.New("HOME isn't set to an absolute path, so EvalSpan can't find its folder")
 		}
-		dir = filepath.Join(maintainerHome, ".evalspan")
+		dir = maintainerHome + "/.evalspan"
 	}
-	dir = filepath.Clean(dir)
-	if repo := enclosingRepository(dir); repo != "" {
-		return Home{}, &InRepositoryError{Dir: dir, Repository: repo}
+	real, err := realPath(dir)
+	if err != nil {
+		return Home{}, err
 	}
-	return Home{Dir: dir}, nil
-}
-
-// enclosingRepository returns the folder holding a .git entry at or above
-// dir, checking both the path as given and its real path, or "".
-func enclosingRepository(dir string) string {
-	candidates := []string{dir}
-	if real := realPath(dir); real != dir {
-		candidates = append(candidates, real)
+	// Refuse both a project-controlled link and a destination in a project.
+	candidates := []string{real}
+	if given := filepath.Clean(dir); given != real {
+		candidates = append(candidates, given)
 	}
 	for _, start := range candidates {
 		for p := start; ; p = filepath.Dir(p) {
 			// A .git folder, or a .git file in a worktree or submodule.
 			if _, err := os.Lstat(filepath.Join(p, ".git")); err == nil {
-				return p
+				return Home{}, &InRepositoryError{Dir: dir, Repository: p}
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				return Home{}, err
 			}
 			if filepath.Dir(p) == p {
 				break
 			}
 		}
 	}
-	return ""
+	return Home{Dir: real}, nil
 }
 
 // realPath resolves every link in path, one component at a time, so that a
 // link is followed even when its target doesn't exist yet.
-func realPath(path string) string {
-	parts := splitPath(path)
-	cur := string(filepath.Separator)
+func realPath(path string) (string, error) {
+	parts := strings.Split(path, "/")
+	cur := "/"
 	for hops := 0; len(parts) > 0; {
-		next := filepath.Join(cur, parts[0])
+		part := parts[0]
 		parts = parts[1:]
+		if part == "" || part == "." {
+			continue
+		}
+		// Resolve links before processing any following .., including in
+		// the link target. A missing directory can't be traversed with .. .
+		next := cur + "/" + part
 		info, err := os.Lstat(next)
-		if err != nil || info.Mode()&fs.ModeSymlink == 0 {
-			cur = next
+		if errors.Is(err, fs.ErrNotExist) && part != ".." {
+			cur = filepath.Clean(next)
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if info.Mode()&fs.ModeSymlink == 0 {
+			cur = filepath.Clean(next)
 			continue
 		}
 		if hops++; hops > 40 {
-			return path
+			return "", &os.PathError{Op: "resolve", Path: path, Err: unix.ELOOP}
 		}
 		target, err := os.Readlink(next)
 		if err != nil {
-			return path
+			return "", err
 		}
-		if !filepath.IsAbs(target) {
-			target = filepath.Join(cur, target)
+		if filepath.IsAbs(target) {
+			cur = "/"
 		}
-		parts = append(splitPath(target), parts...)
-		cur = string(filepath.Separator)
+		parts = append(strings.Split(target, "/"), parts...)
 	}
-	return cur
-}
-
-func splitPath(path string) []string {
-	var parts []string
-	for _, p := range strings.Split(filepath.Clean(path), string(filepath.Separator)) {
-		if p != "" {
-			parts = append(parts, p)
-		}
-	}
-	return parts
+	return cur, nil
 }
 
 // Check reports an error when the folder exists but can't be used, or

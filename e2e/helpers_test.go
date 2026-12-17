@@ -242,10 +242,15 @@ func (s *sandbox) list() map[string]listed {
 	if res.exit != 0 {
 		s.t.Fatalf("list: exit %d\nstdout: %s\nstderr: %s", res.exit, res.stdout, res.stderr)
 	}
+	return listedByName(s.t, env)
+}
+
+func listedByName(t *testing.T, env envelope) map[string]listed {
+	t.Helper()
 	var data struct {
 		Adapters []listed `json:"adapters"`
 	}
-	decodeData(s.t, env, &data)
+	decodeData(t, env, &data)
 	out := map[string]listed{}
 	for _, a := range data.Adapters {
 		out[a.Name] = a

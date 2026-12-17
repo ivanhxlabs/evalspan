@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ivanhxlabs/evalspan/internal/home"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
 
@@ -87,8 +88,8 @@ func ResolveProgram(program string, getenv func(string) string) (string, error) 
 			if dir == "" || !filepath.IsAbs(dir) {
 				continue
 			}
-			if isExecutable(filepath.Join(dir, program)) {
-				path = filepath.Join(dir, program)
+			if candidate := dir + "/" + program; isExecutable(candidate) {
+				path = candidate
 				break
 			}
 		}
@@ -96,14 +97,18 @@ func ResolveProgram(program string, getenv func(string) string) (string, error) 
 			return "", fmt.Errorf("program %q wasn't found on PATH", program)
 		}
 	}
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return "", err
+	// Abs and Join clean away link/.. before the filesystem follows link.
+	if !filepath.IsAbs(path) {
+		wd, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		path = wd + "/" + path
 	}
-	if !isExecutable(abs) {
-		return "", fmt.Errorf("program %s isn't an executable file", abs)
+	if !isExecutable(path) {
+		return "", fmt.Errorf("program %s isn't an executable file", path)
 	}
-	return abs, nil
+	return path, nil
 }
 
 func isExecutable(path string) bool {
@@ -115,9 +120,9 @@ func isExecutable(path string) bool {
 // EVALSPAN_HOME.
 var passedEnv = []string{"PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "TMPDIR", "TZ"}
 
-// Describe runs the registered program's `describe` and reads its reply
-// strictly. The adapter's stderr goes to stderr.
-func Describe(reg Registration, getenv func(string) string, stderr io.Writer) (Description, error) {
+// Describe rechecks a saved registration before starting its program. Only
+// an explicit register request probes a new program with registeredIn nil.
+func Describe(reg Registration, registeredIn *home.Home, getenv func(string) string, stderr io.Writer) (Description, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), describeTimeout)
 	defer cancel()
 
@@ -136,7 +141,20 @@ func Describe(reg Registration, getenv func(string) string, stderr io.Writer) (D
 	cmd.Stderr = stderr
 	cmd.WaitDelay = 2 * time.Second
 
-	err := cmd.Run()
+	var err error
+	if registeredIn == nil {
+		err = cmd.Start()
+	} else {
+		unlock, lockErr := lockRegistration(*registeredIn, reg)
+		if lockErr != nil {
+			return Description{}, lockErr
+		}
+		err = cmd.Start()
+		unlock() // Never wait for an external program under the registry lock.
+	}
+	if err == nil {
+		err = cmd.Wait()
+	}
 	switch {
 	case ctx.Err() != nil:
 		return Description{}, &DescribeError{Kind: DescribeFailed, Message: fmt.Sprintf("adapter %q didn't finish describe within %s", reg.Name, describeTimeout)}
@@ -149,7 +167,7 @@ func Describe(reg Registration, getenv func(string) string, stderr io.Writer) (D
 		}
 		return Description{}, &DescribeError{Kind: DescribeFailed, Message: fmt.Sprintf("adapter %q couldn't start: %v", reg.Name, err)}
 	}
-	return ParseDescription(reg.Name, stdout.Bytes())
+	return ParseDescription(reg.Name, stdout.buf.Bytes())
 }
 
 // ParseDescription reads a describe reply strictly and checks it against
@@ -249,15 +267,15 @@ func repeated[T comparable](items []T) (T, bool) {
 
 // limitedBuffer keeps at most limit bytes and notes an overflow.
 type limitedBuffer struct {
-	bytes.Buffer
+	buf      bytes.Buffer // Embedding would let io.Copy bypass Write via ReadFrom.
 	limit    int
 	overflow bool
 }
 
 func (b *limitedBuffer) Write(p []byte) (int, error) {
-	if b.Len()+len(p) > b.limit {
+	if b.buf.Len()+len(p) > b.limit {
 		b.overflow = true
 		return 0, errors.New("output too large")
 	}
-	return b.Buffer.Write(p)
+	return b.buf.Write(p)
 }

@@ -63,13 +63,9 @@ jobs:
       - name: go mod verify
         run: go mod verify
       - name: Compare every module with the approved list
-        run: go list -m -f '{{if not .Main}}{{.Path}}{{end}}' all | tools/modules/check.sh
-      - name: Check that the audit catches a blocked module
-        run: |
-          if printf 'github.com/promptfoo/promptfoo\n' | tools/modules/check.sh; then
-            echo "The audit let a blocked module through"
-            exit 1
-          fi
+        run: tools/modules/check.sh --all
+      - name: Check dependency policy controls
+        run: tools/modules/test.sh
 
   build:
     name: Build ${{ matrix.goos }}/${{ matrix.goarch }}
@@ -125,7 +121,8 @@ jobs:
         run: |
           export EVALSPAN_BIN="$RUNNER_TEMP/bin/evalspan"
           export EVALSPAN_SCRIPTED_ADAPTER="$RUNNER_TEMP/bin/scripted-adapter"
-          go test ./...
+          # The test package doesn't import the separately built executables.
+          go test -count=1 ./...
 
   race:
     name: Race detector on ${{ matrix.os }}
@@ -155,4 +152,4 @@ jobs:
         run: |
           export EVALSPAN_BIN="$RUNNER_TEMP/bin/evalspan"
           export EVALSPAN_SCRIPTED_ADAPTER="$RUNNER_TEMP/bin/scripted-adapter"
-          go test -race ./...
+          go test -race -count=1 ./...

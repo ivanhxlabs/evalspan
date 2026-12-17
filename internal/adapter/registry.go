@@ -9,11 +9,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/ivanhxlabs/evalspan/internal/home"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
@@ -29,7 +33,7 @@ const registryFile = "adapters.json"
 // registryVersion is the format of registryFile.
 const registryVersion = 1
 
-var namePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}[a-z0-9]$|^[a-z]$`)
+var namePattern = regexp.MustCompile(`^[a-z][a-z0-9-]{0,63}$`)
 
 // Registration binds a name to a program and its arguments.
 type Registration struct {
@@ -70,10 +74,24 @@ func (e *UnreadableError) Unwrap() error { return e.Err }
 // yet has none.
 func Load(h home.Home) ([]Registration, error) {
 	path := h.Path(registryFile)
-	data, err := os.ReadFile(path)
+	// Never follow a project-supplied link or block opening a FIFO. Check
+	// the opened file, not a path that could change before the read.
+	f, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
+	if err != nil {
+		return nil, &UnreadableError{Path: path, Err: err}
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, &UnreadableError{Path: path, Err: err}
+	}
+	if !info.Mode().IsRegular() {
+		return nil, &UnreadableError{Path: path, Err: errors.New("not a regular file")}
+	}
+	data, err := io.ReadAll(f)
 	if err != nil {
 		return nil, &UnreadableError{Path: path, Err: err}
 	}
@@ -84,9 +102,12 @@ func Load(h home.Home) ([]Registration, error) {
 	if r.Version != registryVersion {
 		return nil, &UnreadableError{Path: path, Err: fmt.Errorf("format version %d isn't supported", r.Version)}
 	}
+	if r.Adapters == nil {
+		return nil, &UnreadableError{Path: path, Err: errors.New("missing adapters list")}
+	}
 	seen := map[string]bool{}
 	for _, reg := range r.Adapters {
-		if !ValidName(reg.Name) || IsBuiltIn(reg.Name) || seen[reg.Name] || reg.Program == "" {
+		if !ValidName(reg.Name) || IsBuiltIn(reg.Name) || seen[reg.Name] || !filepath.IsAbs(reg.Program) || reg.Args == nil {
 			return nil, &UnreadableError{Path: path, Err: fmt.Errorf("invalid registration %q", reg.Name)}
 		}
 		seen[reg.Name] = true
@@ -111,49 +132,70 @@ var ErrAlreadyRegistered = errors.New("already registered")
 // ErrNotRegistered means no registration has that name.
 var ErrNotRegistered = errors.New("not registered")
 
+// loadLocked holds the folder lock until the caller finishes its update or launch.
+func loadLocked(h home.Home) ([]Registration, func(), error) {
+	unlock, err := h.Lock()
+	if err != nil {
+		return nil, nil, err
+	}
+	regs, err := Load(h)
+	if err != nil {
+		unlock()
+		return nil, nil, err
+	}
+	return regs, unlock, nil
+}
+
+// lockRegistration keeps Remove from invalidating a list entry between
+// checking it and starting the program. A name may have been reused.
+func lockRegistration(h home.Home, reg Registration) (func(), error) {
+	regs, unlock, err := loadLocked(h)
+	if err != nil {
+		return nil, err
+	}
+	current, ok := Find(regs, reg.Name)
+	if !ok || current.Program != reg.Program || !slices.Equal(current.Args, reg.Args) {
+		unlock()
+		return nil, ErrNotRegistered
+	}
+	return unlock, nil
+}
+
 // Add saves a new registration. The folder must exist.
 func Add(h home.Home, reg Registration) error {
-	return update(h, func(regs []Registration) ([]Registration, error) {
-		if _, ok := Find(regs, reg.Name); ok {
-			return nil, ErrAlreadyRegistered
-		}
-		if reg.Args == nil {
-			reg.Args = []string{}
-		}
-		return append(regs, reg), nil
-	})
-}
-
-// Remove deletes a registration and returns it.
-func Remove(h home.Home, name string) (Registration, error) {
-	var removed Registration
-	err := update(h, func(regs []Registration) ([]Registration, error) {
-		reg, ok := Find(regs, name)
-		if !ok {
-			return nil, ErrNotRegistered
-		}
-		removed = reg
-		return slices.DeleteFunc(regs, func(r Registration) bool { return r.Name == name }), nil
-	})
-	return removed, err
-}
-
-// update changes the registrations under the folder's lock.
-func update(h home.Home, change func([]Registration) ([]Registration, error)) error {
-	unlock, err := h.Lock()
+	regs, unlock, err := loadLocked(h)
 	if err != nil {
 		return err
 	}
 	defer unlock()
-	regs, err := Load(h)
-	if err != nil {
-		return err
+	if _, ok := Find(regs, reg.Name); ok {
+		return ErrAlreadyRegistered
 	}
-	regs, err = change(regs)
-	if err != nil {
-		return err
-	}
+	regs = append(regs, reg)
 	sort.Slice(regs, func(i, j int) bool { return regs[i].Name < regs[j].Name })
+	return save(h, regs)
+}
+
+// Remove deletes a registration and returns it.
+func Remove(h home.Home, name string) (Registration, error) {
+	regs, unlock, err := loadLocked(h)
+	if errors.Is(err, fs.ErrNotExist) {
+		return Registration{}, ErrNotRegistered // No folder to lock yet.
+	}
+	if err != nil {
+		return Registration{}, err
+	}
+	defer unlock()
+	for i, reg := range regs {
+		if reg.Name == name {
+			return reg, save(h, slices.Delete(regs, i, i+1))
+		}
+	}
+	return Registration{}, ErrNotRegistered
+}
+
+// save replaces the registrations while the caller holds the folder lock.
+func save(h home.Home, regs []Registration) error {
 	data, err := json.MarshalIndent(registry{Version: registryVersion, Adapters: regs}, "", "  ")
 	if err != nil {
 		return err
