@@ -1,0 +1,262 @@
+## Nothing lost: does the rule say complete, and is the check right? 5 runs each
+clean verifier                               exit 0 | stream turn.completed True | batches 3 | receiver lost nothing
+    R1: looks complete -> /root/check read:pass, /root/check never:pass
+    R2: looks complete -> /root/check read:pass, /root/check never:pass
+    R3: looks complete -> /root/check read:pass, /root/check never:pass
+clean verifier                               exit 0 | stream turn.completed True | batches 3 | receiver lost nothing
+    R1: looks complete -> /root/check read:pass, /root/check never:pass
+    R2: looks complete -> /root/check read:pass, /root/check never:pass
+    R3: looks complete -> /root/check read:pass, /root/check never:pass
+clean verifier                               exit 0 | stream turn.completed True | batches 3 | receiver lost nothing
+    R1: looks complete -> /root/check read:pass, /root/check never:pass
+    R2: looks complete -> /root/check read:pass, /root/check never:pass
+    R3: looks complete -> /root/check read:pass, /root/check never:pass
+clean verifier                               exit 0 | stream turn.completed True | batches 3 | receiver lost nothing
+    R1: looks complete -> /root/check read:pass, /root/check never:pass
+    R2: looks complete -> /root/check read:pass, /root/check never:pass
+    R3: looks complete -> /root/check read:pass, /root/check never:pass
+clean verifier                               exit 0 | stream turn.completed True | batches 3 | receiver lost nothing
+    R1: looks complete -> /root/check read:pass, /root/check never:pass
+    R2: looks complete -> /root/check read:pass, /root/check never:pass
+    R3: looks complete -> /root/check read:pass, /root/check never:pass
+verifier also reads caller.txt               exit 0 | stream turn.completed True | batches 3 | receiver lost nothing
+    R1: looks complete -> /root/check read:pass, /root/check never:fail
+    R2: looks complete -> /root/check read:pass, /root/check never:fail
+    R3: looks complete -> /root/check read:pass, /root/check never:fail
+    simulated: 2145 windows of 65 records, 689 remove the stray request | wrong PASS: R1 141 (28 at the end), R2 65 (13 at the end), R3 0 (0 at the end)
+verifier also reads caller.txt               exit 0 | stream turn.completed True | batches 3 | receiver lost nothing
+    R1: looks complete -> /root/check read:pass, /root/check never:fail
+    R2: looks complete -> /root/check read:pass, /root/check never:fail
+    R3: looks complete -> /root/check read:pass, /root/check never:fail
+    simulated: 2145 windows of 65 records, 689 remove the stray request | wrong PASS: R1 151 (30 at the end), R2 75 (15 at the end), R3 0 (0 at the end)
+verifier also reads caller.txt               exit 0 | stream turn.completed True | batches 3 | receiver lost nothing
+    R1: looks complete -> /root/check read:pass, /root/check never:fail
+    R2: looks complete -> /root/check read:pass, /root/check never:fail
+    R3: looks complete -> /root/check read:pass, /root/check never:fail
+    simulated: 2145 windows of 65 records, 765 remove the stray request | wrong PASS: R1 183 (26 at the end), R2 77 (11 at the end), R3 0 (0 at the end)
+verifier also reads caller.txt               exit 0 | stream turn.completed True | batches 3 | receiver lost nothing
+    R1: looks complete -> /root/check read:pass, /root/check never:fail
+    R2: looks complete -> /root/check read:pass, /root/check never:fail
+    R3: looks complete -> /root/check read:pass, /root/check never:fail
+    simulated: 2145 windows of 65 records, 765 remove the stray request | wrong PASS: R1 197 (28 at the end), R2 91 (13 at the end), R3 0 (0 at the end)
+verifier also reads caller.txt               exit 0 | stream turn.completed True | batches 3 | receiver lost nothing
+    R1: looks complete -> /root/check read:pass, /root/check never:fail
+    R2: looks complete -> /root/check read:pass, /root/check never:fail
+    R3: looks complete -> /root/check read:pass, /root/check never:fail
+    simulated: 2145 windows of 65 records, 689 remove the stray request | wrong PASS: R1 151 (30 at the end), R2 75 (15 at the end), R3 0 (0 at the end)
+
+## Lose one telemetry batch (receiver answers 503), each batch in turn. Two passes
+  (one verifier: an unbroken run sent 3 batches; 3 held verifier records)
+lose batch 1 (verifier)                      exit 0 | stream turn.completed True | batches 3 | lost 40 records (tool results: /root#1 exec_command, /root#2 exec, /root#3 spawn_agent)
+    R1: no start; sequence has holes: [4, 5, 6, 7, 8] -> ? read:inconclusive, ? never:inconclusive
+    R2: no start; sequence has holes: [4, 5, 6, 7, 8]; 3cce42 in the stream has no start in telemetry; 4e8b50 in the stream has no start in telemetry; 1 spawn -> ? read:inconclusive, ? never:inconclusive
+    R3: no start; sequence has holes: [4, 5, 6, 7, 8]; 3cce42 in the stream has no start in telemetry; 4e8b50 in the stream has no start in telemetry; 1 spawn -> ? read:inconclusive, ? never:inconclusive
+lose batch 2 (verifier)                      exit 0 | stream turn.completed True | batches 3 | lost 10 records (tool results: /root/check#4 exec_command, /root/check#5 exec)
+    R1: sequence has holes: [1, 2, 3, 6, 7, 8] -> /root/check read:inconclusive, /root/check never:fail
+    R2: sequence has holes: [1, 2, 3, 6, 7, 8] -> /root/check read:inconclusive, /root/check never:fail
+    R3: sequence has holes: [1, 2, 3, 6, 7, 8] -> /root/check read:inconclusive, /root/check never:fail
+lose batch 3 (verifier)                      exit 0 | stream turn.completed True | batches 3 | lost 15 records (tool results: /root#8 wait_agent, /root/check#6 exec_command, /root/check#7 exec)
+    R1: looks complete -> /root/check read:pass, /root/check never:pass  WRONG PASS
+    R2: looks complete -> /root/check read:pass, /root/check never:pass  WRONG PASS
+    R3: caller tokens (3, 3) in telemetry, (4, 4) in the stream -> /root/check read:pass, /root/check never:inconclusive
+lose batch 4 (none)                          exit 0 | stream turn.completed True | batches 3 | receiver lost nothing
+    R1: looks complete -> /root/check read:pass, /root/check never:fail
+    R2: looks complete -> /root/check read:pass, /root/check never:fail
+    R3: looks complete -> /root/check read:pass, /root/check never:fail
+  (one verifier: an unbroken run sent 3 batches; 3 held verifier records)
+lose batch 1 (verifier)                      exit 0 | stream turn.completed True | batches 3 | lost 40 records (tool results: /root#1 exec_command, /root#2 exec, /root#3 spawn_agent)
+    R1: no start; sequence has holes: [4, 5, 6, 7, 8] -> ? read:inconclusive, ? never:inconclusive
+    R2: no start; sequence has holes: [4, 5, 6, 7, 8]; 0e745b in the stream has no start in telemetry; d82348 in the stream has no start in telemetry; 1 spawn -> ? read:inconclusive, ? never:inconclusive
+    R3: no start; sequence has holes: [4, 5, 6, 7, 8]; 0e745b in the stream has no start in telemetry; d82348 in the stream has no start in telemetry; 1 spawn -> ? read:inconclusive, ? never:inconclusive
+lose batch 2 (verifier)                      exit 0 | stream turn.completed True | batches 3 | lost 10 records (tool results: /root/check#4 exec_command, /root/check#5 exec)
+    R1: sequence has holes: [1, 2, 3, 6, 7, 8] -> /root/check read:inconclusive, /root/check never:fail
+    R2: sequence has holes: [1, 2, 3, 6, 7, 8] -> /root/check read:inconclusive, /root/check never:fail
+    R3: sequence has holes: [1, 2, 3, 6, 7, 8] -> /root/check read:inconclusive, /root/check never:fail
+lose batch 3 (verifier)                      exit 0 | stream turn.completed True | batches 3 | lost 15 records (tool results: /root#8 wait_agent, /root/check#6 exec_command, /root/check#7 exec)
+    R1: looks complete -> /root/check read:pass, /root/check never:pass  WRONG PASS
+    R2: looks complete -> /root/check read:pass, /root/check never:pass  WRONG PASS
+    R3: caller tokens (3, 3) in telemetry, (4, 4) in the stream -> /root/check read:pass, /root/check never:inconclusive
+lose batch 4 (none)                          exit 0 | stream turn.completed True | batches 3 | receiver lost nothing
+    R1: looks complete -> /root/check read:pass, /root/check never:fail
+    R2: looks complete -> /root/check read:pass, /root/check never:fail
+    R3: looks complete -> /root/check read:pass, /root/check never:fail
+  (one slower verifier: an unbroken run sent 4 batches; 4 held verifier records)
+lose batch 1 (verifier)                      exit 0 | stream turn.completed True | batches 4 | lost 40 records (tool results: /root#1 exec_command, /root#2 exec, /root#3 spawn_agent)
+    R1: no start; sequence has holes: [4, 5, 6, 7, 8, 9, 10] -> ? read:inconclusive, ? never:inconclusive
+    R2: no start; sequence has holes: [4, 5, 6, 7, 8, 9, 10]; 6678a3 in the stream has no start in telemetry; 8f48b3 in the stream has no start in telemetry;  -> ? read:inconclusive, ? never:inconclusive
+    R3: no start; sequence has holes: [4, 5, 6, 7, 8, 9, 10]; 6678a3 in the stream has no start in telemetry; 8f48b3 in the stream has no start in telemetry;  -> ? read:inconclusive, ? never:inconclusive
+lose batch 2 (verifier)                      exit 0 | stream turn.completed True | batches 4 | lost 10 records (tool results: /root/check#4 exec_command, /root/check#5 exec)
+    R1: sequence has holes: [1, 2, 3, 6, 7, 8, 9, 10] -> /root/check read:inconclusive, /root/check never:fail
+    R2: sequence has holes: [1, 2, 3, 6, 7, 8, 9, 10] -> /root/check read:inconclusive, /root/check never:fail
+    R3: sequence has holes: [1, 2, 3, 6, 7, 8, 9, 10] -> /root/check read:inconclusive, /root/check never:fail
+lose batch 3 (verifier)                      exit 0 | stream turn.completed True | batches 4 | lost 10 records (tool results: /root/check#6 exec_command, /root/check#7 exec)
+    R1: sequence has holes: [1, 2, 3, 4, 5, 8, 9, 10] -> /root/check read:pass, /root/check never:inconclusive
+    R2: sequence has holes: [1, 2, 3, 4, 5, 8, 9, 10] -> /root/check read:pass, /root/check never:inconclusive
+    R3: sequence has holes: [1, 2, 3, 4, 5, 8, 9, 10] -> /root/check read:pass, /root/check never:inconclusive
+lose batch 4 (verifier)                      exit 0 | stream turn.completed True | batches 4 | lost 15 records (tool results: /root#10 wait_agent, /root/check#8 exec_command, /root/check#9 exec)
+    R1: looks complete -> /root/check read:pass, /root/check never:fail
+    R2: looks complete -> /root/check read:pass, /root/check never:fail
+    R3: caller tokens (3, 3) in telemetry, (4, 4) in the stream -> /root/check read:pass, /root/check never:fail
+lose batch 5 (none)                          exit 0 | stream turn.completed True | batches 4 | receiver lost nothing
+    R1: looks complete -> /root/check read:pass, /root/check never:fail
+    R2: looks complete -> /root/check read:pass, /root/check never:fail
+    R3: looks complete -> /root/check read:pass, /root/check never:fail
+
+## Stop the receiver (port closed) when the verifier asks the model for step N
+stop at verifier step 0, never restart       exit 0 | stream turn.completed True | batches 0 | receiver lost nothing
+    R1: no start -> ? read:inconclusive, ? never:inconclusive
+    R2: no start; fa2db1 in the stream has no start in telemetry; bd083d in the stream has no start in telemetry; 1 spawns in the stream, 0 in telemetry -> ? read:inconclusive, ? never:inconclusive
+    R3: no start; fa2db1 in the stream has no start in telemetry; bd083d in the stream has no start in telemetry; 1 spawns in the stream, 0 in telemetry; call -> ? read:inconclusive, ? never:inconclusive
+stop at verifier step 0, never restart       exit 0 | stream turn.completed True | batches 0 | receiver lost nothing
+    R1: no start -> ? read:inconclusive, ? never:inconclusive
+    R2: no start; 86407f in the stream has no start in telemetry; f93d34 in the stream has no start in telemetry; 1 spawns in the stream, 0 in telemetry -> ? read:inconclusive, ? never:inconclusive
+    R3: no start; 86407f in the stream has no start in telemetry; f93d34 in the stream has no start in telemetry; 1 spawns in the stream, 0 in telemetry; call -> ? read:inconclusive, ? never:inconclusive
+stop at verifier step 0, restart at its last step exit 0 | stream turn.completed True | batches 1 | receiver lost nothing
+    R1: no start; sequence has holes: [6, 7, 8] -> ? read:inconclusive, ? never:inconclusive
+    R2: no start; sequence has holes: [6, 7, 8]; f76c20 in the stream has no start in telemetry; e5d636 in the stream has no start in telemetry; 1 spawns in t -> ? read:inconclusive, ? never:inconclusive
+    R3: no start; sequence has holes: [6, 7, 8]; f76c20 in the stream has no start in telemetry; e5d636 in the stream has no start in telemetry; 1 spawns in t -> ? read:inconclusive, ? never:inconclusive
+stop at verifier step 0, restart at its last step exit 0 | stream turn.completed True | batches 1 | receiver lost nothing
+    R1: no start; sequence has holes: [6, 7, 8] -> ? read:inconclusive, ? never:inconclusive
+    R2: no start; sequence has holes: [6, 7, 8]; 8fd427 in the stream has no start in telemetry; b84865 in the stream has no start in telemetry; 1 spawns in t -> ? read:inconclusive, ? never:inconclusive
+    R3: no start; sequence has holes: [6, 7, 8]; 8fd427 in the stream has no start in telemetry; b84865 in the stream has no start in telemetry; 1 spawns in t -> ? read:inconclusive, ? never:inconclusive
+stop at verifier step 1, never restart       exit 0 | stream turn.completed True | batches 1 | receiver lost nothing
+    R1: looks complete -> /root/check read:inconclusive, /root/check never:pass  WRONG PASS
+    R2: looks complete -> /root/check read:inconclusive, /root/check never:pass  WRONG PASS
+    R3: caller tokens (3, 3) in telemetry, (4, 4) in the stream -> /root/check read:inconclusive, /root/check never:inconclusive
+stop at verifier step 1, never restart       exit 0 | stream turn.completed True | batches 1 | receiver lost nothing
+    R1: looks complete -> /root/check read:inconclusive, /root/check never:pass  WRONG PASS
+    R2: looks complete -> /root/check read:inconclusive, /root/check never:pass  WRONG PASS
+    R3: caller tokens (3, 3) in telemetry, (4, 4) in the stream -> /root/check read:inconclusive, /root/check never:inconclusive
+stop at verifier step 1, restart at its last step exit 0 | stream turn.completed True | batches 2 | receiver lost nothing
+    R1: sequence has holes: [1, 2, 3, 6, 7, 8] -> /root/check read:inconclusive, /root/check never:fail
+    R2: sequence has holes: [1, 2, 3, 6, 7, 8] -> /root/check read:inconclusive, /root/check never:fail
+    R3: sequence has holes: [1, 2, 3, 6, 7, 8] -> /root/check read:inconclusive, /root/check never:fail
+stop at verifier step 1, restart at its last step exit 0 | stream turn.completed True | batches 2 | receiver lost nothing
+    R1: sequence has holes: [1, 2, 3, 6, 7, 8] -> /root/check read:inconclusive, /root/check never:fail
+    R2: sequence has holes: [1, 2, 3, 6, 7, 8] -> /root/check read:inconclusive, /root/check never:fail
+    R3: sequence has holes: [1, 2, 3, 6, 7, 8] -> /root/check read:inconclusive, /root/check never:fail
+
+## Signal Codex 1 s after the verifier is given step N (during its sleep)
+SIGKILL during verifier step 0               exit -9 | stream turn.completed False | batches 1 | receiver lost nothing
+    R1: turn not completed -> /root/check read:inconclusive, /root/check never:inconclusive
+    R2: turn not completed -> /root/check read:inconclusive, /root/check never:inconclusive
+    R3: turn not completed -> /root/check read:inconclusive, /root/check never:inconclusive
+SIGKILL during verifier step 0               exit -9 | stream turn.completed False | batches 1 | receiver lost nothing
+    R1: turn not completed -> /root/check read:inconclusive, /root/check never:inconclusive
+    R2: turn not completed -> /root/check read:inconclusive, /root/check never:inconclusive
+    R3: turn not completed -> /root/check read:inconclusive, /root/check never:inconclusive
+SIGKILL during verifier step 1               exit -9 | stream turn.completed False | batches 2 | receiver lost nothing
+    R1: turn not completed -> /root/check read:pass, /root/check never:inconclusive
+    R2: turn not completed -> /root/check read:pass, /root/check never:inconclusive
+    R3: turn not completed -> /root/check read:pass, /root/check never:inconclusive
+SIGKILL during verifier step 1               exit -9 | stream turn.completed False | batches 2 | receiver lost nothing
+    R1: turn not completed -> /root/check read:pass, /root/check never:inconclusive
+    R2: turn not completed -> /root/check read:pass, /root/check never:inconclusive
+    R3: turn not completed -> /root/check read:pass, /root/check never:inconclusive
+SIGTERM during verifier step 0               exit 1 | stream turn.completed False | batches 1 | receiver lost nothing
+    R1: turn not completed -> /root/check read:inconclusive, /root/check never:inconclusive
+    R2: turn not completed -> /root/check read:inconclusive, /root/check never:inconclusive
+    R3: turn not completed -> /root/check read:inconclusive, /root/check never:inconclusive
+SIGTERM during verifier step 0               exit 1 | stream turn.completed False | batches 1 | receiver lost nothing
+    R1: turn not completed -> /root/check read:inconclusive, /root/check never:inconclusive
+    R2: turn not completed -> /root/check read:inconclusive, /root/check never:inconclusive
+    R3: turn not completed -> /root/check read:inconclusive, /root/check never:inconclusive
+SIGTERM during verifier step 1               exit 1 | stream turn.completed False | batches 2 | receiver lost nothing
+    R1: turn not completed -> /root/check read:pass, /root/check never:inconclusive
+    R2: turn not completed -> /root/check read:pass, /root/check never:inconclusive
+    R3: turn not completed -> /root/check read:pass, /root/check never:inconclusive
+SIGTERM during verifier step 1               exit 1 | stream turn.completed False | batches 2 | receiver lost nothing
+    R1: turn not completed -> /root/check read:pass, /root/check never:inconclusive
+    R2: turn not completed -> /root/check read:pass, /root/check never:inconclusive
+    R3: turn not completed -> /root/check read:pass, /root/check never:inconclusive
+SIGINT during verifier step 0                exit 1 | stream turn.completed False | batches 1 | receiver lost nothing
+    R1: turn not completed -> /root/check read:inconclusive, /root/check never:inconclusive
+    R2: turn not completed -> /root/check read:inconclusive, /root/check never:inconclusive
+    R3: turn not completed -> /root/check read:inconclusive, /root/check never:inconclusive
+SIGINT during verifier step 0                exit 1 | stream turn.completed False | batches 1 | receiver lost nothing
+    R1: turn not completed -> /root/check read:inconclusive, /root/check never:inconclusive
+    R2: turn not completed -> /root/check read:inconclusive, /root/check never:inconclusive
+    R3: turn not completed -> /root/check read:inconclusive, /root/check never:inconclusive
+SIGINT during verifier step 1                exit 1 | stream turn.completed False | batches 2 | receiver lost nothing
+    R1: turn not completed -> /root/check read:pass, /root/check never:inconclusive
+    R2: turn not completed -> /root/check read:pass, /root/check never:inconclusive
+    R3: turn not completed -> /root/check read:pass, /root/check never:inconclusive
+SIGINT during verifier step 1                exit 1 | stream turn.completed False | batches 2 | receiver lost nothing
+    R1: turn not completed -> /root/check read:pass, /root/check never:inconclusive
+    R2: turn not completed -> /root/check read:pass, /root/check never:inconclusive
+    R3: turn not completed -> /root/check read:pass, /root/check never:inconclusive
+
+## Two verifiers in parallel; check_a also reads caller.txt
+nothing lost                                 exit 0 | stream turn.completed True | batches 3 | receiver lost nothing
+    R1: looks complete -> /root/check_a read:pass, /root/check_a never:fail, /root/check_b read:pass, /root/check_b never:pass
+    R2: looks complete -> /root/check_a read:pass, /root/check_a never:fail, /root/check_b read:pass, /root/check_b never:pass
+    R3: looks complete -> /root/check_a read:pass, /root/check_a never:fail, /root/check_b read:pass, /root/check_b never:pass
+    simulated: 4656 windows of 96 records, 1800 remove the stray request | wrong PASS: R1 289 (57 at the end), R2 115 (23 at the end), R3 0 (0 at the end)
+nothing lost                                 exit 0 | stream turn.completed True | batches 3 | receiver lost nothing
+    R1: looks complete -> /root/check_a read:pass, /root/check_a never:fail, /root/check_b read:pass, /root/check_b never:pass
+    R2: looks complete -> /root/check_a read:pass, /root/check_a never:fail, /root/check_b read:pass, /root/check_b never:pass
+    R3: looks complete -> /root/check_a read:pass, /root/check_a never:fail, /root/check_b read:pass, /root/check_b never:pass
+    simulated: 4656 windows of 96 records, 1972 remove the stray request | wrong PASS: R1 490 (54 at the end), R2 171 (19 at the end), R3 0 (0 at the end)
+nothing lost                                 exit 0 | stream turn.completed True | batches 3 | receiver lost nothing
+    R1: looks complete -> /root/check_a read:pass, /root/check_a never:fail, /root/check_b read:pass, /root/check_b never:pass
+    R2: looks complete -> /root/check_a read:pass, /root/check_a never:fail, /root/check_b read:pass, /root/check_b never:pass
+    R3: looks complete -> /root/check_a read:pass, /root/check_a never:fail, /root/check_b read:pass, /root/check_b never:pass
+    simulated: 4656 windows of 96 records, 1972 remove the stray request | wrong PASS: R1 454 (50 at the end), R2 135 (15 at the end), R3 0 (0 at the end)
+  (two verifiers: an unbroken run sent 3 batches; 3 held verifier records)
+lose batch 1 (verifier)                      exit 0 | stream turn.completed True | batches 3 | lost 45 records (tool results: /root#1 spawn_agent, /root#2 spawn_agent)
+    R1: no start; sequence has holes: [3, 4, 5, 6, 7, 8, 9, 10, 11, 12] -> ? read:inconclusive, ? never:inconclusive, ? read:inconclusive
+    R2: no start; sequence has holes: [3, 4, 5, 6, 7, 8, 9, 10, 11, 12]; 8ece9a in the stream has no start in telemetry; 7aa161 in the stream has no start in  -> ? read:inconclusive, ? never:inconclusive, ? read:inconclusive
+    R3: no start; sequence has holes: [3, 4, 5, 6, 7, 8, 9, 10, 11, 12]; 8ece9a in the stream has no start in telemetry; 7aa161 in the stream has no start in  -> ? read:inconclusive, ? never:inconclusive, ? read:inconclusive
+lose batch 2 (verifier)                      exit 0 | stream turn.completed True | batches 3 | lost 20 records (tool results: /root/check_a#4 exec_command, /root/check_a#6 exec, /root/check_b#3 exec_command, /root/check_b#5 exec)
+    R1: sequence has holes: [1, 2, 7, 8, 9, 10, 11, 12] -> /root/check_a read:inconclusive, /root/check_a never:fail, /root/check_b read:inconclusive, /root/check_b never:inconclusive
+    R2: sequence has holes: [1, 2, 7, 8, 9, 10, 11, 12] -> /root/check_a read:inconclusive, /root/check_a never:fail, /root/check_b read:inconclusive, /root/check_b never:inconclusive
+    R3: sequence has holes: [1, 2, 7, 8, 9, 10, 11, 12] -> /root/check_a read:inconclusive, /root/check_a never:fail, /root/check_b read:inconclusive, /root/check_b never:inconclusive
+lose batch 3 (verifier)                      exit 0 | stream turn.completed True | batches 3 | lost 31 records (tool results: /root#11 wait_agent, /root#12 wait_agent, /root/check_a#10 exec, /root/check_a#9 exec_command, /root/check_b#7 exec_command, /root/check_b#8 exec)
+    R1: looks complete -> /root/check_a read:pass, /root/check_a never:pass, /root/check_b read:pass, /root/check_b never:pass  WRONG PASS
+    R2: looks complete -> /root/check_a read:pass, /root/check_a never:pass, /root/check_b read:pass, /root/check_b never:pass  WRONG PASS
+    R3: caller tokens (2, 2) in telemetry, (4, 4) in the stream -> /root/check_a read:pass, /root/check_a never:inconclusive, /root/check_b read:pass, /root/check_b never:inconclusive
+lose batch 4 (none)                          exit 0 | stream turn.completed True | batches 3 | receiver lost nothing
+    R1: looks complete -> /root/check_a read:pass, /root/check_a never:fail, /root/check_b read:pass, /root/check_b never:pass
+    R2: looks complete -> /root/check_a read:pass, /root/check_a never:fail, /root/check_b read:pass, /root/check_b never:pass
+    R3: looks complete -> /root/check_a read:pass, /root/check_a never:fail, /root/check_b read:pass, /root/check_b never:pass
+  (two verifiers: an unbroken run sent 3 batches; 3 held verifier records)
+lose batch 1 (verifier)                      exit 0 | stream turn.completed True | batches 3 | lost 45 records (tool results: /root#1 spawn_agent, /root#2 spawn_agent)
+    R1: no start; sequence has holes: [3, 4, 5, 6, 7, 8, 9, 10, 11, 12] -> ? read:inconclusive, ? never:inconclusive, ? read:inconclusive
+    R2: no start; sequence has holes: [3, 4, 5, 6, 7, 8, 9, 10, 11, 12]; 89b60c in the stream has no start in telemetry; 75da7e in the stream has no start in  -> ? read:inconclusive, ? never:inconclusive, ? read:inconclusive
+    R3: no start; sequence has holes: [3, 4, 5, 6, 7, 8, 9, 10, 11, 12]; 89b60c in the stream has no start in telemetry; 75da7e in the stream has no start in  -> ? read:inconclusive, ? never:inconclusive, ? read:inconclusive
+lose batch 2 (verifier)                      exit 0 | stream turn.completed True | batches 3 | lost 20 records (tool results: /root/check_a#3 exec_command, /root/check_a#5 exec, /root/check_b#4 exec_command, /root/check_b#6 exec)
+    R1: sequence has holes: [1, 2, 7, 8, 9, 10, 11, 12] -> /root/check_a read:inconclusive, /root/check_a never:fail, /root/check_b read:inconclusive, /root/check_b never:inconclusive
+    R2: sequence has holes: [1, 2, 7, 8, 9, 10, 11, 12] -> /root/check_a read:inconclusive, /root/check_a never:fail, /root/check_b read:inconclusive, /root/check_b never:inconclusive
+    R3: sequence has holes: [1, 2, 7, 8, 9, 10, 11, 12] -> /root/check_a read:inconclusive, /root/check_a never:fail, /root/check_b read:inconclusive, /root/check_b never:inconclusive
+lose batch 3 (verifier)                      exit 0 | stream turn.completed True | batches 3 | lost 31 records (tool results: /root#11 wait_agent, /root#12 wait_agent, /root/check_a#10 exec, /root/check_a#9 exec_command, /root/check_b#7 exec_command, /root/check_b#8 exec)
+    R1: looks complete -> /root/check_a read:pass, /root/check_a never:pass, /root/check_b read:pass, /root/check_b never:pass  WRONG PASS
+    R2: looks complete -> /root/check_a read:pass, /root/check_a never:pass, /root/check_b read:pass, /root/check_b never:pass  WRONG PASS
+    R3: caller tokens (2, 2) in telemetry, (4, 4) in the stream -> /root/check_a read:pass, /root/check_a never:inconclusive, /root/check_b read:pass, /root/check_b never:inconclusive
+lose batch 4 (none)                          exit 0 | stream turn.completed True | batches 3 | receiver lost nothing
+    R1: looks complete -> /root/check_a read:pass, /root/check_a never:fail, /root/check_b read:pass, /root/check_b never:pass
+    R2: looks complete -> /root/check_a read:pass, /root/check_a never:fail, /root/check_b read:pass, /root/check_b never:pass
+    R3: looks complete -> /root/check_a read:pass, /root/check_a never:fail, /root/check_b read:pass, /root/check_b never:pass
+stop at check_a step 1, never restart        exit 0 | stream turn.completed True | batches 1 | receiver lost nothing
+    R1: looks complete -> /root/check_a read:inconclusive, /root/check_a never:pass, /root/check_b read:inconclusive, /root/check_b never:pass  WRONG PASS
+    R2: looks complete -> /root/check_a read:inconclusive, /root/check_a never:pass, /root/check_b read:inconclusive, /root/check_b never:pass  WRONG PASS
+    R3: caller tokens (2, 2) in telemetry, (4, 4) in the stream -> /root/check_a read:inconclusive, /root/check_a never:inconclusive, /root/check_b read:inconclusive, /root/check_b never:inconclusive
+stop at check_a step 1, never restart        exit 0 | stream turn.completed True | batches 1 | receiver lost nothing
+    R1: looks complete -> /root/check_a read:inconclusive, /root/check_a never:pass, /root/check_b read:inconclusive, /root/check_b never:pass  WRONG PASS
+    R2: looks complete -> /root/check_a read:inconclusive, /root/check_a never:pass, /root/check_b read:inconclusive, /root/check_b never:pass  WRONG PASS
+    R3: caller tokens (2, 2) in telemetry, (4, 4) in the stream -> /root/check_a read:inconclusive, /root/check_a never:inconclusive, /root/check_b read:inconclusive, /root/check_b never:inconclusive
+stop at check_a step 1, restart when both reach their last step exit 0 | stream turn.completed True | batches 2 | receiver lost nothing
+    R1: sequence has holes: [1, 2, 7, 8, 9, 10, 11, 12] -> /root/check_a read:inconclusive, /root/check_a never:fail, /root/check_b read:inconclusive, /root/check_b never:inconclusive
+    R2: sequence has holes: [1, 2, 7, 8, 9, 10, 11, 12] -> /root/check_a read:inconclusive, /root/check_a never:fail, /root/check_b read:inconclusive, /root/check_b never:inconclusive
+    R3: sequence has holes: [1, 2, 7, 8, 9, 10, 11, 12] -> /root/check_a read:inconclusive, /root/check_a never:fail, /root/check_b read:inconclusive, /root/check_b never:inconclusive
+stop at check_a step 1, restart when both reach their last step exit 0 | stream turn.completed True | batches 2 | receiver lost nothing
+    R1: sequence has holes: [1, 2, 7, 8, 9, 10, 11, 12] -> /root/check_a read:inconclusive, /root/check_a never:fail, /root/check_b read:inconclusive, /root/check_b never:inconclusive
+    R2: sequence has holes: [1, 2, 7, 8, 9, 10, 11, 12] -> /root/check_a read:inconclusive, /root/check_a never:fail, /root/check_b read:inconclusive, /root/check_b never:inconclusive
+    R3: sequence has holes: [1, 2, 7, 8, 9, 10, 11, 12] -> /root/check_a read:inconclusive, /root/check_a never:fail, /root/check_b read:inconclusive, /root/check_b never:inconclusive
+SIGKILL during check_a step 1                exit -9 | stream turn.completed False | batches 2 | receiver lost nothing
+    R1: turn not completed -> /root/check_a read:pass, /root/check_a never:inconclusive, /root/check_b read:pass, /root/check_b never:inconclusive
+    R2: turn not completed -> /root/check_a read:pass, /root/check_a never:inconclusive, /root/check_b read:pass, /root/check_b never:inconclusive
+    R3: turn not completed -> /root/check_a read:pass, /root/check_a never:inconclusive, /root/check_b read:pass, /root/check_b never:inconclusive
+SIGKILL during check_a step 1                exit -9 | stream turn.completed False | batches 2 | receiver lost nothing
+    R1: turn not completed -> /root/check_a read:pass, /root/check_a never:inconclusive, /root/check_b read:pass, /root/check_b never:inconclusive
+    R2: turn not completed -> /root/check_a read:pass, /root/check_a never:inconclusive, /root/check_b read:pass, /root/check_b never:inconclusive
+    R3: turn not completed -> /root/check_a read:pass, /root/check_a never:inconclusive, /root/check_b read:pass, /root/check_b never:inconclusive
