@@ -1,0 +1,38 @@
+# EvalSpan verification map
+
+This directory is the maintained source for verifying what a maintainer can do with the `evalspan` executable. Read this index before driving, then follow the matching feature file.
+
+## Baseline preconditions
+
+- A run made by `verify.sh launch` from the checkout under test, with `verify.sh doctor "$RUN"` exiting 0.
+- `EVALSPAN_HOME=$RUN/sandbox/evalspan-home` does not exist yet, so no adapters are registered.
+- `$RUN/fixtures/replay.json` holds the valid describe reply (`scripted 0.3.1`, `Replay Harness 7.2.0`, capabilities `answer, requests, results`, setting `effort (low, high)`, short model names `swift, steady`).
+- Never drive the maintainer's own `~/.evalspan` or a real harness adapter.
+
+## Driving conventions
+
+- In the recipes, `verify.sh` means `.agents/skills/verify-evalspan/scripts/verify.sh` from the repo root, and `F=$RUN/fixtures/replay.json`, `L=$RUN/evidence/replay-launches.log`.
+- `verify.sh run "$RUN" LABEL -- ARGS` runs `evalspan ARGS`; `verify.sh exec "$RUN" LABEL -- PROGRAM ARGS` runs anything else. Both use the sandbox environment and working folder.
+- Start each recipe from the baseline unless its preconditions say otherwise. Use a new run (`launch`) rather than repairing a dirty one.
+- Assert on the JSON `error.code` and the exit code, not on message wording. Check the plain-text form once per feature.
+
+## Proof and skip reporting
+
+- CLI proof is the step folder: `cmd.txt`, `stdout`, `stderr`, `exit`, `adapters.json.after`.
+- A mutation also needs a second, read-only view: `adapter list` after `register` or `remove`.
+- Side effects count: the registry file and its permissions, the adapter launch log, and that `$RUN/sandbox/home/.evalspan` was not created when `EVALSPAN_HOME` is set.
+- Name the feature ID and step folder for each claim. Report an entry point you didn't drive as not verified, with the reason.
+
+## Feature entry contract
+
+Each feature file starts with an H1 and one paragraph on what the maintainer sees, then four H2s in order: `Sub-features`, `How to get to it (user POV)`, `Driving it with verify.sh` (starting with `Preconditions:`), and `Gotchas`.
+
+## Features
+
+- [Register an adapter](./adapter-register.md): `adapter register`, describe checks, refusals that save nothing.
+- [List adapters](./adapter-list.md): `adapter list` in text and JSON, including an adapter whose describe now fails.
+- [Remove an adapter](./adapter-remove.md): `adapter remove`, built-in and unknown names.
+- [EvalSpan's folder](./evalspan-home.md): `EVALSPAN_HOME`, `~/.evalspan`, repository and permission rules.
+- [Output and exit codes](./output-and-exit-codes.md): `--json 1`, `--help`, usage errors, exit codes 0, 2, 5 and 6.
+
+Not built yet, so not mapped: `preview`, `run`, `resume`, `stop`, `delete`, `regrade`, the dashboard and the companion skill (see docs/first-release-spec.md). Add a file here when one ships.
