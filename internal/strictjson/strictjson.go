@@ -12,11 +12,16 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // Decode reads exactly one JSON value from data into v. Field names must
 // match exactly: encoding/json would otherwise accept "Name" for "name".
+// Bytes that aren't UTF-8 are refused, not replaced with U+FFFD.
 func Decode(data []byte, v any) error {
+	if !utf8.Valid(data) {
+		return errors.New("not valid UTF-8")
+	}
 	if err := checkKeys(data, reflect.TypeOf(v).Elem()); err != nil {
 		return err
 	}

@@ -488,3 +488,28 @@ func TestRegisterSkipsPathEntriesThisUserCannotRun(t *testing.T) {
 	env, res = s.runJSON(args...)
 	expectError(t, env, res, 2, "adapter_describe_failed")
 }
+
+// encoding/json would turn these bytes into U+FFFD without saying so.
+func TestDescribeThatIsNotUTF8IsRefused(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	register := func(name, harness string) (envelope, commandOutput) {
+		describe := s.writeFile(name+".json", strings.Replace(validDescribe, "Replay Harness", harness, 1), 0o600)
+		program := s.writeFile(name, "#!/bin/sh\ncat '"+describe+"'\n", 0o700)
+		return s.runJSON("adapter", "register", name, program)
+	}
+	env, res := register("broken", "Replay \xff Harness")
+	expectError(t, env, res, 2, "adapter_describe_invalid")
+
+	// Control: a literal U+FFFD is valid UTF-8 and is kept.
+	env, res = register("literal", "Replay \uFFFD Harness")
+	if !env.OK || res.exit != 0 {
+		t.Fatalf("register: %s", res.stdout)
+	}
+	if got := string(s.list()["literal"].Describe); !strings.Contains(got, "Replay \uFFFD Harness") {
+		t.Errorf("describe = %s", got)
+	}
+	if _, ok := s.list()["broken"]; ok {
+		t.Error("the refused adapter was registered")
+	}
+}
