@@ -12,9 +12,7 @@ This is the input for whoever writes the spec. It says which decision wins, whic
 
 **Until then, the later decision wins.** The lists below already apply that rule, so a statement listed as superseded must not reach the spec.
 
-One question for the maintainer must be answered before the spec is complete:
-
-- [May a trial's model be told which folders it can't read?][111] [Protected files][104] says a trial isn't told where the suite is, but Claude Code and Codex CLI [tell the model every denied path][108].
+No question remains before the spec. The last one, [which folders a trial's model may be told it can't read][111], is answered below.
 
 ## What to read, by topic
 
@@ -31,9 +29,9 @@ Read the **current** text first. Use the **base** text only for what the current
 | Agent attribution | [Attribution on day one][88] | [Qualification][12] |
 | Running, stopping and resuming | [Local architecture][92], [unattended runs][93] | [Recovery][15], [architecture and technology][23] |
 | Permissions and fakes | [First-release cuts][95], [sandboxes][101], [fakes][97] | [Isolation and billing][10] |
-| What a trial may see | [Protected files][104], [read protection][108], and [one open question][111] | [Trial visibility][58] |
+| What a trial may see | [Protected files][104], [read protection][108], [denied folders][111] | [Trial visibility][58] |
 | Judges | [First-release cuts][95], [votes and comparisons][105], [non-Anthropic judge][86], [harness route][80] | [Judge decision][13], [native judge][70], [judge context][76] |
-| Conclusions and comparisons | [Revised conclusions][14a], [gap answers][105] | [Comparable trials][8], [earlier conclusions][14], [plan, version 1][20] |
+| Conclusions and comparisons | [Revised conclusions][14a], [gap answers][105], [denied folders][111] | [Comparable trials][8], [earlier conclusions][14], [plan, version 1][20] |
 | Commands, JSON and exit codes | [Local architecture][92], [unattended runs][93], [gap answers][105] | [CLI and JSON][21], [its amendment][21a] |
 | Storage, reports and deletion | [Evidence storage][94] | [Evidence privacy][18] |
 | Readable results | [Local architecture][92] for the pages | [Readable results][19] |
@@ -129,6 +127,7 @@ Read the **current** text first. Use the **base** text only for what the current
 | Where | Superseded | Now |
 |---|---|---|
 | [Comparable trials][8], [plan, version 1][20] | A verified model revision on both sides; "A moving alias alone cannot establish the same model revision" | The same reported name is enough, with a note. A plan that uses a short name such as `opus` is invalid ([gap answers][105]) |
+| [Comparable trials][8] | The settings a comparison checks | Also the list of denied folders each side's model was told. A difference counts as a change and doesn't block the comparison ([denied folders][111]) |
 
 ### Permissions, sign-in and billing
 
@@ -141,7 +140,8 @@ Read the **current** text first. Use the **base** text only for what the current
 | [Isolation and billing][10] | Establishing the billing route of every caller, child, judge and helper | Report what the harness reports. Never switch account, provider or payment method ([billing scope][38]) |
 | [First-release cuts][95] | The sandbox being on as enough to launch | A check through the harness's own shell must pass first ([sandboxes][101]) |
 | [Trial visibility][58] | "If private material could be reachable and protection cannot be verified, block the affected trial"; on a confirmed breach, stopping all launches | Block only where the harness can deny reads. Pi runs with a warning. A trial that may have read a protected file is set aside, and the batch continues ([protected files][104]) |
-| [Protected files][104] | Denying only the suite folder, private files and saved batches | Deny the whole project that holds the suite, because its Git history has the suite too ([read protection][108]) |
+| [Protected files][104] | Denying only the suite folder, private files and saved batches | Deny the whole project that holds the suite, because its Git history has the suite too ([read protection][108]), and all of `~/.evalspan` ([denied folders][111]) |
+| [Protected files][104] | "the trial isn't told where the suite is", on every harness | Only on Pi. Claude Code and Codex CLI tell the model the project and `~/.evalspan` are denied ([denied folders][111]) |
 | [Adapter contract][91] | Setting a trial aside only for a different model | Also for a possible read of a protected file ([protected files][104]) |
 | [Isolation and billing][10], [first text][10a] | Everything in the first text that conflicts with the revision | [The revision][10], as changed above |
 
@@ -208,12 +208,16 @@ Later experiments asked for these, and they are easy to miss.
 - Deny reads with the [tested settings][108]. List real paths, not the trial's links to them.
 - On Claude Code, allow `Read` only for the trial's own folders, never without a path. Don't use `blockReadsOutsideWorkingDirectories`, which [broke staged skills][108]. Give each trial a short private `CLAUDE_CODE_TMPDIR`: 21 characters worked, and 35 fell back to a folder shared with other sessions.
 - On Codex CLI, give each trial its own `CODEX_HOME`, [outside `TMPDIR`][101], and pass `--disable apps`. The real one [brought the maintainer's `AGENTS.md`][108] into the trial.
+- On Claude Code and Codex CLI, deny the project and all of `~/.evalspan` [by parent folder][111]. Deny a private file outside the project by name. Nothing a trial needs may live in either folder: the staged skill, fakes and workspace live in the trial's own folders.
+- Put trial homes in the system's temporary folder under a short random name, with no "evalspan", "trial" or "eval" in the path, because [the model sees it][111]. Give each trial its own `TMPDIR`, which must not contain its `CODEX_HOME`.
+- Save the list of denied folders the model was told with the trial's settings, so [a comparison can check it][111].
 - Receive the Codex CLI [telemetry log][103] on the same machine, apply its four-part rule for a complete log, and read hosted web searches from the stream.
 
 **Limits to state plainly**
 
 - EvalSpan checks only the fakes a plan declares. On Pi, [nothing stops an undeclared command][95].
 - On Pi, a script that reads a protected file without naming it [goes unnoticed][104], and the trial counts.
+- On Claude Code and Codex CLI, [the model is told which folders it can't read][111]: the project, `~/.evalspan` and any private file outside the project. Whether that changes how it behaves wasn't measured. On Pi it is told nothing.
 - On Claude Code and Codex CLI, read protection [stops accidents, not attacks][108]. It was tested offline only. Codex CLI sign-in from the system keyring, MCP servers, hooks and Claude Code's `LSP` tool weren't tested. Leave `LSP` out of a trial.
 - A confirmation at a terminal [isn't proof that a person answered][93].
 - The check for a coding agent's variable is a safeguard, because [an agent can clear it][105].
@@ -302,4 +306,4 @@ Every research, experiment and prototype branch the decisions cite has a signed 
 [104]: https://github.com/ivanhxlabs/evalspan/issues/104#issuecomment-7782314733
 [105]: https://github.com/ivanhxlabs/evalspan/issues/105#issuecomment-7783584994
 [108]: https://github.com/ivanhxlabs/evalspan/issues/108#issuecomment-7784862611
-[111]: https://github.com/ivanhxlabs/evalspan/issues/111
+[111]: https://github.com/ivanhxlabs/evalspan/issues/111#issuecomment-7798355972
