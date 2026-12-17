@@ -156,6 +156,37 @@ func TestHomeFollowsLinksBeforeParentComponents(t *testing.T) {
 	s.register("replay", replay)
 }
 
+// The lexical form of a linked home can pass through a file. That rules out a
+// repository there, so the real home is still usable.
+func TestHomeWhoseLexicalPathPassesThroughAFile(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	replay := s.newScriptedAdapter("replay", validDescribe)
+	if err := os.MkdirAll(filepath.Join(s.dir, "actual/sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("actual/sub", filepath.Join(s.dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	// Lexically, link/../plain/evalspan is plain/evalspan, inside this file.
+	s.writeFile("plain", "not a folder\n", 0o600)
+	s.env["EVALSPAN_HOME"] = s.dir + "/link/../plain/evalspan"
+	s.register("replay", replay)
+	if _, err := os.Stat(filepath.Join(s.dir, "actual/plain/evalspan/adapters.json")); err != nil {
+		t.Errorf("the registration isn't in the real home: %v", err)
+	}
+
+	// Control: a repository on the lexical path is still refused.
+	if err := os.Remove(filepath.Join(s.dir, "plain")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(s.dir, "plain/.git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	env, res := s.runJSON("adapter", "list")
+	expectError(t, env, res, 2, "home_in_repository")
+}
+
 func TestProjectCannotSupplyRegistrationsThroughALink(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t)

@@ -72,10 +72,11 @@ func Resolve(getenv func(string) string) (Home, error) {
 	}
 	for _, start := range candidates {
 		for p := start; ; p = filepath.Dir(p) {
-			// A .git folder, or a .git file in a worktree or submodule.
+			// A .git folder, or a .git file in a worktree or submodule. When
+			// p is a file, it holds no repository.
 			if _, err := os.Lstat(filepath.Join(p, ".git")); err == nil {
 				return Home{}, &InRepositoryError{Dir: dir, Repository: p}
-			} else if !errors.Is(err, fs.ErrNotExist) {
+			} else if !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, unix.ENOTDIR) {
 				return Home{}, err
 			}
 			if filepath.Dir(p) == p {
