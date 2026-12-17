@@ -47,8 +47,8 @@ func TestJSONOutputIsOneVersionedObject(t *testing.T) {
 
 func TestUnsupportedJSONVersionIsRefusedBeforeAnythingHappens(t *testing.T) {
 	t.Parallel()
-	for _, version := range []string{"2", "0", "1.0", "latest"} {
-		t.Run(version, func(t *testing.T) {
+	for _, version := range []string{"2", "0", "1.0", "latest", ""} {
+		t.Run("version "+version, func(t *testing.T) {
 			s := newSandbox(t)
 			replay := s.newFakeAdapter("replay", validDescribe)
 			args := append([]string{"--json", version, "adapter", "register", "replay"}, replay.command()...)
@@ -71,6 +71,19 @@ func TestUnsupportedJSONVersionIsRefusedBeforeAnythingHappens(t *testing.T) {
 				t.Errorf("describe ran %d times, want 1", replay.launches())
 			}
 		})
+	}
+}
+
+func TestEmptyJSONVersionIsRefused(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	res := s.run("--json=", "adapter", "list")
+	expectError(t, parseEnvelope(t, res), res, 2, "json_version_unsupported")
+
+	// Control: --json=1 is accepted.
+	res = s.run("--json=1", "adapter", "list")
+	if env := parseEnvelope(t, res); !env.OK || res.exit != 0 {
+		t.Errorf("--json=1: exit %d %s", res.exit, res.stdout)
 	}
 }
 

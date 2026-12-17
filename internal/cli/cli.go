@@ -57,7 +57,7 @@ func Main(args []string, env Env) (code int) {
 	}()
 
 	// An unsupported JSON version is refused before anything else happens.
-	if req.json && req.jsonVersion != "" && req.jsonVersion != fmt.Sprint(JSONVersion) {
+	if req.json && req.jsonVersion != fmt.Sprint(JSONVersion) {
 		e := invalid("json_version_unsupported", "JSON output version %q isn't supported", req.jsonVersion)
 		e.Details = map[string]any{"supported": []int{JSONVersion}}
 		e.NextAction = fmt.Sprintf("Use --json %d.", JSONVersion)
