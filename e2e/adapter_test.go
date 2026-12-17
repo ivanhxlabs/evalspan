@@ -250,6 +250,19 @@ func TestRemoveFromMissingHomeDoesNotCreateIt(t *testing.T) {
 	if _, err := os.Stat(s.env["EVALSPAN_HOME"]); !os.IsNotExist(err) {
 		t.Fatalf("expected the home to remain absent, got %v", err)
 	}
+
+	// Control: registering creates the home at that path, and removing
+	// the adapter then succeeds.
+	s.register("present", s.newScriptedAdapter("present", validDescribe))
+	if _, err := os.Stat(s.env["EVALSPAN_HOME"]); err != nil {
+		t.Fatalf("register didn't create the home: %v", err)
+	}
+	if env, res := s.runJSON("adapter", "remove", "present"); !env.OK || res.exit != 0 {
+		t.Fatalf("remove: %s", res.stdout)
+	}
+	if got := s.list(); len(got) != 0 {
+		t.Errorf("after remove, list = %v, want nothing", got)
+	}
 }
 
 func TestBuiltInNamesAreReserved(t *testing.T) {
