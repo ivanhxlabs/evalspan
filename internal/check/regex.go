@@ -148,31 +148,33 @@ func (r Regex) Decide(answer *string) Decision {
 // UTF-16 code units, within the check's total time.
 func countMatches(re *regexp2.Regexp, text string, firstOnly bool) (int, error) {
 	deadline := time.Now().Add(regexTotalTime)
-	re.MatchTimeout = regexTotalTime
+	tooSlow := fmt.Errorf("the pattern took longer than %s in total", regexTotalTime)
 	units := toUnits(text)
 	n := 0
+	// Each search gets only what is left of the total, and the total is
+	// checked after every search, a successful one included.
+	re.MatchTimeout = time.Until(deadline)
 	m, err := re.FindRunesMatch(units)
 	for ; m != nil && err == nil; m, err = re.FindNextMatch(m) {
 		n++
+		if time.Now().After(deadline) {
+			return 0, tooSlow
+		}
 		if firstOnly {
 			return n, nil
 		}
-		left := time.Until(deadline)
-		if left <= 0 {
-			return 0, errors.New("the pattern took longer than 10 seconds in total")
-		}
-		re.MatchTimeout = left
+		re.MatchTimeout = time.Until(deadline)
 	}
 	switch {
 	case errors.Is(err, regexp2.ErrMatchTimeout):
-		return 0, errors.New("the pattern took longer than 10 seconds in total")
+		return 0, tooSlow
 	case errors.Is(err, regexp2.ErrBacktrackingStackLimit):
 		return 0, fmt.Errorf("the pattern reached the backtracking limit of %d", regexBacktracking)
 	case err != nil:
 		return 0, err
 	}
 	if time.Now().After(deadline) {
-		return 0, errors.New("the pattern took longer than 10 seconds in total")
+		return 0, tooSlow
 	}
 	return n, nil
 }
