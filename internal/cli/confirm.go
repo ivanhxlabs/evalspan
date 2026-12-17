@@ -33,7 +33,8 @@ func refusal(code, format string, args ...any) *Error {
 // confirm shows text and a question on the process's controlling terminal
 // and reads the answer from that same terminal, never from a pipe, so
 // stdout stays clean for --json 1. A terminal isn't proof that a person
-// answered. No flag or variable skips it.
+// answered: a program can open one and type into it. No flag or variable
+// skips the question.
 func confirm(lookupEnv func(string) (string, bool), text, question string) *Error {
 	for _, name := range agentVariables {
 		// Set at all counts, even empty.
