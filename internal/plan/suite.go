@@ -22,52 +22,53 @@ type nativeSuite struct {
 }
 
 // nativeCase is one case as written. Fields the spec defines but this
-// EvalSpan doesn't build yet are kept raw so they can be refused by name.
+// EvalSpan doesn't build yet are kept raw so they can be refused by name: a
+// raw value present in the file is never nil, even when it is null.
 type nativeCase struct {
-	ID              *int64           `json:"id"`
-	Prompt          *string          `json:"prompt"`
-	Checks          *[]rawCheck      `json:"checks"`
-	Runs            *int             `json:"runs"`
-	Name            *string          `json:"name"`
-	Description     *string          `json:"description"`
-	ExpectedOutcome *string          `json:"expected_outcome"`
-	Tags            *[]string        `json:"tags"`
-	Files           *json.RawMessage `json:"files" built:"no"`
-	Setup           *json.RawMessage `json:"setup" built:"no"`
-	SkillName       *json.RawMessage `json:"skill_name" built:"no"`
-	AppendSystem    *json.RawMessage `json:"append_system_prompt" built:"no"`
-	AllowedTools    *json.RawMessage `json:"allowed_tools" built:"no"`
-	DisallowedTools *json.RawMessage `json:"disallowed_tools" built:"no"`
-	Env             *json.RawMessage `json:"env" built:"no"`
-	AddDirs         *json.RawMessage `json:"add_dirs" built:"no"`
-	MaxTurns        *json.RawMessage `json:"max_turns" built:"no"`
-	TimeoutSeconds  *json.RawMessage `json:"timeout_seconds" built:"no"`
-	History         *json.RawMessage `json:"history" built:"no"`
+	ID              *int64          `json:"id"`
+	Prompt          *string         `json:"prompt"`
+	Checks          *[]rawCheck     `json:"checks"`
+	Runs            *int            `json:"runs"`
+	Name            *string         `json:"name"`
+	Description     *string         `json:"description"`
+	ExpectedOutcome *string         `json:"expected_outcome"`
+	Tags            *[]string       `json:"tags"`
+	Files           json.RawMessage `json:"files" built:"no"`
+	Setup           json.RawMessage `json:"setup" built:"no"`
+	SkillName       json.RawMessage `json:"skill_name" built:"no"`
+	AppendSystem    json.RawMessage `json:"append_system_prompt" built:"no"`
+	AllowedTools    json.RawMessage `json:"allowed_tools" built:"no"`
+	DisallowedTools json.RawMessage `json:"disallowed_tools" built:"no"`
+	Env             json.RawMessage `json:"env" built:"no"`
+	AddDirs         json.RawMessage `json:"add_dirs" built:"no"`
+	MaxTurns        json.RawMessage `json:"max_turns" built:"no"`
+	TimeoutSeconds  json.RawMessage `json:"timeout_seconds" built:"no"`
+	History         json.RawMessage `json:"history" built:"no"`
 }
 
 // rawCheck holds every field any check type can have.
 type rawCheck struct {
-	Name       *string          `json:"name"`
-	Type       *string          `json:"type"`
-	Category   *string          `json:"category"`
-	Pattern    *string          `json:"pattern"`
-	Flags      *string          `json:"flags"`
-	Match      *string          `json:"match"`
-	Target     *json.RawMessage `json:"target"`
-	Weight     *json.RawMessage `json:"weight" built:"no"`
-	Arm        *json.RawMessage `json:"arm" built:"no"`
-	Actor      *json.RawMessage `json:"actor" built:"no"`
-	Result     *json.RawMessage `json:"result" built:"no"`
-	Tool       *json.RawMessage `json:"tool" only:"tool_used"`
-	InputMatch *json.RawMessage `json:"input_match" only:"tool_used"`
-	Min        *json.RawMessage `json:"min" only:"tool_used"`
-	Max        *json.RawMessage `json:"max" only:"tool_used"`
-	Before     *json.RawMessage `json:"before" only:"tool_order"`
-	After      *json.RawMessage `json:"after" only:"tool_order"`
-	Path       *json.RawMessage `json:"path" only:"file_exists"`
-	Exists     *json.RawMessage `json:"exists" only:"file_exists"`
-	Criteria   *json.RawMessage `json:"criteria" only:"llm"`
-	Focus      *json.RawMessage `json:"focus" only:"llm"`
+	Name       *string         `json:"name"`
+	Type       *string         `json:"type"`
+	Category   *string         `json:"category"`
+	Pattern    *string         `json:"pattern"`
+	Flags      *string         `json:"flags"`
+	Match      *string         `json:"match"`
+	Target     json.RawMessage `json:"target"`
+	Weight     json.RawMessage `json:"weight" built:"no"`
+	Arm        json.RawMessage `json:"arm" built:"no"`
+	Actor      json.RawMessage `json:"actor" built:"no"`
+	Result     json.RawMessage `json:"result" built:"no"`
+	Tool       json.RawMessage `json:"tool" only:"tool_used"`
+	InputMatch json.RawMessage `json:"input_match" only:"tool_used"`
+	Min        json.RawMessage `json:"min" only:"tool_used"`
+	Max        json.RawMessage `json:"max" only:"tool_used"`
+	Before     json.RawMessage `json:"before" only:"tool_order"`
+	After      json.RawMessage `json:"after" only:"tool_order"`
+	Path       json.RawMessage `json:"path" only:"file_exists"`
+	Exists     json.RawMessage `json:"exists" only:"file_exists"`
+	Criteria   json.RawMessage `json:"criteria" only:"llm"`
+	Focus      json.RawMessage `json:"focus" only:"llm"`
 }
 
 // checkTypes are the five types the spec defines. Only regex is built.
@@ -194,7 +195,7 @@ func readCheck(rc rawCheck, at string) (check.Regex, error) {
 	}
 	if rc.Target != nil {
 		var target string
-		if err := json.Unmarshal(*rc.Target, &target); err != nil || target != "last_message" {
+		if err := json.Unmarshal(rc.Target, &target); err != nil || target != "last_message" {
 			return check.Regex{}, &Error{Code: "check_field_not_built", Message: fmt.Sprintf("%s: only target \"last_message\" is built in this EvalSpan yet", at), Field: "target"}
 		}
 	}

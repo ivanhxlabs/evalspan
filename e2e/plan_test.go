@@ -180,6 +180,21 @@ func TestSettingsAndChecksNotBuiltYetAreRefusedByName(t *testing.T) {
 			previewError(t, strings.Replace(plan, `"version": 1,`, `"version": 1, `+field+`,`, 1), oneCaseSuite, "plan_setting_not_built", name)
 		})
 	}
+	for _, field := range []string{`"limits": null`, `"judge": null`} {
+		name := strings.Split(field, `"`)[1]
+		t.Run("plan setting "+name+" as null", func(t *testing.T) {
+			t.Parallel()
+			previewError(t, strings.Replace(plan, `"version": 1,`, `"version": 1, `+field+`,`, 1), oneCaseSuite, "plan_setting_not_built", name)
+		})
+	}
+	t.Run("case field setup as null", func(t *testing.T) {
+		t.Parallel()
+		previewError(t, plan, strings.Replace(oneCaseSuite, `"id": 7,`, `"id": 7, "setup": null,`, 1), "case_field_not_built", "setup")
+	})
+	t.Run("check field weight as null", func(t *testing.T) {
+		t.Parallel()
+		previewError(t, plan, strings.Replace(oneCaseSuite, `"pattern": "Port Amsel"`, `"pattern": "Port Amsel", "weight": null`, 1), "check_field_not_built", "weight")
+	})
 	t.Run("target setting effort", func(t *testing.T) {
 		t.Parallel()
 		previewError(t, strings.Replace(plan, `"model": "replay-model-1"`, `"model": "replay-model-1", "effort": "high"`, 1), oneCaseSuite, "plan_setting_not_built", "effort")

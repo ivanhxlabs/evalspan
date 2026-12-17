@@ -36,29 +36,29 @@ type file struct {
 	Suites      *map[string]suiteEntry  `json:"suites"`
 	Targets     *map[string]targetEntry `json:"targets"`
 	Trials      *int                    `json:"trials"`
-	Defaults    *json.RawMessage        `json:"defaults" built:"no"`
-	Judge       *json.RawMessage        `json:"judge" built:"no"`
-	Comparisons *json.RawMessage        `json:"comparisons" built:"no"`
-	Exceptions  *json.RawMessage        `json:"exceptions" built:"no"`
-	Mappings    *json.RawMessage        `json:"mappings" built:"no"`
-	Limits      *json.RawMessage        `json:"limits" built:"no"`
-	Policy      *json.RawMessage        `json:"policy" built:"no"`
+	Defaults    json.RawMessage         `json:"defaults" built:"no"`
+	Judge       json.RawMessage         `json:"judge" built:"no"`
+	Comparisons json.RawMessage         `json:"comparisons" built:"no"`
+	Exceptions  json.RawMessage         `json:"exceptions" built:"no"`
+	Mappings    json.RawMessage         `json:"mappings" built:"no"`
+	Limits      json.RawMessage         `json:"limits" built:"no"`
+	Policy      json.RawMessage         `json:"policy" built:"no"`
 }
 
 type suiteEntry struct {
-	Format       *string          `json:"format"`
-	File         *string          `json:"file"`
-	Cases        *[]int64         `json:"cases"`
-	Destinations *json.RawMessage `json:"destinations" built:"no"`
+	Format       *string         `json:"format"`
+	File         *string         `json:"file"`
+	Cases        *[]int64        `json:"cases"`
+	Destinations json.RawMessage `json:"destinations" built:"no"`
 }
 
 type targetEntry struct {
-	Adapter   *string          `json:"adapter"`
-	Model     *string          `json:"model"`
-	Effort    *json.RawMessage `json:"effort" built:"no"`
-	Skills    *json.RawMessage `json:"skills" built:"no"`
-	Agents    *json.RawMessage `json:"agents" built:"no"`
-	TurnLimit *json.RawMessage `json:"turnLimit" built:"no"`
+	Adapter   *string         `json:"adapter"`
+	Model     *string         `json:"model"`
+	Effort    json.RawMessage `json:"effort" built:"no"`
+	Skills    json.RawMessage `json:"skills" built:"no"`
+	Agents    json.RawMessage `json:"agents" built:"no"`
+	TurnLimit json.RawMessage `json:"turnLimit" built:"no"`
 }
 
 // Plan is a resolved plan.
