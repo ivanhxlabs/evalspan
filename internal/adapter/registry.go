@@ -163,6 +163,11 @@ func lockRegistration(h *home.Folder, reg Registration) (func(), error) {
 
 // Add saves a new registration.
 func Add(h *home.Folder, reg Registration) error {
+	// Registration may start with write and search permission only. Restore
+	// owner read access before opening the directory for the lock.
+	if err := h.MakePrivate(); err != nil {
+		return err
+	}
 	regs, unlock, err := loadLocked(h)
 	if err != nil {
 		return err

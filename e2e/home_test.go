@@ -328,17 +328,53 @@ func TestFolderIsPrivateWhateverTheUmask(t *testing.T) {
 	}
 }
 
-// Under a umask that takes away the owner's read bit, a new folder is still
-// usable: EvalSpan makes it private before opening it.
+// The home is absent at the first check. A link planted during describe
+// must not redirect either the permission change or the registration.
+func TestHomeReplacedByLinkBeforeCreation(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	dir := s.env["EVALSPAN_HOME"]
+	target := filepath.Join(s.dir, "target")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	chmod(t, target, 0o755)
+	program := s.writeFile("substitute", `#!/bin/sh
+set -eu
+ln -s "$1" "$2"
+echo '`+validDescribe+`'
+`, 0o700)
+	env, res := s.runJSON("adapter", "register", "replay", program, target, dir)
+	expectError(t, env, res, 6, "home_unavailable")
+	if info, err := os.Stat(target); err != nil || info.Mode().Perm() != 0o755 {
+		t.Fatalf("substituted folder changed: %v %v", info, err)
+	}
+	if _, err := os.Stat(filepath.Join(target, "adapters.json")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected registry in substituted folder: %v", err)
+	}
+
+	// Control: the same path without a substitution is created and used.
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	s.register("replay", s.newScriptedAdapter("replay", validDescribe))
+	checkPrivateFolder(t, dir)
+}
+
+// Even a umask that removes all owner permissions must leave a usable home.
 func TestNewFolderIsUsableUnderAnyUmask(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t)
 	replay := s.newScriptedAdapter("replay", validDescribe)
-	res := s.runProgram("/bin/sh", append([]string{"-c", `umask 0477; exec "$@"`, "sh", evalspanBin}, replay.registerArgs("replay")...)...)
-	if res.exit != 0 {
-		t.Fatalf("register under umask 0477: exit %d %s", res.exit, res.stderr)
+	for _, mask := range []string{"0477", "0777"} {
+		dir := filepath.Join(s.dir, mask, "evalspan-home")
+		s.env["EVALSPAN_HOME"] = dir
+		res := s.runProgram("/bin/sh", append([]string{"-c", `umask "$0"; exec "$@"`, mask, evalspanBin}, replay.registerArgs("replay")...)...)
+		if res.exit != 0 {
+			t.Fatalf("register under umask %s: exit %d %s", mask, res.exit, res.stderr)
+		}
+		checkPrivateFolder(t, dir)
 	}
-	checkPrivateFolder(t, s.env["EVALSPAN_HOME"])
 
 	// Control: under the same umask, a folder made by mkdir can't be read.
 	other := filepath.Join(s.dir, "other")
@@ -347,6 +383,23 @@ func TestNewFolderIsUsableUnderAnyUmask(t *testing.T) {
 	}
 	if info, err := os.Stat(other); err != nil || info.Mode().Perm()&0o400 != 0 {
 		t.Fatalf("control folder: %v %v", info, err)
+	}
+}
+
+func TestRegisterInWriteAndSearchOnlyFolder(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	dir := s.env["EVALSPAN_HOME"]
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	chmod(t, dir, 0o300)
+	t.Cleanup(func() { chmod(t, dir, 0o700) })
+	replay := s.newScriptedAdapter("replay", validDescribe)
+	s.register("replay", replay)
+	checkPrivateFolder(t, dir)
+	if s.list()["replay"].Describe == nil || replay.launches() != 2 {
+		t.Fatal("the saved registration didn't list and run")
 	}
 }
 
@@ -389,10 +442,11 @@ func TestHomeOthersCanChangeIsRefused(t *testing.T) {
 	cases := []struct {
 		name             string
 		dirMode, regMode fs.FileMode
-		item             string // what the refusal names
+		item             string // what the repair command targets
 	}{
 		{"registry writable by the group", 0o700, 0o620, "adapters.json"},
 		{"folder writable by others", 0o702, 0o600, "evalspan-home"},
+		{"folder without owner search permission", 0o602, 0o600, "evalspan-home"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -404,8 +458,8 @@ func TestHomeOthersCanChangeIsRefused(t *testing.T) {
 			dir := s.env["EVALSPAN_HOME"]
 			registry := filepath.Join(dir, "adapters.json")
 			chmod(t, registry, tc.regMode)
-			chmod(t, dir, tc.dirMode)
 			before := readBytes(t, registry)
+			chmod(t, dir, tc.dirMode)
 			launched := replay.launches()
 
 			for _, args := range [][]string{
@@ -415,11 +469,9 @@ func TestHomeOthersCanChangeIsRefused(t *testing.T) {
 			} {
 				env, res := s.runJSON(args...)
 				expectError(t, env, res, 2, "home_writable_by_others")
-				if env.Error != nil && !strings.Contains(env.Error.Message, tc.item) {
-					t.Errorf("%v: message %q doesn't name %s", args, env.Error.Message, tc.item)
-				}
-				if got := readBytes(t, registry); string(got) != string(before) {
-					t.Errorf("%v changed adapters.json:\n%s", args, got)
+				repair, _, _ := strings.Cut(env.Error.NextAction, "\n")
+				if !strings.Contains(repair, "chmod go-w ") || !strings.HasSuffix(strings.TrimSuffix(repair, "'"), "/"+tc.item) {
+					t.Errorf("%v: expected a repair for %s, got %q", args, tc.item, repair)
 				}
 			}
 			if n := replay.launches(); n != launched {
@@ -430,8 +482,13 @@ func TestHomeOthersCanChangeIsRefused(t *testing.T) {
 			}
 			// The plain refusal says how to fix it.
 			res := s.run("adapter", "list")
-			if res.exit != 2 || !strings.Contains(res.stderr, "chmod go-w ") || !strings.Contains(res.stderr, "EVALSPAN_HOME") {
-				t.Errorf("plain refusal: exit %d, stderr %q", res.exit, res.stderr)
+			if res.exit != 2 {
+				t.Errorf("plain refusal: exit %d, want 2", res.exit)
+			}
+			for _, guidance := range []string{"chmod go-w ", "EVALSPAN_HOME", "inspect adapters.json", "trusted source"} {
+				if !strings.Contains(res.stderr, guidance) {
+					t.Errorf("plain refusal lacks %q: %s", guidance, res.stderr)
+				}
 			}
 			if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != tc.dirMode {
 				t.Errorf("the refused folder's mode changed: %v %v", info, err)
@@ -439,8 +496,11 @@ func TestHomeOthersCanChangeIsRefused(t *testing.T) {
 
 			// Control: the same registry at 0600 in a 0700 folder lists, runs,
 			// registers and removes.
-			chmod(t, registry, 0o600)
 			chmod(t, dir, 0o700)
+			if got := readBytes(t, registry); string(got) != string(before) {
+				t.Errorf("refused commands changed adapters.json:\n%s", got)
+			}
+			chmod(t, registry, 0o600)
 			if s.list()["replay"].Describe == nil || replay.launches() != launched+1 {
 				t.Errorf("the private registry didn't list and run: %d launches", replay.launches())
 			}
