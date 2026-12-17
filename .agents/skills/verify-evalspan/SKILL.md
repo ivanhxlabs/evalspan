@@ -60,7 +60,7 @@ F=$RUN/fixtures/replay.json; L=$RUN/evidence/replay-launches.log
 verify.sh run "$RUN" register -- --json 1 adapter register replay scripted-adapter --fixture "$F" --log "$L"
 ```
 
-To make a fixture that breaks the contract, write a new file under `$RUN/fixtures/` (shape `{"describe": <reply>}`; the reply is printed unchanged, so it may be invalid JSON).
+To make a fixture that breaks the contract, write a new file under `$RUN/fixtures/` (shape `{"describe": <reply>}`). The reply is printed unchanged, so it can be any JSON value that breaks the contract (wrong types, missing fields, a string or an array), but the whole file must be valid JSON or the adapter can't read the fixture. For a reply that isn't JSON at all, register a different program instead, for example `/bin/sh -c 'echo {bad'`.
 
 The feature map is in [`features/README.md`](features/README.md). Read it before driving, and follow the matching feature file. It lists every entry point; driving only one of them is a partial proof.
 
