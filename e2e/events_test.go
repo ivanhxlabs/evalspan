@@ -129,15 +129,22 @@ func TestOutputCutOffIsIncomplete(t *testing.T) {
 	}
 }
 
-func TestReportedModelIsInTheResult(t *testing.T) {
+func TestATrialOnAnotherModelIsSetAside(t *testing.T) {
 	t.Parallel()
 	other := strings.Replace(evSettings, "replay-model-1", "replay-model-2", 1)
-	trial, _, res := runEvents(t, []string{evStart, other, evAnswer, evEnd}, 0)
-	if trial.ReportedModel == nil || *trial.ReportedModel != "replay-model-2" {
-		t.Errorf("reported model = %v", trial.ReportedModel)
+	trial, r, res := runEvents(t, []string{evStart, other, evAnswer, evEnd}, 0)
+	// Still inspectable: the model, the answer and the finding are kept.
+	if trial.ReportedModel == nil || *trial.ReportedModel != "replay-model-2" || trial.Answer == nil {
+		t.Errorf("reported model %v, answer %v", trial.ReportedModel, trial.Answer)
 	}
-	if res.exit != 0 {
-		t.Errorf("exit %d", res.exit)
+	// Neither a pass nor a fail, and the run exits 3.
+	if res.exit != 3 || trial.Status != "set aside" || r.Counts["passed"] != 0 || r.Counts["failed"] != 0 || r.Counts["setAside"] != 1 {
+		t.Errorf("exit %d, status %q, counts %v", res.exit, trial.Status, r.Counts)
+	}
+	// Control: the planned model counts.
+	trial, r, res = runEvents(t, []string{evStart, evSettings, evAnswer, evEnd}, 0)
+	if res.exit != 0 || trial.Status != "completed" || r.Counts["passed"] != 1 {
+		t.Errorf("planned model: exit %d, status %q, counts %v", res.exit, trial.Status, r.Counts)
 	}
 }
 

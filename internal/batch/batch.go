@@ -84,14 +84,15 @@ type Result struct {
 
 // Counts are the denominators behind the outcome.
 type Counts struct {
-	PlannedTrials   int `json:"plannedTrials"`
-	CompletedTrials int `json:"completedTrials"`
-	FailedTrials    int `json:"incompleteTrials"`
-	Checks          int `json:"checks"`
-	Passed          int `json:"passed"`
-	Failed          int `json:"failed"`
-	Inconclusive    int `json:"inconclusive"`
-	GraderErrors    int `json:"graderErrors"`
+	PlannedTrials    int `json:"plannedTrials"`
+	CompletedTrials  int `json:"completedTrials"`
+	IncompleteTrials int `json:"incompleteTrials"`
+	SetAside         int `json:"setAside"`
+	Checks           int `json:"checks"`
+	Passed           int `json:"passed"`
+	Failed           int `json:"failed"`
+	Inconclusive     int `json:"inconclusive"`
+	GraderErrors     int `json:"graderErrors"`
 }
 
 // Evaluation is one target's results.
@@ -361,6 +362,10 @@ func (o *Owner) Run(l Launch) (Trial, error) {
 		if !trace.Captured {
 			t.Problem += ", and its output wasn't captured to the end"
 		}
+	case trace.Model != l.Target.Model && trace.Model != "":
+		// Kept as evidence, but neither a pass nor a fail.
+		t.Status = "set aside"
+		t.Problem = fmt.Sprintf("the trial ran on model %s, and the plan named %s", trace.Model, l.Target.Model)
 	default:
 		t.Status = "completed"
 	}
@@ -414,10 +419,14 @@ func (o *Owner) Finish(evals []Evaluation, planned int) (Result, error) {
 	r.Counts.PlannedTrials = planned
 	for _, e := range evals {
 		for _, t := range e.Trials {
-			if t.Status == "completed" {
+			switch t.Status {
+			case "completed":
 				r.Counts.CompletedTrials++
-			} else {
-				r.Counts.FailedTrials++
+			case "set aside":
+				r.Counts.SetAside++
+				continue // its findings stay in the trial and out of the counts
+			default:
+				r.Counts.IncompleteTrials++
 			}
 			for _, f := range t.Findings {
 				r.Counts.Checks++
@@ -435,8 +444,8 @@ func (o *Owner) Finish(evals []Evaluation, planned int) (Result, error) {
 		}
 	}
 	failed := r.Counts.Failed > 0
-	incomplete := r.Counts.FailedTrials > 0 || r.Counts.Inconclusive > 0 || r.Counts.GraderErrors > 0 ||
-		r.Counts.CompletedTrials+r.Counts.FailedTrials < planned
+	incomplete := r.Counts.IncompleteTrials > 0 || r.Counts.SetAside > 0 || r.Counts.Inconclusive > 0 || r.Counts.GraderErrors > 0 ||
+		r.Counts.CompletedTrials+r.Counts.IncompleteTrials+r.Counts.SetAside < planned
 	switch {
 	case failed && incomplete:
 		r.Outcome, r.ExitCode = "failed and incomplete", 4

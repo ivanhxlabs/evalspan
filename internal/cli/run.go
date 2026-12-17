@@ -311,7 +311,7 @@ func formatResult(r batch.Result) string {
 	}
 	c := r.Counts
 	fmt.Fprintf(&b, "\nBatch %s: %s\n", r.Batch, r.Outcome)
-	fmt.Fprintf(&b, "  trials: %d planned, %d completed, %d incomplete\n", c.PlannedTrials, c.CompletedTrials, c.FailedTrials)
+	fmt.Fprintf(&b, "  trials: %d planned, %d completed, %d incomplete, %d set aside\n", c.PlannedTrials, c.CompletedTrials, c.IncompleteTrials, c.SetAside)
 	fmt.Fprintf(&b, "  checks: %d passed, %d failed, %d inconclusive, %d grader errors\n", c.Passed, c.Failed, c.Inconclusive, c.GraderErrors)
 	fmt.Fprintf(&b, "  open it again with: evalspan show %s\n", r.Batch)
 	return b.String()
