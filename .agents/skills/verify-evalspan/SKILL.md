@@ -1,0 +1,92 @@
+---
+name: verify-evalspan
+description: Drive the real `evalspan` CLI (Go executable from cmd/evalspan) in a disposable sandbox and capture stdout, stderr, exit codes and the saved registry as proof. Use when you need to show that an EvalSpan command behaves as the spec says (adapter register, list, remove, --json 1 output, EVALSPAN_HOME handling), before claiming a CLI change works, or when reproducing a reported CLI bug.
+---
+
+# Verify EvalSpan
+
+EvalSpan is a Go command-line tool. Its only user surface today is the `evalspan` executable: `adapter list`, `adapter register NAME PROGRAM [ARG...]`, `adapter remove NAME`, `--json 1` and `--help`. No server, dashboard or TUI exists yet. `run`, `preview`, `delete` and the dashboard are in [the spec](../../../docs/first-release-spec.md) but aren't built; don't try to verify them.
+
+A second executable, `scripted-adapter` (cmd/scripted-adapter), replays a JSON fixture in place of a harness. It is the fake for every adapter path. Never register a real harness (pi, Codex CLI, Claude Code) or anything that calls a model; AGENTS.md requires explicit permission for that.
+
+Everything goes through [`scripts/verify.sh`](scripts/verify.sh) (executable, run it from the repo root). Each run lives in its own directory under `/tmp/evalspan-verify/<id>/` (override with `EVALSPAN_VERIFY_ROOT`, which must be outside any Git repository), so parallel runs never share state and the maintainer's `~/.evalspan` is never touched.
+
+## Launch
+
+```sh
+.agents/skills/verify-evalspan/scripts/verify.sh launch
+# verify: building into /private/tmp/evalspan-verify/20261217-175733-93202/bin
+# verify: ready
+# RUN=/private/tmp/evalspan-verify/20261217-175733-93202
+```
+
+Keep the `RUN=` path; every other command takes it. Launch builds both executables from the current checkout with `CGO_ENABLED=0 go build -trimpath ./cmd/...` (same as CI). If `go` doesn't run (for example a mise shim with no global version set), it falls back to `mise exec go@<version from go.mod>`. It creates:
+
+| Path | What it is |
+| --- | --- |
+| `$RUN/bin/` | `evalspan` and `scripted-adapter`, first on the sandbox PATH |
+| `$RUN/fixtures/replay.json` | a valid `describe` reply (adapter `scripted 0.3.1`, harness `Replay Harness 7.2.0`), same as `validDescribe` in e2e/helpers_test.go |
+| `$RUN/sandbox/home` | `HOME` |
+| `$RUN/sandbox/evalspan-home` | `EVALSPAN_HOME`, not created until a command needs it |
+| `$RUN/sandbox/work` | working directory for every command; not a Git repository |
+| `$RUN/evidence/` | one numbered folder per recorded step |
+| `$RUN/run.env` | the source revision the binaries were built from |
+
+Ready means `verify: ready` was printed and `doctor` passes. Rebuild (a new `launch`) after any change to Go code: the binaries are a snapshot.
+
+## Doctor
+
+```sh
+.agents/skills/verify-evalspan/scripts/verify.sh doctor "$RUN"
+```
+
+Read-only. It checks that both binaries exist, that they were built from the checkout as it is now (HEAD plus a hash of uncommitted Go changes; a `FAIL binaries match the checkout` means launch again), that the working folder isn't in a repository, that `EVALSPAN_HOME` points at the sandbox, that `evalspan --json 1 --help` returns `"ok":true` and that the scripted adapter replays its fixture. It also says whether registrations exist and how many evidence steps were recorded. Exit 0 means the run is worth driving. Run it first, and again whenever a result looks wrong.
+
+## Drive
+
+```sh
+.agents/skills/verify-evalspan/scripts/verify.sh run  "$RUN" LABEL -- [evalspan args...]
+.agents/skills/verify-evalspan/scripts/verify.sh exec "$RUN" LABEL -- PROGRAM [args...]
+```
+
+`run` starts `$RUN/bin/evalspan` with the arguments; `exec` runs any program (to stage a broken adapter, inspect files, use a different binary). Both run from `$RUN/sandbox/work` with an environment built from scratch (`env -i`): `PATH=$RUN/bin:/usr/bin:/bin`, `LANG=C`, `HOME`, `EVALSPAN_HOME`, `TMPDIR`. Nothing from your shell leaks in, including `CLAUDECODE` or a real `EVALSPAN_HOME`. To change the environment for one step, use `exec` with `/usr/bin/env VAR=value evalspan ...`. stdin is `/dev/null`, so the commands see no terminal; no shipped command asks a question yet. When one does, drive it the way e2e/terminal_test.go does (a PTY with typed input) rather than piping `yes`.
+
+Prefer `--json 1` for assertions: stdout is exactly one object `{"version":1,"action":...,"ok":...,"data"|"error":{code,message,nextAction}}`. Assert on `error.code` and the exit code, never on message wording. Exit codes: 0 ok, 2 invalid request, 5 refused, 6 EvalSpan failed. Check the plain-text form once per feature too, because that is what a maintainer reads.
+
+A typical register, using the fixture (`scripted-adapter` resolves through the sandbox PATH; `--log` makes the adapter append each launch, so you can count launches):
+
+```sh
+F=$RUN/fixtures/replay.json; L=$RUN/evidence/replay-launches.log
+verify.sh run "$RUN" register -- --json 1 adapter register replay scripted-adapter --fixture "$F" --log "$L"
+```
+
+To make a fixture that breaks the contract, write a new file under `$RUN/fixtures/` (shape `{"describe": <reply>}`; the reply is printed unchanged, so it may be invalid JSON).
+
+The feature map is in [`features/README.md`](features/README.md). Read it before driving, and follow the matching feature file. It lists every entry point; driving only one of them is a partial proof.
+
+## Evidence
+
+Each `run`/`exec` writes `$RUN/evidence/NN-LABEL/`:
+
+- `cmd.txt`: the exact command, shell-quoted
+- `stdout`, `stderr`, `exit`
+- `adapters.json.after`: the saved registry after the step, or `(no adapters.json)`
+- `evalspan-home.ls`: `ls -la` of `EVALSPAN_HOME` (permissions: folder `drwx------`, files `-rw-------`)
+
+It also echoes all of this so you can read it at once. Proof standards:
+
+- Drive the built executable the way a maintainer does. Don't call internal packages or `go test` and call it verification; the e2e tests are a separate check.
+- Record the action and the resulting state: for a mutation, show the command's reply, the saved `adapters.json` and a read-only second view (`adapter list`).
+- Check side effects: the registry file, its permissions, the adapter's launch log (how often `describe` ran), that a refused command left the registry unchanged, and that `~/.evalspan` wasn't created.
+- The scripted adapter is the only fake, and it sits where production already isolates the harness: behind the adapter process boundary.
+- A missing artifact is inconclusive, not a pass.
+
+When reporting, name the run directory, the step folders that prove each claim and the source revision from `$RUN/run.env`.
+
+## Cleanup
+
+```sh
+.agents/skills/verify-evalspan/scripts/verify.sh cleanup "$RUN"
+```
+
+It removes only `$RUN/sandbox` and `$RUN/bin`, and refuses any directory outside `/tmp/evalspan-verify` or without the `run.env` that launch wrote. `$RUN/evidence`, `$RUN/fixtures` and `$RUN/run.env` stay as the proof. No processes outlive a command (the CLI is short-lived and kills `describe` after 30 seconds), so there is nothing to kill. After cleanup, `doctor` reports the run as cleaned up and `run` refuses it. Delete old evidence by hand with `rm -rf /tmp/evalspan-verify/<id>` once nobody needs it. Run cleanup after a failed attempt too.
