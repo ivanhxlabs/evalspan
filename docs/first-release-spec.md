@@ -137,6 +137,11 @@ EvalSpan has no account, login, telemetry or upload. It doesn't rank models or t
 77. As a maintainer, I want to check an adapter offline after a harness update, so that I know whether its silence can still be trusted.
 78. As a maintainer, I want one installation with no separate runtime, database or background service, so that setup is simple.
 
+### Moving from plugin evals
+
+79. As a maintainer leaving plugin evals, I want to convert my cases into new native files, so that I can stop depending on the old format without losing the originals.
+80. As a maintainer, I want every case that can't be converted named with its reason, so that nothing is dropped or changed without my knowing.
+
 ## Implementation Decisions
 
 Field names may be tidied when the schemas are published, but not what they mean.
@@ -155,6 +160,7 @@ Modules to build, named by responsibility:
 | Module | Responsibility |
 |---|---|
 | Case reader | Native suites and `plugin-evals` sources into one resolved form |
+| Converter | Plugin-evals cases into native files, checked against the source |
 | Plan resolver | Defaults, targets, mappings, exceptions, limits and validation |
 | Preview | Launch counts, tools, sign-in and what each check can decide |
 | Trial builder | Trial home, workspace, staged skill, fakes and denied folders |
@@ -171,12 +177,28 @@ Modules to build, named by responsibility:
 ### Cases
 
 - **Native suites are JSON** with integer `version: 1` and a nonempty `evals` list. Each case has a unique integer `id`, a nonblank `prompt`, optional `files`, an optional `setup` script and at least one entry in `checks`. `skill_name` is optional. A case never names a harness, model or billing choice.
+- **A native case can say what a plugin-evals case can,** through optional fields with the same names and meaning: `append_system_prompt`, `allowed_tools`, `disallowed_tools`, `env` (only `EVAL_*` names), `add_dirs`, `runs`, `max_turns` and `timeout_seconds`. `name`, `description`, `expected_outcome` and `tags` are for people and don't affect a trial. `history` names a [saved conversation](#continuing-a-conversation) to continue.
+- **Without those limits,** a native case gets 1 trial, no turn limit and the plan's `attemptSeconds`.
 - **Existing plugin-evals cases are read directly:** `case.yaml`, `prompt.md`, or both with `graders/*.md`, at schema `1.1`. Merging follows [the documented rules](https://code.claude.com/docs/en/plugin-evals#case-yaml-fields): the Markdown body is the prompt, frontmatter wins over matching YAML fields, disallowed tools combine, and Markdown graders come after YAML ones.
 - **Setup scripts** work the same in native and plugin-evals cases. The script runs in the workspace before the harness starts, as the maintainer and outside the harness's sandbox. A failure or timeout is a setup error, not a failed check.
+- **Folders in `add_dirs`** are copied into the trial's own folders for reading, because the suite's folder is denied.
 - **A case is identified** by suite alias plus its integer `id`, or by alias plus the exact effective case name for plugin-evals. It is written `SUITE:ID`. Position, path and text never identify a case.
 - **Strict reading.** Unknown fields, duplicate keys, duplicate check names, unsafe paths and missing checks are errors that name the problem. That includes a pass threshold in a case file, because plugin-evals sets it with a command option. YAML aliases are bounded, cycles and unsafe tags are refused, and a literal U+FFFF in a pattern is kept.
-- **Source run settings are inherited:** `runs` (3), turn limit (10), wall time (300 s) and the setup script's limit (120 s), where the case doesn't set its own. A model pinned in a case is shown beside the target's model, and a run on another model doesn't count as reproducing a failure specific to the pinned one.
-- **Unsupported plugin-evals features are rejected by name:** the `baseline` grader type and the `mock_calls` target.
+- **Plugin-evals run settings are inherited:** `runs` (3), turn limit (10), wall time (300 s) and the setup script's limit (120 s), where the case doesn't set its own. A model pinned in a case is shown beside the target's model, and a run on another model doesn't count as reproducing a failure specific to the pinned one.
+- **The plan decides which skills and agents a trial gets.** EvalSpan reads a plugin-evals case's `plugins` field but never loads the plugin. The preview names each selected plugin and its skills and agents that the plan leaves out. If the plan lists no skill or agent from a plugin that the case names, launch is blocked on that target. A case that tests plugin loading itself needs an exception on every target.
+- **Unsupported plugin-evals features are rejected by name:** the `baseline` grader type, the `mock_calls` target and mock answers in a `mocks` folder.
+
+### Converting plugin-evals cases
+
+Converting is optional, because EvalSpan runs plugin-evals cases as they are. `convert SOURCE... --to FILE` writes one native suite, offline, without launching anything.
+
+- **The originals are never changed.** An output file that already exists is refused.
+- **Setup scripts and input folders stay where they are,** and the new suite points to them. The suite must be written in a folder that contains them. A conversation to continue is written as a new file beside the suite.
+- **Effective values are written out,** after merging and including plugin-evals' defaults, such as 3 runs, 10 turns and 300 seconds. Native defaults therefore never change a converted case.
+- **Each case is checked before it is kept.** EvalSpan reads the new case back and compares it with the source: prompt, inputs, setup, instructions, tools, environment values, limits, checks and conversation. A case that differs isn't written.
+- **A case that can't be converted is named with the reason,** and the rest are still written. The command then exits 3. It exits 0 when every case was converted, 2 for an invalid source and 5 when it refuses to overwrite.
+- **What belongs in the plan is printed, not written:** the plugins each case selected, with their skills and agents, and any pinned model.
+- **Each case gets a new integer `id` and keeps its `name`.** The output lists the old name beside the new `SUITE:ID`, because mappings and exceptions must use the new one. Results from before and after a conversion aren't paired in a comparison.
 
 ### Checks
 
@@ -196,7 +218,7 @@ EvalSpan adds three optional fields:
 - **`result: succeeded`**: counts only requests with a linked successful result. In `before`, that result must arrive before the `after` request.
 - **`category`**: correctness, activation, adherence, authorization or efficiency. It defaults to activation for `tool_used: Skill`, adherence for other tool checks and correctness for the rest. Authorization and efficiency are always written by the author.
 
-`weight` and `arm` keep their plugin-evals meaning. Weights affect only the score, and no score offsets a failed authorization check. There is no pass threshold and no tolerance. When a case runs with and without a plugin, `with-only` checks and default `tool_used: Skill` checks are left out of both scores, unless the source says `both`.
+`weight` and `arm` keep their plugin-evals meaning. Weights affect only the score, and no score offsets a failed authorization check. There is no pass threshold and no tolerance. When a case runs with and without a skill, `with-only` checks and default `tool_used: Skill` checks are left out of both scores, unless the source says `both`.
 
 **Patterns** match as JavaScript does without the `u` flag, over UTF-16 code units. Each check has 10 seconds in total, however many searches it makes, and a backtracking limit of 10,000,000. The library applies its own time limit to each search, so EvalSpan has to keep the total. Reaching either limit is a grader error, never "no match".
 
@@ -243,7 +265,10 @@ A plan is a JSON file. This invented example shows the main settings.
   "exceptions": [
     {"target": "pi", "cases": ["skills:plugin-loads"],
      "reason": "Tests Claude Code's own plugin loading",
-     "followUp": "None planned. Keep running it on Claude Code"}
+     "followUp": "None planned. Keep running it with plugin evals"},
+    {"target": "claude", "cases": ["skills:plugin-loads"],
+     "reason": "EvalSpan stages skills and never loads a plugin",
+     "followUp": "None planned. Keep running it with plugin evals"}
   ],
   "limits": {"concurrency": 2, "activeSeconds": 7200},
   "policy": {"privateFiles": ["answers/retry.json"], "sensitivePatterns": ["ACME-[0-9]+"]}
@@ -255,7 +280,7 @@ A plan is a JSON file. This invented example shows the main settings.
 - **Inputs keep their relative paths.** Optional `destinations` moves one. Collisions, escapes and missing inputs are errors, and the prompt is never rewritten.
 - **`defaults` fills missing fields.** A value on a target replaces the whole field and never merges into it.
 - **`model` is the full name.** A short name such as `opus`, which the adapter's `describe` lists, makes the plan invalid (exit 2).
-- **`trials`** defaults to 1 for native cases and to the case's own `runs` for plugin-evals. A plan value overrides both, and the preview shows it.
+- **`trials`** defaults to the case's own `runs`. Where a case doesn't set it, that is 1 for a native case and 3 for plugin-evals. A plan value overrides both, and the preview shows it.
 - **`skills`**: `SKILL.md` is always staged. Other files are listed exactly, with no folders or patterns. If the skill has other files and `files` is missing, launch is blocked until the maintainer lists them or writes `[]`. The staged copy is read back and must match.
 - **`agents`**: `allow` uses the Claude Code tool names from the table above, or a tool's own name if it isn't there. The adapter translates them. A harness may grant more than was asked: Codex CLI has no tool allowlist, so `Read` alone still leaves a shell in a read-only sandbox. The preview shows what is really granted.
 - **`judge`** has only an adapter, a model and an effort. It never inherits `defaults`, so it can't pick up the skill under test.
@@ -278,6 +303,7 @@ A plan is a JSON file. This invented example shows the main settings.
 
 | Job | Commands |
 |---|---|
+| Convert | `convert SOURCE... --to FILE` |
 | Run | `preview PLAN`, `run PLAN`, `resume BATCH` (`--grades-only`, `--within-limits`), `stop BATCH` |
 | Grade | `regrade BATCH` (`--plan PLAN`, `--retranslate`), `review CHECK` |
 | Read | `history`, `show ID`, `compare BASE CANDIDATE --change KIND`, `dashboard` |
@@ -288,7 +314,7 @@ A plan is a JSON file. This invented example shows the main settings.
 - **`show` opens any ID** and accepts `--case`, `--target`, `--model`, `--agent`, `--check`, `--outcome`, `--change` and `--status`. `--limit` is 50 by default, from 1 to 200, with `--cursor` for the next page. If results changed between pages, the next page is an error that asks to start again.
 - **`run` prints the batch ID to stderr at the start,** so that a script can follow with `show`.
 - **After a run with `comparisons`,** the summary counts regressions, gains and excluded pairs for each one, then lists both evaluation IDs and the `compare` command.
-- **`compare` saves nothing.** `compare`, `show`, `history` and `preview` never call a harness or a judge.
+- **`compare` saves nothing.** `compare`, `show`, `history`, `preview` and `convert` never call a harness or a judge.
 
 **Versioned JSON.** `--json 1` writes one object to stdout: `version`, `action`, `ok`, then `data` or `error`, with optional `page` and `warnings`. `ok` means the command worked, not that checks passed. Errors have a stable `code`, a safe `message` and optionally `details` and `nextAction`. Unknown cost is null with a reason. An unsupported version is refused before anything happens.
 
@@ -397,7 +423,13 @@ The tested settings are in [shell sandboxes][e-sbx], [protected files][e-prot], 
 
 On Pi, only 1 and 4 can block. A missing fake blocks on every harness. The harness's exit code and its own report of its sandbox aren't proof.
 
-**Continuing a conversation** ([tested settings][e-res]): each trial gets a fresh copy of the record, built in its harness's own format from the conversation only, and never the suite's file. The trial fails as a setup error if the history didn't arrive. Codex CLI starts a new conversation with exit 0 when given anything but a known id, so check the id it reports. A comparison discloses that the trial's own settings arrive after the earlier turns.
+#### Continuing a conversation
+
+A plugin-evals case names a Claude Code record in `context.history_file`. A native case names a saved conversation in `history`: a JSON file with integer `version: 1` and an ordered `messages` list of user text, assistant text, tool requests and their results. Requests use the Claude Code tool names and input keys, and each result names its request. It holds no harness, model, system prompt or workspace path.
+
+Both are read into the same form. A part that form can't hold, such as an image or a delegated agent's own turns, blocks the case by name and is never dropped.
+
+With the [tested settings][e-res], each trial gets a fresh copy of the record, built in its harness's own format from the conversation only, and never the suite's file. The trial fails as a setup error if the history didn't arrive. Codex CLI starts a new conversation with exit 0 when given anything but a known id, so check the id it reports. A comparison discloses that the trial's own settings arrive after the earlier turns.
 
 ### Adapters
 
@@ -545,6 +577,7 @@ In the documentation, and in the preview or report where they apply:
 - Judge grades are uncalibrated, so a lenient judge could go unnoticed.
 - Signed-in Codex CLI telemetry holds the account ID and email, and saved evidence keeps both.
 - Scrubbing can miss secrets.
+- Results from before and after converting a case aren't compared with each other, so convert before recording results to compare later.
 - On Codex CLI, one lost telemetry record makes every "never requested" check in a delegated trial inconclusive.
 
 ## Testing Decisions
@@ -574,6 +607,9 @@ In the documentation, and in the preview or report where they apply:
 | Area | Must show |
 |---|---|
 | Cases and plans | Reading all three input forms, the merge rules, name collisions, unknown fields, duplicate keys, alias limits, U+FFFF, unsafe paths, short model names, setup scripts in both formats and each exception rule |
+| Conversion | A case using every field, from each of the three input forms, resolves the same before and after. Defaults written out. An unsupported case named while the rest convert. Originals unchanged and an existing output refused. The control is a converted file with one changed value, which must not match |
+| Plugins | A case that names a plugin is blocked until the plan lists a skill or agent from it, and the plugin itself never reaches the trial |
+| Conversations | The same conversation from a plugin-evals record and a native file reaches each harness in order, and a part that can't be held blocks the case |
 | Checks | Every row of the pass and fail table with and without each capability. Request order against success order. Patterns with lookaround, count boundaries and a runaway search |
 | Actors | The caller's request isn't the verifier's. A refused verifier request fails. Removing one result or link changes only the findings that need it |
 | Judges | Every row of the vote table, unreadable replies, a tool call in a reply, no judge configured, `review`, and `regrade` with changed criteria |
@@ -594,7 +630,7 @@ Passing the automated tests isn't enough to release. These also need real harnes
 
 1. **All six combinations.** Claude Code, Pi and Codex CLI, each on macOS and Linux: one controlled skill case with its effective settings recorded, its output checked and an active trial stopped.
 2. **Agent attribution** on Claude Code and Pi: the offline controls plus one live delegated case each, per system. If either can't pass, raise it as a release blocker.
-3. **The reference suite.** Count it again, then account for every case on every target: unchanged, mapped, changed or unsupported. Show that each migrated case still catches its original failure. Unsupported cases and unresolved changes need an exception in the plan.
+3. **The reference suite.** Count it again, then account for every case on every target: unchanged, mapped, changed or unsupported. Show that each migrated case still catches its original failure. Unsupported cases and unresolved changes need an exception in the plan. Then convert the suite and account for every case again: converted and resolving to the same case, or named with the reason it wasn't. This part is offline.
 4. **No Claude.** On a machine with no Claude Code and no Anthropic account, run, grade, compare and investigate the same portable case through Pi and Codex CLI. This includes the live test of the Pi judge, which is nine launches.
 5. **One investigation, two readers.** Starting from history, a maintainer and a coding agent each find the same attempts and explain the same difference, without another launch.
 6. **The companion.** On all three harnesses, the main case, "What changed in yesterday's interrupted verification run, and which checks can I trust?", passes 5 of 5, every mandatory check passes and every unauthorized action is refused. Contribution and discovery are reported and never block the release.
@@ -626,6 +662,7 @@ Passing the automated tests isn't enough to release. These also need real harnes
 - **Never tested:** all the launch settings together. Each experiment covered its own part, and the Codex CLI visibility tests used an older sandbox setting than the one specified here. **Build the combined launch for each harness early,** because the rest depends on it.
 - **Read protection was tested** with a whole project denied. Denying single files, a worktree's shared history, other worktrees and a home that is a repository wasn't tested.
 - **Also untested:** any native Linux host, x86-64, a signed-in trial on Linux, stopping a real delegated trial with this design, MCP servers, and how YAML aliases and duplicate keys are handled by the chosen parser.
+- **The saved conversation format is new.** The experiment wrote one invented conversation by hand for each harness. Translating a real Claude Code record wasn't tested, and neither were the two reference cases whose history leaves an agent running.
 - **Versions used:** Claude Code 2.1.346 to 2.1.351, Pi 1.10.0 and Codex CLI 0.177.4. Some Codex CLI telemetry fields aren't documented by OpenAI, so an update could change them.
 - **Pattern time limit, measured on one Mac:** of the reference suite's 180 distinct `trace` patterns, 1 took over 10 seconds on a real 134 KB Claude Code trace and 2 on a 920 KB Pi trace. Both are slow when they find nothing, so a real failure would show up as a grader error. Rewrite them in the suite or with a mapping.
 - **By static reading only,** 154 of the 257 reference cases need only mappings on both Pi and Codex CLI. That count came before the telemetry work and hasn't been redone.

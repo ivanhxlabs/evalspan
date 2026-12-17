@@ -66,6 +66,14 @@ _Avoid_: Configuration, provider
 A reviewed plan entry that adapts an imported check or prompt to a harness without editing the case.
 _Avoid_: Binding, exception
 
+**Convert**:
+Write a plugin-evals case as a new native case with the same meaning, leaving the original unchanged.
+_Avoid_: Migrate
+
+**Saved conversation**:
+Earlier turns that a case continues from, kept in a form that names no harness or model.
+_Avoid_: Transcript, session
+
 **Reference suite**:
 The maintainer's existing 257 Claude Code plugin-evals cases, used to prove that cases keep their meaning.
 
