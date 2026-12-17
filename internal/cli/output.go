@@ -17,9 +17,11 @@ const (
 	exitInternal = 6
 )
 
-// Error is a failure a maintainer or script can act on. Code is stable;
-// Message is safe to show: it holds no environment values, file contents or
-// adapter output.
+// Error is a failure a maintainer or script can act on. Code is stable.
+// Message is safe to show: it names what is wrong, such as a path, a setting
+// or the field or value an adapter got wrong, and quotes nothing else. It
+// never holds an adapter's stderr, other environment values or the contents
+// of a file.
 type Error struct {
 	Exit       int
 	Code       string
