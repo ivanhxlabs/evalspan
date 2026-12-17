@@ -29,7 +29,7 @@ const maxDescribeOutput = 1 << 20
 // EvalSpan itself and are never claimed by an adapter.
 var claimable = []string{"answer", "trace", "requests", "results", "delegation", "agents"}
 
-var evalspanOwn = []string{"files", "coverage"}
+var workedOutByEvalSpan = []string{"files", "coverage"}
 
 // Description is what an adapter's `describe` reports.
 type Description struct {
@@ -193,45 +193,58 @@ func ParseDescription(name string, data []byte) (Description, error) {
 	if len(*d.ContractVersions) == 0 {
 		return invalid("lists no contract versions")
 	}
+	if v, ok := repeated(*d.ContractVersions); ok {
+		return invalid("lists contract version %d twice", v)
+	}
 	if !slices.Contains(*d.ContractVersions, ContractVersion) {
 		return Description{}, &DescribeError{
 			Kind:    ContractUnsupported,
 			Message: fmt.Sprintf("adapter %q supports contract versions %v, and this EvalSpan supports only %d", name, *d.ContractVersions, ContractVersion),
 		}
 	}
-	seen := map[string]bool{}
 	for _, c := range *d.Capabilities {
 		switch {
-		case slices.Contains(evalspanOwn, c):
+		case slices.Contains(workedOutByEvalSpan, c):
 			return invalid("claims %q, which EvalSpan works out itself and an adapter can't claim", c)
 		case !slices.Contains(claimable, c):
 			return invalid("claims unknown capability %q", c)
-		case seen[c]:
-			return invalid("lists capability %q twice", c)
 		}
-		seen[c] = true
 	}
-	settingNames := map[string]bool{}
-	for _, s := range *d.Settings {
+	if c, ok := repeated(*d.Capabilities); ok {
+		return invalid("lists capability %q twice", c)
+	}
+	settingNames := make([]string, len(*d.Settings))
+	for i, s := range *d.Settings {
 		if strings.TrimSpace(s.Name) == "" {
 			return invalid("lists a setting without a name")
 		}
-		if settingNames[s.Name] {
-			return invalid("lists setting %q twice", s.Name)
-		}
-		settingNames[s.Name] = true
+		settingNames[i] = s.Name
 	}
-	models := map[string]bool{}
+	if s, ok := repeated(settingNames); ok {
+		return invalid("lists setting %q twice", s)
+	}
 	for _, m := range *d.ShortModelNames {
 		if strings.TrimSpace(m) == "" {
 			return invalid("lists a blank short model name")
 		}
-		if models[m] {
-			return invalid("lists short model name %q twice", m)
-		}
-		models[m] = true
+	}
+	if m, ok := repeated(*d.ShortModelNames); ok {
+		return invalid("lists short model name %q twice", m)
 	}
 	return d, nil
+}
+
+// repeated returns the first item that appears twice.
+func repeated[T comparable](items []T) (T, bool) {
+	seen := map[T]bool{}
+	for _, item := range items {
+		if seen[item] {
+			return item, true
+		}
+		seen[item] = true
+	}
+	var zero T
+	return zero, false
 }
 
 // limitedBuffer keeps at most limit bytes and notes an overflow.

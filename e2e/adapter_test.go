@@ -121,6 +121,7 @@ func TestDescribeIsReadStrictly(t *testing.T) {
   "shortModelNames": ["swift", "steady"]`, ``, 1), "adapter_describe_invalid"},
 		{"claims coverage", strings.Replace(validDescribe, `"answer",`, `"answer", "coverage",`, 1), "adapter_describe_invalid"},
 		{"unknown capability", strings.Replace(validDescribe, `"answer",`, `"telepathy",`, 1), "adapter_describe_invalid"},
+		{"contract version twice", strings.Replace(validDescribe, `"contractVersions": [1]`, `"contractVersions": [1, 1]`, 1), "adapter_describe_invalid"},
 		{"unsupported contract", strings.Replace(validDescribe, `"contractVersions": [1]`, `"contractVersions": [2]`, 1), "adapter_contract_unsupported"},
 		{"key in another case", strings.Replace(validDescribe, `"capabilities"`, `"CAPABILITIES"`, 1), "adapter_describe_invalid"},
 		{"key twice in different cases", strings.Replace(validDescribe, `"capabilities": ["answer", "requests", "results"]`, `"capabilities": ["answer"], "Capabilities": ["trace"]`, 1), "adapter_describe_invalid"},
