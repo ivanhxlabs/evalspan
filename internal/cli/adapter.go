@@ -1,0 +1,271 @@
+package cli
+
+import (
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/ivanhxlabs/evalspan/internal/adapter"
+	"github.com/ivanhxlabs/evalspan/internal/home"
+)
+
+var adapterCommands = map[string]func(commandContext) int{
+	"list":     adapterList,
+	"register": adapterRegister,
+	"remove":   adapterRemove,
+}
+
+// adapterEntry is one adapter in JSON output: its registration and either
+// what its describe reported or why that failed.
+type adapterEntry struct {
+	Name     string               `json:"name"`
+	Program  string               `json:"program"`
+	Args     []string             `json:"args"`
+	Describe *adapter.Description `json:"describe,omitempty"`
+	Error    *errorBody           `json:"error,omitempty"`
+}
+
+func adapterRegister(c commandContext) int {
+	if len(c.args) != 1 || len(c.passthrough) == 0 {
+		return c.fail(usageError("invalid_arguments", "usage: evalspan adapter register NAME PROGRAM [ARG...]"))
+	}
+	name := c.args[0]
+	if e := checkName(name); e != nil {
+		return c.fail(e)
+	}
+	h, e := resolveHome(c.env)
+	if e != nil {
+		return c.fail(e)
+	}
+	regs, err := adapter.Load(h)
+	if err != nil {
+		return c.fail(registryError(err))
+	}
+	if _, ok := adapter.Find(regs, name); ok {
+		return c.fail(alreadyRegistered(name))
+	}
+	program, err := adapter.ResolveProgram(c.passthrough[0], c.env.Getenv)
+	if err != nil {
+		return c.fail(invalid("adapter_program_not_found", "%v", err))
+	}
+	reg := adapter.Registration{Name: name, Program: program, Args: append([]string{}, c.passthrough[1:]...)}
+
+	desc, err := adapter.Describe(reg, c.env.Getenv, c.env.Stderr)
+	if err != nil {
+		e := describeError(err)
+		e.Message += ", so it wasn't registered"
+		return c.fail(e)
+	}
+	if err := h.Ensure(); err != nil {
+		return c.fail(homeUnavailable(h, err))
+	}
+	if err := adapter.Add(h, reg); err != nil {
+		if errors.Is(err, adapter.ErrAlreadyRegistered) {
+			return c.fail(alreadyRegistered(name))
+		}
+		return c.fail(registryError(err))
+	}
+	entry := adapterEntry{Name: reg.Name, Program: reg.Program, Args: reg.Args, Describe: &desc}
+	return c.out.success(c.action, entry, fmt.Sprintf("Registered adapter %s.\n\n%s", name, formatEntry(entry)))
+}
+
+func adapterList(c commandContext) int {
+	if len(c.args) != 0 || len(c.passthrough) != 0 {
+		return c.fail(usageError("invalid_arguments", "usage: evalspan adapter list"))
+	}
+	h, e := resolveHome(c.env)
+	if e != nil {
+		return c.fail(e)
+	}
+	regs, err := adapter.Load(h)
+	if err != nil {
+		return c.fail(registryError(err))
+	}
+	entries := []adapterEntry{}
+	for _, reg := range regs {
+		entry := adapterEntry{Name: reg.Name, Program: reg.Program, Args: reg.Args}
+		desc, err := adapter.Describe(reg, c.env.Getenv, c.env.Stderr)
+		if err != nil {
+			e := describeError(err)
+			entry.Error = &errorBody{Code: e.Code, Message: e.Message}
+		} else {
+			entry.Describe = &desc
+		}
+		entries = append(entries, entry)
+	}
+	var text strings.Builder
+	if len(entries) == 0 {
+		text.WriteString("No adapters are registered.\n")
+	}
+	for i, entry := range entries {
+		if i > 0 {
+			text.WriteString("\n")
+		}
+		text.WriteString(formatEntry(entry))
+	}
+	return c.out.success(c.action, map[string]any{"adapters": entries}, text.String())
+}
+
+func adapterRemove(c commandContext) int {
+	if len(c.args) != 1 || len(c.passthrough) != 0 {
+		return c.fail(usageError("invalid_arguments", "usage: evalspan adapter remove NAME"))
+	}
+	name := c.args[0]
+	if adapter.IsBuiltIn(name) {
+		return c.fail(invalid("adapter_name_reserved", "%q is a built-in adapter and can't be removed", name))
+	}
+	h, e := resolveHome(c.env)
+	if e != nil {
+		return c.fail(e)
+	}
+	regs, err := adapter.Load(h)
+	if err != nil {
+		return c.fail(registryError(err))
+	}
+	if _, ok := adapter.Find(regs, name); !ok {
+		return c.fail(notRegistered(name))
+	}
+	removed, err := adapter.Remove(h, name)
+	if errors.Is(err, adapter.ErrNotRegistered) {
+		return c.fail(notRegistered(name))
+	}
+	if err != nil {
+		return c.fail(registryError(err))
+	}
+	entry := adapterEntry{Name: removed.Name, Program: removed.Program, Args: removed.Args}
+	return c.out.success(c.action, entry, fmt.Sprintf("Removed adapter %s.\n", name))
+}
+
+func checkName(name string) *Error {
+	if adapter.IsBuiltIn(name) {
+		e := invalid("adapter_name_reserved", "%q is the name of a built-in adapter", name)
+		e.NextAction = "Choose another name."
+		return e
+	}
+	if !adapter.ValidName(name) {
+		return invalid("invalid_adapter_name", "adapter name %q must be lowercase letters, digits and hyphens, start with a letter and be at most 64 characters", name)
+	}
+	return nil
+}
+
+func alreadyRegistered(name string) *Error {
+	return &Error{
+		Exit:       exitRefused,
+		Code:       "adapter_already_registered",
+		Message:    fmt.Sprintf("an adapter named %q is already registered", name),
+		NextAction: fmt.Sprintf("Remove it first with: evalspan adapter remove %s", name),
+	}
+}
+
+func notRegistered(name string) *Error {
+	e := invalid("adapter_not_registered", "no adapter named %q is registered", name)
+	e.NextAction = "Run evalspan adapter list to see the registered adapters."
+	return e
+}
+
+func describeError(err error) *Error {
+	var de *adapter.DescribeError
+	if !errors.As(err, &de) {
+		return internal("internal_error", "describe failed: %v", err)
+	}
+	switch de.Kind {
+	case adapter.ContractUnsupported:
+		return invalid("adapter_contract_unsupported", "%s", de.Message)
+	case adapter.DescribeInvalid:
+		return invalid("adapter_describe_invalid", "%s", de.Message)
+	default:
+		return invalid("adapter_describe_failed", "%s", de.Message)
+	}
+}
+
+func resolveHome(env Env) (home.Home, *Error) {
+	h, err := home.Resolve(env.Getenv)
+	if err == nil {
+		if err := h.Check(); err != nil {
+			return home.Home{}, homeUnavailable(h, err)
+		}
+		return h, nil
+	}
+	var inRepo *home.InRepositoryError
+	var relative *home.RelativeError
+	switch {
+	case errors.As(err, &inRepo):
+		e := invalid("home_in_repository", "%v", err)
+		e.NextAction = fmt.Sprintf("Set %s to a folder outside any Git repository.", home.EnvVar)
+		return home.Home{}, e
+	case errors.As(err, &relative):
+		return home.Home{}, invalid("invalid_home", "%v", err)
+	default:
+		return home.Home{}, internal("home_unavailable", "%v", err)
+	}
+}
+
+func homeUnavailable(h home.Home, err error) *Error {
+	return internal("home_unavailable", "can't use EvalSpan's folder %s: %v", h.Dir, unwrapPath(err))
+}
+
+func registryError(err error) *Error {
+	return internal("registrations_unreadable", "%v", err)
+}
+
+// unwrapPath drops the operation and path from a file error, which the
+// message already names.
+func unwrapPath(err error) error {
+	for {
+		next := errors.Unwrap(err)
+		if next == nil {
+			return err
+		}
+		err = next
+	}
+}
+
+// formatEntry shows an adapter as plain text.
+func formatEntry(e adapterEntry) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s\n", e.Name)
+	fmt.Fprintf(&b, "  program: %s\n", strings.Join(append([]string{e.Program}, quoteAll(e.Args)...), " "))
+	if e.Error != nil {
+		fmt.Fprintf(&b, "  describe failed: %s\n", e.Error.Message)
+		return b.String()
+	}
+	d := e.Describe
+	fmt.Fprintf(&b, "  adapter: %s %s\n", d.Adapter.Name, d.Adapter.Version)
+	fmt.Fprintf(&b, "  harness: %s %s\n", d.Harness.Name, d.Harness.Version)
+	versions := make([]string, len(*d.ContractVersions))
+	for i, v := range *d.ContractVersions {
+		versions[i] = strconv.Itoa(v)
+	}
+	fmt.Fprintf(&b, "  contract versions: %s\n", strings.Join(versions, ", "))
+	fmt.Fprintf(&b, "  capabilities: %s\n", orNone(*d.Capabilities))
+	settings := make([]string, len(*d.Settings))
+	for i, s := range *d.Settings {
+		settings[i] = s.Name
+		if len(s.Values) > 0 {
+			settings[i] += " (" + strings.Join(s.Values, ", ") + ")"
+		}
+	}
+	fmt.Fprintf(&b, "  settings: %s\n", orNone(settings))
+	fmt.Fprintf(&b, "  short model names: %s\n", orNone(*d.ShortModelNames))
+	return b.String()
+}
+
+func orNone(items []string) string {
+	if len(items) == 0 {
+		return "none"
+	}
+	return strings.Join(items, ", ")
+}
+
+func quoteAll(args []string) []string {
+	out := make([]string, len(args))
+	for i, a := range args {
+		if a == "" || strings.ContainsAny(a, " \t\n'\"\\$`") {
+			out[i] = strconv.Quote(a)
+		} else {
+			out[i] = a
+		}
+	}
+	return out
+}

@@ -1,0 +1,254 @@
+package e2e
+
+import (
+	"encoding/json"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestRegisteredAdapterIsListedUntilRemoved(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	replay := s.newFakeAdapter("replay", validDescribe)
+
+	if got := s.list(); len(got) != 0 {
+		t.Fatalf("a new EvalSpan folder lists adapters: %v", got)
+	}
+
+	s.register("replay", replay)
+
+	// Each command is its own process, so the registration was saved.
+	got := s.list()
+	entry, ok := got["replay"]
+	if !ok || len(got) != 1 {
+		t.Fatalf("after register, list = %v, want only replay", got)
+	}
+	if entry.Program != scriptedAdapterBin {
+		t.Errorf("program = %q, want %q", entry.Program, scriptedAdapterBin)
+	}
+	if want := replay.command()[1:]; !slices.Equal(entry.Args, want) {
+		t.Errorf("args = %q, want %q", entry.Args, want)
+	}
+
+	env, res := s.runJSON("adapter", "remove", "replay")
+	if res.exit != 0 || !env.OK {
+		t.Fatalf("remove: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
+	}
+	if got := s.list(); len(got) != 0 {
+		t.Fatalf("after remove, list = %v, want nothing", got)
+	}
+}
+
+func TestListShowsWhatDescribeReports(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	replay := s.newFakeAdapter("replay", validDescribe)
+	s.register("replay", replay)
+
+	type description struct {
+		Adapter          struct{ Name, Version string }
+		Harness          struct{ Name, Version string }
+		ContractVersions []int
+		Capabilities     []string
+		Settings         []struct {
+			Name   string
+			Values []string
+		}
+		ShortModelNames []string
+	}
+	describeOf := func() description {
+		t.Helper()
+		entry, ok := s.list()["replay"]
+		if !ok {
+			t.Fatal("replay isn't listed")
+		}
+		var d description
+		if err := json.Unmarshal(entry.Describe, &d); err != nil {
+			t.Fatalf("describe in list: %v\n%s", err, entry.Describe)
+		}
+		return d
+	}
+
+	d := describeOf()
+	if d.Adapter.Version != "0.3.1" || d.Harness.Name != "Replay Harness" || d.Harness.Version != "7.2.0" {
+		t.Errorf("versions = %+v %+v, want scripted 0.3.1 and Replay Harness 7.2.0", d.Adapter, d.Harness)
+	}
+	if !slices.Equal(d.ContractVersions, []int{1}) {
+		t.Errorf("contract versions = %v, want [1]", d.ContractVersions)
+	}
+	if !slices.Equal(d.Capabilities, []string{"answer", "requests", "results"}) {
+		t.Errorf("capabilities = %v", d.Capabilities)
+	}
+	if len(d.Settings) != 1 || d.Settings[0].Name != "effort" || !slices.Equal(d.Settings[0].Values, []string{"low", "high"}) {
+		t.Errorf("settings = %+v", d.Settings)
+	}
+	if !slices.Equal(d.ShortModelNames, []string{"swift", "steady"}) {
+		t.Errorf("short model names = %v", d.ShortModelNames)
+	}
+
+	text := s.run("adapter", "list")
+	for _, want := range []string{
+		"replay", "scripted 0.3.1", "Replay Harness 7.2.0", "contract versions: 1",
+		"capabilities: answer, requests, results", "effort (low, high)", "short model names: swift, steady",
+	} {
+		if !strings.Contains(text.stdout, want) {
+			t.Errorf("plain list lacks %q:\n%s", want, text.stdout)
+		}
+	}
+
+	// Control: after the adapter is updated, list shows the new report, so
+	// it comes from describe and not from what was saved at registration.
+	replay.setDescribe(strings.NewReplacer(`"0.3.1"`, `"0.4.0"`, `"swift", "steady"`, `"brisk"`).Replace(validDescribe))
+	d = describeOf()
+	if d.Adapter.Version != "0.4.0" || !slices.Equal(d.ShortModelNames, []string{"brisk"}) {
+		t.Errorf("after the update, list shows %s %v, want 0.4.0 [brisk]", d.Adapter.Version, d.ShortModelNames)
+	}
+}
+
+func TestDescribeIsReadStrictly(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name     string
+		describe string
+		code     string
+	}{
+		{"unknown field", strings.Replace(validDescribe, `"contractVersions"`, `"shade": "teal", "contractVersions"`, 1), "adapter_describe_invalid"},
+		{"duplicate key", strings.Replace(validDescribe, `"contractVersions": [1]`, `"contractVersions": [1], "contractVersions": [1]`, 1), "adapter_describe_invalid"},
+		{"missing harness version", strings.Replace(validDescribe, `, "version": "7.2.0"`, ``, 1), "adapter_describe_invalid"},
+		{"missing short model names", strings.Replace(validDescribe, `,
+  "shortModelNames": ["swift", "steady"]`, ``, 1), "adapter_describe_invalid"},
+		{"claims coverage", strings.Replace(validDescribe, `"answer",`, `"answer", "coverage",`, 1), "adapter_describe_invalid"},
+		{"unknown capability", strings.Replace(validDescribe, `"answer",`, `"telepathy",`, 1), "adapter_describe_invalid"},
+		{"unsupported contract", strings.Replace(validDescribe, `"contractVersions": [1]`, `"contractVersions": [2]`, 1), "adapter_contract_unsupported"},
+		{"not JSON", `"plain text, not an object"`, "adapter_describe_invalid"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newSandbox(t)
+			bad := s.newFakeAdapter("bad", tc.describe)
+			env, res := s.runJSON(append([]string{"adapter", "register", "bad"}, bad.command()...)...)
+			expectError(t, env, res, 2, tc.code)
+			if got := s.list(); len(got) != 0 {
+				t.Errorf("a rejected adapter was registered: %v", got)
+			}
+
+			// Control: the same adapter with a valid reply registers.
+			bad.setDescribe(validDescribe)
+			s.register("bad", bad)
+		})
+	}
+}
+
+func TestDescribeThatFailsIsNotRegistered(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	broken := s.writeFile("bin/broken-adapter", "#!/bin/sh\necho 'partial' >&2\nexit 3\n", 0o700)
+	env, res := s.runJSON("adapter", "register", "broken", broken)
+	expectError(t, env, res, 2, "adapter_describe_failed")
+	if strings.Contains(env.Error.Message, "partial") {
+		t.Errorf("the error message repeats the adapter's output: %q", env.Error.Message)
+	}
+
+	missing := filepath.Join(s.dir, "bin", "no-such-adapter")
+	env, res = s.runJSON("adapter", "register", "missing", missing)
+	expectError(t, env, res, 2, "adapter_program_not_found")
+
+	if got := s.list(); len(got) != 0 {
+		t.Errorf("failed registrations were saved: %v", got)
+	}
+
+	// Control: a program that answers describe registers.
+	s.writeFile("bin/broken-adapter", "#!/bin/sh\ncat <<'JSON'\n"+validDescribe+"\nJSON\n", 0o700)
+	env, res = s.runJSON("adapter", "register", "broken", broken)
+	if res.exit != 0 || !env.OK {
+		t.Fatalf("a working adapter wasn't registered: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
+	}
+}
+
+func TestBuiltInNamesAreReserved(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	impostor := s.newFakeAdapter("impostor", validDescribe)
+	for _, name := range []string{"claude-code", "pi", "codex-cli"} {
+		env, res := s.runJSON(append([]string{"adapter", "register", name}, impostor.command()...)...)
+		expectError(t, env, res, 2, "adapter_name_reserved")
+
+		env, res = s.runJSON("adapter", "remove", name)
+		expectError(t, env, res, 2, "adapter_name_reserved")
+	}
+	if n := impostor.launches(); n != 0 {
+		t.Errorf("an adapter offered under a built-in name was launched %d times", n)
+	}
+	if got := s.list(); len(got) != 0 {
+		t.Errorf("a built-in name was registered: %v", got)
+	}
+
+	// Control: a name that only resembles a built-in one registers.
+	s.register("pi-fork", impostor)
+	if _, ok := s.list()["pi-fork"]; !ok {
+		t.Error("pi-fork wasn't registered")
+	}
+}
+
+func TestUnregisteredAdapterIsNeverRun(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	kept := s.newFakeAdapter("kept", validDescribe)
+	dropped := s.newFakeAdapter("dropped", validDescribe)
+	s.register("kept", kept)
+	s.register("dropped", dropped)
+
+	// Control: while registered, list runs each adapter's describe.
+	before := dropped.launches()
+	s.list()
+	if dropped.launches() != before+1 {
+		t.Fatalf("list didn't run describe for a registered adapter")
+	}
+
+	if env, res := s.runJSON("adapter", "remove", "dropped"); res.exit != 0 || !env.OK {
+		t.Fatalf("remove: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
+	}
+	afterRemove := dropped.launches()
+	keptBefore := kept.launches()
+	s.list()
+	s.run("adapter", "list")
+	if n := dropped.launches() - afterRemove; n != 0 {
+		t.Errorf("a removed adapter was launched %d times", n)
+	}
+	if kept.launches() != keptBefore+2 {
+		t.Errorf("the adapter still registered wasn't described by each list")
+	}
+
+	// Naming an unregistered adapter is an invalid request and runs nothing.
+	env, res := s.runJSON("adapter", "remove", "dropped")
+	expectError(t, env, res, 2, "adapter_not_registered")
+	if n := dropped.launches() - afterRemove; n != 0 {
+		t.Errorf("a removed adapter was launched %d times", n)
+	}
+}
+
+func TestRegisteringATakenNameIsRefused(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	first := s.newFakeAdapter("first", validDescribe)
+	second := s.newFakeAdapter("second", validDescribe)
+	s.register("replay", first)
+
+	env, res := s.runJSON(append([]string{"adapter", "register", "replay"}, second.command()...)...)
+	expectError(t, env, res, 5, "adapter_already_registered")
+	if n := second.launches(); n != 0 {
+		t.Errorf("the refused adapter was launched %d times", n)
+	}
+	if got := s.list()["replay"]; !slices.Contains(got.Args, first.fixture) {
+		t.Errorf("the first registration was replaced: %v", got.Args)
+	}
+
+	// Control: after removing it, the name can be registered again.
+	s.run("adapter", "remove", "replay")
+	s.register("replay", second)
+	if got := s.list()["replay"]; !slices.Contains(got.Args, second.fixture) {
+		t.Errorf("the new registration wasn't saved: %v", got.Args)
+	}
+}
