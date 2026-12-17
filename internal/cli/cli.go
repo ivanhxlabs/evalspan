@@ -71,8 +71,7 @@ func Main(args []string, env Env) (code int) {
 			fmt.Fprint(env.Stderr, usage)
 			return out.failure("", invalid("missing_command", "no command given"))
 		}
-		fmt.Fprint(env.Stdout, usage)
-		return exitOK
+		return out.success("help", map[string]string{"usage": usage}, usage)
 	}
 
 	switch req.words[0] {

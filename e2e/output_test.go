@@ -87,6 +87,26 @@ func TestEmptyJSONVersionIsRefused(t *testing.T) {
 	}
 }
 
+func TestHelpWithJSONIsOneObject(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	res := s.run("--json", "1", "--help")
+	env := parseEnvelope(t, res)
+	var data struct {
+		Usage string `json:"usage"`
+	}
+	decodeData(t, env, &data)
+	if res.exit != 0 || env.Action != "help" || !strings.Contains(data.Usage, "adapter register") {
+		t.Errorf("help as JSON: exit %d %s", res.exit, res.stdout)
+	}
+
+	// Control: without --json, help is plain text.
+	res = s.run("--help")
+	if json.Valid([]byte(res.stdout)) || !strings.Contains(res.stdout, "Usage:") {
+		t.Errorf("plain help: %q", res.stdout)
+	}
+}
+
 func TestInvalidRequestExits2(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t)
