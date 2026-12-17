@@ -14,7 +14,7 @@ Run [`scripts/findings.sh`](scripts/findings.sh) `[PR]`. When no PR number is gi
 - `threads`: every unresolved CodeRabbit review thread, with `comment_id` (used for replies), `path`, `line`, `outdated`, `labels` (severity · category · effort), `title`, `prompt` and any `replies`.
 - `body_only`: findings that appear only in a review body ("Nitpick comments", "Outside diff range comments"), grouped by review, with the commit that review saw. They have no thread to reply to.
 
-Outdated threads still count, because the line moved but the problem may not have. A body-only finding may already be fixed by a later commit. Check every finding against the code at `HEAD`.
+When a thread has `replies_truncated: true`, read its full conversation on GitHub before analysing it. Outdated threads still count, because the line moved but the problem may not have. A body-only finding may already be fixed by a later commit. Check every finding against the code at `HEAD`.
 
 Done when every thread and every body-only section has a row in the analysis.
 

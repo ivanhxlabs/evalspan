@@ -2,6 +2,8 @@
 # Prints CodeRabbit's open findings on a pull request as JSON:
 #   threads: every unresolved CodeRabbit review thread, with its comment ID
 #            (for replies), path, line, outdated flag, title and fix prompt.
+#            replies_truncated is true when the thread has more comments
+#            than were fetched.
 #   body_only: per CodeRabbit review, the sections of its "Prompt to fix
 #            all issues" block that have no thread (nitpicks, outside-diff
 #            comments), with the commit the review saw.
@@ -20,7 +22,7 @@ query='query($owner:String!,$name:String!,$pr:Int!,$endCursor:String){
     reviewThreads(first:100,after:$endCursor){
       pageInfo{hasNextPage endCursor}
       nodes{id isResolved isOutdated path line originalLine
-        comments(first:20){nodes{databaseId author{login} body}}}}}}}'
+        comments(first:100){totalCount nodes{databaseId author{login} body}}}}}}}'
 
 # shellcheck disable=SC2016 # jq variables, not shell
 threads=$(gh api graphql --paginate -F owner="$owner" -F name="$name" -F pr="$pr" -f query="$query" \
@@ -33,7 +35,8 @@ threads=$(gh api graphql --paginate -F owner="$owner" -F name="$name" -F pr="$pr
        labels: ($b | capture("</picture> (?<l>[^\\n]+)").l? // "" | gsub("\\*"; "")),
        title: ($b | capture("(?m)^\\*\\*(?<t>[^<\\n][^\\n]*)\\*\\*$").t? // null),
        prompt: ($b | capture("Prompt to fix issue[\\s\\S]*?```\\n(?<p>[\\s\\S]*?)\\n```").p? // null),
-       replies: [.comments.nodes[1:][] | {author: .author.login, body}]}' \
+       replies: [.comments.nodes[1:][] | {author: .author.login, body}],
+       replies_truncated: (.comments.totalCount > (.comments.nodes | length))}' \
   | jq -s .)
 
 head=$(gh pr view "$pr" --json headRefOid --jq .headRefOid)
