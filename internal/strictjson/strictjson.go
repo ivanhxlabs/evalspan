@@ -9,13 +9,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"reflect"
 	"strconv"
 	"strings"
 )
 
-// Decode reads exactly one JSON value from data into v.
+// Decode reads exactly one JSON value from data into v. Field names must
+// match exactly: encoding/json would otherwise accept "Name" for "name".
 func Decode(data []byte, v any) error {
-	if err := checkDuplicates(data); err != nil {
+	if err := checkKeys(data, reflect.TypeOf(v)); err != nil {
 		return err
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
@@ -59,12 +61,13 @@ func kind(k string) string {
 	}
 }
 
-// checkDuplicates walks the tokens of data and refuses a key repeated in one
-// object, naming its path.
-func checkDuplicates(data []byte) error {
+// checkKeys walks the tokens of data beside the type they decode into, and
+// refuses a key repeated in one object or one that matches no field exactly,
+// naming its path.
+func checkKeys(data []byte, t reflect.Type) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
-	if err := walk(dec, "$"); err != nil {
+	if err := walk(dec, t, "$"); err != nil {
 		var syntaxErr *json.SyntaxError
 		if errors.As(err, &syntaxErr) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
 			// Let Decode report malformed JSON in its own words.
@@ -75,7 +78,17 @@ func checkDuplicates(data []byte) error {
 	return nil
 }
 
-func walk(dec *json.Decoder, path string) error {
+var rawMessage = reflect.TypeFor[json.RawMessage]()
+
+// walk reads one value. t is the Go type it decodes into, or nil when the
+// value is kept raw or untyped and its keys aren't checked against fields.
+func walk(dec *json.Decoder, t reflect.Type, path string) error {
+	for t != nil && t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
+	if t == rawMessage || t != nil && t.Kind() == reflect.Interface {
+		t = nil
+	}
 	tok, err := dec.Token()
 	if err != nil {
 		return err
@@ -93,22 +106,58 @@ func walk(dec *json.Decoder, path string) error {
 				return err
 			}
 			key, _ := keyTok.(string)
-			child := path + "." + key
 			if seen[key] {
 				return fmt.Errorf("duplicate key %q at %s", key, path)
 			}
 			seen[key] = true
-			if err := walk(dec, child); err != nil {
+			var child reflect.Type
+			if t != nil {
+				switch t.Kind() {
+				case reflect.Struct:
+					f, ok := fieldByExactName(t, key)
+					if !ok {
+						return fmt.Errorf("unknown field %q at %s", key, path)
+					}
+					child = f.Type
+				case reflect.Map:
+					child = t.Elem()
+				}
+			}
+			if err := walk(dec, child, path+"."+key); err != nil {
 				return err
 			}
 		}
 	case '[':
+		var elem reflect.Type
+		if t != nil && (t.Kind() == reflect.Slice || t.Kind() == reflect.Array) {
+			elem = t.Elem()
+		}
 		for i := 0; dec.More(); i++ {
-			if err := walk(dec, path+"["+strconv.Itoa(i)+"]"); err != nil {
+			if err := walk(dec, elem, path+"["+strconv.Itoa(i)+"]"); err != nil {
 				return err
 			}
 		}
 	}
 	_, err = dec.Token() // closing delimiter
 	return err
+}
+
+// fieldByExactName finds the exported struct field whose JSON name is key.
+func fieldByExactName(t reflect.Type, key string) (reflect.StructField, bool) {
+	for _, f := range reflect.VisibleFields(t) {
+		if !f.IsExported() || f.Anonymous {
+			continue
+		}
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if name == "-" {
+			continue
+		}
+		if name == "" {
+			name = f.Name
+		}
+		if name == key {
+			return f, true
+		}
+	}
+	return reflect.StructField{}, false
 }
