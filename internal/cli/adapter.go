@@ -202,16 +202,16 @@ func resolveHome(env Env) (home.Home, *Error) {
 }
 
 func homeUnavailable(h home.Home, err error) *Error {
-	return internal("home_unavailable", "can't use EvalSpan's folder %s: %v", h.Dir, unwrapPath(err))
+	return internal("home_unavailable", "can't use EvalSpan's folder %s: %v", h.Dir, rootCause(err))
 }
 
 func registryError(err error) *Error {
 	return internal("registrations_unreadable", "%v", err)
 }
 
-// unwrapPath drops the operation and path from a file error, which the
-// message already names.
-func unwrapPath(err error) error {
+// rootCause returns the innermost error in a chain, dropping the operation
+// and path that the message already names.
+func rootCause(err error) error {
 	for {
 		next := errors.Unwrap(err)
 		if next == nil {

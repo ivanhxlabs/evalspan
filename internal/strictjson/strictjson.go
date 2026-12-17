@@ -23,7 +23,7 @@ func Decode(data []byte, v any) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
-		return describe(err)
+		return explain(err)
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return errors.New("unexpected data after the JSON value")
@@ -31,11 +31,11 @@ func Decode(data []byte, v any) error {
 	return nil
 }
 
-// describe turns encoding/json's errors into messages that name the field.
-func describe(err error) error {
+// explain turns encoding/json's errors into messages that name the field.
+func explain(err error) error {
 	var typeErr *json.UnmarshalTypeError
 	if errors.As(err, &typeErr) && typeErr.Field != "" {
-		return fmt.Errorf("field %q must be %s, not %s", typeErr.Field, kind(typeErr.Type.Kind().String()), typeErr.Value)
+		return fmt.Errorf("field %q must be %s, not %s", typeErr.Field, jsonKind(typeErr.Type.Kind().String()), typeErr.Value)
 	}
 	var syntaxErr *json.SyntaxError
 	if errors.As(err, &syntaxErr) {
@@ -48,7 +48,7 @@ func describe(err error) error {
 	return errors.New(msg)
 }
 
-func kind(k string) string {
+func jsonKind(k string) string {
 	switch k {
 	case "slice", "array":
 		return "a list"
