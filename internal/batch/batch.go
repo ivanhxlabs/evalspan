@@ -105,13 +105,13 @@ type Evaluation struct {
 
 // Trial is one trial's results.
 type Trial struct {
+	Asked         string         `json:"asked"`
 	Case          string         `json:"case"`
 	CaseName      string         `json:"caseName,omitempty"`
 	Trial         int            `json:"trial"`
 	Attempt       int            `json:"attempt"`
 	Status        string         `json:"status"`
 	Problem       string         `json:"problem,omitempty"`
-	Asked         string         `json:"asked"`
 	Answer        *string        `json:"answer"`
 	ReportedModel *string        `json:"reportedModel"`
 	Events        map[string]int `json:"events"`
@@ -121,11 +121,11 @@ type Trial struct {
 // Finding is what one check concluded about one trial, led by what was
 // expected and what was seen.
 type Finding struct {
+	Expected string        `json:"expected"`
+	Seen     string        `json:"seen"`
 	Check    string        `json:"check"`
 	Type     string        `json:"type"`
 	Category string        `json:"category"`
-	Expected string        `json:"expected"`
-	Seen     string        `json:"seen"`
 	Outcome  check.Outcome `json:"outcome"`
 	Reason   string        `json:"reason"`
 	Matches  *int          `json:"matches,omitempty"`

@@ -303,16 +303,18 @@ func formatResult(r batch.Result) string {
 	var b strings.Builder
 	for _, e := range r.Evaluations {
 		for _, t := range e.Trials {
-			fmt.Fprintf(&b, "%s on %s, trial %d: %s\n", t.Case, e.Target, t.Trial, t.Status)
+			// What was asked, expected and seen come before any verdict.
+			fmt.Fprintf(&b, "%s on %s, trial %d\n", t.Case, e.Target, t.Trial)
 			fmt.Fprintf(&b, "  asked: %s\n", indent(t.Asked))
-			if t.Problem != "" {
-				fmt.Fprintf(&b, "  problem: %s\n", t.Problem)
-			}
 			for _, f := range t.Findings {
-				fmt.Fprintf(&b, "  check %s: %s\n", f.Check, strings.ToUpper(string(f.Outcome)))
+				fmt.Fprintf(&b, "  check %s\n", f.Check)
 				fmt.Fprintf(&b, "    expected: %s\n", f.Expected)
 				fmt.Fprintf(&b, "    seen: %s\n", indent(f.Seen))
-				fmt.Fprintf(&b, "    why: %s\n", f.Reason)
+				fmt.Fprintf(&b, "    finding: %s, %s\n", strings.ToUpper(string(f.Outcome)), f.Reason)
+			}
+			fmt.Fprintf(&b, "  trial: %s\n", t.Status)
+			if t.Problem != "" {
+				fmt.Fprintf(&b, "  problem: %s\n", t.Problem)
 			}
 			if t.ReportedModel != nil && *t.ReportedModel != e.Model {
 				fmt.Fprintf(&b, "  model: the plan named %s and the adapter reported %s\n", e.Model, *t.ReportedModel)

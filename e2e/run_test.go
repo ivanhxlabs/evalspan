@@ -102,3 +102,28 @@ func TestTheAdapterGetsOneJSONRequestOnStdin(t *testing.T) {
 		t.Errorf("request = %s", sent[0])
 	}
 }
+
+func TestThePlainResultLeadsWithWhatWasAskedExpectedAndSeen(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	replay := s.newReplayAdapter("replay", answerEvents("The capital of Veloria is Lindmark."), "", 0)
+	replay.register("replay")
+	planPath := s.writePlan("plan.json", planFor(s.writeSuite("evals/geo.json", oneCaseSuite), "replay"))
+	res := s.runAnswering("y\n", "run", planPath)
+	if res.exit != 1 {
+		t.Fatalf("run: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
+	}
+	shown := s.run("show", batchLine.FindStringSubmatch(res.stderr)[1])
+	for _, out := range []string{res.stdout, shown.stdout} {
+		asked := strings.Index(out, "asked: What is the capital")
+		expected := strings.Index(out, "expected: the final answer matches /Port Amsel/")
+		seen := strings.Index(out, "seen: the final answer: The capital of Veloria is Lindmark.")
+		verdict := strings.Index(out, "FAILED")
+		if asked < 0 || expected < 0 || seen < 0 || verdict < 0 {
+			t.Fatalf("missing a part:\n%s", out)
+		}
+		if !(asked < expected && expected < seen && seen < verdict) {
+			t.Errorf("want asked, expected, seen, then the verdict:\n%s", out)
+		}
+	}
+}
