@@ -1,0 +1,146 @@
+# yaml-language-server: $schema=https://www.coderabbit.ai/integrations/schema.v2.json
+language: en-US
+tone_instructions: >-
+  Be direct and brief. Name the spec section, glossary term or AGENTS.md rule behind each finding.
+  No praise or filler. Say when a finding is a guess.
+
+reviews:
+  profile: chill
+  high_level_summary: true
+  high_level_summary_in_walkthrough: true   # leave the PR body to its author
+  poem: false
+  in_progress_fortune: false
+  suggested_labels: false                   # labels here are issue triage roles
+  suggested_reviewers: false
+  assess_linked_issues: true                # tickets carry the acceptance criteria
+  related_issues: true
+  related_prs: true
+  enable_prompt_for_ai_agents: true
+  fail_commit_status: false
+
+  auto_review:
+    enabled: true
+    drafts: false
+    base_branches: []                       # default branch only; add an integration branch here if one is used
+    ignore_title_keywords: ["wip", "do not review"]
+
+  path_filters:
+    - "!**/go.sum"
+
+  path_instructions:
+    - path: "**"
+      instructions: |
+        Flag anything that launches a real harness against a real provider, reads or stores sign-in or
+        credential files, adds a provider key or secret, or needs network, sign-in or quota for the automated
+        tests to pass. Installing pinned tools in CI and checking documentation links are fine.
+        Flag real credentials, emails, account IDs, private paths (/Users/<name>/, /home/<name>/), raw
+        session logs or proprietary prompts. Everything published must be invented.
+    - path: "**/*.go"
+      instructions: |
+        EvalSpan must never sign in, read credential or sign-in files, call a model provider, open the network,
+        or start a background process. Flag any of these. Flag reading files that docs/first-release-spec.md
+        says EvalSpan never reads, and saving environment values.
+        Readers of cases, plans, adapter events and judge replies are strict: unknown fields, duplicate keys and
+        unlisted gaps are errors that name the problem, never silently ignored or defaulted.
+        Missing evidence must become inconclusive, never passed. A grader error, adapter error, quota stop or
+        expired login must never become a failed check. Check exit codes against the spec's table.
+        Folders under EvalSpan's home are 0700 and files 0600. Stopping never signals a saved process number.
+        Use the GLOSSARY.md terms in identifiers, messages and JSON.
+        Flag behavior that docs/first-release-spec.md contradicts or lists under Out of Scope, unless the same
+        PR changes the spec. Name the section.
+    - path: "**/*_test.go"
+      instructions: |
+        Tests drive only the built `evalspan` executable: versioned JSON, exit codes, stderr, Markdown exports,
+        dashboard pages over HTTP and effects recorded by fakes. Flag a test that imports an internal package or
+        reads batch files to learn a result.
+        Each test needs a control that must come out the other way. Flag a test that only checks an exit code
+        or a success message where an effect could be checked.
+        Data must be invented. No network, sign-in, real harness account or quota. Confirmation tests go through
+        a pseudo-terminal and clear CLAUDECODE and similar variables, except the test that expects exit 5.
+    - path: "**/testdata/**"
+      instructions: |
+        Fixtures are published. Flag real-looking credentials, emails, account IDs, private paths, raw session
+        logs or proprietary prompts. Everything must be invented.
+    - path: "docs/first-release-spec.md"
+      instructions: |
+        This file overrides the map, tickets and product brief. Check that a change stays consistent with the
+        rest of the spec (commands, exit codes, check tables, out of scope), uses GLOSSARY.md terms, and links
+        evidence for any claim about harness behavior. Flag behavior presented as verified without evidence.
+    - path: "GLOSSARY.md"
+      instructions: |
+        Check that a new or changed term doesn't duplicate an existing one, and that its "Avoid" words aren't
+        used elsewhere in the same change.
+    - path: "**/*.md"
+      instructions: |
+        Keep proposed capabilities distinct from verified behavior, and label illustrative results as examples.
+        Distinguish documentation or source review from an actual run. Check that links and anchors resolve.
+        Examples must be self-contained and safe to publish (CONTRIBUTING.md).
+    - path: ".github/**"
+      instructions: |
+        Least privilege: top-level `permissions: {}` or read-only, widened per job. Actions pinned to a full
+        commit SHA. `persist-credentials: false` on checkout. No `pull_request_target` with a checkout of the
+        PR head. No provider keys or harness sign-in in any workflow: CI never runs a live trial or a live judge.
+
+  # Essentials includes 3 pre-merge checks per review, built-in and custom together; more cost credits.
+  # Custom checks on Essentials depend on the public-repo exception, and run in list order.
+  pre_merge_checks:
+    title:
+      mode: "off"
+    description:
+      mode: "off"
+    issue_assessment:
+      mode: warning
+    custom_checks:
+      - name: No live runs, credentials or provider calls
+        mode: error
+        instructions: |
+          Fail if the change adds code, a test or a workflow that launches a real harness against a real
+          provider, reads or stores sign-in or credential files, adds a provider API key or secret, or
+          needs network access, sign-in or quota for the automated tests to pass. Fakes, the scripted adapter,
+          the shipped fake model service, installing pinned tools in CI and checking documentation links are
+          allowed. Pass otherwise.
+      - name: Safe to publish
+        mode: error
+        instructions: |
+          Fail if any added file or text contains a credential, token, private key, real email address, account
+          ID, private filesystem path (such as /Users/<name>/ or /home/<name>/), raw harness session log or
+          proprietary prompt. Invented placeholders are fine. Pass otherwise.
+
+  finishing_touches:                        # code comes through tickets and their tests, not bot commits
+    unit_tests: { enabled: false }
+    autofix: { enabled: false }
+    simplify: { enabled: false }
+    fix_ci: { enabled: false }
+    resolve_merge_conflict: { enabled: false }
+
+  tools:
+    golangci-lint: { enabled: true }        # reads the repo's .golangci.yml once #120 adds it
+    gitleaks: { enabled: true }
+    actionlint: { enabled: true }
+    zizmor: { enabled: true }
+    shellcheck: { enabled: true }
+    osvScanner: { enabled: true }
+    yamllint: { enabled: true }
+    skillspector: { enabled: true }         # the companion is an Agent Skill
+    markdownlint: { enabled: false }        # one-line paragraphs trip MD013; revisit with a .markdownlint.yaml
+    languagetool: { enabled: false }        # the docs follow their own house style
+
+knowledge_base:
+  code_guidelines:
+    enabled: true                           # AGENTS.md is read by default
+    filePatterns:
+      - "docs/first-release-spec.md"
+      - "GLOSSARY.md"
+      - "CONTRIBUTING.md"
+  learnings:
+    scope: local
+  jira: { usage: disabled }
+  linear: { usage: disabled }
+
+issue_enrichment:
+  auto_enrich: { enabled: false }
+  planning: { enabled: false }              # tickets are written deliberately; no bot plans on issues
+
+chat:
+  art: false
+  allow_non_org_members: false              # only collaborators can open PRs
