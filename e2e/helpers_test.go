@@ -49,20 +49,20 @@ func (s *sandbox) environ() []string {
 	return env
 }
 
-// result is what a maintainer sees after one command.
-type result struct {
+// commandOutput is what a maintainer sees after one command.
+type commandOutput struct {
 	stdout string
 	stderr string
 	exit   int
 }
 
 // run runs evalspan with args, without a terminal.
-func (s *sandbox) run(args ...string) result {
+func (s *sandbox) run(args ...string) commandOutput {
 	s.t.Helper()
 	return s.runProgram(evalspanBin, args...)
 }
 
-func (s *sandbox) runProgram(program string, args ...string) result {
+func (s *sandbox) runProgram(program string, args ...string) commandOutput {
 	s.t.Helper()
 	cmd := exec.Command(program, args...)
 	cmd.Env = s.environ()
@@ -79,7 +79,7 @@ func (s *sandbox) runProgram(program string, args ...string) result {
 		}
 		exit = exitErr.ExitCode()
 	}
-	return result{stdout: stdout.String(), stderr: stderr.String(), exit: exit}
+	return commandOutput{stdout: stdout.String(), stderr: stderr.String(), exit: exit}
 }
 
 // envelope is the versioned JSON object that `--json 1` writes to stdout.
@@ -100,13 +100,13 @@ type envelope struct {
 
 // runJSON runs evalspan with `--json 1` and parses stdout, which must hold
 // exactly one JSON object with no unknown fields.
-func (s *sandbox) runJSON(args ...string) (envelope, result) {
+func (s *sandbox) runJSON(args ...string) (envelope, commandOutput) {
 	s.t.Helper()
 	res := s.run(append([]string{"--json", "1"}, args...)...)
 	return parseEnvelope(s.t, res), res
 }
 
-func parseEnvelope(t *testing.T, res result) envelope {
+func parseEnvelope(t *testing.T, res commandOutput) envelope {
 	t.Helper()
 	dec := json.NewDecoder(strings.NewReader(res.stdout))
 	dec.DisallowUnknownFields()
@@ -132,7 +132,7 @@ func decodeData(t *testing.T, env envelope, v any) {
 }
 
 // expectError checks that a command failed with an exit code and error code.
-func expectError(t *testing.T, env envelope, res result, exit int, code string) {
+func expectError(t *testing.T, env envelope, res commandOutput, exit int, code string) {
 	t.Helper()
 	if res.exit != exit {
 		t.Errorf("exit = %d, want %d\nstdout: %s\nstderr: %s", res.exit, exit, res.stdout, res.stderr)

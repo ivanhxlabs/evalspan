@@ -55,11 +55,11 @@ func Resolve(getenv func(string) string) (Home, error) {
 			return Home{}, &RelativeError{Value: dir}
 		}
 	} else {
-		userHome := getenv("HOME")
-		if userHome == "" || !filepath.IsAbs(userHome) {
+		maintainerHome := getenv("HOME")
+		if maintainerHome == "" || !filepath.IsAbs(maintainerHome) {
 			return Home{}, errors.New("HOME isn't set to an absolute path, so EvalSpan can't find its folder")
 		}
-		dir = filepath.Join(userHome, ".evalspan")
+		dir = filepath.Join(maintainerHome, ".evalspan")
 	}
 	dir = filepath.Clean(dir)
 	if repo := enclosingRepository(dir); repo != "" {

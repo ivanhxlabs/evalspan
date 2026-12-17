@@ -34,8 +34,8 @@ func OSEnv() Env {
 	return Env{Getenv: os.Getenv, Stdout: os.Stdout, Stderr: os.Stderr}
 }
 
-// request is the parsed command line.
-type request struct {
+// commandLine is the parsed arguments.
+type commandLine struct {
 	json        bool
 	jsonVersion string
 	help        bool
@@ -110,8 +110,8 @@ func (c commandContext) fail(e *Error) int { return c.out.failure(c.action, e) }
 // parse reads flags anywhere before a passed-through program. `--` ends the
 // flags, and for `adapter register` the program's own arguments are taken
 // verbatim, so they can carry flags of their own.
-func parse(args []string) request {
-	var req request
+func parse(args []string) commandLine {
+	var req commandLine
 	setErr := func(e *Error) {
 		if req.parseErr == nil {
 			req.parseErr = e

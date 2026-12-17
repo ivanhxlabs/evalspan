@@ -18,7 +18,7 @@ import (
 // Confirmations go through here. The environment is the sandbox's, built from
 // scratch, so variables that coding agents set, such as CLAUDECODE, are
 // absent unless a test sets them.
-func (s *sandbox) runInTerminal(input string, program string, args ...string) result {
+func (s *sandbox) runInTerminal(input string, program string, args ...string) commandOutput {
 	s.t.Helper()
 	cmd := exec.Command(program, args...)
 	cmd.Env = s.environ()
@@ -66,7 +66,7 @@ func (s *sandbox) runInTerminal(input string, program string, args ...string) re
 		exit = exitErr.ExitCode()
 	}
 	// A terminal mixes stdout and stderr, and turns "\n" into "\r\n".
-	return result{stdout: strings.ReplaceAll(out.String(), "\r\n", "\n"), exit: exit}
+	return commandOutput{stdout: strings.ReplaceAll(out.String(), "\r\n", "\n"), exit: exit}
 }
 
 // The helper is what later confirmation tests rely on, so check that the
