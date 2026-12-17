@@ -33,9 +33,10 @@ func refusal(code, format string, args ...any) *Error {
 // confirm shows text and a question on the terminal and reads the answer.
 // It never reads stdout's or a pipe's input, so a script can't answer, and
 // stdout stays clean for --json 1. No flag or variable skips it.
-func confirm(getenv func(string) string, text, question string) *Error {
+func confirm(lookupEnv func(string) (string, bool), text, question string) *Error {
 	for _, name := range agentVariables {
-		if getenv(name) != "" {
+		// Set at all counts, even empty.
+		if _, set := lookupEnv(name); set {
 			return refusal("confirmation_refused_agent", "%s is set, so a coding agent may be running this command, and only a person can confirm", name)
 		}
 	}

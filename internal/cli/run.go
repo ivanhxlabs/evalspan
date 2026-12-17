@@ -191,7 +191,7 @@ func runCommand(c commandContext) int {
 	defer pr.close()
 	text := formatPreview(pr.preview)
 	question := fmt.Sprintf("Launch %d trials now?", pr.preview.Launches.Total)
-	if e := confirm(c.env.Getenv, text, question); e != nil {
+	if e := confirm(c.env.LookupEnv, text, question); e != nil {
 		return c.fail(e)
 	}
 	folder := pr.folder

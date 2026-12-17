@@ -55,6 +55,7 @@ func TestRunWithoutAConfirmationLaunchesNothing(t *testing.T) {
 		{name: "empty answer", answer: "\n", code: "confirmation_declined"},
 		{name: "other answer", answer: "sure\n", code: "confirmation_declined"},
 		{name: "CLAUDECODE set", answer: "y\n", env: map[string]string{"CLAUDECODE": "1"}, code: "confirmation_refused_agent"},
+		{name: "CLAUDECODE set and empty", answer: "y\n", env: map[string]string{"CLAUDECODE": ""}, code: "confirmation_refused_agent"},
 		{name: "CODEX_SANDBOX set", answer: "y\n", env: map[string]string{"CODEX_SANDBOX": "seatbelt"}, code: "confirmation_refused_agent"},
 		{name: "PI_CODING_AGENT set", answer: "y\n", env: map[string]string{"PI_CODING_AGENT": "true"}, code: "confirmation_refused_agent"},
 	}

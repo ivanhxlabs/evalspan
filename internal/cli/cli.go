@@ -31,14 +31,15 @@ Options:
 
 // Env is what a command can see of the process it runs in.
 type Env struct {
-	Getenv func(string) string
-	Stdout io.Writer
-	Stderr io.Writer
+	Getenv    func(string) string
+	LookupEnv func(string) (string, bool)
+	Stdout    io.Writer
+	Stderr    io.Writer
 }
 
 // OSEnv is the real process environment.
 func OSEnv() Env {
-	return Env{Getenv: os.Getenv, Stdout: os.Stdout, Stderr: os.Stderr}
+	return Env{Getenv: os.Getenv, LookupEnv: os.LookupEnv, Stdout: os.Stdout, Stderr: os.Stderr}
 }
 
 // commandLine is the parsed arguments.
