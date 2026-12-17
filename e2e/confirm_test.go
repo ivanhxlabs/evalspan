@@ -1,8 +1,16 @@
 package e2e
 
 import (
+	"bytes"
+	"context"
+	"io"
+	"os/exec"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
+
+	"github.com/creack/pty"
 )
 
 // confirmSetup registers an adapter that would pass, and writes a plan.
@@ -122,5 +130,50 @@ func TestNothingSkipsTheQuestion(t *testing.T) {
 	}
 	if replay.runs() != 0 {
 		t.Errorf("the adapter ran %d times", replay.runs())
+	}
+}
+
+func TestTheAnswerComesFromTheTerminalThatAsked(t *testing.T) {
+	t.Parallel()
+	s, replay, planPath := confirmSetup(t)
+	// The command's own terminal answers no, while its stdin is another
+	// terminal that answers yes. Only the terminal that asked counts.
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, evalspanBin, "--json", "1", "run", planPath)
+	cmd.Env = s.environ()
+	cmd.Dir = s.dir
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	terminal, tty, err := pty.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = terminal.Close() }()
+	other, otherTTY, err := pty.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = other.Close() }()
+	cmd.Stdin = otherTTY
+	cmd.Stderr = tty
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 2}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	_ = tty.Close()
+	_ = otherTTY.Close()
+	if _, err := io.WriteString(other, "y\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.WriteString(terminal, "n\n"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := waitInTerminal(ctx, cmd, terminal, 2*time.Second)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, res.stdout)
+	}
+	if res.exit != 5 || replay.runs() != 0 {
+		t.Errorf("exit %d, launches %d; stdout %s", res.exit, replay.runs(), stdout.String())
 	}
 }
