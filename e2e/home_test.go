@@ -437,11 +437,19 @@ func TestHomeOthersCanChangeIsRefused(t *testing.T) {
 				t.Errorf("the refused folder's mode changed: %v %v", info.Mode(), err)
 			}
 
-			// Control: the same registry at 0600 in a 0700 folder lists and runs.
+			// Control: the same registry at 0600 in a 0700 folder lists, runs,
+			// registers and removes.
 			chmod(t, registry, 0o600)
 			chmod(t, dir, 0o700)
 			if s.list()["replay"].Describe == nil || replay.launches() != launched+1 {
 				t.Errorf("the private registry didn't list and run: %d launches", replay.launches())
+			}
+			s.register("other", other)
+			if env, res := s.runJSON("adapter", "remove", "replay"); res.exit != 0 || !env.OK {
+				t.Errorf("remove: exit %d %s", res.exit, res.stdout)
+			}
+			if got := s.list(); len(got) != 1 || got["other"].Name == "" {
+				t.Errorf("after register and remove the list is %v, want only other", got)
 			}
 		})
 	}
@@ -483,6 +491,10 @@ func TestHomeOthersCanOnlyReadIsAccepted(t *testing.T) {
 	chmod(t, dir, 0o755)
 	if s.list()["replay"].Describe == nil || replay.launches() != 2 {
 		t.Fatalf("a readable registry didn't list and run: %d launches", replay.launches())
+	}
+	// Control: list, which writes nothing, leaves the folder as it was.
+	if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o755 {
+		t.Fatalf("list changed the folder: %v %v", info, err)
 	}
 	s.register("second", replay)
 	if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o700 {
