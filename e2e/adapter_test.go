@@ -113,19 +113,20 @@ func TestDescribeIsReadStrictly(t *testing.T) {
 		name     string
 		describe string
 		code     string
+		message  string // part of the message, which names the problem
 	}{
-		{"unknown field", strings.Replace(validDescribe, `"contractVersions"`, `"shade": "teal", "contractVersions"`, 1), "adapter_describe_invalid"},
-		{"duplicate key", strings.Replace(validDescribe, `"contractVersions": [1]`, `"contractVersions": [1], "contractVersions": [1]`, 1), "adapter_describe_invalid"},
-		{"missing harness version", strings.Replace(validDescribe, `, "version": "7.2.0"`, ``, 1), "adapter_describe_invalid"},
+		{"unknown field", strings.Replace(validDescribe, `"contractVersions"`, `"shade": "teal", "contractVersions"`, 1), "adapter_describe_invalid", "unknown field \"shade\""},
+		{"duplicate key", strings.Replace(validDescribe, `"contractVersions": [1]`, `"contractVersions": [1], "contractVersions": [1]`, 1), "adapter_describe_invalid", "duplicate key \"contractVersions\""},
+		{"missing harness version", strings.Replace(validDescribe, `, "version": "7.2.0"`, ``, 1), "adapter_describe_invalid", "missing harness.version"},
 		{"missing short model names", strings.Replace(validDescribe, `,
-  "shortModelNames": ["swift", "steady"]`, ``, 1), "adapter_describe_invalid"},
-		{"claims coverage", strings.Replace(validDescribe, `"answer",`, `"answer", "coverage",`, 1), "adapter_describe_invalid"},
-		{"unknown capability", strings.Replace(validDescribe, `"answer",`, `"telepathy",`, 1), "adapter_describe_invalid"},
-		{"contract version twice", strings.Replace(validDescribe, `"contractVersions": [1]`, `"contractVersions": [1, 1]`, 1), "adapter_describe_invalid"},
-		{"unsupported contract", strings.Replace(validDescribe, `"contractVersions": [1]`, `"contractVersions": [2]`, 1), "adapter_contract_unsupported"},
-		{"key in another case", strings.Replace(validDescribe, `"capabilities"`, `"CAPABILITIES"`, 1), "adapter_describe_invalid"},
-		{"key twice in different cases", strings.Replace(validDescribe, `"capabilities": ["answer", "requests", "results"]`, `"capabilities": ["answer"], "Capabilities": ["trace"]`, 1), "adapter_describe_invalid"},
-		{"not JSON", `"plain text, not an object"`, "adapter_describe_invalid"},
+  "shortModelNames": ["swift", "steady"]`, ``, 1), "adapter_describe_invalid", "missing shortModelNames"},
+		{"claims coverage", strings.Replace(validDescribe, `"answer",`, `"answer", "coverage",`, 1), "adapter_describe_invalid", "\"coverage\", which EvalSpan works out itself"},
+		{"unknown capability", strings.Replace(validDescribe, `"answer",`, `"telepathy",`, 1), "adapter_describe_invalid", "unknown capability \"telepathy\""},
+		{"contract version twice", strings.Replace(validDescribe, `"contractVersions": [1]`, `"contractVersions": [1, 1]`, 1), "adapter_describe_invalid", "contract version 1 twice"},
+		{"unsupported contract", strings.Replace(validDescribe, `"contractVersions": [1]`, `"contractVersions": [2]`, 1), "adapter_contract_unsupported", "supports contract versions [2]"},
+		{"key in another case", strings.Replace(validDescribe, `"capabilities"`, `"CAPABILITIES"`, 1), "adapter_describe_invalid", "unknown field \"CAPABILITIES\""},
+		{"key twice in different cases", strings.Replace(validDescribe, `"capabilities": ["answer", "requests", "results"]`, `"capabilities": ["answer"], "Capabilities": ["trace"]`, 1), "adapter_describe_invalid", "unknown field \"Capabilities\""},
+		{"not JSON", `"plain text, not an object"`, "adapter_describe_invalid", "must be an object, not string"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -133,6 +134,9 @@ func TestDescribeIsReadStrictly(t *testing.T) {
 			bad := s.newScriptedAdapter("bad", tc.describe)
 			env, res := s.runJSON(bad.registerArgs("bad")...)
 			expectError(t, env, res, 2, tc.code)
+			if !strings.Contains(env.Error.Message, tc.message) {
+				t.Errorf("message %q doesn't name the problem %q", env.Error.Message, tc.message)
+			}
 			if got := s.list(); len(got) != 0 {
 				t.Errorf("a rejected adapter was registered: %v", got)
 			}

@@ -34,8 +34,12 @@ func Decode(data []byte, v any) error {
 // explain turns encoding/json's errors into messages that name the field.
 func explain(err error) error {
 	var typeErr *json.UnmarshalTypeError
-	if errors.As(err, &typeErr) && typeErr.Field != "" {
-		return fmt.Errorf("field %q must be %s, not %s", typeErr.Field, jsonKind(typeErr.Type.Kind().String()), typeErr.Value)
+	if errors.As(err, &typeErr) {
+		want := jsonKind(typeErr.Type.Kind().String())
+		if typeErr.Field == "" {
+			return fmt.Errorf("must be %s, not %s", want, typeErr.Value)
+		}
+		return fmt.Errorf("field %q must be %s, not %s", typeErr.Field, want, typeErr.Value)
 	}
 	var syntaxErr *json.SyntaxError
 	if errors.As(err, &syntaxErr) {
