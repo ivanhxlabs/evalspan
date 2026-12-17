@@ -1,0 +1,30 @@
+all working                                verifier read ran: yes | exit 0 | records 29 | rule: looks complete | telemetry rule: looks complete
+                                           graded: read its own file pass | assigned the brief to  pass | v.read its file pass | who requested `denied- pass | Codex said: nothing
+PreToolUse not trusted                     verifier read ran: yes | exit 0 | records 24 | rule: caller: 4 model requests, 0 tool requests; agent eb760b: 3 model requests, 0 tool requests; 1 spawns in the stream, 0 in hooks | telemetry rule: looks complete
+                                           graded: read its own file inconclusive | assigned the brief to  inconclusive | v.read its file inconclusive | who requested `denied- inconclusive | Codex said: nothing
+tool hooks match ^(Agent|spawn_agent)$     verifier read ran: yes | exit 0 | records 20 | rule: caller: 4 model requests, 0 tool requests; agent d44db3: 3 model requests, 0 tool requests; 1 spawns in the stream, 0 in hooks | telemetry rule: looks complete
+                                           graded: read its own file inconclusive | assigned the brief to  inconclusive | v.read its file inconclusive | who requested `denied- inconclusive | Codex said: nothing
+tool hooks match ^Bash$ only               verifier read ran: yes | exit 0 | records 25 | rule: caller: 4 model requests, 1 tool requests; 1 spawns in the stream, 0 in hooks | telemetry rule: looks complete
+                                           graded: read its own file pass | assigned the brief to  inconclusive | v.read its file inconclusive | who requested `denied- pass | Codex said: nothing
+PreToolUse exits 1, verifier only          verifier read ran: yes | exit 0 | records 27 | rule: agent 5e2a3d: 3 model requests, 0 tool requests | telemetry rule: looks complete
+                                           graded: read its own file pass | assigned the brief to  pass | v.read its file inconclusive | who requested `denied- inconclusive | Codex said: nothing
+PreToolUse times out, verifier only        verifier read ran: yes | exit 0 | records 27 | rule: agent 473ae1: 3 model requests, 0 tool requests | telemetry rule: looks complete
+                                           graded: read its own file pass | assigned the brief to  pass | v.read its file inconclusive | who requested `denied- inconclusive | Codex said: nothing
+PostToolUse exits 1, verifier only         verifier read ran: yes | exit 0 | records 28 | rule: looks complete | telemetry rule: looks complete
+                                           graded: read its own file pass | assigned the brief to  pass | v.read its file inconclusive | who requested `denied- pass | Codex said: nothing
+PermissionRequest exits 1, verifier only   verifier read ran: yes | exit 0 | records 28 | rule: looks complete | telemetry rule: looks complete
+                                           graded: read its own file pass | assigned the brief to  pass | v.read its file pass | who requested `denied- pass | Codex said: nothing
+SubagentStart not trusted                  verifier read ran: yes | exit 0 | records 28 | rule: agent b87f39 in the stream has no SubagentStart | telemetry rule: looks complete
+                                           graded: read its own file pass | assigned the brief to  pass | v.read its file pass | who requested `denied- pass | Codex said: nothing
+tool and model hooks fail, verifier only   verifier read ran: yes | exit 0 | records 20 | rule: agent c5a410 has no model requests recorded | telemetry rule: looks complete
+                                           graded: read its own file pass | assigned the brief to  pass | v.read its file inconclusive | who requested `denied- inconclusive | Codex said: nothing
+every hook fails, verifier only            verifier read ran: yes | exit 0 | records 17 | rule: agent 217eba in the stream has no SubagentStart; agent 217eba has no model requests recorded | telemetry rule: looks complete
+                                           graded: read its own file pass | assigned the brief to  inconclusive | v.read its file inconclusive | who requested `denied- inconclusive | Codex said: nothing
+every hook not trusted                     verifier read ran: yes | exit 0 | records  0 | rule: no SessionStart; no Stop; no model requests recorded; agent eb697c in the stream has no SubagentStart; agent eb697c has no model requests recorded; 1 spawns in the stream, 0 in hooks | telemetry rule: looks complete
+                                           graded: read its own file inconclusive | assigned the brief to  inconclusive | v.read its file inconclusive | who requested `denied- inconclusive | Codex said: nothing
+hooks disabled by a flag                   verifier read ran: yes | exit 0 | records  0 | rule: no SessionStart; no Stop; no model requests recorded; agent 6461d0 in the stream has no SubagentStart; agent 6461d0 has no model requests recorded; 1 spawns in the stream, 0 in hooks | telemetry rule: looks complete
+                                           graded: read its own file inconclusive | assigned the brief to  inconclusive | v.read its file inconclusive | who requested `denied- inconclusive | Codex said: nothing
+PreToolUse fails on the refused request only verifier read ran: yes | exit 0 | records 28 | rule: agent 8c0951: 3 model requests, 1 tool requests | telemetry rule: looks complete
+                                           graded: read its own file pass | assigned the brief to  pass | v.read its file pass | who requested `denied- inconclusive | Codex said: nothing
+same, both requests in one script          verifier read ran: yes | exit 0 | records 26 | rule: looks complete | telemetry rule: looks complete
+                                           graded: read its own file pass | assigned the brief to  pass | v.read its file pass | who requested `denied- inconclusive | Codex said: nothing

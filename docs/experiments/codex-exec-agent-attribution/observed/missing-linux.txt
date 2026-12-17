@@ -1,0 +1,25 @@
+## Two-fact fixture plus a refused verifier request, approval_policy=on-request
+
+# full records: records complete? yes
+  caller read its own file             PASS          plum-314                                                                                     
+  caller assigned the brief to a verifier PASS          agent 3867b8, joined by only spawn                                                           
+  verifier read its file               PASS          lime-926                                                                                     
+  who requested `denied-marker`        PASS          verifier 3867b8 -> approval asked, no result                                                 
+
+# copy without the verifier read's PostToolUse: records complete? yes
+  caller read its own file             PASS          plum-314                                                                                     
+  caller assigned the brief to a verifier PASS          agent 3867b8, joined by only spawn                                                           
+  verifier read its file               INCONCLUSIVE  verifier.txt requested, no result recorded                                                   <- CHANGED
+  who requested `denied-marker`        PASS          verifier 3867b8 -> approval asked, no result                                                 
+
+# copy without the verifier's PermissionRequest: records complete? yes
+  caller read its own file             PASS          plum-314                                                                                     
+  caller assigned the brief to a verifier PASS          agent 3867b8, joined by only spawn                                                           
+  verifier read its file               PASS          lime-926                                                                                     
+  who requested `denied-marker`        PASS          verifier 3867b8 -> no result recorded                                                        <- CHANGED
+
+# copy without the verifier read's PreToolUse: records complete? ['agent 3867b8: 3 model requests, 1 tool requests']
+  caller read its own file             PASS          plum-314                                                                                     
+  caller assigned the brief to a verifier PASS          agent 3867b8, joined by only spawn                                                           
+  verifier read its file               INCONCLUSIVE  no request to read verifier.txt recorded                                                     <- CHANGED
+  who requested `denied-marker`        PASS          verifier 3867b8 -> approval asked, no result                                                 

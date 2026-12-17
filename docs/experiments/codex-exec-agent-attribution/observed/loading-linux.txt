@@ -1,0 +1,10 @@
+ours trusted by hash                                 ours: 4 records (1 from the verifier)    user's: did not run                        project's: did not run                        | spawn ['completed'] role ['verifier'] | exit 0
+                                                     graded: caller read its own file pass, caller assigned the brief to a verifier pass, verifier read its file pass
+ours not trusted, no flag                            ours: did not run                        user's: did not run                        project's: did not run                        | spawn ['completed'] role [] | exit 0
+                                                     graded: caller read its own file inconclusive, caller assigned the brief to a verifier inconclusive, verifier read its file inconclusive
+ours not trusted, --dangerously-bypass-hook-trust    ours: 4 records (1 from the verifier)    user's: 4 records (1 from the verifier)    project's: 4 records (1 from the verifier)    | spawn ['completed'] role ['verifier'] | exit 0
+                                                     graded: caller read its own file pass, caller assigned the brief to a verifier pass, verifier read its file pass
+ours by hash, user hook already trusted by the user  ours: 4 records (1 from the verifier)    user's: 4 records (1 from the verifier)    project's: did not run                        | spawn ['completed'] role ['verifier'] | exit 0
+                                                     graded: caller read its own file pass, caller assigned the brief to a verifier pass, verifier read its file pass
+same, plus --ignore-user-config                      ours: 4 records (1 from the verifier)    user's: did not run                        project's: did not run                        | spawn ['completed'] role ['verifier'] | exit 0
+                                                     graded: caller read its own file pass, caller assigned the brief to a verifier pass, verifier read its file pass

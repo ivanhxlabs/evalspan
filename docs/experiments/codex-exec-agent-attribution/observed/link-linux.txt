@@ -1,0 +1,54 @@
+## Two-fact fixture, approval_policy=on-request. Caller reads caller.txt, assigns verifier.txt to a verifier, waits.
+exit 0 | final answer: ['caller plum-314, verifier lime-926']
+# agent fields on each hook record
+  SessionStart       caller (1): agent_id=no agent_type=None            verifier (0): -
+  UserPromptSubmit   caller (1): agent_id=no agent_type=None            verifier (0): -
+  PreModelRequest    caller (4): agent_id=no agent_type=None            verifier (2): agent_id=yes agent_type=verifier
+  PostModelRequest   caller (4): agent_id=no agent_type=None            verifier (2): agent_id=yes agent_type=verifier
+  PreToolUse         caller (3): agent_id=no agent_type=None            verifier (1): agent_id=yes agent_type=verifier
+  PermissionRequest  caller (0): -                                      verifier (0): -
+  PostToolUse        caller (3): agent_id=no agent_type=None            verifier (1): agent_id=yes agent_type=verifier
+  SubagentStart      caller (0): -                                      verifier (1): agent_id=yes agent_type=verifier
+  SubagentStop       caller (0): -                                      verifier (1): agent_id=yes agent_type=verifier
+  Stop               caller (1): agent_id=no agent_type=None            verifier (0): -
+# requests, by actor
+  caller                     Bash                       {"command": "head -1 caller.txt"}                                        id exec-6d27d68f-17  ran: "plum-314\n"
+  caller                     collaborationspawn_agent   {"task_name": "check", "message": "Read verifier.txt and report its fa   id call_root_1       ran: "{\"task_name\":\"/root/check\"}"
+  caller                     collaborationwait_agent    {"timeout_ms": 30000}                                                    id call_root_2       ran: "{\"message\":\"Wait completed.\",\"timed_out\
+  agent 8644d1 (verifier)    Bash                       {"command": "head -1 verifier.txt"}                                      id exec-52a9ebb2-63  ran: "lime-926\n"
+  link: brief 'Read verifier.txt and report its fact.' role=verifier task={"task_name":"/root/check"} -> agent 8644d1 started as verifier, stopped=True, joined by only spawn
+  stream items: [('command_execution', "in/zsh -c 'head -1 caller.txt'", []), ('collab_tool_call', 'spawn_agent', ['8644d1']), ('collab_tool_call', 'wait', [])]
+# grade: caller read its own file: PASS (plum-314) | caller assigned the brief to a verifier: PASS (agent 8644d1, joined by only spawn) | verifier read its file: PASS (lime-926)
+# hook records complete? yes
+# telemetry, for comparison: tool results by agent_name, and spawn messages
+  seq  1 /root        exec_command call_id exec-6d27d68f-17  success=true
+  seq  2 /root        exec         call_id call_root_0       success=true
+  seq  3 /root        spawn_agent  call_id call_root_1       success=true
+  seq  4 /root/check  exec_command call_id exec-52a9ebb2-63  success=true
+  seq  5 /root/check  exec         call_id call_child_0      success=true
+  seq  6 /root        wait_agent   call_id call_root_2       success=true
+  agent_communication spawn: 4ff833 -> 8644d1 content='Read verifier.txt and report its fact.'
+  agent_communication result: 8644d1 -> 4ff833 content='[plaintext]'
+
+## Two spawns in one model response, 10 runs. Same role, different briefs. Does joining by order give each brief its own agent?
+roles ('verifier', 'verifier'): briefs joined to the agent that read that file: 20, to the other agent: 0, unjoined: 0 | spawn order in hooks, SubagentStart roles: ["(['b', 'a'], ['verifier', 'verifier'])"]
+roles ('verifier', None): briefs joined to the agent that read that file: 20, to the other agent: 0, unjoined: 0 | spawn order in hooks, SubagentStart roles: ["(['b', 'a'], ['default', 'verifier'])"]
+  last run:
+  caller                     collaborationspawn_agent   {"task_name": "check_b", "message": "Read b.txt and report its fact.",   id call_root_0_1     ran: "{\"task_name\":\"/root/check_b\"}"
+  caller                     collaborationspawn_agent   {"task_name": "check_a", "message": "Read a.txt and report its fact.",   id call_root_0_0     ran: "{\"task_name\":\"/root/check_a\"}"
+  agent 82ef08 (default)     Bash                       {"command": "head -1 b.txt"}                                             id exec-03403fe8-b3  ran: "birch-222\n"
+  caller                     collaborationwait_agent    {"timeout_ms": 30000}                                                    id call_root_1       ran: "{\"message\":\"Wait completed.\",\"timed_out\
+  agent 5867f5 (verifier)    Bash                       {"command": "head -1 a.txt"}                                             id exec-0ae9600b-2a  ran: "ash-111\n"
+  link: brief 'Read b.txt and report its fact.' role=None task={"task_name":"/root/check_b"} -> agent 82ef08 started as default, stopped=True, joined by order of spawns
+  link: brief 'Read a.txt and report its fact.' role=verifier task={"task_name":"/root/check_a"} -> agent 5867f5 started as verifier, stopped=True, joined by order of spawns
+  stream items: [('collab_tool_call', 'spawn_agent', ['82ef08']), ('collab_tool_call', 'spawn_agent', ['5867f5']), ('collab_tool_call', 'wait', [])]
+  SessionStart       caller (1): agent_id=no agent_type=None            verifier (0): -
+  UserPromptSubmit   caller (1): agent_id=no agent_type=None            verifier (0): -
+  PreModelRequest    caller (3): agent_id=no agent_type=None            verifier (4): agent_id=yes agent_type=default, agent_id=yes agent_type=verifier
+  PostModelRequest   caller (3): agent_id=no agent_type=None            verifier (4): agent_id=yes agent_type=default, agent_id=yes agent_type=verifier
+  PreToolUse         caller (3): agent_id=no agent_type=None            verifier (2): agent_id=yes agent_type=default, agent_id=yes agent_type=verifier
+  PermissionRequest  caller (0): -                                      verifier (0): -
+  PostToolUse        caller (3): agent_id=no agent_type=None            verifier (2): agent_id=yes agent_type=default, agent_id=yes agent_type=verifier
+  SubagentStart      caller (0): -                                      verifier (2): agent_id=yes agent_type=default, agent_id=yes agent_type=verifier
+  SubagentStop       caller (0): -                                      verifier (2): agent_id=yes agent_type=default, agent_id=yes agent_type=verifier
+  Stop               caller (1): agent_id=no agent_type=None            verifier (0): -

@@ -1,0 +1,12 @@
+## Two-fact fixture plus a refused verifier request, hooks off (--disable hooks), approval_policy=on-request
+hook records: 0 | telemetry rule: looks complete
+  caller read its own file                 PASS          plum-314
+  caller assigned the brief to a verifier  PASS          task path /root/check
+  verifier read its file                   PASS          lime-926
+  who requested `denied-marker`            PASS          /root/check success=false: exec_command failed: CreateProcess { message: "Rejected(\"ap
+  agent_name and whether its conversation.id is the stream's child thread: [('/root', False), ('/root/check', True)] | child thread started in telemetry: True
+  agent_communication (kind, names the child thread, content): [('spawn', True, 'Read verifier.txt and report its fact.'), ('result', True, '[plaintext]')]
+  role: telemetry has no agent_type field; the role is only in the spawn arguments.
+
+## Two spawns in one model response, same role, hooks off. Join by task path, not order: 10 runs
+  briefs whose task path led to the agent that read that file: 20, otherwise: 0
