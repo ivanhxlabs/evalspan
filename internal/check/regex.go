@@ -187,15 +187,29 @@ func toUnits(s string) []rune {
 }
 
 // splitAstral writes a character above U+FFFF in a pattern as its two \u
-// escapes, as JavaScript reads it without the u flag.
+// escapes, as JavaScript reads it without the u flag. A backslash before it
+// escapes only its first code unit, which stays that unit, so the backslash
+// is dropped rather than left to escape the first \u.
 func splitAstral(p string) string {
 	var b strings.Builder
+	escaped := false // the previous rune is a backslash that escapes this one
 	for _, r := range p {
-		if r > 0xFFFF {
+		switch {
+		case r > 0xFFFF:
+			if escaped {
+				s := b.String()
+				b.Reset()
+				b.WriteString(s[:len(s)-1])
+			}
 			hi, lo := utf16.EncodeRune(r)
 			fmt.Fprintf(&b, `\u%04X\u%04X`, hi, lo)
-		} else {
+			escaped = false
+		case r == '\\':
 			b.WriteRune(r)
+			escaped = !escaped
+		default:
+			b.WriteRune(r)
+			escaped = false
 		}
 	}
 	return b.String()

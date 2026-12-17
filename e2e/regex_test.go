@@ -25,6 +25,12 @@ func TestRegexOnTheFinalAnswerMatchesAsJavaScriptDoes(t *testing.T) {
 		// Without the u flag an emoji is two code units, so . matches each.
 		{"emoji is two units", "🌋", `"pattern": "^..$"`, "passed"},
 		{"emoji is not one unit", "🌋", `"pattern": "^.$"`, "failed"},
+		// An escaped emoji escapes its first code unit, which is still that unit.
+		{"escaped emoji", "🌋", `"pattern": "^\\🌋$"`, "passed"},
+		{"escaped emoji, other emoji", "🌊", `"pattern": "^\\🌋$"`, "failed"},
+		// A literal U+FFFF in a pattern is kept.
+		{"U+FFFF kept", "a\uffffb", `"pattern": "a\uffffb"`, "passed"},
+		{"U+FFFF not dropped", "ab", `"pattern": "a\uffffb"`, "failed"},
 		{"dot stops at a newline", "Port\nAmsel", `"pattern": "Port.Amsel"`, "failed"},
 		{"s flag", "Port\nAmsel", `"pattern": "Port.Amsel", "flags": "s"`, "passed"},
 		{"runaway search is a grader error", strings.Repeat("a", 40) + "b", `"pattern": "^(a+)+$"`, "grader error"},
