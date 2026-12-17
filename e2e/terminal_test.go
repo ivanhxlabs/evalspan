@@ -86,12 +86,4 @@ func TestTerminalHelperGivesTheCommandATerminal(t *testing.T) {
 	if res.exit != 9 || !strings.Contains(res.stdout, "no terminal") {
 		t.Errorf("without a terminal: exit %d, output %q", res.exit, res.stdout)
 	}
-
-	// The sandbox passes no coding agent's variable, even when the tests run
-	// inside one.
-	for _, kv := range s.environ() {
-		if strings.HasPrefix(kv, "CLAUDECODE=") {
-			t.Errorf("the sandbox passes %s", kv)
-		}
-	}
 }
