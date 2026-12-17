@@ -210,16 +210,21 @@ func (f *Folder) Close() error {
 func (f *Folder) fd() int { return int(f.f.Fd()) }
 
 func (f *Folder) check() error {
-	var st unix.Stat_t
-	if err := unix.Fstat(f.fd(), &st); err != nil {
-		return &os.PathError{Op: "stat", Path: f.Dir, Err: err}
-	}
-	return checkOwner(f.Dir, true, &st)
+	return checkOpened(f.fd(), f.Dir, true)
 }
 
-// checkOwner refuses an item that isn't this account's or that the group or
+// checkOpened checks an open descriptor's owner and mode.
+func checkOpened(fd int, path string, folder bool) error {
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return &os.PathError{Op: "stat", Path: path, Err: err}
+	}
+	return checkOwnerAndMode(path, folder, &st)
+}
+
+// checkOwnerAndMode refuses an item that isn't this account's or that the group or
 // others can write. Root is another account unless EvalSpan runs as root.
-func checkOwner(path string, folder bool, st *unix.Stat_t) error {
+func checkOwnerAndMode(path string, folder bool, st *unix.Stat_t) error {
 	reason := ""
 	switch mode := st.Mode & 0o777; {
 	case int(st.Uid) != os.Geteuid():
@@ -247,7 +252,7 @@ func refuseUnopenable(dirfd int, name, path string, folder bool, openErr error) 
 	if unix.Fstatat(dirfd, name, &st, unix.AT_SYMLINK_NOFOLLOW) != nil {
 		return nil
 	}
-	return checkOwner(path, folder, &st)
+	return checkOwnerAndMode(path, folder, &st)
 }
 
 // Path returns a path inside the folder, for messages.
@@ -271,12 +276,7 @@ func (f *Folder) OpenFile(name string) (*os.File, error) {
 		return nil, &os.PathError{Op: "open", Path: path, Err: err}
 	}
 	file := os.NewFile(uintptr(fd), path)
-	var st unix.Stat_t
-	if err := unix.Fstat(fd, &st); err != nil {
-		_ = file.Close()
-		return nil, &os.PathError{Op: "stat", Path: path, Err: err}
-	}
-	if err := checkOwner(path, false, &st); err != nil {
+	if err := checkOpened(fd, path, false); err != nil {
 		_ = file.Close()
 		return nil, err
 	}
