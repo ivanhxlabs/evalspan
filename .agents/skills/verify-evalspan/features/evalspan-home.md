@@ -26,7 +26,7 @@ Preconditions:
 - **Relative.** `verify.sh exec "$RUN" relative -- /usr/bin/env EVALSPAN_HOME=rel evalspan --json 1 adapter list`. Exit 2 `invalid_home`.
 - **In a repository.** `verify.sh exec "$RUN" git-init -- /usr/bin/git init -q "$RUN/sandbox/work/repo"`, then `verify.sh exec "$RUN" in-repo -- /usr/bin/env EVALSPAN_HOME="$RUN/sandbox/work/repo/es" evalspan --json 1 adapter list`. Exit 2 `home_in_repository`, `nextAction` says to choose a folder outside any Git repository.
 - **Unusable.** `verify.sh exec "$RUN" blocker -- /usr/bin/touch "$RUN/sandbox/work/blocker"`, then register with `EVALSPAN_HOME="$RUN/sandbox/work/blocker/es"` and `--log "$L"`. Exit 6 `home_unavailable`; `$L` gains no line.
-- **Private under an open umask.** `verify.sh exec "$RUN" umask -- /bin/sh -c 'umask 000; exec evalspan adapter register priv scripted-adapter --fixture "$0"' "$F"`. `evalspan-home.ls` still shows `drwx------` and `-rw-------`.
+- **Private under an open umask.** In a fresh run (a new `launch`), make this the first register, so the folder is created under `umask 000` rather than reused: `verify.sh exec "$RUN" umask -- /bin/sh -c 'umask 000; exec evalspan adapter register priv scripted-adapter --fixture "$0"' "$F"`. `evalspan-home.ls` shows `drwx------` and `-rw-------`.
 
 ## Gotchas
 
