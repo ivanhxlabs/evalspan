@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -357,4 +358,142 @@ func checkPrivateFolder(t *testing.T, dir string) {
 	if dirs == 0 || files == 0 {
 		t.Errorf("found %d folders and %d files, want at least one of each", dirs, files)
 	}
+}
+
+// Another account that can change EvalSpan's folder or its registry could
+// choose the program EvalSpan runs, so every adapter command refuses both.
+func TestHomeOthersCanChangeIsRefused(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name             string
+		dirMode, regMode fs.FileMode
+		item             string // what the refusal names
+	}{
+		{"registry writable by the group", 0o700, 0o620, "adapters.json"},
+		{"folder writable by others", 0o702, 0o600, "evalspan-home"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSandbox(t)
+			replay := s.newScriptedAdapter("replay", validDescribe)
+			other := s.newScriptedAdapter("other", validDescribe)
+			s.register("replay", replay)
+			dir := s.env["EVALSPAN_HOME"]
+			registry := filepath.Join(dir, "adapters.json")
+			chmod(t, registry, tc.regMode)
+			chmod(t, dir, tc.dirMode)
+			before := readBytes(t, registry)
+			launched := replay.launches()
+
+			for _, args := range [][]string{
+				{"adapter", "list"},
+				other.registerArgs("other"),
+				{"adapter", "remove", "replay"},
+			} {
+				env, res := s.runJSON(args...)
+				expectError(t, env, res, 2, "home_writable_by_others")
+				if env.Error != nil && !strings.Contains(env.Error.Message, tc.item) {
+					t.Errorf("%v: message %q doesn't name %s", args, env.Error.Message, tc.item)
+				}
+				if got := readBytes(t, registry); string(got) != string(before) {
+					t.Errorf("%v changed adapters.json:\n%s", args, got)
+				}
+			}
+			if n := replay.launches(); n != launched {
+				t.Errorf("the registered adapter was launched %d more times", n-launched)
+			}
+			if n := other.launches(); n != 0 {
+				t.Errorf("the adapter being registered was launched %d times", n)
+			}
+			// The plain refusal says how to fix it.
+			res := s.run("adapter", "list")
+			if res.exit != 2 || !strings.Contains(res.stderr, "chmod go-w ") || !strings.Contains(res.stderr, "EVALSPAN_HOME") {
+				t.Errorf("plain refusal: exit %d, stderr %q", res.exit, res.stderr)
+			}
+			if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != tc.dirMode {
+				t.Errorf("the refused folder's mode changed: %v %v", info.Mode(), err)
+			}
+
+			// Control: the same registry at 0600 in a 0700 folder lists and runs.
+			chmod(t, registry, 0o600)
+			chmod(t, dir, 0o700)
+			if s.list()["replay"].Describe == nil || replay.launches() != launched+1 {
+				t.Errorf("the private registry didn't list and run: %d launches", replay.launches())
+			}
+		})
+	}
+}
+
+// A folder or registry others can only read is harmless. Writing tightens
+// the folder.
+func TestHomeOthersCanOnlyReadIsAccepted(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	replay := s.newScriptedAdapter("replay", validDescribe)
+	s.register("replay", replay)
+	dir := s.env["EVALSPAN_HOME"]
+	chmod(t, filepath.Join(dir, "adapters.json"), 0o644)
+	chmod(t, dir, 0o755)
+	if s.list()["replay"].Describe == nil || replay.launches() != 2 {
+		t.Fatalf("a readable registry didn't list and run: %d launches", replay.launches())
+	}
+	s.register("second", replay)
+	if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o700 {
+		t.Errorf("register didn't tighten the folder: %v %v", info.Mode(), err)
+	}
+}
+
+// Root is another account too, unless EvalSpan runs as root, so this needs
+// root to hand a file to someone else.
+func TestHomeOwnedByAnotherUserIsRefused(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() != 0 {
+		t.Skip("only root can give a file to another user")
+	}
+	const nobody = 65534
+	for _, item := range []string{"adapters.json", "folder"} {
+		t.Run(item, func(t *testing.T) {
+			t.Parallel()
+			s := newSandbox(t)
+			replay := s.newScriptedAdapter("replay", validDescribe)
+			s.register("replay", replay)
+			dir := s.env["EVALSPAN_HOME"]
+			target := dir
+			if item == "adapters.json" {
+				target = filepath.Join(dir, "adapters.json")
+			}
+			if err := os.Chown(target, nobody, nobody); err != nil {
+				t.Fatal(err)
+			}
+			env, res := s.runJSON("adapter", "list")
+			expectError(t, env, res, 2, "home_writable_by_others")
+			if replay.launches() != 1 {
+				t.Error("an adapter registered in a file another user owns was launched")
+			}
+			// Control: given back, it lists and runs.
+			if err := os.Chown(target, 0, 0); err != nil {
+				t.Fatal(err)
+			}
+			if s.list()["replay"].Describe == nil || replay.launches() != 2 {
+				t.Error("the registry didn't list once it was root's again")
+			}
+		})
+	}
+}
+
+func chmod(t *testing.T, path string, mode fs.FileMode) {
+	t.Helper()
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readBytes(t *testing.T, path string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
 }

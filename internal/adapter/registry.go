@@ -11,13 +11,10 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
-
-	"golang.org/x/sys/unix"
 
 	"github.com/ivanhxlabs/evalspan/internal/home"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
@@ -71,14 +68,21 @@ func (e *UnreadableError) Error() string {
 func (e *UnreadableError) Unwrap() error { return e.Err }
 
 // Load reads the registrations, sorted by name. A folder that doesn't exist
-// yet has none.
-func Load(h home.Home) ([]Registration, error) {
-	path := h.Path(registryFile)
+// yet (nil) has none.
+func Load(folder *home.Folder) ([]Registration, error) {
+	if folder == nil {
+		return nil, nil
+	}
+	path := folder.Path(registryFile)
 	// Never follow a project-supplied link or block opening a FIFO. Check
 	// the opened file, not a path that could change before the read.
-	f, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
+	f, err := folder.OpenFile(registryFile)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
+	}
+	var unsafe *home.UnsafeError
+	if errors.As(err, &unsafe) {
+		return nil, err
 	}
 	if err != nil {
 		return nil, &UnreadableError{Path: path, Err: err}
@@ -133,7 +137,7 @@ var ErrAlreadyRegistered = errors.New("already registered")
 var ErrNotRegistered = errors.New("not registered")
 
 // loadLocked holds the folder lock until the caller finishes its update or launch.
-func loadLocked(h home.Home) ([]Registration, func(), error) {
+func loadLocked(h *home.Folder) ([]Registration, func(), error) {
 	unlock, err := h.Lock()
 	if err != nil {
 		return nil, nil, err
@@ -148,7 +152,7 @@ func loadLocked(h home.Home) ([]Registration, func(), error) {
 
 // lockRegistration keeps Remove from invalidating a list entry between
 // checking it and starting the program. A name may have been reused.
-func lockRegistration(h home.Home, reg Registration) (func(), error) {
+func lockRegistration(h *home.Folder, reg Registration) (func(), error) {
 	regs, unlock, err := loadLocked(h)
 	if err != nil {
 		return nil, err
@@ -161,8 +165,8 @@ func lockRegistration(h home.Home, reg Registration) (func(), error) {
 	return unlock, nil
 }
 
-// Add saves a new registration. The folder must exist.
-func Add(h home.Home, reg Registration) error {
+// Add saves a new registration.
+func Add(h *home.Folder, reg Registration) error {
 	regs, unlock, err := loadLocked(h)
 	if err != nil {
 		return err
@@ -177,11 +181,11 @@ func Add(h home.Home, reg Registration) error {
 }
 
 // Remove deletes a registration and returns it.
-func Remove(h home.Home, name string) (Registration, error) {
-	regs, unlock, err := loadLocked(h)
-	if errors.Is(err, fs.ErrNotExist) {
-		return Registration{}, ErrNotRegistered // No folder to lock yet.
+func Remove(h *home.Folder, name string) (Registration, error) {
+	if h == nil {
+		return Registration{}, ErrNotRegistered // No folder yet.
 	}
+	regs, unlock, err := loadLocked(h)
 	if err != nil {
 		return Registration{}, err
 	}
@@ -195,7 +199,7 @@ func Remove(h home.Home, name string) (Registration, error) {
 }
 
 // save replaces the registrations while the caller holds the folder lock.
-func save(h home.Home, regs []Registration) error {
+func save(h *home.Folder, regs []Registration) error {
 	data, err := json.MarshalIndent(registry{Version: registryVersion, Adapters: regs}, "", "  ")
 	if err != nil {
 		return err

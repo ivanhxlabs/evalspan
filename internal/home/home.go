@@ -7,6 +7,7 @@
 package home
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -128,44 +129,154 @@ func realPath(path string) (string, error) {
 	return cur, nil
 }
 
-// Check reports an error when the folder exists but can't be used, or
-// can't exist because a parent isn't a folder. A missing folder is fine.
-func (h Home) Check() error {
-	info, err := os.Stat(h.Dir)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		return nil
-	case err != nil:
-		return err
-	case !info.IsDir():
-		return fmt.Errorf("%s isn't a folder", h.Dir)
-	}
-	return nil
+// UnsafeError means another account can change EvalSpan's folder or a file
+// in it, and so could choose the program EvalSpan runs.
+type UnsafeError struct {
+	Path   string
+	Folder bool   // the folder itself rather than a file in it
+	Reason string // who else can change it
 }
 
-// Ensure creates the folder if needed and makes it private.
-func (h Home) Ensure() error {
+func (e *UnsafeError) Error() string {
+	item := "the file " + e.Path
+	if e.Folder {
+		item = "EvalSpan's folder " + e.Path
+	}
+	return fmt.Sprintf("%s %s, so another account could choose the programs EvalSpan runs", item, e.Reason)
+}
+
+// Folder is EvalSpan's folder, opened once and checked. Everything EvalSpan
+// reads or writes there goes through this handle, so a folder swapped in
+// after the check is never used.
+type Folder struct {
+	Dir string
+	f   *os.File
+}
+
+// Open opens the folder and checks that no other account can change it. A
+// folder that doesn't exist yet returns nil and no error.
+func (h Home) Open() (*Folder, error) {
+	f, err := h.open()
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	return f, err
+}
+
+// Create opens the folder, creating it first if needed, and checks it.
+func (h Home) Create() (*Folder, error) {
 	if err := os.MkdirAll(h.Dir, dirMode); err != nil {
-		return err
+		return nil, err
 	}
-	return os.Chmod(h.Dir, dirMode) //nolint:gosec // G302: a folder needs 0700 to be opened
+	return h.open()
 }
 
-// Path returns a path inside the folder.
-func (h Home) Path(elem ...string) string {
-	return filepath.Join(append([]string{h.Dir}, elem...)...)
+func (h Home) open() (*Folder, error) {
+	// Dir has no links left, so a link here was swapped in.
+	fd, err := unix.Open(h.Dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		if errors.Is(err, unix.ENOTDIR) {
+			if info, statErr := os.Stat(h.Dir); statErr == nil && !info.IsDir() {
+				return nil, fmt.Errorf("%s isn't a folder", h.Dir)
+			}
+		}
+		return nil, &os.PathError{Op: "open", Path: h.Dir, Err: err}
+	}
+	folder := &Folder{Dir: h.Dir, f: os.NewFile(uintptr(fd), h.Dir)}
+	if err := folder.check(); err != nil {
+		_ = folder.Close()
+		return nil, err
+	}
+	return folder, nil
+}
+
+// Close releases the folder.
+func (f *Folder) Close() error {
+	return f.f.Close()
+}
+
+func (f *Folder) fd() int { return int(f.f.Fd()) }
+
+func (f *Folder) check() error {
+	var st unix.Stat_t
+	if err := unix.Fstat(f.fd(), &st); err != nil {
+		return &os.PathError{Op: "stat", Path: f.Dir, Err: err}
+	}
+	return checkOwner(f.Dir, true, &st)
+}
+
+// checkOwner refuses an item that isn't this account's or that the group or
+// others can write. Root is another account unless EvalSpan runs as root.
+func checkOwner(path string, folder bool, st *unix.Stat_t) error {
+	reason := ""
+	switch mode := st.Mode & 0o777; {
+	case int(st.Uid) != os.Geteuid():
+		reason = fmt.Sprintf("is owned by user %d, not you", st.Uid)
+	case mode&0o020 != 0 && mode&0o002 != 0:
+		reason = "is writable by the group and others"
+	case mode&0o020 != 0:
+		reason = "is writable by the group"
+	case mode&0o002 != 0:
+		reason = "is writable by others"
+	default:
+		return nil
+	}
+	return &UnsafeError{Path: path, Folder: folder, Reason: reason}
+}
+
+// Path returns a path inside the folder, for messages.
+func (f *Folder) Path(name string) string {
+	return filepath.Join(f.Dir, name)
+}
+
+// OpenFile opens a file in the folder for reading, without following a link
+// or blocking on a FIFO, and checks the folder and the opened file. A file
+// that doesn't exist returns an error matching fs.ErrNotExist.
+func (f *Folder) OpenFile(name string) (*os.File, error) {
+	if err := f.check(); err != nil {
+		return nil, err
+	}
+	path := f.Path(name)
+	fd, err := unix.Openat(f.fd(), name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	file := os.NewFile(uintptr(fd), path)
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		_ = file.Close()
+		return nil, &os.PathError{Op: "stat", Path: path, Err: err}
+	}
+	if err := checkOwner(path, false, &st); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	return file, nil
 }
 
 // WriteFile replaces a file in the folder in one step, readable only by the
-// maintainer. A crash leaves either the old file or the new one.
-func (h Home) WriteFile(name string, data []byte) (err error) {
-	tmp, err := os.CreateTemp(h.Dir, "."+name+".*.tmp")
-	if err != nil {
+// maintainer, and makes the folder private. A crash leaves either the old
+// file or the new one.
+func (f *Folder) WriteFile(name string, data []byte) (err error) {
+	if err := f.check(); err != nil {
 		return err
 	}
+	if err := unix.Fchmod(f.fd(), uint32(dirMode)); err != nil {
+		return &os.PathError{Op: "chmod", Path: f.Dir, Err: err}
+	}
+	var random [8]byte
+	if _, err := rand.Read(random[:]); err != nil {
+		return err
+	}
+	tmpName := fmt.Sprintf(".%s.%x.tmp", name, random)
+	fd, err := unix.Openat(f.fd(), tmpName, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, uint32(fileMode))
+	if err != nil {
+		return &os.PathError{Op: "create", Path: f.Path(tmpName), Err: err}
+	}
+	tmp := os.NewFile(uintptr(fd), f.Path(tmpName))
 	defer func() {
 		if err != nil {
-			_ = os.Remove(tmp.Name())
+			_ = unix.Unlinkat(f.fd(), tmpName, 0)
 		}
 	}()
 	if err := tmp.Chmod(fileMode); err != nil {
@@ -183,22 +294,17 @@ func (h Home) WriteFile(name string, data []byte) (err error) {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), h.Path(name))
+	if err := unix.Renameat(f.fd(), tmpName, f.fd(), name); err != nil {
+		return &os.LinkError{Op: "rename", Old: f.Path(tmpName), New: f.Path(name), Err: err}
+	}
+	return nil
 }
 
 // Lock holds an exclusive lock on the folder until unlock is called. The
 // operating system releases it if the process dies.
-func (h Home) Lock() (unlock func(), err error) {
-	f, err := os.Open(h.Dir)
-	if err != nil {
-		return nil, err
+func (f *Folder) Lock() (unlock func(), err error) {
+	if err := unix.Flock(f.fd(), unix.LOCK_EX); err != nil {
+		return nil, fmt.Errorf("lock %s: %w", f.Dir, err)
 	}
-	if err := unix.Flock(int(f.Fd()), unix.LOCK_EX); err != nil {
-		_ = f.Close()
-		return nil, fmt.Errorf("lock %s: %w", h.Dir, err)
-	}
-	return func() {
-		_ = unix.Flock(int(f.Fd()), unix.LOCK_UN)
-		_ = f.Close()
-	}, nil
+	return func() { _ = unix.Flock(f.fd(), unix.LOCK_UN) }, nil
 }
