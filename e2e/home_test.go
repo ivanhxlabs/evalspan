@@ -158,14 +158,35 @@ func TestFolderIsPrivateWhateverTheUmask(t *testing.T) {
 	}
 
 	// A permissive umask would leave new files readable by everyone.
-	args := append([]string{"-c", `umask 000; exec "$@"`, "sh", evalspanBin}, replay.registerArgs("replay")...)
-	if res := s.runProgram("/bin/sh", args...); res.exit != 0 {
+	openUmask := func(program string, args ...string) commandOutput {
+		return s.runProgram("/bin/sh", append([]string{"-c", `umask 000; exec "$@"`, "sh", program}, args...)...)
+	}
+	if res := openUmask(evalspanBin, replay.registerArgs("replay")...); res.exit != 0 {
 		t.Fatalf("register: exit %d %s", res.exit, res.stderr)
 	}
-	if res := s.runProgram("/bin/sh", "-c", `umask 000; exec "$@"`, "sh", evalspanBin, "adapter", "remove", "replay"); res.exit != 0 {
+	if res := openUmask(evalspanBin, "adapter", "remove", "replay"); res.exit != 0 {
 		t.Fatalf("remove: exit %d %s", res.exit, res.stderr)
 	}
 	s.register("replay", replay)
+
+	// Control: under the same umask, a folder and file that EvalSpan didn't
+	// make are open to everyone.
+	other := filepath.Join(s.dir, "other")
+	if res := openUmask("/bin/mkdir", other); res.exit != 0 {
+		t.Fatal(res.stderr)
+	}
+	if res := openUmask("/usr/bin/touch", filepath.Join(other, "file")); res.exit != 0 {
+		t.Fatal(res.stderr)
+	}
+	for path, want := range map[string]fs.FileMode{other: 0o777, filepath.Join(other, "file"): 0o666} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != want {
+			t.Errorf("control %s has mode %o, want %o", path, info.Mode().Perm(), want)
+		}
+	}
 
 	var files, dirs int
 	err := filepath.WalkDir(s.env["EVALSPAN_HOME"], func(path string, d fs.DirEntry, err error) error {
