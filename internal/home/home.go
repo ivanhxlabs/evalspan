@@ -165,7 +165,16 @@ func (h Home) Open() (*Folder, error) {
 
 // Create opens the folder, creating it first if needed, and checks it.
 func (h Home) Create() (*Folder, error) {
-	if err := os.MkdirAll(h.Dir, dirMode); err != nil {
+	if err := os.MkdirAll(filepath.Dir(h.Dir), dirMode); err != nil {
+		return nil, err
+	}
+	switch err := os.Mkdir(h.Dir, dirMode); {
+	case err == nil:
+		// The umask may have taken the owner's read bit, which open needs.
+		if err := os.Chmod(h.Dir, dirMode); err != nil { //nolint:gosec // G302: a folder needs 0700 to be opened
+			return nil, err
+		}
+	case !errors.Is(err, fs.ErrExist):
 		return nil, err
 	}
 	return h.open()

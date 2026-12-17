@@ -328,6 +328,28 @@ func TestFolderIsPrivateWhateverTheUmask(t *testing.T) {
 	}
 }
 
+// Under a umask that takes away the owner's read bit, a new folder is still
+// usable: EvalSpan makes it private before opening it.
+func TestNewFolderIsUsableUnderAnyUmask(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	replay := s.newScriptedAdapter("replay", validDescribe)
+	res := s.runProgram("/bin/sh", append([]string{"-c", `umask 0477; exec "$@"`, "sh", evalspanBin}, replay.registerArgs("replay")...)...)
+	if res.exit != 0 {
+		t.Fatalf("register under umask 0477: exit %d %s", res.exit, res.stderr)
+	}
+	checkPrivateFolder(t, s.env["EVALSPAN_HOME"])
+
+	// Control: under the same umask, a folder made by mkdir can't be read.
+	other := filepath.Join(s.dir, "other")
+	if res := s.runProgram("/bin/sh", "-c", `umask 0477; exec /bin/mkdir "$1"`, "sh", other); res.exit != 0 {
+		t.Fatal(res.stderr)
+	}
+	if info, err := os.Stat(other); err != nil || info.Mode().Perm()&0o400 != 0 {
+		t.Fatalf("control folder: %v %v", info, err)
+	}
+}
+
 func checkPrivateFolder(t *testing.T, dir string) {
 	t.Helper()
 	var files, dirs int
