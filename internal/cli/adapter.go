@@ -40,11 +40,14 @@ func adapterRegister(c commandContext) int {
 			return c.fail(usageError("invalid_arguments", "the program and its arguments must be valid UTF-8, and %q isn't", arg))
 		}
 	}
-	h, e := resolveHome(c.env)
-	if e != nil {
-		return c.fail(e)
+	h, folder, err := home.Open(c.env.Getenv)
+	if err != nil {
+		return c.fail(homeError(err))
 	}
-	regs, err := adapter.Load(h)
+	if folder != nil {
+		defer func() { _ = folder.Close() }()
+	}
+	regs, err := adapter.Load(folder)
 	if err != nil {
 		return c.fail(registryError(err))
 	}
@@ -66,10 +69,13 @@ func adapterRegister(c commandContext) int {
 		e.Message += ", so it wasn't registered"
 		return c.fail(e)
 	}
-	if err := h.Ensure(); err != nil {
-		return c.fail(homeUnavailable(h, err))
+	if folder == nil {
+		if folder, err = h.Create(); err != nil {
+			return c.fail(homeError(err))
+		}
+		defer func() { _ = folder.Close() }()
 	}
-	if err := adapter.Add(h, reg); err != nil {
+	if err := adapter.Add(folder, reg); err != nil {
 		if errors.Is(err, adapter.ErrAlreadyRegistered) {
 			return c.fail(alreadyRegistered(name))
 		}
@@ -83,18 +89,21 @@ func adapterList(c commandContext) int {
 	if len(c.args) != 0 || len(c.passthrough) != 0 {
 		return c.fail(usageError("invalid_arguments", "usage: evalspan adapter list"))
 	}
-	h, e := resolveHome(c.env)
-	if e != nil {
-		return c.fail(e)
+	_, folder, err := home.Open(c.env.Getenv)
+	if err != nil {
+		return c.fail(homeError(err))
 	}
-	regs, err := adapter.Load(h)
+	if folder != nil {
+		defer func() { _ = folder.Close() }()
+	}
+	regs, err := adapter.Load(folder)
 	if err != nil {
 		return c.fail(registryError(err))
 	}
 	entries := []adapterEntry{}
 	for _, reg := range regs {
 		entry := adapterEntry{Registration: reg}
-		desc, err := adapter.Describe(reg, &h, c.env.Getenv, c.env.Stderr)
+		desc, err := adapter.Describe(reg, folder, c.env.Getenv, c.env.Stderr)
 		if errors.Is(err, adapter.ErrNotRegistered) {
 			continue // Removed or replaced since the list was read.
 		}
@@ -131,11 +140,14 @@ func adapterRemove(c commandContext) int {
 	if adapter.IsBuiltIn(name) {
 		return c.fail(invalid("adapter_name_reserved", "%q is a built-in adapter and can't be removed", name))
 	}
-	h, e := resolveHome(c.env)
-	if e != nil {
-		return c.fail(e)
+	_, folder, err := home.Open(c.env.Getenv)
+	if err != nil {
+		return c.fail(homeError(err))
 	}
-	removed, err := adapter.Remove(h, name)
+	if folder != nil {
+		defer func() { _ = folder.Close() }()
+	}
+	removed, err := adapter.Remove(folder, name)
 	if errors.Is(err, adapter.ErrNotRegistered) {
 		return c.fail(notRegistered(name))
 	}
@@ -188,46 +200,47 @@ func describeError(err error) *Error {
 	}
 }
 
-func resolveHome(env Env) (home.Home, *Error) {
-	h, err := home.Resolve(env.Getenv)
-	if err == nil {
-		if err := h.Check(); err != nil {
-			return home.Home{}, homeUnavailable(h, err)
-		}
-		return h, nil
-	}
+// homeError reports a folder EvalSpan can't use.
+func homeError(err error) *Error {
 	var inRepo *home.InRepositoryError
 	var relative *home.RelativeError
+	var unsafe *home.UnsafeError
 	switch {
 	case errors.As(err, &inRepo):
 		e := invalid("home_in_repository", "%v", err)
 		e.NextAction = fmt.Sprintf("Set %s to a folder outside any Git repository.", home.EnvVar)
-		return home.Home{}, e
+		return e
 	case errors.As(err, &relative):
-		return home.Home{}, invalid("invalid_home", "%v", err)
+		return invalid("invalid_home", "%v", err)
+	case errors.As(err, &unsafe):
+		return unsafeHome(unsafe)
 	default:
-		return home.Home{}, internal("home_unavailable", "%v", err)
+		return internal("home_unavailable", "%v", err)
 	}
 }
 
-func homeUnavailable(h home.Home, err error) *Error {
-	return internal("home_unavailable", "can't use EvalSpan's folder %s: %v", h.Dir, rootCause(err))
+func unsafeHome(u *home.UnsafeError) *Error {
+	e := invalid("home_writable_by_others", "%v", u)
+	e.NextAction = fmt.Sprintf(`If it's yours, run: chmod go-w %s
+Otherwise set %s to a folder only you can write.
+Someone may already have changed the registrations. Before running another adapter command, inspect adapters.json or restore it from a trusted source.`, shellQuote(u.Path), home.EnvVar)
+	return e
 }
 
 func registryError(err error) *Error {
+	var unsafe *home.UnsafeError
+	if errors.As(err, &unsafe) {
+		return unsafeHome(unsafe)
+	}
 	return internal("registrations_unreadable", "%v", err)
 }
 
-// rootCause returns the innermost error in a chain, dropping the operation
-// and path that the message already names.
-func rootCause(err error) error {
-	for {
-		next := errors.Unwrap(err)
-		if next == nil {
-			return err
-		}
-		err = next
+// shellQuote quotes a path for a command the maintainer can paste.
+func shellQuote(s string) string {
+	if s != "" && !strings.ContainsAny(s, " \t\n'\"\\$`*?[]{}()<>|&;#~!") {
+		return s
 	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 // formatEntry shows an adapter as plain text.

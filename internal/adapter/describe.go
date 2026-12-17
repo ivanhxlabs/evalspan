@@ -127,7 +127,7 @@ var passedEnv = []string{"PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "L
 
 // Describe rechecks a saved registration before starting its program. Only
 // an explicit register request probes a new program with registeredIn nil.
-func Describe(reg Registration, registeredIn *home.Home, getenv func(string) string, stderr io.Writer) (Description, error) {
+func Describe(reg Registration, registeredIn *home.Folder, getenv func(string) string, stderr io.Writer) (Description, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), describeTimeout)
 	defer cancel()
 
@@ -150,7 +150,7 @@ func Describe(reg Registration, registeredIn *home.Home, getenv func(string) str
 	if registeredIn == nil {
 		err = cmd.Start()
 	} else {
-		unlock, lockErr := lockRegistration(*registeredIn, reg)
+		unlock, lockErr := lockRegistration(registeredIn, reg)
 		if lockErr != nil {
 			return Description{}, lockErr
 		}
