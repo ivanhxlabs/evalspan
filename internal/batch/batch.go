@@ -46,6 +46,9 @@ const attemptTimeout = 600 * time.Second
 // maxAdapterStderr bounds what is kept of an adapter's stderr.
 const maxAdapterStderr = 1 << 20
 
+// maxEvents bounds the events kept from one attempt.
+const maxEvents = 256 << 20
+
 const batchesDir = "batches"
 
 var idPattern = regexp.MustCompile(`^b-[0-9]{8}-[0-9]{6}-[0-9a-f]{8}$`)
@@ -294,18 +297,15 @@ func (o *Owner) Run(l Launch) (Trial, error) {
 	if err := attempt.WriteFile("request.json", req); err != nil {
 		return t, err
 	}
-	eventsFile, err := attempt.CreateFile("events.jsonl")
-	if err != nil {
-		return t, err
-	}
-	defer func() { _ = eventsFile.Close() }()
 
 	ctx, cancel := context.WithTimeout(context.Background(), attemptTimeout)
 	defer cancel()
 	cmd := adapter.Command(ctx, l.Registration, o.getenv, "run")
 	cmd.Stdin = bytes.NewReader(req)
-	var captured bytes.Buffer
-	cmd.Stdout = io.MultiWriter(eventsFile, &captured)
+	// Events are kept in memory and saved after the adapter exits, so a
+	// failure to save them is EvalSpan's, never the adapter's.
+	captured := &cappedBuffer{limit: maxEvents}
+	cmd.Stdout = captured
 	stderr := &cappedBuffer{limit: maxAdapterStderr}
 	cmd.Stderr = stderr
 
@@ -335,15 +335,21 @@ func (o *Owner) Run(l Launch) (Trial, error) {
 			record.ExitCode = &zero
 		}
 	}
+	if err := attempt.WriteFile("events.jsonl", captured.buf.Bytes()); err != nil {
+		return t, err
+	}
 	if err := attempt.WriteFile("adapter-stderr", stderr.buf.Bytes()); err != nil {
 		return t, err
+	}
+	if captured.overflow && problem == "" {
+		problem = fmt.Sprintf("adapter %q printed more than %d bytes of events", l.Registration.Name, maxEvents)
 	}
 	// The adapter may have replaced the file it was given; keep it private.
 	if err := attempt.MakeFilePrivate("harness-output"); err != nil && problem == "" {
 		problem = fmt.Sprintf("the harness output wasn't saved where EvalSpan asked: %v", err)
 	}
 
-	trace, readErr := events.Read(bytes.NewReader(captured.Bytes()))
+	trace, readErr := events.Read(bytes.NewReader(captured.buf.Bytes()))
 	t.Events = trace.Counts
 	if trace.Model != "" {
 		model := trace.Model
@@ -512,17 +518,20 @@ func Load(h *home.Folder, id string) (Result, error) {
 var ErrUnfinished = errors.New("the batch has no result yet")
 
 type cappedBuffer struct {
-	buf   bytes.Buffer
-	limit int
+	buf      bytes.Buffer
+	limit    int
+	overflow bool
 }
 
 func (b *cappedBuffer) Write(p []byte) (int, error) {
-	if room := b.limit - b.buf.Len(); room > 0 {
-		if len(p) > room {
+	room := b.limit - b.buf.Len()
+	if len(p) > room {
+		b.overflow = true
+		if room > 0 {
 			b.buf.Write(p[:room])
-		} else {
-			b.buf.Write(p)
 		}
+	} else {
+		b.buf.Write(p)
 	}
 	return len(p), nil // Keep draining, so the adapter never blocks.
 }
