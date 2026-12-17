@@ -62,3 +62,19 @@ func TestAnInvalidPatternIsAnInvalidCase(t *testing.T) {
 		})
 	}
 }
+
+func TestAnInvalidPatternIsNamedNotQuoted(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	replay := s.newReplayAdapter("replay", answerEvents("Port Amsel"), "", 0)
+	replay.register("replay")
+	s.writeSuite("evals/geo.json", strings.Replace(oneCaseSuite, `"pattern": "Port Amsel"`, `"pattern": "SECRET-ANSWER-42 ("`, 1))
+	env, res := s.runJSON("preview", s.writePlan("plan.json", planFor("evals/geo.json", "replay")))
+	expectError(t, env, res, 2, "case_invalid")
+	if strings.Contains(res.stdout+res.stderr, "SECRET-ANSWER-42") {
+		t.Errorf("the case's pattern reached the output: %s", res.stdout)
+	}
+	if !strings.Contains(env.Error.Message, "names-capital") || !strings.Contains(env.Error.Message, "pattern") {
+		t.Errorf("message %q doesn't name the check and field", env.Error.Message)
+	}
+}

@@ -78,7 +78,9 @@ func (r Regex) compile() (*regexp2.Regexp, error) {
 	}
 	re, err := regexp2.Compile(splitAstral(r.Pattern), opts, regexp2.OptionMaxBacktrackingStackSize(regexBacktracking))
 	if err != nil {
-		return nil, fmt.Errorf("pattern %q isn't valid: %w", r.Pattern, err)
+		// The compiler's message quotes the pattern, which a message must
+		// never do: it may hold the answer.
+		return nil, errors.New("pattern isn't a valid JavaScript regular expression")
 	}
 	return re, nil
 }
