@@ -1,0 +1,78 @@
+package check
+
+import (
+	"fmt"
+	"path"
+	"strings"
+)
+
+type FileExists struct {
+	Base
+	Path   string `json:"path"`
+	Exists bool   `json:"exists"`
+}
+
+func NewFileExists(name, category, pattern string, exists bool) (FileExists, error) {
+	if err := CheckRelative(pattern, true); err != nil {
+		return FileExists{}, fmt.Errorf("path %w", err)
+	}
+	f := FileExists{Base: Base{Name: name, Type: "file_exists", Category: category}, Path: pattern, Exists: exists}
+	f.Expected = "a file matching " + pattern + " is created during the trial"
+	if !exists {
+		f.Expected = "no file matching " + pattern + " is created during the trial"
+	}
+	return f, nil
+}
+
+func (f FileExists) ReadsFiles() bool { return true }
+
+func (f FileExists) Decide(ev Evidence) Decision {
+	if ev.Workspace == nil {
+		return Decision{Outcome: Inconclusive, Seen: "no workspace", Reason: "the workspace couldn't be compared, so created files are unknown"}
+	}
+	var matched []string
+	for _, p := range ev.Workspace.Created {
+		if MatchGlob(f.Path, p) {
+			matched = append(matched, p)
+		}
+	}
+	seen := "files created during the trial: none"
+	if len(ev.Workspace.Created) > 0 {
+		seen = "files created during the trial: " + strings.Join(ev.Workspace.Created, ", ")
+	}
+	d := Decision{Seen: seen}
+	switch {
+	case len(matched) > 0 && f.Exists:
+		d.Outcome, d.Reason = Passed, "the trial created "+strings.Join(matched, ", ")
+	case len(matched) > 0:
+		d.Outcome, d.Reason = Failed, "the trial created "+strings.Join(matched, ", ")+", and no match was allowed"
+	case f.Exists:
+		d.Outcome, d.Reason = Failed, "the trial created no file matching "+f.Path
+	default:
+		d.Outcome, d.Reason = Passed, "the trial created no file matching "+f.Path+", as required"
+	}
+	return d
+}
+
+func MatchGlob(pattern, name string) bool {
+	return matchSegments(strings.Split(pattern, "/"), strings.Split(name, "/"))
+}
+
+func matchSegments(pat, segs []string) bool {
+	if len(pat) == 0 {
+		return len(segs) == 0
+	}
+	if pat[0] == "**" {
+		for i := 0; i <= len(segs); i++ {
+			if matchSegments(pat[1:], segs[i:]) {
+				return true
+			}
+		}
+		return false
+	}
+	if len(segs) == 0 {
+		return false
+	}
+	ok, err := path.Match(pat[0], segs[0])
+	return err == nil && ok && matchSegments(pat[1:], segs[1:])
+}

@@ -151,7 +151,12 @@ type confirmedOutput struct {
 
 func (s *sandbox) runAnswering(answer string, args ...string) confirmedOutput {
 	s.t.Helper()
-	ctx, cancel := context.WithTimeout(s.t.Context(), 60*time.Second)
+	return s.runAnsweringWithin(60*time.Second, answer, args...)
+}
+
+func (s *sandbox) runAnsweringWithin(limit time.Duration, answer string, args ...string) confirmedOutput {
+	s.t.Helper()
+	ctx, cancel := context.WithTimeout(s.t.Context(), limit)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, evalspanBin, args...) //nolint:gosec // G204: evalspanBin is the executable TestMain built.
 	cmd.Env = s.environ()

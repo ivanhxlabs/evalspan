@@ -4,10 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/ivanhxlabs/evalspan/internal/check"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
@@ -29,8 +32,8 @@ type nativeCase struct {
 	Description     *string         `json:"description"`
 	ExpectedOutcome *string         `json:"expected_outcome"`
 	Tags            *[]string       `json:"tags"`
-	Files           json.RawMessage `json:"files" built:"no"`
-	Setup           json.RawMessage `json:"setup" built:"no"`
+	Files           *[]string       `json:"files"`
+	Setup           *string         `json:"setup"`
 	SkillName       json.RawMessage `json:"skill_name" built:"no"`
 	AppendSystem    json.RawMessage `json:"append_system_prompt" built:"no"`
 	AllowedTools    json.RawMessage `json:"allowed_tools" built:"no"`
@@ -46,10 +49,10 @@ type rawCheck struct {
 	Name       *string         `json:"name"`
 	Type       *string         `json:"type"`
 	Category   *string         `json:"category"`
-	Pattern    *string         `json:"pattern"`
-	Flags      *string         `json:"flags"`
-	Match      *string         `json:"match"`
-	Target     *string         `json:"target"`
+	Pattern    *string         `json:"pattern" only:"regex"`
+	Flags      *string         `json:"flags" only:"regex"`
+	Match      *string         `json:"match" only:"regex"`
+	Target     json.RawMessage `json:"target"`
 	Weight     json.RawMessage `json:"weight" built:"no"`
 	Arm        json.RawMessage `json:"arm" built:"no"`
 	Actor      json.RawMessage `json:"actor" built:"no"`
@@ -60,8 +63,8 @@ type rawCheck struct {
 	Max        json.RawMessage `json:"max" only:"tool_used"`
 	Before     json.RawMessage `json:"before" only:"tool_order"`
 	After      json.RawMessage `json:"after" only:"tool_order"`
-	Path       json.RawMessage `json:"path" only:"file_exists"`
-	Exists     json.RawMessage `json:"exists" only:"file_exists"`
+	Path       *string         `json:"path" only:"file_exists"`
+	Exists     *bool           `json:"exists" only:"file_exists"`
 	Criteria   json.RawMessage `json:"criteria" only:"llm"`
 	Focus      json.RawMessage `json:"focus" only:"llm"`
 }
@@ -76,12 +79,28 @@ type Case struct {
 	Name   string        `json:"name,omitempty"`
 	Prompt string        `json:"prompt"`
 	Runs   int           `json:"runs"`
-	Checks []check.Regex `json:"checks"`
+	Inputs []Input       `json:"inputs"`
+	Setup  *Setup        `json:"setup"`
+	Checks []check.Check `json:"checks"`
+}
+
+type Input struct {
+	Entry string `json:"entry"`
+	From  string `json:"from"`
+	To    string `json:"to"`
+	Dir   bool   `json:"dir"`
+}
+
+const SetupLimit = 120 * time.Second
+
+type Setup struct {
+	Entry string `json:"entry"`
+	Path  string `json:"path"`
 }
 
 func (c Case) Ref() string { return c.Suite + ":" + strconv.FormatInt(c.ID, 10) }
 
-func readSuite(alias, where string, data []byte) ([]Case, error) {
+func readSuite(alias, where, dir string, data []byte) ([]Case, error) {
 	fail := func(format string, args ...any) ([]Case, error) {
 		return nil, &Error{Code: "case_invalid", Message: where + ": " + fmt.Sprintf(format, args...)}
 	}
@@ -126,9 +145,31 @@ func readSuite(alias, where string, data []byte) ([]Case, error) {
 		if nc.Checks == nil || len(*nc.Checks) == 0 {
 			return fail(`%s needs at least one entry in "checks"`, at)
 		}
-		c := Case{Suite: alias, ID: *nc.ID, Prompt: *nc.Prompt, Runs: runs}
+		c := Case{Suite: alias, ID: *nc.ID, Prompt: *nc.Prompt, Runs: runs, Inputs: []Input{}}
 		if nc.Name != nil {
 			c.Name = *nc.Name
+		}
+		if nc.Files != nil {
+			for _, entry := range *nc.Files {
+				in, err := readInput(dir, entry)
+				if err != nil {
+					return fail("%s: input %v", at, err)
+				}
+				c.Inputs = append(c.Inputs, in)
+			}
+			if err := checkInputs(c); err != nil {
+				return fail("%v", err)
+			}
+		}
+		if nc.Setup != nil {
+			script, err := within(dir, *nc.Setup)
+			if err != nil {
+				return fail("%s: setup script %v", at, err)
+			}
+			if info, err := os.Stat(script); err != nil || !info.Mode().IsRegular() {
+				return fail("%s: setup script %q isn't a file", at, *nc.Setup)
+			}
+			c.Setup = &Setup{Entry: *nc.Setup, Path: script}
 		}
 		names := map[string]bool{}
 		for j, rc := range *nc.Checks {
@@ -141,10 +182,10 @@ func readSuite(alias, where string, data []byte) ([]Case, error) {
 				}
 				return fail("%v", err)
 			}
-			if names[chk.Name] {
-				return fail("%s has two checks named %q", at, chk.Name)
+			if names[chk.Info().Name] {
+				return fail("%s has two checks named %q", at, chk.Info().Name)
 			}
-			names[chk.Name] = true
+			names[chk.Info().Name] = true
 			c.Checks = append(c.Checks, chk)
 		}
 		cases = append(cases, c)
@@ -152,9 +193,12 @@ func readSuite(alias, where string, data []byte) ([]Case, error) {
 	return cases, nil
 }
 
-func readCheck(rc rawCheck, at string) (check.Regex, error) {
-	fail := func(format string, args ...any) (check.Regex, error) {
-		return check.Regex{}, &Error{Code: "case_invalid", Message: at + ": " + fmt.Sprintf(format, args...)}
+func readCheck(rc rawCheck, at string) (check.Check, error) {
+	fail := func(format string, args ...any) (check.Check, error) {
+		return nil, &Error{Code: "case_invalid", Message: at + ": " + fmt.Sprintf(format, args...)}
+	}
+	notBuilt := func(field, format string, args ...any) (check.Check, error) {
+		return nil, &Error{Code: "check_field_not_built", Message: at + ": " + fmt.Sprintf(format, args...), Field: field}
 	}
 	if rc.Name == nil || strings.TrimSpace(*rc.Name) == "" {
 		return fail(`needs a nonblank "name"`)
@@ -165,14 +209,14 @@ func readCheck(rc rawCheck, at string) (check.Regex, error) {
 	}
 	typ := *rc.Type
 	switch {
-	case typ == "regex":
+	case typ == "regex", typ == "file_exists":
 	case slices.Contains(checkTypes, typ):
-		return check.Regex{}, &Error{Code: "check_type_not_built", Message: fmt.Sprintf("%s: check type %q isn't built in this EvalSpan yet", at, typ), Field: typ}
+		return nil, &Error{Code: "check_type_not_built", Message: fmt.Sprintf("%s: check type %q isn't built in this EvalSpan yet", at, typ), Field: typ}
 	default:
 		return fail("unknown check type %q; the types are %s", typ, strings.Join(checkTypes, ", "))
 	}
 	if f := unbuilt(rc); f != "" {
-		return check.Regex{}, &Error{Code: "check_field_not_built", Message: fmt.Sprintf("%s: check field %q isn't built in this EvalSpan yet", at, f), Field: f}
+		return notBuilt(f, "check field %q isn't built in this EvalSpan yet", f)
 	}
 	if f, owner := foreignField(rc, typ); f != "" {
 		return fail("field %q belongs to %s checks, not %s", f, owner, typ)
@@ -184,8 +228,51 @@ func readCheck(rc rawCheck, at string) (check.Regex, error) {
 		}
 		category = *rc.Category
 	}
-	if rc.Target != nil && *rc.Target != "last_message" {
-		return check.Regex{}, &Error{Code: "check_field_not_built", Message: fmt.Sprintf("%s: only target \"last_message\" is built in this EvalSpan yet", at), Field: "target"}
+	if typ == "file_exists" {
+		if rc.Path == nil {
+			return fail(`needs a "path"`)
+		}
+		exists := true
+		if rc.Exists != nil {
+			exists = *rc.Exists
+		}
+		f, err := check.NewFileExists(*rc.Name, category, *rc.Path, exists)
+		if err != nil {
+			return fail("%v", err)
+		}
+		return f, nil
+	}
+	file := ""
+	if rc.Target != nil {
+		var name string
+		var target struct {
+			Source *string `json:"source"`
+			Path   *string `json:"path"`
+		}
+		switch {
+		case strictjson.Decode(rc.Target, &name) == nil:
+			if name == "trace" || name == "files" {
+				return notBuilt("target", "target %q isn't built in this EvalSpan yet", name)
+			}
+			if name != "last_message" {
+				return fail(`unknown target %q; use "last_message" or {"source": "file", "path": PATH}`, name)
+			}
+		case strictjson.Decode(rc.Target, &target) == nil:
+			if target.Source == nil || *target.Source != "file" {
+				return fail(`a target object needs "source": "file"`)
+			}
+			if target.Path == nil {
+				return fail(`a file target needs a "path"`)
+			}
+			file = *target.Path
+			if file == "" {
+				return fail("target path is empty")
+			}
+		default:
+			if err := strictjson.Decode(rc.Target, &target); err != nil {
+				return fail("target: %v", err)
+			}
+		}
 	}
 	if rc.Pattern == nil {
 		return fail(`needs a "pattern"`)
@@ -197,7 +284,7 @@ func readCheck(rc rawCheck, at string) (check.Regex, error) {
 	if rc.Match != nil {
 		match = *rc.Match
 	}
-	r, err := check.NewRegex(*rc.Name, category, *rc.Pattern, flags, match)
+	r, err := check.NewRegex(*rc.Name, category, *rc.Pattern, flags, match, file)
 	if err != nil {
 		return fail("%v", err)
 	}
@@ -229,4 +316,87 @@ func foreignField(rc rawCheck, typ string) (field, owner string) {
 func jsonName(f reflect.StructField) string {
 	name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
 	return name
+}
+
+func within(dir, entry string) (string, error) {
+	if err := check.CheckRelative(entry, false); err != nil {
+		return "", err
+	}
+	full := filepath.Join(dir, filepath.FromSlash(entry))
+	real, err := filepath.EvalSymlinks(full)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("%q doesn't exist", entry)
+		}
+		return "", fmt.Errorf("%q can't be read: %w", entry, err)
+	}
+	realDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", err
+	}
+	if rel, err := filepath.Rel(realDir, real); err != nil || !filepath.IsLocal(rel) {
+		return "", fmt.Errorf("%q leaves the suite's folder through a link", entry)
+	}
+	return real, nil
+}
+
+func readInput(dir, entry string) (Input, error) {
+	real, err := within(dir, entry)
+	if err != nil {
+		return Input{}, err
+	}
+	info, err := os.Lstat(real)
+	if err != nil {
+		return Input{}, fmt.Errorf("%q can't be read: %w", entry, err)
+	}
+	in := Input{Entry: entry, From: real, To: entry, Dir: info.IsDir()}
+	if !in.Dir && !info.Mode().IsRegular() {
+		return Input{}, fmt.Errorf("%q is neither a file nor a folder", entry)
+	}
+	if in.Dir {
+		err := filepath.WalkDir(real, func(p string, d os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() || d.Type().IsRegular() {
+				return nil
+			}
+			rel, _ := filepath.Rel(dir, p)
+			return fmt.Errorf("%q holds %q, which is neither a file nor a folder", entry, filepath.ToSlash(rel))
+		})
+		if err != nil {
+			return Input{}, err
+		}
+	}
+	return in, nil
+}
+
+func overlaps(a, b string) bool {
+	return a == b || strings.HasPrefix(b, a+"/") || strings.HasPrefix(a, b+"/")
+}
+
+func checkInputs(c Case) error {
+	for i, a := range c.Inputs {
+		for _, b := range c.Inputs[i+1:] {
+			if overlaps(a.To, b.To) {
+				return fmt.Errorf("case %s: inputs %q and %q collide at %q in the workspace", c.Ref(), a.Entry, b.Entry, shorter(a.To, b.To))
+			}
+		}
+	}
+	return nil
+}
+
+func shorter(a, b string) string {
+	if len(a) <= len(b) {
+		return a
+	}
+	return b
+}
+
+func containsPath(in Input, path string) bool {
+	if in.Dir {
+		rel, err := filepath.Rel(in.From, path)
+		return err == nil && filepath.IsLocal(rel)
+	}
+	return in.From == path
 }

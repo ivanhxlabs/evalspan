@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ivanhxlabs/evalspan/internal/check"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
 
@@ -39,10 +40,10 @@ type file struct {
 }
 
 type suiteEntry struct {
-	Format       *string         `json:"format"`
-	File         *string         `json:"file"`
-	Cases        *[]int64        `json:"cases"`
-	Destinations json.RawMessage `json:"destinations" built:"no"`
+	Format       *string            `json:"format"`
+	File         *string            `json:"file"`
+	Cases        *[]int64           `json:"cases"`
+	Destinations *map[string]string `json:"destinations"`
 }
 
 type targetEntry struct {
@@ -159,7 +160,8 @@ func Read(path string) (*Plan, error) {
 		if err != nil {
 			return nil, &Error{Code: "case_unreadable", Message: fmt.Sprintf("plan %s: can't read suite %q at %s: %v", path, alias, *entry.File, err)}
 		}
-		cases, err := readSuite(alias, *entry.File, source)
+		suiteDir := filepath.Dir(suitePath)
+		cases, err := readSuite(alias, *entry.File, suiteDir, source)
 		if err != nil {
 			return nil, err
 		}
@@ -186,6 +188,13 @@ func Read(path string) (*Plan, error) {
 			}
 			cases = selected
 		}
+		realSuite, err := filepath.EvalSymlinks(suitePath)
+		if err != nil {
+			return nil, &Error{Code: "case_unreadable", Message: fmt.Sprintf("plan %s: can't read suite %q at %s: %v", path, alias, *entry.File, err)}
+		}
+		if err := place(cases, entry.Destinations, realSuite, abs); err != nil {
+			return fail("suite %q: %v", alias, err)
+		}
 		p.Suites = append(p.Suites, Suite{Alias: alias, Format: *entry.Format, File: *entry.File, Source: source})
 		p.Cases = append(p.Cases, cases...)
 	}
@@ -207,6 +216,48 @@ func Read(path string) (*Plan, error) {
 		p.Targets = append(p.Targets, Target{Name: name, Adapter: *entry.Adapter, Model: *entry.Model})
 	}
 	return p, nil
+}
+
+func place(cases []Case, destinations *map[string]string, suite, planFile string) error {
+	used := map[string]bool{}
+	if destinations != nil {
+		for _, from := range slices.Sorted(maps.Keys(*destinations)) {
+			to := (*destinations)[from]
+			if err := check.CheckRelative(to, false); err != nil {
+				return fmt.Errorf("destination for %q: %w", from, err)
+			}
+		}
+	}
+	realPlan, err := filepath.EvalSymlinks(planFile)
+	if err != nil {
+		return err
+	}
+	for i := range cases {
+		for j, in := range cases[i].Inputs {
+			if destinations != nil {
+				if to, ok := (*destinations)[in.Entry]; ok {
+					cases[i].Inputs[j].To = to
+					used[in.Entry] = true
+				}
+			}
+			for _, private := range []string{suite, realPlan} {
+				if containsPath(in, private) {
+					return fmt.Errorf("case %s: input %q holds %s, which a trial must never see", cases[i].Ref(), in.Entry, filepath.Base(private))
+				}
+			}
+		}
+		if err := checkInputs(cases[i]); err != nil {
+			return err
+		}
+	}
+	if destinations != nil {
+		for _, from := range slices.Sorted(maps.Keys(*destinations)) {
+			if !used[from] {
+				return fmt.Errorf("destination for %q names no input of a selected case", from)
+			}
+		}
+	}
+	return nil
 }
 
 func readRegular(path string) ([]byte, error) {

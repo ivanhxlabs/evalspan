@@ -49,6 +49,7 @@ type Trial struct {
 	Answer        *string        `json:"answer"`
 	ReportedModel *string        `json:"reportedModel"`
 	Events        map[string]int `json:"events"`
+	Created       []string       `json:"created"`
 	Findings      []Finding      `json:"findings"`
 }
 
@@ -60,6 +61,7 @@ const (
 	CutOff       TrialStatus = "cut off"
 	Incomplete   TrialStatus = "incomplete"
 	SetAside     TrialStatus = "set aside"
+	SetupError   TrialStatus = "setup error"
 )
 
 type Finding struct {
@@ -68,6 +70,7 @@ type Finding struct {
 	Check    string        `json:"check"`
 	Type     string        `json:"type"`
 	Category string        `json:"category"`
+	Reads    string        `json:"reads"`
 	Outcome  check.Outcome `json:"outcome"`
 	Reason   string        `json:"reason"`
 	Matches  *int          `json:"matches,omitempty"`
@@ -151,7 +154,7 @@ func (r Result) validate(id string) error {
 				if t.Events["end"] != 0 {
 					return fmt.Errorf("unexpected end at attempt %d", attempt)
 				}
-			case AdapterError, SetAside:
+			case AdapterError, SetAside, SetupError:
 			default:
 				return fmt.Errorf("invalid status at attempt %d", attempt)
 			}
@@ -162,13 +165,13 @@ func (r Result) validate(id string) error {
 			checks := map[string]bool{}
 			for _, f := range t.Findings {
 				if f.Check == "" || checks[f.Check] || f.Expected == "" || f.Seen == "" || f.Reason == "" ||
-					f.Type != "regex" || f.Category == "" || f.Matches != nil && *f.Matches < 0 {
+					f.Type != "regex" && f.Type != "file_exists" || f.Category == "" || f.Reads != "answer" && f.Reads != "files" || f.Matches != nil && *f.Matches < 0 {
 					return fmt.Errorf("invalid finding at attempt %d", attempt)
 				}
 				checks[f.Check] = true
 				switch f.Outcome {
 				case check.Passed, check.Failed, check.GraderError:
-					if t.Answer == nil || t.Status == AdapterError {
+					if t.Status == AdapterError || t.Status == SetupError || f.Reads == "answer" && t.Answer == nil {
 						return fmt.Errorf("unsupported finding at attempt %d", attempt)
 					}
 				case check.Inconclusive:

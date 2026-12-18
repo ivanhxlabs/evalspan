@@ -3,9 +3,11 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,10 +28,13 @@ type runFixture struct {
 	ReplaceOutputWithLinkTo     string            `json:"replaceOutputWithLinkTo"`
 	ReplaceOutputWithHardLinkTo string            `json:"replaceOutputWithHardLinkTo"`
 	HardLinkLaunchLogTo         string            `json:"hardLinkLaunchLogTo"`
+	RecordWorkspaceTo           string            `json:"recordWorkspaceTo"`
+	WriteFiles                  map[string]string `json:"writeFiles"`
 }
 
 type runRequest struct {
 	HarnessOutput string `json:"harnessOutput"`
+	Workspace     string `json:"workspace"`
 }
 
 func main() {
@@ -113,6 +118,50 @@ func appendLine(path, line string) error {
 	return f.Close()
 }
 
+func touchWorkspace(run *runFixture, workspace string) error {
+	if run.RecordWorkspaceTo == "" && len(run.WriteFiles) == 0 {
+		return nil
+	}
+	if workspace == "" {
+		return errors.New("the request names no workspace")
+	}
+	if run.RecordWorkspaceTo != "" {
+		seen := map[string]string{}
+		err := filepath.WalkDir(workspace, func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() {
+				return err
+			}
+			rel, err := filepath.Rel(workspace, path)
+			if err != nil {
+				return err
+			}
+			data, err := os.ReadFile(path) //nolint:gosec // G304: the fake reads the workspace EvalSpan gave it.
+			if err != nil {
+				return err
+			}
+			seen[filepath.ToSlash(rel)] = string(data)
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		record, _ := json.Marshal(map[string]any{"workspace": workspace, "files": seen})
+		if err := os.WriteFile(run.RecordWorkspaceTo, record, 0o600); err != nil {
+			return err
+		}
+	}
+	for rel, content := range run.WriteFiles {
+		path := filepath.Join(workspace, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			return err
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func replay(fx fixture, requestsPath string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if fx.Run == nil {
 		diagnosticln(stderr, "the fixture has no run")
@@ -139,6 +188,10 @@ func replay(fx fixture, requestsPath string, stdin io.Reader, stdout, stderr io.
 		return 1
 	}
 	if _, err := io.WriteString(stderr, fx.Run.Stderr); err != nil {
+		return 1
+	}
+	if err := touchWorkspace(fx.Run, req.Workspace); err != nil {
+		diagnosticln(stderr, err)
 		return 1
 	}
 	if fx.Run.HardLinkLaunchLogTo != "" {

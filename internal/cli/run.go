@@ -26,12 +26,24 @@ type previewCase struct {
 	Name   string         `json:"name,omitempty"`
 	Prompt string         `json:"prompt"`
 	Trials int            `json:"trials"`
-	Checks []previewCheck `json:"checks"`
+	Inputs []previewInput `json:"inputs"`
+	Setup  *previewSetup  `json:"setup"`
+	Checks []check.Check  `json:"checks"`
 }
 
-type previewCheck struct {
-	check.Regex
-	Expected string `json:"expected"`
+type previewInput struct {
+	Entry       string `json:"entry"`
+	Source      string `json:"source"`
+	Destination string `json:"destination"`
+}
+
+const setupWarning = "runs as you, outside any sandbox, in the workspace before the harness starts"
+
+type previewSetup struct {
+	Script  string `json:"script"`
+	Path    string `json:"path"`
+	Runs    string `json:"runs"`
+	Seconds int    `json:"timeoutSeconds"`
 }
 
 type previewTarget struct {
@@ -125,9 +137,12 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 		preview.Targets = append(preview.Targets, target)
 	}
 	for _, cs := range p.Cases {
-		previewed := previewCase{Case: cs.Ref(), Name: cs.Name, Prompt: cs.Prompt, Trials: p.TrialsFor(cs)}
-		for _, ch := range cs.Checks {
-			previewed.Checks = append(previewed.Checks, previewCheck{Regex: ch, Expected: ch.Expected()})
+		previewed := previewCase{Case: cs.Ref(), Name: cs.Name, Prompt: cs.Prompt, Trials: p.TrialsFor(cs), Inputs: []previewInput{}, Checks: cs.Checks}
+		for _, in := range cs.Inputs {
+			previewed.Inputs = append(previewed.Inputs, previewInput{Entry: in.Entry, Source: in.From, Destination: in.To})
+		}
+		if cs.Setup != nil {
+			previewed.Setup = &previewSetup{Script: cs.Setup.Entry, Path: cs.Setup.Path, Runs: setupWarning, Seconds: int(plan.SetupLimit.Seconds())}
 		}
 		preview.Cases = append(preview.Cases, previewed)
 		if previewed.Trials > (math.MaxInt-preview.Launches.Trials)/len(p.Targets) {
@@ -267,12 +282,30 @@ func formatPreview(p previewData) string {
 		}
 		fmt.Fprintf(&b, "Case %s, %d trial(s) per target\n", terminalText(title), cs.Trials)
 		fmt.Fprintf(&b, "  prompt: %s\n", terminalText(cs.Prompt))
+		for _, in := range cs.Inputs {
+			fmt.Fprintf(&b, "  input %s: copied to %s in the workspace\n", terminalText(in.Entry), terminalText(in.Destination))
+		}
+		if cs.Setup != nil {
+			fmt.Fprintf(&b, "  setup script %s (%s): %s, with a %d-second limit\n", terminalText(cs.Setup.Script), terminalText(cs.Setup.Path), cs.Setup.Runs, cs.Setup.Seconds)
+		}
 		for _, ch := range cs.Checks {
-			fmt.Fprintf(&b, "  check %s (%s, %s): %s\n", terminalText(ch.Name), ch.Type, ch.Category, terminalText(ch.Expected))
+			info := ch.Info()
+			fmt.Fprintf(&b, "  check %s (%s, %s): %s\n", terminalText(info.Name), info.Type, info.Category, terminalText(info.Expected))
 		}
 	}
 	fmt.Fprintf(&b, "\nLaunches: %d trial(s), %d judge vote(s), %d in total\n", p.Launches.Trials, p.Launches.Judge, p.Launches.Total)
 	b.WriteString("Tools granted: none\n")
+	scripts := 0
+	for _, cs := range p.Cases {
+		if cs.Setup != nil {
+			scripts++
+		}
+	}
+	if scripts > 0 {
+		fmt.Fprintf(&b, "Setup scripts: %d. Each %s. Only run suites you trust.\n", scripts, setupWarning)
+	} else {
+		b.WriteString("Setup scripts: none\n")
+	}
 	return b.String()
 }
 

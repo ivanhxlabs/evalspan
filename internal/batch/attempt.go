@@ -16,6 +16,7 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/events"
 	"github.com/ivanhxlabs/evalspan/internal/home"
 	"github.com/ivanhxlabs/evalspan/internal/plan"
+	"github.com/ivanhxlabs/evalspan/internal/trial"
 )
 
 const attemptTimeout = 600 * time.Second
@@ -40,6 +41,7 @@ type request struct {
 	Prompt        string   `json:"prompt"`
 	Model         string   `json:"model"`
 	Tools         []string `json:"tools"`
+	Workspace     string   `json:"workspace"`
 	HarnessOutput string   `json:"harnessOutput"`
 }
 
@@ -58,7 +60,7 @@ type launchRecord struct {
 func (o *Owner) Run(l Launch) (Trial, error) {
 	o.next++
 	n := o.next
-	t := Trial{Case: l.Case.Ref(), CaseName: l.Case.Name, Trial: l.Trial, Attempt: n, Asked: l.Case.Prompt, Events: map[string]int{}}
+	t := Trial{Case: l.Case.Ref(), CaseName: l.Case.Name, Trial: l.Trial, Attempt: n, Asked: l.Case.Prompt, Events: map[string]int{}, Created: []string{}}
 	record := launchRecord{Attempt: n, Phase: "starting", Target: l.Target.Name, Adapter: l.Registration.Name, Case: l.Case.Ref(), Trial: l.Trial}
 	if err := o.log(record); err != nil {
 		return t, err
@@ -74,6 +76,24 @@ func (o *Owner) Run(l Launch) (Trial, error) {
 	}
 	defer func() { _ = attempt.Close() }()
 
+	folders, err := trial.Build(l.Case, o.getenv)
+	if err != nil {
+		return o.setupFailed(t, record, l, err.Error())
+	}
+	defer folders.Remove()
+	setupOutput, setupErr := folders.RunSetup(l.Case.Setup, o.getenv)
+	if l.Case.Setup != nil {
+		if err := attempt.WriteFile("setup-output", setupOutput); err != nil {
+			return t, err
+		}
+	}
+	if setupErr != nil {
+		return o.setupFailed(t, record, l, setupErr.Error())
+	}
+	if err := folders.Before(); err != nil {
+		return o.setupFailed(t, record, l, fmt.Sprintf("the workspace couldn't be listed before the trial: %v", err))
+	}
+
 	output, err := attempt.CreateFile("harness-output")
 	if err != nil {
 		return t, err
@@ -81,7 +101,8 @@ func (o *Owner) Run(l Launch) (Trial, error) {
 	_ = output.Close()
 	req, _ := json.Marshal(request{
 		Contract: adapter.ContractVersion, Batch: o.ID, Case: l.Case.Ref(), Trial: l.Trial, Attempt: n,
-		Prompt: l.Case.Prompt, Model: l.Target.Model, Tools: []string{}, HarnessOutput: attempt.Path("harness-output"),
+		Prompt: l.Case.Prompt, Model: l.Target.Model, Tools: []string{}, Workspace: folders.Workspace,
+		HarnessOutput: attempt.Path("harness-output"),
 	})
 	req = append(req, '\n')
 	if err := attempt.WriteFile("request.json", req); err != nil {
@@ -178,28 +199,67 @@ func (o *Owner) Run(l Launch) (Trial, error) {
 		return t, err
 	}
 
+	evidence := check.Evidence{Answer: t.Answer}
+	created, listErr := folders.Created()
+	if listErr == nil {
+		t.Created = created
+		evidence.Workspace = &check.Workspace{Dir: folders.Workspace, Created: created}
+	}
 	for _, c := range l.Case.Checks {
-		f := Finding{Check: c.Name, Type: c.Type, Category: c.Category, Expected: c.Expected()}
-		if adapterError {
+		info := c.Info()
+		f := Finding{Check: info.Name, Type: info.Type, Category: info.Category, Expected: info.Expected, Reads: reads(c)}
+		switch {
+		case adapterError:
 			f.Outcome = check.Inconclusive
 			f.Reason = "the adapter broke its contract, so its evidence can't decide this check"
 			f.Seen = "nothing that can be trusted: " + t.Problem
-		} else {
-			d := c.Decide(t.Answer)
-			f.Outcome, f.Reason, f.Matches = d.Outcome, d.Reason, d.Matches
-			if t.Answer != nil {
-				f.Seen = "the final answer: " + *t.Answer
-			} else {
-				f.Seen = "no final answer"
-			}
+		case c.ReadsFiles() && listErr != nil:
+			f.Outcome = check.GraderError
+			f.Reason = fmt.Sprintf("the workspace couldn't be compared after the trial: %v", listErr)
+			f.Seen = "no workspace"
+		default:
+			d := c.Decide(evidence)
+			f.Outcome, f.Reason, f.Matches, f.Seen = d.Outcome, d.Reason, d.Matches, d.Seen
 		}
 		t.Findings = append(t.Findings, f)
-		grade, _ := json.Marshal(map[string]any{
-			"attempt": n, "target": l.Target.Name, "case": l.Case.Ref(), "trial": l.Trial,
-			"check": c.Name, "assessor": "evalspan", "outcome": f.Outcome, "reason": f.Reason,
-			"time": time.Now().UTC().Format(time.RFC3339Nano),
-		})
-		if err := o.folder.AppendFile("grades.jsonl", append(grade, '\n')); err != nil {
+		if err := o.grade(n, l, f); err != nil {
+			return t, err
+		}
+	}
+	return t, nil
+}
+
+func reads(c check.Check) string {
+	if c.ReadsFiles() {
+		return "files"
+	}
+	return "answer"
+}
+
+func (o *Owner) grade(n int, l Launch, f Finding) error {
+	grade, _ := json.Marshal(map[string]any{
+		"attempt": n, "target": l.Target.Name, "case": l.Case.Ref(), "trial": l.Trial,
+		"check": f.Check, "assessor": "evalspan", "outcome": f.Outcome, "reason": f.Reason,
+		"time": time.Now().UTC().Format(time.RFC3339Nano),
+	})
+	return o.folder.AppendFile("grades.jsonl", append(grade, '\n'))
+}
+
+func (o *Owner) setupFailed(t Trial, record launchRecord, l Launch, problem string) (Trial, error) {
+	t.Status = SetupError
+	t.Problem = problem
+	record.Phase = "finished"
+	record.Problem = problem
+	if err := o.log(record); err != nil {
+		return t, err
+	}
+	for _, c := range l.Case.Checks {
+		info := c.Info()
+		f := Finding{Check: info.Name, Type: info.Type, Category: info.Category, Expected: info.Expected, Reads: reads(c),
+			Outcome: check.Inconclusive, Seen: "no trial: the harness never started",
+			Reason: "setup failed before the harness started, so nothing can decide this check"}
+		t.Findings = append(t.Findings, f)
+		if err := o.grade(t.Attempt, l, f); err != nil {
 			return t, err
 		}
 	}
