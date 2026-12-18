@@ -637,3 +637,30 @@ func TestHarnessStderrStaysOutOfTheResult(t *testing.T) {
 		t.Errorf("the problem doesn't say how Claude Code ended: %s", trial.Problem)
 	}
 }
+
+func TestEndlessOutputFromClaudeCodesOwnCommandsIsCapped(t *testing.T) {
+	t.Parallel()
+	for _, sub := range []string{"--version", "auth"} {
+		t.Run(sub, func(t *testing.T) {
+			t.Parallel()
+			w := newClaudeWorld(t, false, "--reply", "Port Amsel")
+			stand := filepath.Join(w.bin, "claude")
+			if err := os.Remove(stand); err != nil {
+				t.Fatal(err)
+			}
+			script := "#!/bin/sh\nif [ \"$1\" = " + sub + " ]; then exec yes 0123456789abcdef; fi\nexec '" + claudeBin + "' \"$@\"\n"
+			if err := os.WriteFile(stand, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			planPath := w.writePlan("plan.json", claudePlan(w.writeSuite("evals/geo.json", claudeSuite), ""))
+			start := time.Now()
+			env, res := w.runJSON("preview", planPath)
+			if res.exit == 0 || env.OK {
+				t.Fatalf("preview accepted endless output: exit %d", res.exit)
+			}
+			if took := time.Since(start); took > 20*time.Second {
+				t.Errorf("preview took %s", took)
+			}
+		})
+	}
+}

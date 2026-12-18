@@ -29,6 +29,26 @@ const statusTimeout = 30 * time.Second
 
 const setupTimeout = 120 * time.Second
 
+const maxCommandOutput = 1 << 20
+
+type cappedOutput struct {
+	buf      bytes.Buffer
+	overflow bool
+	cancel   context.CancelFunc
+}
+
+func (c *cappedOutput) Write(p []byte) (int, error) {
+	if room := maxCommandOutput - c.buf.Len(); len(p) > room {
+		c.overflow = true
+		c.buf.Write(p[:max(room, 0)])
+		if c.cancel != nil {
+			c.cancel()
+		}
+		return len(p), nil
+	}
+	return c.buf.Write(p)
+}
+
 var Efforts = []string{"low", "medium", "high", "xhigh", "max"}
 
 var ShortModelNames = []string{"default", "best", "fable", "opus", "sonnet", "haiku", "sonnet[1m]", "opus[1m]", "opusplan", "opusplan[1m]"}
@@ -100,13 +120,20 @@ func Find(getenv func(string) string) (*Harness, error) {
 	cmd := exec.CommandContext(ctx, program, "--version") //nolint:gosec // G204: the maintainer's own claude on PATH is the harness EvalSpan runs.
 	cmd.Env = baseEnv(getenv, getenv("HOME"))
 	cmd.Dir = "/"
-	out, err := cmd.Output()
-	if err != nil {
+	cmd.WaitDelay = 2 * time.Second
+	version := &cappedOutput{cancel: cancel}
+	cmd.Stdout = version
+	err = cmd.Run()
+	switch {
+	case version.overflow:
+		return nil, &Problem{Code: "harness_unusable", Message: fmt.Sprintf("claude --version printed more than %d bytes", maxCommandOutput)}
+	case err != nil:
 		return nil, &Problem{Code: "harness_unusable", Message: fmt.Sprintf("claude --version failed: %v", err)}
 	}
-	m := versionPattern.FindStringSubmatch(strings.TrimSpace(string(out)))
+	out := strings.TrimSpace(version.buf.String())
+	m := versionPattern.FindStringSubmatch(out)
 	if m == nil {
-		return nil, &Problem{Code: "harness_unusable", Message: fmt.Sprintf("claude --version printed %q, not a version", strings.TrimSpace(string(out)))}
+		return nil, &Problem{Code: "harness_unusable", Message: fmt.Sprintf("claude --version printed %.80q, not a version", out)}
 	}
 	h.Version = m[1]
 	return h, nil
@@ -322,8 +349,8 @@ func (p *Prepared) runSetup() error {
 		}
 	}
 	cmd.WaitDelay = 2 * time.Second
-	var out bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &out, &out
+	out := &cappedOutput{}
+	cmd.Stdout, cmd.Stderr = out, out
 	err := cmd.Run()
 	switch {
 	case ctx.Err() != nil:
@@ -356,10 +383,13 @@ func (p *Prepared) status() (SignIn, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), statusTimeout)
 	defer cancel()
 	cmd := p.launch(ctx, "auth", "status", "--json")
-	var out bytes.Buffer
-	cmd.Stdout = &out
+	out := &cappedOutput{cancel: cancel}
+	cmd.Stdout = out
 	cmd.Stderr = io.Discard
 	err := cmd.Run()
+	if out.overflow {
+		return SignIn{}, &Problem{Code: "harness_status_failed", Message: fmt.Sprintf("claude auth status printed more than %d bytes", maxCommandOutput)}
+	}
 	if ctx.Err() != nil {
 		return SignIn{}, &Problem{Code: "harness_status_failed", Message: "claude auth status didn't answer within " + statusTimeout.String()}
 	}
@@ -369,7 +399,7 @@ func (p *Prepared) status() (SignIn, error) {
 		SubscriptionType *string `json:"subscriptionType"`
 		APIProvider      *string `json:"apiProvider"`
 	}
-	if jerr := json.Unmarshal(out.Bytes(), &reported); jerr != nil || reported.LoggedIn == nil {
+	if jerr := json.Unmarshal(out.buf.Bytes(), &reported); jerr != nil || reported.LoggedIn == nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {
 			return SignIn{}, &Problem{Code: "harness_signed_out", Message: fmt.Sprintf("claude auth status exited with status %d from the trial home. Sign in with claude, then run again", exitErr.ExitCode())}
