@@ -14,6 +14,7 @@ A maintainer names the built-in `claude-code` adapter in a plan's target. `previ
 - `cc-zsh` Claude Code is started as `HOME=<trial home> zsh -c 'exec "$@"' launch claude ...`, so whatever the trial home's `~/.zshenv` exports reaches it.
 - `cc-refresh` with an expired token, a trial and the maintainer's own session refreshing at the same moment both stay signed in; the fake provider refuses no reused refresh token.
 - `cc-model` a reply from another model than the plan's is shown: trial `status` `set aside`, `reportedModel` the other name, exit 3, and the plain result prints `model: the plan named X and the adapter reported Y`.
+- `cc-list` `adapter list` shows `claude-code` first, marked built-in, with what it describes (see adapter-list.md).
 - `cc-strict` `effort` is one of `low, medium, high, xhigh, max`; Claude Code's short names (`opus`, `sonnet`, `fable`, …) as `model` are exit 2 `plan_model_short_name`; `effort` on a registered adapter is exit 2 `plan_setting_not_built`.
 
 ## How to get to it (user POV)
