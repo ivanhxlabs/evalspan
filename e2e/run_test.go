@@ -63,11 +63,18 @@ func TestRunOneCaseAndSeeItsFinding(t *testing.T) {
 
 func TestShowWithAnUnknownIDIsAnError(t *testing.T) {
 	t.Parallel()
-	s := newSandbox(t)
+	s, _, planPath := confirmSetup(t)
+	ran := decodeResult(t, s.runAnswering("y\n", "--json", "1", "run", planPath).stdout)
 	env, res := s.runJSON("show", "b-20260101-000000-00000000")
 	expectError(t, env, res, 2, "not_found")
 	env, res = s.runJSON("show", "../../etc")
 	expectError(t, env, res, 2, "not_found")
+	env, res = s.runJSON("show", ran.Batch)
+	var shown runResult
+	decodeData(t, env, &shown)
+	if res.exit != 0 || shown.Batch != ran.Batch {
+		t.Errorf("a real batch: exit %d, shown %q, want %q", res.exit, shown.Batch, ran.Batch)
+	}
 }
 
 func TestTheAdapterGetsOneJSONRequestOnStdin(t *testing.T) {
@@ -77,6 +84,10 @@ func TestTheAdapterGetsOneJSONRequestOnStdin(t *testing.T) {
 	replay.register("replay")
 	planPath := s.writePlan("plan.json", planFor(s.writeSuite("evals/geo.json", oneCaseSuite), "replay"))
 
+	refused := s.runAnswering("n\n", "--json", "1", "run", planPath)
+	if refused.exit != 5 || replay.requestsSent() != nil {
+		t.Fatalf("refused run: exit %d, requests %q", refused.exit, replay.requestsSent())
+	}
 	res := s.runAnswering("y\n", "--json", "1", "run", planPath)
 	if res.exit != 0 {
 		t.Fatalf("run: exit %d\n%s%s", res.exit, res.stdout, res.stderr)

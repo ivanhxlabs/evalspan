@@ -127,6 +127,9 @@ func TestRunWithoutATerminalIsRefused(t *testing.T) {
 	if res.exit != 5 || res.stdout != "" || !strings.Contains(res.stderr, "terminal") {
 		t.Errorf("plain: exit %d, stdout %q, stderr %q", res.exit, res.stdout, res.stderr)
 	}
+	if res := s.runAnswering("y\n", "--json", "1", "run", planPath); res.exit != 0 || replay.runs() != 1 {
+		t.Errorf("answered yes at a terminal: exit %d, launches %d", res.exit, replay.runs())
+	}
 }
 
 func TestNothingSkipsTheQuestion(t *testing.T) {
@@ -150,6 +153,13 @@ func TestNothingSkipsTheQuestion(t *testing.T) {
 	}
 	if replay.runs() != 0 {
 		t.Errorf("the adapter ran %d times", replay.runs())
+	}
+	s.writePlan("plan.json", planFor("evals/geo.json", "replay"))
+	for _, v := range []string{"EVALSPAN_CONFIRM", "EVALSPAN_YES", "CI"} {
+		delete(s.env, v)
+	}
+	if res := s.runAnswering("y\n", "--json", "1", "run", planPath); res.exit != 0 || replay.runs() != 1 {
+		t.Errorf("answered yes at a terminal: exit %d, launches %d", res.exit, replay.runs())
 	}
 }
 

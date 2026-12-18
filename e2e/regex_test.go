@@ -16,7 +16,9 @@ func TestRegexOnTheFinalAnswerMatchesAsJavaScriptDoes(t *testing.T) {
 		{"case needs the i flag", "port amsel", `"pattern": "Port Amsel"`, "failed"},
 		{"i flag", "port amsel", `"pattern": "Port Amsel", "flags": "i"`, "passed"},
 		{"lookbehind", "Port Amsel", `"pattern": "(?<=Port )Amsel"`, "passed"},
+		{"lookbehind, other prefix", "Lindmark Amsel", `"pattern": "(?<=Port )Amsel"`, "failed"},
 		{"negative lookahead", "Port Amselby", `"pattern": "Amsel(?!by)"`, "failed"},
+		{"negative lookahead, other suffix", "Port Amsel.", `"pattern": "Amsel(?!by)"`, "passed"},
 		{"not_contains absent", "Lindmark", `"pattern": "Amsel", "match": "not_contains"`, "passed"},
 		{"not_contains present", "Port Amsel", `"pattern": "Amsel", "match": "not_contains"`, "failed"},
 		{"count exact", "a, a, a", `"pattern": "a", "match": "count:3"`, "passed"},
@@ -34,6 +36,7 @@ func TestRegexOnTheFinalAnswerMatchesAsJavaScriptDoes(t *testing.T) {
 		{"dot stops at a newline", "Port\nAmsel", `"pattern": "Port.Amsel"`, "failed"},
 		{"s flag", "Port\nAmsel", `"pattern": "Port.Amsel", "flags": "s"`, "passed"},
 		{"runaway search is a grader error", strings.Repeat("a", 40) + "b", `"pattern": "^(a+)+$"`, "grader error"},
+		{"same pattern, short answer", "aaaa", `"pattern": "^(a+)+$"`, "passed"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -57,6 +60,7 @@ func TestUnpairedJSONSurrogatesCannotBecomeReplacementCharacters(t *testing.T) {
 	for _, escape := range []string{`\ud800`, `\udfff`, `\uD800\u0041`} {
 		previewError(t, planFor("evals/geo.json", "replay"), strings.Replace(oneCaseSuite, "Port Amsel", escape, 1), "case_invalid", "unpaired UTF-16")
 	}
+	previewOK(t, planFor("evals/geo.json", "replay"), strings.Replace(oneCaseSuite, "Port Amsel", `\ud83c\udf0b`, 1))
 }
 
 func TestAnInvalidPatternIsAnInvalidCase(t *testing.T) {
@@ -68,6 +72,10 @@ func TestAnInvalidPatternIsAnInvalidCase(t *testing.T) {
 			previewError(t, planFor("evals/geo.json", "replay"), strings.Replace(oneCaseSuite, `"pattern": "Port Amsel"`, check, 1), "case_invalid", "names-capital")
 		})
 	}
+	t.Run("corrected input", func(t *testing.T) {
+		t.Parallel()
+		previewOK(t, planFor("evals/geo.json", "replay"), strings.Replace(oneCaseSuite, `"pattern": "Port Amsel"`, `"pattern": "Port \\(", "flags": "i", "match": "count:1"`, 1))
+	})
 }
 
 func TestAnInvalidPatternIsNamedNotQuoted(t *testing.T) {

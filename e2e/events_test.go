@@ -28,10 +28,11 @@ func runEvents(t *testing.T, events []string, adapterExit int) (resultTrial, run
 	return r.onlyTrial(t), r, res
 }
 
+var allNineEvents = []string{evStart, evSettings, evAgent, evRequest, evResult, evRefusal, evAnswer, evUsage, evEnd}
+
 func TestAllNineEventKindsAreAcceptedAndSaved(t *testing.T) {
 	t.Parallel()
-	all := []string{evStart, evSettings, evAgent, evRequest, evResult, evRefusal, evAnswer, evUsage, evEnd}
-	trial, r, res := runEvents(t, all, 0)
+	trial, r, res := runEvents(t, allNineEvents, 0)
 	if res.exit != 0 || trial.Status != "completed" {
 		t.Fatalf("exit %d, trial %+v", res.exit, trial)
 	}
@@ -42,6 +43,11 @@ func TestAllNineEventKindsAreAcceptedAndSaved(t *testing.T) {
 	}
 	if r.Outcome != "passed" {
 		t.Errorf("outcome %q", r.Outcome)
+	}
+	faulty := append(append([]string{}, allNineEvents[:len(allNineEvents)-1]...), `{"type":"thought","text":"hm"}`, evEnd)
+	trial, _, res = runEvents(t, faulty, 0)
+	if res.exit != 3 || trial.Status != "adapter error" {
+		t.Errorf("one unknown event among the nine: exit %d, trial %+v", res.exit, trial)
 	}
 }
 
@@ -69,6 +75,15 @@ func TestEventsAreReadStrictly(t *testing.T) {
 		{"event after end", []string{evStart, evAnswer, evEnd, evUsage}, `after the end`},
 		{"unknown end status", []string{evStart, evAnswer, `{"type":"end","status":"great","reason":"x","captured":true,"blindSpots":[]}`}, `"status"`},
 	}
+	t.Run("no fault", func(t *testing.T) {
+		t.Parallel()
+		for _, events := range [][]string{allNineEvents, {evStart, evSettings, evAnswer, evEnd}} {
+			trial, r, res := runEvents(t, events, 0)
+			if res.exit != 0 || r.Outcome != "passed" || trial.Status != "completed" || len(trial.Findings) != 1 || trial.Findings[0].Outcome != "passed" {
+				t.Errorf("exit %d outcome %q, trial %+v", res.exit, r.Outcome, trial)
+			}
+		}
+	})
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -134,6 +149,10 @@ func TestOutputCutOffIsIncomplete(t *testing.T) {
 	}
 	if f := trial.Findings[0]; f.Outcome != "inconclusive" {
 		t.Errorf("finding %+v, want inconclusive", f)
+	}
+	trial, r, res = runEvents(t, []string{evStart, evSettings, evAnswer, evEnd}, 0)
+	if res.exit != 0 || trial.Status != "completed" || r.Outcome != "passed" || len(trial.Findings) != 1 || trial.Findings[0].Outcome != "passed" {
+		t.Errorf("completed with an answer and an end: exit %d, trial %+v", res.exit, trial)
 	}
 }
 

@@ -119,11 +119,12 @@ func TestEveryExitCodeOfRun(t *testing.T) {
 		prepare func(*sandbox)
 		exit    int
 		code    string
+		finding string
 	}{
-		{name: "0 passed", events: pass, answer: "y\n", exit: 0},
-		{name: "1 a check failed", events: fail, answer: "y\n", exit: 1},
+		{name: "0 passed", events: pass, answer: "y\n", exit: 0, finding: "passed"},
+		{name: "1 a check failed", events: fail, answer: "y\n", exit: 1, finding: "failed"},
 		{name: "2 invalid plan", events: pass, suite: `{"version": 1, "evals": []}`, answer: "y\n", exit: 2, code: "case_invalid"},
-		{name: "3 incomplete", events: cutOff, answer: "y\n", exit: 3},
+		{name: "3 incomplete", events: cutOff, answer: "y\n", exit: 3, finding: "inconclusive"},
 		{name: "4 failed and incomplete", events: fail[:len(fail)-1], answer: "y\n", exit: 4},
 		{name: "5 refused", events: pass, answer: "n\n", exit: 5, code: "confirmation_declined"},
 		{name: "6 EvalSpan failed", events: pass, answer: "y\n", exit: 6, code: "batch_unwritable", prepare: func(s *sandbox) {
@@ -160,6 +161,11 @@ func TestEveryExitCodeOfRun(t *testing.T) {
 				}
 				if tc.exit == 4 && (r.Counts["failed"] != 1 || r.Counts["incompleteTrials"] != 1) {
 					t.Errorf("exit 4 counts = %v", r.Counts)
+				}
+				if tc.finding != "" {
+					if f := r.onlyTrial(t).Findings; len(f) != 1 || f[0].Check != "names-capital" || f[0].Outcome != tc.finding {
+						t.Errorf("exit %d findings %+v, want names-capital %s", tc.exit, f, tc.finding)
+					}
 				}
 			}
 			wantLaunches := 1
