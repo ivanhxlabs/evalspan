@@ -24,10 +24,6 @@ linters:
       forbid:
         - pattern: ^(os|unix|syscall)\.Chmod$
           msg: chmod an opened file or a directory descriptor, never a path that could have been replaced
-    gosec:
-      excludes:
-        - G204
-        - G304
     misspell:
       locale: US
   exclusions:

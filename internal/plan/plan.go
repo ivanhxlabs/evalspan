@@ -220,7 +220,7 @@ func readRegular(path string) ([]byte, error) {
 	if !info.Mode().IsRegular() {
 		return nil, errors.New("not a regular file")
 	}
-	return os.ReadFile(path)
+	return os.ReadFile(path) //nolint:gosec // G304: reading the plan or suite file the maintainer named is the plan boundary.
 }
 
 func validName(s string) bool {
