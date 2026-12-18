@@ -11,9 +11,16 @@ import (
 
 type Check interface {
 	Info() Base
-	ReadsFiles() bool
+	Reads() Capability
 	Decide(Evidence) Decision
 }
+
+type Capability string
+
+const (
+	Answer Capability = "answer"
+	Files  Capability = "files"
+)
 
 type Base struct {
 	Name     string `json:"name"`

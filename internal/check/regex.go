@@ -1,6 +1,7 @@
 package check
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -18,30 +19,42 @@ const (
 
 type Regex struct {
 	Base
-	Target  any    `json:"target"`
+	Target  Target `json:"target"`
 	Pattern string `json:"pattern"`
 	Flags   string `json:"flags,omitempty"`
 	Match   string `json:"match"`
-
-	file string
 
 	count       int
 	compiled    *regexp2.Regexp
 	preparation time.Duration
 }
 
-type FileTarget struct {
-	Source string `json:"source"`
-	Path   string `json:"path"`
+type Target struct {
+	File string
 }
 
-func NewRegex(name, category, pattern, flags, match, file string) (Regex, error) {
-	r := Regex{Base: Base{Name: name, Type: "regex", Category: category}, Target: "last_message", Pattern: pattern, Flags: flags, Match: match, file: file}
-	if file != "" {
-		if err := CheckRelative(file, false); err != nil {
+func (t Target) MarshalJSON() ([]byte, error) {
+	if t.File == "" {
+		return json.Marshal("last_message")
+	}
+	return json.Marshal(map[string]string{"source": "file", "path": t.File})
+}
+
+type RegexOptions struct {
+	Name, Category string
+	Pattern        string
+	Flags          string
+	Match          string
+	Target         Target
+}
+
+func NewRegex(o RegexOptions) (Regex, error) {
+	r := Regex{Base: Base{Name: o.Name, Type: "regex", Category: o.Category}, Target: o.Target, Pattern: o.Pattern, Flags: o.Flags, Match: o.Match}
+	match := o.Match
+	if r.Target.File != "" {
+		if err := CheckRelative(r.Target.File, false); err != nil {
 			return Regex{}, fmt.Errorf("target path %w", err)
 		}
-		r.Target = FileTarget{Source: "file", Path: file}
 	}
 	switch {
 	case match == "contains", match == "not_contains":
@@ -66,13 +79,18 @@ func NewRegex(name, category, pattern, flags, match, file string) (Regex, error)
 }
 
 func (r Regex) subject() string {
-	if r.file != "" {
-		return "the file " + r.file
+	if r.Target.File != "" {
+		return "the file " + r.Target.File
 	}
 	return "the final answer"
 }
 
-func (r Regex) ReadsFiles() bool { return r.file != "" }
+func (r Regex) Reads() Capability {
+	if r.Target.File != "" {
+		return Files
+	}
+	return Answer
+}
 
 func (r Regex) expected() string {
 	pattern := "/" + r.Pattern + "/" + r.Flags
@@ -112,7 +130,7 @@ func (r Regex) compile() (*regexp2.Regexp, error) {
 }
 
 func (r Regex) Decide(ev Evidence) Decision {
-	if r.file != "" {
+	if r.Target.File != "" {
 		return r.decideFile(ev.Workspace)
 	}
 	if ev.Answer == nil {
@@ -124,20 +142,21 @@ func (r Regex) Decide(ev Evidence) Decision {
 }
 
 func (r Regex) decideFile(ws *Workspace) Decision {
+	file := r.Target.File
 	if ws == nil {
 		return Decision{Outcome: Inconclusive, Seen: "no workspace", Reason: "the workspace couldn't be compared, so the file couldn't be read"}
 	}
-	text, found, err := ws.read(r.file)
+	text, found, err := ws.read(file)
 	switch {
 	case err != nil:
-		return Decision{Outcome: GraderError, Seen: "the file " + r.file + " couldn't be read", Reason: err.Error()}
+		return Decision{Outcome: GraderError, Seen: "the file " + file + " couldn't be read", Reason: err.Error()}
 	case !found && r.Match == "contains", !found && r.count > 0:
-		return Decision{Outcome: Failed, Seen: "no file " + r.file, Reason: "the file " + r.file + " doesn't exist after the trial, so the pattern can't be in it"}
+		return Decision{Outcome: Failed, Seen: "no file " + file, Reason: "the file " + file + " doesn't exist after the trial, so the pattern can't be in it"}
 	case !found:
-		return Decision{Outcome: Inconclusive, Seen: "no file " + r.file, Reason: "the file " + r.file + " doesn't exist after the trial, so its absence of the pattern can't be shown"}
+		return Decision{Outcome: Inconclusive, Seen: "no file " + file, Reason: "the file " + file + " doesn't exist after the trial, so its absence of the pattern can't be shown"}
 	}
 	d := r.decideText(text)
-	d.Seen = "the file " + r.file + ": " + text
+	d.Seen = "the file " + file + ": " + text
 	return d
 }
 

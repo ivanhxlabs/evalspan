@@ -205,40 +205,37 @@ func (o *Owner) Run(l Launch) (Trial, error) {
 		t.Created = &created
 		evidence.Workspace = &check.Workspace{Dir: folders.Workspace, Created: created}
 	}
-	for _, c := range l.Case.Checks {
-		info := c.Info()
-		f := Finding{Check: info.Name, Type: info.Type, Category: info.Category, Expected: info.Expected, Reads: reads(c)}
+	return o.decideAll(t, l, func(c check.Check) check.Decision {
 		switch {
 		case adapterError:
-			f.Outcome = check.Inconclusive
-			f.Reason = "the adapter broke its contract, so its evidence can't decide this check"
-			f.Seen = "nothing that can be trusted: " + t.Problem
-		case c.ReadsFiles() && listErr != nil:
-			f.Outcome = check.GraderError
-			f.Reason = fmt.Sprintf("the workspace couldn't be compared after the trial: %v", listErr)
-			f.Seen = "no workspace"
+			return check.Decision{Outcome: check.Inconclusive, Seen: "nothing that can be trusted: " + t.Problem,
+				Reason: "the adapter broke its contract, so its evidence can't decide this check"}
+		case c.Reads() == check.Files && listErr != nil:
+			return check.Decision{Outcome: check.GraderError, Seen: "no workspace",
+				Reason: fmt.Sprintf("the workspace couldn't be compared after the trial: %v", listErr)}
 		default:
-			d := c.Decide(evidence)
-			f.Outcome, f.Reason, f.Matches, f.Seen = d.Outcome, d.Reason, d.Matches, d.Seen
+			return c.Decide(evidence)
 		}
+	})
+}
+
+func (o *Owner) decideAll(t Trial, l Launch, decide func(check.Check) check.Decision) (Trial, error) {
+	for _, c := range l.Case.Checks {
+		info := c.Info()
+		d := decide(c)
+		f := Finding{Check: info.Name, Type: info.Type, Category: info.Category, Expected: info.Expected, Reads: c.Reads(),
+			Outcome: d.Outcome, Reason: d.Reason, Matches: d.Matches, Seen: d.Seen}
 		t.Findings = append(t.Findings, f)
-		if err := o.grade(n, l, f); err != nil {
+		if err := o.grade(t.Attempt, l, f); err != nil {
 			return t, err
 		}
 	}
 	return t, nil
 }
 
-func reads(c check.Check) string {
-	if c.ReadsFiles() {
-		return "files"
-	}
-	return "answer"
-}
-
-func (o *Owner) grade(n int, l Launch, f Finding) error {
+func (o *Owner) grade(attempt int, l Launch, f Finding) error {
 	grade, _ := json.Marshal(map[string]any{
-		"attempt": n, "target": l.Target.Name, "case": l.Case.Ref(), "trial": l.Trial,
+		"attempt": attempt, "target": l.Target.Name, "case": l.Case.Ref(), "trial": l.Trial,
 		"check": f.Check, "assessor": "evalspan", "outcome": f.Outcome, "reason": f.Reason,
 		"time": time.Now().UTC().Format(time.RFC3339Nano),
 	})
@@ -253,17 +250,10 @@ func (o *Owner) setupFailed(t Trial, record launchRecord, l Launch, problem stri
 	if err := o.log(record); err != nil {
 		return t, err
 	}
-	for _, c := range l.Case.Checks {
-		info := c.Info()
-		f := Finding{Check: info.Name, Type: info.Type, Category: info.Category, Expected: info.Expected, Reads: reads(c),
-			Outcome: check.Inconclusive, Seen: "no trial: the harness never started",
+	return o.decideAll(t, l, func(check.Check) check.Decision {
+		return check.Decision{Outcome: check.Inconclusive, Seen: "no trial: the harness never started",
 			Reason: "setup failed before the harness started, so nothing can decide this check"}
-		t.Findings = append(t.Findings, f)
-		if err := o.grade(t.Attempt, l, f); err != nil {
-			return t, err
-		}
-	}
-	return t, nil
+	})
 }
 
 type cappedBuffer struct {

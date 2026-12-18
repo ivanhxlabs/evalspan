@@ -132,13 +132,6 @@ func copyFile(from, to string) error {
 
 const maxSetupOutput = 1 << 20
 
-type SetupError struct {
-	Message string
-	Output  []byte
-}
-
-func (e *SetupError) Error() string { return e.Message }
-
 func (f *Folders) RunSetup(s *plan.Setup, getenv func(string) string) ([]byte, error) {
 	if s == nil {
 		return nil, nil
@@ -154,7 +147,7 @@ func (f *Folders) RunSetup(s *plan.Setup, getenv func(string) string) ([]byte, e
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = 2 * time.Second
 	if err := cmd.Start(); err != nil {
-		return nil, &SetupError{Message: fmt.Sprintf("setup script %s couldn't start: %v", s.Entry, err)}
+		return nil, fmt.Errorf("setup script %s couldn't start: %w", s.Entry, err)
 	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
@@ -171,11 +164,11 @@ func (f *Folders) RunSetup(s *plan.Setup, getenv func(string) string) ([]byte, e
 	var exitErr *exec.ExitError
 	switch {
 	case timedOut:
-		return out.buf.Bytes(), &SetupError{Message: fmt.Sprintf("setup script %s didn't finish within %d seconds", s.Entry, int(plan.SetupLimit.Seconds())), Output: out.buf.Bytes()}
+		return out.buf.Bytes(), fmt.Errorf("setup script %s didn't finish within %d seconds", s.Entry, int(plan.SetupLimit.Seconds()))
 	case errors.As(waitErr, &exitErr):
-		return out.buf.Bytes(), &SetupError{Message: fmt.Sprintf("setup script %s exited with status %d", s.Entry, exitErr.ExitCode()), Output: out.buf.Bytes()}
+		return out.buf.Bytes(), fmt.Errorf("setup script %s exited with status %d", s.Entry, exitErr.ExitCode())
 	case waitErr != nil && !errors.Is(waitErr, exec.ErrWaitDelay):
-		return out.buf.Bytes(), &SetupError{Message: fmt.Sprintf("setup script %s failed: %v", s.Entry, waitErr), Output: out.buf.Bytes()}
+		return out.buf.Bytes(), fmt.Errorf("setup script %s failed: %w", s.Entry, waitErr)
 	}
 	return out.buf.Bytes(), nil
 }

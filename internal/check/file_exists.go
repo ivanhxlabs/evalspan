@@ -24,7 +24,7 @@ func NewFileExists(name, category, pattern string, exists bool) (FileExists, err
 	return f, nil
 }
 
-func (f FileExists) ReadsFiles() bool { return true }
+func (f FileExists) Reads() Capability { return Files }
 
 func (f FileExists) Decide(ev Evidence) Decision {
 	if ev.Workspace == nil {

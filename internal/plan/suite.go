@@ -242,15 +242,15 @@ func readCheck(rc rawCheck, at string) (check.Check, error) {
 		}
 		return f, nil
 	}
-	file := ""
+	var target check.Target
 	if rc.Target != nil {
 		var name string
-		var target struct {
+		var object struct {
 			Source *string `json:"source"`
 			Path   *string `json:"path"`
 		}
 		nameErr := strictjson.Decode(rc.Target, &name)
-		objectErr := strictjson.Decode(rc.Target, &target)
+		objectErr := strictjson.Decode(rc.Target, &object)
 		switch {
 		case string(rc.Target) == "null":
 			return fail(`"target" must be a string or an object, not null`)
@@ -262,16 +262,13 @@ func readCheck(rc rawCheck, at string) (check.Check, error) {
 				return fail(`unknown target %q; use "last_message" or {"source": "file", "path": PATH}`, name)
 			}
 		case objectErr == nil:
-			if target.Source == nil || *target.Source != "file" {
+			if object.Source == nil || *object.Source != "file" {
 				return fail(`a target object needs "source": "file"`)
 			}
-			if target.Path == nil {
-				return fail(`a file target needs a "path"`)
+			if object.Path == nil || *object.Path == "" {
+				return fail(`a file target needs a nonempty "path"`)
 			}
-			file = *target.Path
-			if file == "" {
-				return fail("target path is empty")
-			}
+			target.File = *object.Path
 		default:
 			return fail("target: %v", objectErr)
 		}
@@ -286,7 +283,7 @@ func readCheck(rc rawCheck, at string) (check.Check, error) {
 	if rc.Match != nil {
 		match = *rc.Match
 	}
-	r, err := check.NewRegex(*rc.Name, category, *rc.Pattern, flags, match, file)
+	r, err := check.NewRegex(check.RegexOptions{Name: *rc.Name, Category: category, Pattern: *rc.Pattern, Flags: flags, Match: match, Target: target})
 	if err != nil {
 		return fail("%v", err)
 	}

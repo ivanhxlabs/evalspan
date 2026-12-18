@@ -118,7 +118,7 @@ func appendLine(path, line string) error {
 	return f.Close()
 }
 
-func touchWorkspace(run *runFixture, workspace string) error {
+func recordAndWriteWorkspace(run *runFixture, workspace string) error {
 	if run.RecordWorkspaceTo == "" && len(run.WriteFiles) == 0 {
 		return nil
 	}
@@ -206,7 +206,7 @@ func replay(fx fixture, requestsPath string, stdin io.Reader, stdout, stderr io.
 	if _, err := io.WriteString(stderr, fx.Run.Stderr); err != nil {
 		return 1
 	}
-	if err := touchWorkspace(fx.Run, req.Workspace); err != nil {
+	if err := recordAndWriteWorkspace(fx.Run, req.Workspace); err != nil {
 		diagnosticln(stderr, err)
 		return 1
 	}

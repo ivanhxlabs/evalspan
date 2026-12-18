@@ -65,15 +65,15 @@ const (
 )
 
 type Finding struct {
-	Expected string        `json:"expected"`
-	Seen     string        `json:"seen"`
-	Check    string        `json:"check"`
-	Type     string        `json:"type"`
-	Category string        `json:"category"`
-	Reads    string        `json:"reads"`
-	Outcome  check.Outcome `json:"outcome"`
-	Reason   string        `json:"reason"`
-	Matches  *int          `json:"matches,omitempty"`
+	Expected string           `json:"expected"`
+	Seen     string           `json:"seen"`
+	Check    string           `json:"check"`
+	Type     string           `json:"type"`
+	Category string           `json:"category"`
+	Reads    check.Capability `json:"reads"`
+	Outcome  check.Outcome    `json:"outcome"`
+	Reason   string           `json:"reason"`
+	Matches  *int             `json:"matches,omitempty"`
 }
 
 func (r *Result) summarize(planned int) {
@@ -165,13 +165,13 @@ func (r Result) validate(id string) error {
 			checks := map[string]bool{}
 			for _, f := range t.Findings {
 				if f.Check == "" || checks[f.Check] || f.Expected == "" || f.Seen == "" || f.Reason == "" ||
-					f.Type != "regex" && f.Type != "file_exists" || f.Category == "" || f.Reads != "answer" && f.Reads != "files" || f.Matches != nil && *f.Matches < 0 {
+					f.Type != "regex" && f.Type != "file_exists" || f.Category == "" || f.Reads != check.Answer && f.Reads != check.Files || f.Matches != nil && *f.Matches < 0 {
 					return fmt.Errorf("invalid finding at attempt %d", attempt)
 				}
 				checks[f.Check] = true
 				switch f.Outcome {
 				case check.Passed, check.Failed, check.GraderError:
-					if t.Status == AdapterError || t.Status == SetupError || f.Reads == "answer" && t.Answer == nil {
+					if t.Status == AdapterError || t.Status == SetupError || f.Reads == check.Answer && t.Answer == nil {
 						return fmt.Errorf("unsupported finding at attempt %d", attempt)
 					}
 				case check.Inconclusive:
