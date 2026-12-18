@@ -36,11 +36,6 @@ linters:
       - path: _test\.go
         linters: [gosec]
         text: "^G(301|302|304|306|703):"
-      # e2e tests run the executable they just built, at a path in a temporary
-      # folder.
-      - path: ^e2e/.*_test\.go$
-        linters: [gosec]
-        text: "^G204:"
 
 formatters:
   enable:

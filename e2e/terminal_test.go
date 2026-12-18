@@ -21,7 +21,7 @@ func (s *sandbox) runInTerminal(input string, program string, args ...string) co
 	s.t.Helper()
 	ctx, cancel := context.WithTimeout(s.t.Context(), 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, program, args...)
+	cmd := exec.CommandContext(ctx, program, args...) //nolint:gosec // G204: each test names the program it runs, a binary TestMain built.
 	cmd.Env = s.environ()
 	cmd.Dir = s.dir
 	terminal, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 40, Cols: 120})
@@ -88,7 +88,7 @@ func TestTerminalTimeouts(t *testing.T) {
 	s, replay, planPath := confirmSetup(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, evalspanBin, "run", planPath)
+	cmd := exec.CommandContext(ctx, evalspanBin, "run", planPath) //nolint:gosec // G204: evalspanBin is the executable TestMain built.
 	cmd.Env = s.environ()
 	cmd.Dir = s.dir
 	terminal, err := pty.Start(cmd)
@@ -145,7 +145,7 @@ func (s *sandbox) runAnswering(answer string, args ...string) confirmedOutput {
 	s.t.Helper()
 	ctx, cancel := context.WithTimeout(s.t.Context(), 60*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, evalspanBin, args...)
+	cmd := exec.CommandContext(ctx, evalspanBin, args...) //nolint:gosec // G204: evalspanBin is the executable TestMain built.
 	cmd.Env = s.environ()
 	cmd.Dir = s.dir
 	var stdout, stderr bytes.Buffer
