@@ -5,14 +5,19 @@ import (
 	"testing"
 )
 
-func previewError(t *testing.T, plan, suite, code, name string) {
+func previewIn(t *testing.T, plan, suite string) (envelope, commandOutput, *replayAdapter) {
 	t.Helper()
 	s := newSandbox(t)
 	replay := s.newReplayAdapter("replay", answerEvents("Port Amsel"), "", 0)
 	replay.register("replay")
 	s.writeSuite("evals/geo.json", suite)
-	planPath := s.writePlan("plan.json", plan)
-	env, res := s.runJSON("preview", planPath)
+	env, res := s.runJSON("preview", s.writePlan("plan.json", plan))
+	return env, res, replay
+}
+
+func previewError(t *testing.T, plan, suite, code, name string) {
+	t.Helper()
+	env, res, replay := previewIn(t, plan, suite)
 	expectError(t, env, res, 2, code)
 	if !strings.Contains(env.Error.Message, name) {
 		t.Errorf("message %q doesn't name %s", env.Error.Message, name)
@@ -24,13 +29,27 @@ func previewError(t *testing.T, plan, suite, code, name string) {
 
 func previewOK(t *testing.T, plan, suite string) {
 	t.Helper()
-	s := newSandbox(t)
-	replay := s.newReplayAdapter("replay", answerEvents("Port Amsel"), "", 0)
-	replay.register("replay")
-	s.writeSuite("evals/geo.json", suite)
-	env, res := s.runJSON("preview", s.writePlan("plan.json", plan))
-	if res.exit != 0 || !env.OK {
-		t.Errorf("corrected input: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
+	env, res, replay := previewIn(t, plan, suite)
+	if res.exit != 0 {
+		t.Fatalf("corrected input: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
+	}
+	var p struct {
+		Cases []struct {
+			Case   string `json:"case"`
+			Checks []struct {
+				Name string `json:"name"`
+			} `json:"checks"`
+		} `json:"cases"`
+		Launches struct {
+			Total int `json:"total"`
+		} `json:"launches"`
+	}
+	decodeData(t, env, &p)
+	if len(p.Cases) != 1 || p.Cases[0].Case != "geo:7" || len(p.Cases[0].Checks) != 1 || p.Cases[0].Checks[0].Name != "names-capital" || p.Launches.Total != 1 {
+		t.Errorf("corrected input previewed %s", env.Data)
+	}
+	if replay.runs() != 0 {
+		t.Errorf("the adapter ran %d times", replay.runs())
 	}
 }
 
