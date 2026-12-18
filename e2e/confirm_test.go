@@ -155,6 +155,9 @@ func TestNothingSkipsTheQuestion(t *testing.T) {
 		t.Errorf("the adapter ran %d times", replay.runs())
 	}
 	s.writePlan("plan.json", planFor("evals/geo.json", "replay"))
+	for _, v := range []string{"EVALSPAN_CONFIRM", "EVALSPAN_YES", "CI"} {
+		delete(s.env, v)
+	}
 	if res := s.runAnswering("y\n", "--json", "1", "run", planPath); res.exit != 0 || replay.runs() != 1 {
 		t.Errorf("answered yes at a terminal: exit %d, launches %d", res.exit, replay.runs())
 	}
