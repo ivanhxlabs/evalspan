@@ -188,3 +188,32 @@ func TestAFinalAnswerFromAnUnreportedAgentDecidesNothing(t *testing.T) {
 		t.Errorf("exit %d, finding %+v", res.exit, trial.Findings[0])
 	}
 }
+
+func TestALaterFinalAnswerFromAnUnreportedAgentLeavesTheAnswerUnknown(t *testing.T) {
+	t.Parallel()
+	// The caller answered, then a final message came whose agent wasn't
+	// reported: it may be the caller's real final answer.
+	later := func(agent string) string {
+		if agent == "" {
+			return `{"type":"message","text":"Lindmark","final":true,"missing":["agent"]}`
+		}
+		return `{"type":"message","agent":"` + agent + `","text":"Lindmark","final":true}`
+	}
+	unknownFinal := `{"type":"message","agent":"caller","text":"Lindmark","missing":["final"]}`
+	unknownText := `{"type":"message","agent":"caller","final":true,"missing":["text"]}`
+	for name, ev := range map[string]string{"agent unknown": later(""), "final unknown": unknownFinal, "text unknown": unknownText} {
+		trial, _, res := runEvents(t, []string{evStart, evAnswer, ev, evEnd}, 0)
+		if res.exit != 3 || trial.Findings[0].Outcome != "inconclusive" {
+			t.Errorf("%s: exit %d, finding %+v", name, res.exit, trial.Findings[0])
+		}
+	}
+	// Control: the same later message from a known helper agent, or known
+	// not to be final, leaves the caller's answer deciding the check.
+	notFinal := `{"type":"message","agent":"caller","text":"Lindmark","final":false}`
+	for name, ev := range map[string]string{"helper": later("verifier"), "not final": notFinal} {
+		trial, _, res := runEvents(t, []string{evStart, evAnswer, ev, evEnd}, 0)
+		if res.exit != 0 || trial.Findings[0].Outcome != "passed" {
+			t.Errorf("%s: exit %d, finding %+v", name, res.exit, trial.Findings[0])
+		}
+	}
+}

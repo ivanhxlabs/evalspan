@@ -117,6 +117,9 @@ func Read(r io.Reader) (Trace, error) {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64<<10), maxLine)
 	requests := map[string]bool{}
+	// answerUnknown is set once a message may have been the caller's final
+	// answer without saying so, and no later message can settle it.
+	answerUnknown := false
 	line := 0
 	for sc.Scan() {
 		line++
@@ -225,7 +228,13 @@ func Read(r io.Reader) (Trace, error) {
 				return fail("(%s) answers request %q, which no earlier request event has", kind, *event.Request)
 			}
 		case "message":
-			if event.Final && event.Agent == Caller && event.Text != nil {
+			mayBeCaller := missing["agent"] || event.Agent == Caller
+			mayBeFinal := missing["final"] || event.Final
+			if mayBeCaller && mayBeFinal && (missing["agent"] || missing["final"] || missing["text"]) {
+				answerUnknown = true
+				t.Answer = nil
+			}
+			if !answerUnknown && event.Final && event.Agent == Caller && event.Text != nil {
 				if t.Answer != nil && *t.Answer != *event.Text {
 					t.Answer = nil
 					return fail("(message) reports conflicting final answers from the caller")
