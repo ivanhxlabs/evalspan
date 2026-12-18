@@ -60,7 +60,7 @@ type launchRecord struct {
 func (o *Owner) Run(l Launch) (Trial, error) {
 	o.next++
 	n := o.next
-	t := Trial{Case: l.Case.Ref(), CaseName: l.Case.Name, Trial: l.Trial, Attempt: n, Asked: l.Case.Prompt, Events: map[string]int{}, Created: []string{}}
+	t := Trial{Case: l.Case.Ref(), CaseName: l.Case.Name, Trial: l.Trial, Attempt: n, Asked: l.Case.Prompt, Events: map[string]int{}}
 	record := launchRecord{Attempt: n, Phase: "starting", Target: l.Target.Name, Adapter: l.Registration.Name, Case: l.Case.Ref(), Trial: l.Trial}
 	if err := o.log(record); err != nil {
 		return t, err
@@ -202,7 +202,7 @@ func (o *Owner) Run(l Launch) (Trial, error) {
 	evidence := check.Evidence{Answer: t.Answer}
 	created, listErr := folders.Created()
 	if listErr == nil {
-		t.Created = created
+		t.Created = &created
 		evidence.Workspace = &check.Workspace{Dir: folders.Workspace, Created: created}
 	}
 	for _, c := range l.Case.Checks {

@@ -395,6 +395,46 @@ func TestFileExistsCountsOnlyFilesCreatedDuringTheTrial(t *testing.T) {
 	}
 }
 
+func TestFileChecksCantBeDecidedWhenTheWorkspaceCantBeCompared(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		writes  map[string]string
+		outcome string
+		created string
+	}{
+		{"unreadable folder", map[string]string{"out/report.md": "done", "unreadable:locked": ""}, "grader error", "null"},
+		{"readable workspace", map[string]string{"out/report.md": "done"}, "passed", `["out/report.md"]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s, replay, planPath := workspaceSetup(t)
+			replay.recordWorkspace(answerEvents("Port Amsel"), tc.writes)
+			s.writeSuite("evals/geo.json", suiteWith("", `{"name": "made", "type": "file_exists", "path": "out/*.md"},
+				{"name": "reads", "type": "regex", "pattern": "done", "target": {"source": "file", "path": "out/report.md"}},
+				{"name": "answer", "type": "regex", "pattern": "Port Amsel"}`))
+			s.writePlan("plan.json", planFor("evals/geo.json", "replay"))
+			res := s.runAnswering("y\n", "--json", "1", "run", planPath)
+			var r struct {
+				Evaluations []struct {
+					Trials []struct {
+						Created  json.RawMessage `json:"created"`
+						Findings []resultFinding `json:"findings"`
+					} `json:"trials"`
+				} `json:"evaluations"`
+			}
+			decodeData(t, parseEnvelope(t, res.commandOutput), &r)
+			trial := r.Evaluations[0].Trials[0]
+			if string(trial.Created) != tc.created || trial.Findings[0].Outcome != tc.outcome || trial.Findings[1].Outcome != tc.outcome {
+				t.Errorf("created %s, findings %+v; want %s and %s", trial.Created, trial.Findings, tc.created, tc.outcome)
+			}
+			if trial.Findings[2].Outcome != "passed" {
+				t.Errorf("a check on the final answer needs no workspace, got %+v", trial.Findings[2])
+			}
+		})
+	}
+}
+
 func TestRegexReadsAFileAfterTheTrial(t *testing.T) {
 	t.Parallel()
 	inputs := `"files": ["fixtures/notes.txt"],`

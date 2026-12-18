@@ -49,7 +49,7 @@ type Trial struct {
 	Answer        *string        `json:"answer"`
 	ReportedModel *string        `json:"reportedModel"`
 	Events        map[string]int `json:"events"`
-	Created       []string       `json:"created"`
+	Created       *[]string      `json:"created"`
 	Findings      []Finding      `json:"findings"`
 }
 

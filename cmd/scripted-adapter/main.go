@@ -156,13 +156,19 @@ func touchWorkspace(run *runFixture, workspace string) error {
 	}
 	defer func() { _ = root.Close() }()
 	for rel, content := range run.WriteFiles {
-		target, isLink := strings.CutPrefix(rel, "link:")
+		kind, target, found := strings.Cut(rel, ":")
+		if !found {
+			kind, target = "file", rel
+		}
 		if err := root.MkdirAll(filepath.Dir(target), 0o700); err != nil {
 			return err
 		}
-		if isLink {
+		switch kind {
+		case "link":
 			err = root.Symlink(content, target)
-		} else {
+		case "unreadable":
+			err = root.Mkdir(target, 0o000)
+		default:
 			err = root.WriteFile(target, []byte(content), 0o600)
 		}
 		if err != nil {
