@@ -53,7 +53,17 @@ func NewRegex(name, category, pattern, flags, match string) (Regex, error) {
 	return r, nil
 }
 
-func (r Regex) Count() int { return r.count }
+func (r Regex) Expected() string {
+	pattern := "/" + r.Pattern + "/" + r.Flags
+	switch r.Match {
+	case "not_contains":
+		return "the final answer doesn't match " + pattern
+	case "contains":
+		return "the final answer matches " + pattern
+	default:
+		return fmt.Sprintf("the final answer matches %s exactly %d times", pattern, r.count)
+	}
+}
 
 func (r Regex) compile() (*regexp2.Regexp, error) {
 	opts := regexp2.ECMAScript

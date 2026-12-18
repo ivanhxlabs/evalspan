@@ -9,6 +9,7 @@ import (
 
 	"github.com/ivanhxlabs/evalspan/internal/adapter"
 	"github.com/ivanhxlabs/evalspan/internal/batch"
+	"github.com/ivanhxlabs/evalspan/internal/check"
 	"github.com/ivanhxlabs/evalspan/internal/home"
 	"github.com/ivanhxlabs/evalspan/internal/plan"
 )
@@ -29,13 +30,7 @@ type previewCase struct {
 }
 
 type previewCheck struct {
-	Name     string `json:"name"`
-	Type     string `json:"type"`
-	Category string `json:"category"`
-	Target   string `json:"target"`
-	Pattern  string `json:"pattern"`
-	Flags    string `json:"flags,omitempty"`
-	Match    string `json:"match"`
+	check.Regex
 	Expected string `json:"expected"`
 }
 
@@ -67,7 +62,7 @@ func (p *prepared) close() {
 	}
 }
 
-func prepare(c commandContext, usage string) (*prepared, *Error) {
+func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 	if len(c.args) != 1 || len(c.passthrough) != 0 {
 		return nil, usageError("invalid_arguments", "usage: %s", usage)
 	}
@@ -80,34 +75,35 @@ func prepare(c commandContext, usage string) (*prepared, *Error) {
 	if err != nil {
 		return nil, homeError(err)
 	}
-	pr := &prepared{plan: p, regs: map[string]adapter.Registration{}, folder: folder, home: h}
+	prep := &prepared{plan: p, regs: map[string]adapter.Registration{}, folder: folder, home: h}
+	defer func() {
+		if failure != nil {
+			prep.close()
+		}
+	}()
 	regs, err := adapter.Load(folder)
 	if err != nil {
-		pr.close()
 		return nil, registryError(err)
 	}
-	pv := previewData{Plan: p.Path}
+	preview := previewData{Plan: p.Path}
 	for _, t := range p.Targets {
-		pt := previewTarget{Name: t.Name, Adapter: t.Adapter, Model: t.Model}
+		target := previewTarget{Name: t.Name, Adapter: t.Adapter, Model: t.Model}
 		if adapter.IsBuiltIn(t.Adapter) {
-			pr.close()
 			e := invalid("adapter_not_built", "target %q names built-in adapter %q, which isn't built in this EvalSpan yet", t.Name, t.Adapter)
 			e.Details = map[string]any{"target": t.Name, "adapter": t.Adapter}
 			return nil, e
 		}
 		reg, ok := adapter.Find(regs, t.Adapter)
 		if !ok {
-			pr.close()
 			e := invalid("adapter_not_registered", "target %q names adapter %q, which isn't registered", t.Name, t.Adapter)
 			e.Details = map[string]any{"target": t.Name, "adapter": t.Adapter}
 			e.NextAction = "A plan can name an adapter but never register one. Register it yourself with: evalspan adapter register " + shellQuote(t.Adapter) + " PROGRAM [ARG...]"
 			return nil, e
 		}
-		pr.regs[t.Name] = reg
-		pt.Program = strings.Join(append([]string{reg.Program}, quoteAll(reg.Args)...), " ")
+		prep.regs[t.Name] = reg
+		target.Program = strings.Join(append([]string{reg.Program}, quoteAll(reg.Args)...), " ")
 		desc, err := adapter.Describe(reg, folder, c.env.Getenv, c.env.Stderr)
 		if err != nil {
-			pr.close()
 			if errors.Is(err, adapter.ErrNotRegistered) {
 				return nil, notRegistered(t.Adapter)
 			}
@@ -119,34 +115,29 @@ func prepare(c commandContext, usage string) (*prepared, *Error) {
 		}
 		for _, short := range *desc.ShortModelNames {
 			if short == t.Model {
-				pr.close()
 				e := invalid("plan_model_short_name", "target %q uses model %q, a short name that adapter %q lists; write the full model name", t.Name, t.Model, t.Adapter)
 				e.Details = map[string]any{"target": t.Name, "model": t.Model}
 				return nil, e
 			}
 		}
 		harness := desc.Harness
-		pt.Harness = &harness
-		pv.Targets = append(pv.Targets, pt)
+		target.Harness = &harness
+		preview.Targets = append(preview.Targets, target)
 	}
 	for _, cs := range p.Cases {
-		pc := previewCase{Case: cs.Ref(), Name: cs.Name, Prompt: cs.Prompt, Trials: p.TrialsFor(cs)}
+		previewed := previewCase{Case: cs.Ref(), Name: cs.Name, Prompt: cs.Prompt, Trials: p.TrialsFor(cs)}
 		for _, ch := range cs.Checks {
-			pc.Checks = append(pc.Checks, previewCheck{
-				Name: ch.Name, Type: ch.Type, Category: ch.Category, Target: ch.Target,
-				Pattern: ch.Pattern, Flags: ch.Flags, Match: ch.Match, Expected: batch.Expected(ch),
-			})
+			previewed.Checks = append(previewed.Checks, previewCheck{Regex: ch, Expected: ch.Expected()})
 		}
-		pv.Cases = append(pv.Cases, pc)
-		if pc.Trials > (math.MaxInt-pv.Launches.Trials)/len(p.Targets) {
-			pr.close()
+		preview.Cases = append(preview.Cases, previewed)
+		if previewed.Trials > (math.MaxInt-preview.Launches.Trials)/len(p.Targets) {
 			return nil, invalid("plan_invalid", "the total number of trial launches exceeds %d", math.MaxInt)
 		}
-		pv.Launches.Trials += pc.Trials * len(p.Targets)
+		preview.Launches.Trials += previewed.Trials * len(p.Targets)
 	}
-	pv.Launches.Total = pv.Launches.Trials
-	pr.preview = pv
-	return pr, nil
+	preview.Launches.Total = preview.Launches.Trials
+	prep.preview = preview
+	return prep, nil
 }
 
 func planError(err error) *Error {
