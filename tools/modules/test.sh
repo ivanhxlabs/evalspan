@@ -48,6 +48,18 @@ printf 'module %s\n' "$allowed" > "$tmp/local/go.mod"
 
 printf '[\n' > "$tmp/blocked.txt"
 refuse "$allowed" "can't match modules against the policy list $tmp/blocked.txt:" 2
+odd="$tmp/a\\cb"
+mkdir "$odd"
+cp "$tmp/check.sh" "$tmp/blocked.txt" "$tmp/approved.txt" "$odd/"
+if printf '%s\n' "$allowed" | "$odd/check.sh" 2>"$tmp/stderr"; then
+	echo 'audit unexpectedly accepted a malformed blocklist' >&2
+	exit 1
+fi
+if ! grep -F -- "can't match modules against the policy list $odd/blocked.txt: " "$tmp/stderr" >/dev/null; then
+	echo "audit mangled the policy list path $odd:" >&2
+	cat "$tmp/stderr" >&2
+	exit 1
+fi
 rm "$tmp/blocked.txt"
 refuse "$allowed" "can't load policy entries from $tmp/blocked.txt" 2
 cp "$dir/blocked.txt" "$tmp/"

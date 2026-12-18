@@ -23,7 +23,7 @@ matches() {
 	elif [ "$?" -eq 1 ]; then
 		return 1
 	fi
-	echo "can't match modules against the policy list $4: $detail" >&2
+	printf "can't match modules against the policy list %s: %s\n" "$4" "$detail" >&2
 	exit 2
 }
 
