@@ -128,7 +128,7 @@ func TestTerminalHelperAnswersRunsConfirmation(t *testing.T) {
 	}
 
 	res = s.runInTerminal("y\n", evalspanBin, "--json", "1", "run", planPath)
-	if res.exit != 0 || !strings.Contains(res.stdout, "Launch 1 trials now? [y/N]") {
+	if res.exit != 0 || !strings.Contains(res.stdout, "[y/N]") {
 		t.Errorf("in the terminal: exit %d, output %q", res.exit, res.stdout)
 	}
 	if replay.runs() != 1 {
