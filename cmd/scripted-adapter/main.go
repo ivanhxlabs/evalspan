@@ -102,7 +102,7 @@ func readFixture(path string) (fixture, error) {
 }
 
 func appendLine(path, line string) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600) //nolint:gosec // G304: the test harness names the requests log on the command line.
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600) //nolint:gosec // G304: the test harness names the launch and request logs on the command line.
 	if err != nil {
 		return err
 	}
