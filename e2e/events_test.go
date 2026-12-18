@@ -82,10 +82,8 @@ func TestEventsAreReadStrictly(t *testing.T) {
 			if trial.Status != "adapter error" || !strings.Contains(trial.Problem, tc.says) {
 				t.Errorf("status %q, problem %q; want it to say %q", trial.Status, trial.Problem, tc.says)
 			}
-			for _, f := range trial.Findings {
-				if f.Outcome == "failed" || f.Outcome == "passed" {
-					t.Errorf("check %s is %s from an adapter error", f.Check, f.Outcome)
-				}
+			if len(trial.Findings) != 1 || trial.Findings[0].Check != "names-capital" || trial.Findings[0].Outcome != "inconclusive" {
+				t.Errorf("findings %+v, want names-capital inconclusive", trial.Findings)
 			}
 		})
 	}
