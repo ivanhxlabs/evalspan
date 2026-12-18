@@ -402,7 +402,6 @@ func (p *Prepared) status() (SignIn, error) {
 		LoggedIn         *bool   `json:"loggedIn"`
 		AuthMethod       *string `json:"authMethod"`
 		SubscriptionType *string `json:"subscriptionType"`
-		APIProvider      *string `json:"apiProvider"`
 	}
 	if jerr := json.Unmarshal(out.buf.Bytes(), &reported); jerr != nil || reported.LoggedIn == nil {
 		var exitErr *exec.ExitError
@@ -415,11 +414,8 @@ func (p *Prepared) status() (SignIn, error) {
 	if reported.AuthMethod != nil && *reported.AuthMethod != "none" {
 		s.Method = *reported.AuthMethod
 	}
-	switch {
-	case reported.SubscriptionType != nil && *reported.SubscriptionType != "":
+	if reported.SubscriptionType != nil && *reported.SubscriptionType != "" {
 		s.Billing = "subscription " + *reported.SubscriptionType
-	case s.Method == "api_key" || s.Method == "apiKey":
-		s.Billing = "API key"
 	}
 	return s, nil
 }

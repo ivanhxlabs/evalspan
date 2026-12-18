@@ -709,3 +709,34 @@ func TestALinkTheTrialReplacedIsLeftAlone(t *testing.T) {
 		})
 	}
 }
+
+func TestAnAPIKeySignInWithoutABillingTypeSaysSo(t *testing.T) {
+	t.Parallel()
+	w := newClaudeWorld(t, false, "--reply", "Port Amsel")
+	stand := filepath.Join(w.bin, "claude")
+	if err := os.Remove(stand); err != nil {
+		t.Fatal(err)
+	}
+	status := `{"loggedIn":true,"authMethod":"api_key","apiProvider":"firstParty"}`
+	script := "#!/bin/sh\nif [ \"$1\" = auth ]; then echo '" + status + "'; exit 0; fi\nexec '" + claudeBin + "' \"$@\"\n"
+	if err := os.WriteFile(stand, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	planPath := w.writePlan("plan.json", claudePlan(w.writeSuite("evals/geo.json", claudeSuite), ""))
+	env, res := w.runJSON("preview", planPath)
+	var data struct {
+		Targets []struct {
+			SignIn struct {
+				Method  string `json:"method"`
+				Billing string `json:"billing"`
+			} `json:"signIn"`
+		} `json:"targets"`
+	}
+	if res.exit != 0 {
+		t.Fatalf("preview: exit %d\n%s", res.exit, res.stdout)
+	}
+	decodeData(t, env, &data)
+	if got := data.Targets[0].SignIn; got.Method != "api_key" || got.Billing != "billing type not reported" {
+		t.Errorf("sign-in = %+v", got)
+	}
+}
