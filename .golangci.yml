@@ -30,9 +30,6 @@ linters:
     rules:
       - path: _test\.go
         linters: [forbidigo]
-      # Tests write fixtures into their own temporary folders, so the
-      # permission and path rules don't apply there. Every other gosec rule
-      # still runs on tests.
       - path: _test\.go
         linters: [gosec]
         text: "^G(301|302|304|306|703):"
