@@ -137,6 +137,13 @@ func TestDestinationsMoveOneInputAndThePromptIsNeverRewritten(t *testing.T) {
 	if seen.Files["docs/brief.txt"] != "Veloria's capital is Port Amsel.\n" || seen.Files["other.txt"] != "other\n" || len(seen.Files) != 2 {
 		t.Errorf("workspace = %v, want docs/brief.txt and other.txt", seen.Files)
 	}
+	s.writePlan("plan.json", planFor("evals/geo.json", "replay"))
+	runConfirmed(t, s, planPath)
+	if without := readWorkspaceRecord(t, record); without.Files["fixtures/notes.txt"] == "" || without.Files["docs/brief.txt"] != "" {
+		t.Errorf("without destinations the workspace = %v, want fixtures/notes.txt only", without.Files)
+	}
+	s.writePlan("plan.json", strings.Replace(planFor("evals/geo.json", "replay"), `"file": "evals/geo.json"`,
+		`"file": "evals/geo.json", "destinations": {"fixtures/notes.txt": "docs/brief.txt"}`, 1))
 	sent := replay.requestsSent()
 	var req struct {
 		Prompt string `json:"prompt"`
@@ -240,6 +247,11 @@ cat fixtures/notes.txt >> made-by-setup.txt
 	if replay.runs() != 1 || r.onlyTrial(t).Status != "completed" {
 		t.Errorf("trial = %+v, runs %d", r.onlyTrial(t), replay.runs())
 	}
+	s.writeSuite("evals/geo.json", suiteWith(`"files": ["fixtures/notes.txt"],`, ""))
+	runConfirmed(t, s, planPath)
+	if _, made := readWorkspaceRecord(t, record).Files["made-by-setup.txt"]; made {
+		t.Errorf("without a setup script the workspace still held made-by-setup.txt")
+	}
 }
 
 func TestTheSetupScriptGetsOnlyASmallFixedEnvironment(t *testing.T) {
@@ -328,8 +340,9 @@ func TestASetupScriptThatRunsPastTwoMinutesIsASetupError(t *testing.T) {
 func TestThePreviewListsEverySetupScriptAndHowItRuns(t *testing.T) {
 	t.Parallel()
 	s, replay, planPath := workspaceSetup(t)
-	s.writeFile("evals/setup.sh", "true\n", 0o600)
-	s.writeFile("evals/second.sh", "true\n", 0o600)
+	marker := filepath.Join(s.dir, "setup-ran")
+	s.writeFile("evals/setup.sh", "touch "+marker+"\n", 0o600)
+	s.writeFile("evals/second.sh", "touch "+marker+"\n", 0o600)
 	s.writeSuite("evals/geo.json", `{"version": 1, "evals": [
 	  {"id": 7, "prompt": "Say Port Amsel.", "setup": "setup.sh", "checks": [{"name": "c", "type": "regex", "pattern": "Port Amsel"}]},
 	  {"id": 8, "prompt": "Say Port Amsel.", "setup": "second.sh", "checks": [{"name": "c", "type": "regex", "pattern": "Port Amsel"}]},
@@ -368,6 +381,13 @@ func TestThePreviewListsEverySetupScriptAndHowItRuns(t *testing.T) {
 	confirm := s.runAnswering("n\n", "run", planPath)
 	if !strings.Contains(confirm.terminal, "outside any sandbox") || replay.runs() != 0 {
 		t.Errorf("the confirmation didn't show the setup scripts:\n%s", confirm.terminal)
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Errorf("a setup script ran during preview or a declined run")
+	}
+	runConfirmed(t, s, planPath)
+	if _, err := os.Stat(marker); err != nil {
+		t.Errorf("a confirmed run didn't run the setup scripts: %v", err)
 	}
 
 	s.writeSuite("evals/geo.json", oneCaseSuite)
@@ -482,6 +502,8 @@ func TestRegexReadsAFileAfterTheTrial(t *testing.T) {
 		{"not_contains found in the file", `"pattern": "Lindmark", "match": "not_contains", ` + target, map[string]string{"out/report.md": "Lindmark"}, "failed"},
 		{"not_contains on a missing file", `"pattern": "Lindmark", "match": "not_contains", ` + target, nil, "inconclusive"},
 		{"count on the file", `"pattern": "a", "match": "count:2", ` + target, map[string]string{"out/report.md": "a a"}, "passed"},
+		{"count one short in the file", `"pattern": "a", "match": "count:2", ` + target, map[string]string{"out/report.md": "a"}, "failed"},
+		{"count one over in the file", `"pattern": "a", "match": "count:2", ` + target, map[string]string{"out/report.md": "a a a"}, "failed"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -524,8 +546,25 @@ func TestUnsafeCheckPathsAreErrorsThatNameThem(t *testing.T) {
 	t.Run("corrected input", func(t *testing.T) {
 		t.Parallel()
 		env, res, _ := previewIn(t, plan, strings.Replace(oneCaseSuite, `"pattern": "Port Amsel"}`, `"pattern": "Port Amsel"}, {"name": "made", "type": "file_exists", "path": "out/**/*.md", "exists": false}, {"name": "reads", "type": "regex", "pattern": "x", "target": {"source": "file", "path": "out/a.md"}}`, 1))
-		if res.exit != 0 || !strings.Contains(string(env.Data), `"path":"out/**/*.md"`) || !strings.Contains(string(env.Data), `"target":{"source":"file","path":"out/a.md"}`) {
-			t.Errorf("corrected input: exit %d\n%s", res.exit, res.stdout)
+		var p struct {
+			Cases []struct {
+				Checks []struct {
+					Name   string          `json:"name"`
+					Path   string          `json:"path"`
+					Exists *bool           `json:"exists"`
+					Target json.RawMessage `json:"target"`
+				} `json:"checks"`
+			} `json:"cases"`
+		}
+		if res.exit != 0 {
+			t.Fatalf("corrected input: exit %d\n%s", res.exit, res.stdout)
+		}
+		decodeData(t, env, &p)
+		var target struct{ Source, Path string }
+		checks := p.Cases[0].Checks
+		if len(checks) != 3 || checks[1].Path != "out/**/*.md" || checks[1].Exists == nil || *checks[1].Exists ||
+			json.Unmarshal(checks[2].Target, &target) != nil || target.Source != "file" || target.Path != "out/a.md" {
+			t.Errorf("corrected input previewed %s", env.Data)
 		}
 	})
 }
@@ -578,6 +617,13 @@ func TestFieldsForPeopleDontAffectATrial(t *testing.T) {
 	ta, tb := withFields.onlyTrial(t), without.onlyTrial(t)
 	if ta.Status != tb.Status || ta.Findings[0].Outcome != tb.Findings[0].Outcome || withFields.ExitCode != without.ExitCode {
 		t.Errorf("results differ: %+v vs %+v", ta, tb)
+	}
+	s.writeSuite("evals/geo.json", strings.Replace(suiteWith("", ""), "Read fixtures/notes.txt", "Read the notes", 1))
+	runConfirmed(t, s, planPath)
+	if sent := replay.requestsSent(); len(sent) != 3 {
+		t.Fatalf("requests = %d, want 3", len(sent))
+	} else if c, _ := json.Marshal(strip(sent[2])); string(c) == string(jb) {
+		t.Errorf("a changed prompt left the request unchanged: %s", c)
 	}
 	for _, bad := range []string{`"tags": "geo",`, `"description": 3,`} {
 		previewError(t, planFor("evals/geo.json", "replay"), suiteWith(bad, ""), "case_invalid", strings.Split(bad, `"`)[1])
