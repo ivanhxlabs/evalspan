@@ -1,7 +1,9 @@
 package e2e
 
 import (
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -892,12 +894,17 @@ func TestCaseEnvironmentValuesAreNeverSaved(t *testing.T) {
 	if strings.Contains(res.stdout+shown, "MARK-env-value") {
 		t.Error("the case's environment value appears in the result")
 	}
+	root, err := os.OpenRoot(w.env["EVALSPAN_HOME"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
 	var saved []string
-	err := filepath.WalkDir(w.env["EVALSPAN_HOME"], func(p string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() || filepath.Base(p) == "geo.json" {
+	err = fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || path.Base(p) == "geo.json" {
 			return err
 		}
-		data, err := os.ReadFile(p)
+		data, err := root.ReadFile(p)
 		if err == nil && strings.Contains(string(data), "MARK-env-value") {
 			saved = append(saved, p)
 		}
