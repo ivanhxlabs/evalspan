@@ -30,6 +30,7 @@ type previewCase struct {
 	Case   string         `json:"case"`
 	Name   string         `json:"name,omitempty"`
 	Prompt string         `json:"prompt"`
+	Setup  *string        `json:"setup"`
 	Trials int            `json:"trials"`
 	Checks []previewCheck `json:"checks"`
 }
@@ -158,6 +159,10 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 	}
 	for _, cs := range p.Cases {
 		previewed := previewCase{Case: cs.Ref(), Name: cs.Name, Prompt: cs.Prompt, Trials: p.TrialsFor(cs)}
+		if cs.Setup != "" {
+			setup := cs.Setup
+			previewed.Setup = &setup
+		}
 		for _, ch := range cs.Checks {
 			previewed.Checks = append(previewed.Checks, previewCheck{Regex: ch, Expected: ch.Expected()})
 		}
@@ -361,6 +366,9 @@ func formatPreview(p previewData) string {
 		}
 		fmt.Fprintf(&b, "Case %s, %d trial(s) per target\n", terminalText(title), cs.Trials)
 		fmt.Fprintf(&b, "  prompt: %s\n", terminalText(cs.Prompt))
+		if cs.Setup != nil {
+			fmt.Fprintf(&b, "  setup script: %s (runs as you, outside any sandbox, before the harness starts)\n", terminalText(*cs.Setup))
+		}
 		for _, ch := range cs.Checks {
 			fmt.Fprintf(&b, "  check %s (%s, %s): %s\n", terminalText(ch.Name), ch.Type, ch.Category, terminalText(ch.Expected))
 		}

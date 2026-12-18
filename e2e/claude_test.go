@@ -564,3 +564,35 @@ func TestClaudeCodeTargetsAreReadStrictly(t *testing.T) {
 		expectError(t, env, res, 2, tc.code)
 	}
 }
+
+func TestThePreviewListsSetupScripts(t *testing.T) {
+	t.Parallel()
+	w := newClaudeWorld(t, false, "--reply", "Port Amsel")
+	w.writeFile("evals/setup.sh", "true\n", 0o600)
+	plain := w.writeSuite("evals/plain.json", claudeSuite)
+	withSetup := w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "setup": "setup.sh",`, 1))
+	for _, tc := range []struct {
+		suite  string
+		listed bool
+	}{{withSetup, true}, {plain, false}} {
+		planPath := w.writePlan("plan.json", claudePlan(tc.suite, ""))
+		env, res := w.runJSON("preview", planPath)
+		if res.exit != 0 {
+			t.Fatalf("preview: exit %d\n%s", res.exit, res.stdout)
+		}
+		var data struct {
+			Cases []struct {
+				Setup *string `json:"setup"`
+			} `json:"cases"`
+		}
+		decodeData(t, env, &data)
+		got := data.Cases[0].Setup
+		if (got != nil && strings.HasSuffix(*got, "/evals/setup.sh")) != tc.listed || (got == nil) == tc.listed {
+			t.Errorf("suite %s: setup = %v, want listed %v", tc.suite, got, tc.listed)
+		}
+		text := w.run("preview", planPath).stdout
+		if strings.Contains(text, "runs as you, outside any sandbox") != tc.listed {
+			t.Errorf("suite %s: plain preview:\n%s", tc.suite, text)
+		}
+	}
+}
