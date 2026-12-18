@@ -198,6 +198,7 @@ func (s *Service) refresh(body []byte) (int, string, []byte) {
 	} else if form, err := url.ParseQuery(string(body)); err == nil {
 		given = form.Get("refresh_token")
 	}
+	started := time.Now().UTC()
 	time.Sleep(s.cfg.RefreshDelay)
 	s.mu.Lock()
 	ok := given == refreshToken(s.generation)
@@ -206,7 +207,7 @@ func (s *Service) refresh(body []byte) (int, string, []byte) {
 	}
 	n := s.generation
 	s.mu.Unlock()
-	if !s.record(map[string]any{"kind": "refresh", "accepted": ok}) {
+	if !s.record(map[string]any{"kind": "refresh", "accepted": ok, "started": started.Format(time.RFC3339Nano)}) {
 		return jsonReply(http.StatusInternalServerError, unrecorded)
 	}
 	if !ok {

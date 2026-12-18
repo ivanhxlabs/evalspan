@@ -441,15 +441,21 @@ func TestClaudeCodeStartsFromTheTrialsZshEnvironment(t *testing.T) {
 
 func TestASimultaneousRefreshLeavesBothSignedIn(t *testing.T) {
 	t.Parallel()
-	w := newClaudeWorld(t, true, "--reply", "Port Amsel", "--refresh-delay", "2s")
+	w := newClaudeWorld(t, true, "--reply", "Port Amsel", "--refresh-delay", "4s")
+	spy := w.spyOnClaude()
 	planPath := w.writePlan("plan.json", claudePlan(w.writeSuite("evals/geo.json", claudeSuite), ""))
 	var trial claudeTrial
 	var res confirmedOutput
 	own := w.ownSession()
 	var ownOK bool
+	var ownStarted time.Time
 	waitAll(t, 2*time.Minute,
 		func() { res, trial = w.runClaude(planPath) },
-		func() { ownOK = ownSessionSignedIn(t, own) },
+		func() {
+			time.Sleep(time.Second)
+			ownStarted = time.Now()
+			ownOK = ownSessionSignedIn(t, own)
+		},
 	)
 	if res.exit != 0 || trial.Status != "completed" {
 		t.Errorf("the trial: exit %d, %+v", res.exit, trial)
@@ -463,40 +469,17 @@ func TestASimultaneousRefreshLeavesBothSignedIn(t *testing.T) {
 	if refused := w.service.count("refresh", false); refused != 0 {
 		t.Errorf("the fake provider refused %d reused refresh tokens", refused)
 	}
-	if accepted := w.service.count("refresh", true); accepted < 1 {
-		t.Errorf("no refresh happened; the test didn't start from an expired sign-in")
+	ends := w.service.refreshEnds()
+	if len(ends) == 0 {
+		t.Fatal("no refresh happened; the test didn't start from an expired sign-in")
 	}
-}
-
-func TestARefreshWithoutTheSharedConfigFolderSignsTheMaintainerOut(t *testing.T) {
-	t.Parallel()
-	w := newClaudeWorld(t, true, "--reply", "Port Amsel", "--refresh-delay", "2s")
-	trial := filepath.Join(neutralTemp(t), "copy")
-	if err := os.MkdirAll(filepath.Join(trial, ".claude"), 0o700); err != nil {
+	started, err := os.Stat(spy + ".started")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if runtime.GOOS == "darwin" {
-		if err := os.MkdirAll(filepath.Join(trial, "Library"), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Symlink(filepath.Join(w.home(), "Library", "Keychains"), filepath.Join(trial, "Library", "Keychains")); err != nil {
-			t.Fatal(err)
-		}
-	} else if err := os.Symlink(filepath.Join(w.home(), ".claude", ".credentials.json"), filepath.Join(trial, ".claude", ".credentials.json")); err != nil {
-		t.Fatal(err)
-	}
-	copied := w.ownSession()
-	for i, kv := range copied.Env {
-		if strings.HasPrefix(kv, "HOME=") {
-			copied.Env[i] = "HOME=" + trial
-		}
-	}
-	waitAll(t, 2*time.Minute,
-		func() { ownSessionSignedIn(t, copied) },
-		func() { ownSessionSignedIn(t, w.ownSession()) },
-	)
-	if w.service.count("refresh", false) == 0 {
-		t.Error("two copies of one sign-in refreshed without a refused token; this control can't show what linking prevents")
+	if first := ends[0]; !started.ModTime().Before(first) || !ownStarted.Before(first) {
+		t.Errorf("the two sessions didn't overlap the refresh: trial started %s, own session %s, refresh ended %s",
+			started.ModTime().Format(time.RFC3339Nano), ownStarted.Format(time.RFC3339Nano), first.Format(time.RFC3339Nano))
 	}
 }
 

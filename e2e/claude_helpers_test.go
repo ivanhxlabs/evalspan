@@ -82,6 +82,8 @@ func startFakeService(t *testing.T, dir string, args ...string) *fakeService {
 
 type serviceEntry struct {
 	Kind       string          `json:"kind"`
+	Time       time.Time       `json:"time"`
+	Started    time.Time       `json:"started"`
 	Authorized bool            `json:"authorized"`
 	Accepted   bool            `json:"accepted"`
 	Path       string          `json:"path"`
@@ -265,11 +267,22 @@ func (w *claudeWorld) ownSession() *exec.Cmd {
 
 func ownSessionSignedIn(t *testing.T, cmd *exec.Cmd) bool {
 	t.Helper()
-	out, _ := cmd.Output()
+	out, err := cmd.Output()
 	var r struct {
-		IsError bool `json:"is_error"`
+		Type    string `json:"type"`
+		IsError *bool  `json:"is_error"`
 	}
-	return json.Unmarshal(out, &r) == nil && !r.IsError
+	return err == nil && json.Unmarshal(out, &r) == nil && r.Type == "result" && r.IsError != nil && !*r.IsError
+}
+
+func (f *fakeService) refreshEnds() []time.Time {
+	var ends []time.Time
+	for _, e := range f.entries() {
+		if e.Kind == "refresh" {
+			ends = append(ends, e.Time)
+		}
+	}
+	return ends
 }
 
 const claudeSuite = `{
@@ -369,6 +382,7 @@ func (w *claudeWorld) spyOnClaude() string {
 	script := `#!/bin/sh
 {
   echo "--- launch"
+  if [ "$1" = -p ]; then touch '` + spyLog + `.started'; fi
   echo "args: $*"
   echo "cwd: $(pwd -P)"
   echo "parent: $(ps -o comm= -p $PPID 2>/dev/null)"
