@@ -74,7 +74,7 @@ type Target struct {
 	Name    string `json:"name"`
 	Adapter string `json:"adapter"`
 	Model   string `json:"model"`
-	Effort  string `json:"effort,omitempty"`
+	Effort  string `json:"effort"`
 }
 
 func (p *Plan) TrialsFor(c Case) int {

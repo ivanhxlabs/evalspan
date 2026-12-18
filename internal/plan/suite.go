@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -73,14 +74,15 @@ var checkTypes = []string{"regex", "tool_used", "tool_order", "file_exists", "ll
 var categories = []string{"correctness", "activation", "adherence", "authorization", "efficiency"}
 
 type Case struct {
-	Suite  string            `json:"suite"`
-	ID     int64             `json:"id"`
-	Name   string            `json:"name,omitempty"`
-	Prompt string            `json:"prompt"`
-	Runs   int               `json:"runs"`
-	Setup  string            `json:"setup,omitempty"`
-	Env    map[string]string `json:"env,omitempty"`
-	Checks []check.Regex     `json:"checks"`
+	Suite    string            `json:"suite"`
+	ID       int64             `json:"id"`
+	Name     string            `json:"name,omitempty"`
+	Prompt   string            `json:"prompt"`
+	Runs     int               `json:"runs"`
+	Setup    string            `json:"setup"`
+	Env      map[string]string `json:"-"`
+	EnvNames []string          `json:"env"`
+	Checks   []check.Regex     `json:"checks"`
 }
 
 var envName = regexp.MustCompile(`^EVAL_[A-Z0-9_]*$`)
@@ -164,6 +166,7 @@ func readSuite(alias, where, dir string, data []byte) ([]Case, error) {
 				}
 			}
 			c.Env = *nc.Env
+			c.EnvNames = slices.Sorted(maps.Keys(c.Env))
 		}
 		names := map[string]bool{}
 		for j, rc := range *nc.Checks {

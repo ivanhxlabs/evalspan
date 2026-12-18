@@ -48,7 +48,7 @@ type request struct {
 	Attempt       int      `json:"attempt"`
 	Prompt        string   `json:"prompt"`
 	Model         string   `json:"model"`
-	Effort        string   `json:"effort,omitempty"`
+	Effort        string   `json:"effort"`
 	Tools         []string `json:"tools"`
 	HarnessOutput string   `json:"harnessOutput"`
 }

@@ -878,3 +878,35 @@ func TestALaterFailedResultLeavesNoAnswer(t *testing.T) {
 		t.Errorf("exit %d, answer %v, finding %+v", res.exit, trial.Answer, trial.Findings[0])
 	}
 }
+
+func TestCaseEnvironmentValuesAreNeverSaved(t *testing.T) {
+	t.Parallel()
+	w := newClaudeWorld(t, false, "--reply", "Port Amsel")
+	suite := strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "env": {"EVAL_TOKEN": "MARK-env-value"},`, 1)
+	planPath := w.writePlan("plan.json", claudePlan(w.writeSuite("evals/geo.json", suite), ""))
+	res, trial := w.runClaude(planPath)
+	if res.exit != 0 {
+		t.Fatalf("exit %d, %+v", res.exit, trial)
+	}
+	shown := w.run("--json", "1", "show", batchLine.FindStringSubmatch(res.stderr)[1]).stdout
+	if strings.Contains(res.stdout+shown, "MARK-env-value") {
+		t.Error("the case's environment value appears in the result")
+	}
+	var saved []string
+	err := filepath.WalkDir(w.env["EVALSPAN_HOME"], func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() || filepath.Base(p) == "geo.json" {
+			return err
+		}
+		data, err := os.ReadFile(p)
+		if err == nil && strings.Contains(string(data), "MARK-env-value") {
+			saved = append(saved, p)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(saved) != 0 {
+		t.Errorf("EvalSpan saved the case's environment value outside the exact copy of the suite: %v", saved)
+	}
+}
