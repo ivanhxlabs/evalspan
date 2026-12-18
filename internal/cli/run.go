@@ -116,6 +116,20 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 			preview.Targets = append(preview.Targets, target)
 			continue
 		}
+		for _, cs := range p.Cases {
+			field := ""
+			switch {
+			case cs.Setup != "":
+				field = "setup"
+			case cs.Env != nil:
+				field = "env"
+			}
+			if field != "" {
+				e := invalid("case_field_not_built", "case %s sets %q, which only the built-in claude-code adapter supports in this EvalSpan yet, and target %q uses adapter %q", cs.Ref(), field, t.Name, t.Adapter)
+				e.Details = map[string]any{"name": field, "case": cs.Ref(), "target": t.Name}
+				return nil, e
+			}
+		}
 		if t.Effort != "" {
 			e := invalid("plan_setting_not_built", "target %q sets \"effort\", which only the built-in claude-code adapter supports in this EvalSpan yet", t.Name)
 			e.Details = map[string]any{"name": "effort"}

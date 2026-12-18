@@ -5,11 +5,14 @@ import (
 	"testing"
 )
 
-func previewIn(t *testing.T, plan, suite string) (envelope, commandOutput, *replayAdapter) {
+func previewIn(t *testing.T, plan, suite string, extraFiles ...string) (envelope, commandOutput, *replayAdapter) {
 	t.Helper()
 	s := newSandbox(t)
 	replay := s.newReplayAdapter("replay", answerEvents("Port Amsel"), "", 0)
 	replay.register("replay")
+	for _, f := range extraFiles {
+		s.writeFile(f, "true\n", 0o600)
+	}
 	s.writeSuite("evals/geo.json", suite)
 	env, res := s.runJSON("preview", s.writePlan("plan.json", plan))
 	return env, res, replay
@@ -340,4 +343,21 @@ func TestTheSuggestedRegisterCommandQuotesTheName(t *testing.T) {
 	if !strings.Contains(env.Error.NextAction, "evalspan adapter register ghost PROGRAM") {
 		t.Errorf("next action = %q", env.Error.NextAction)
 	}
+}
+
+func TestSetupAndEnvAreRefusedOnARegisteredAdapter(t *testing.T) {
+	t.Parallel()
+	plan := planFor("evals/geo.json", "replay")
+	for _, field := range []string{`"setup": "setup.sh"`, `"env": {"EVAL_REGION": "north"}`} {
+		name := strings.Split(field, `"`)[1]
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env, res, replay := previewIn(t, plan, strings.Replace(oneCaseSuite, `"id": 7,`, `"id": 7, `+field+`,`, 1), "evals/setup.sh")
+			expectError(t, env, res, 2, "case_field_not_built")
+			if !strings.Contains(env.Error.Message, name) || replay.runs() != 0 {
+				t.Errorf("message %q, runs %d", env.Error.Message, replay.runs())
+			}
+		})
+	}
+	previewOK(t, plan, oneCaseSuite)
 }
