@@ -28,6 +28,12 @@ func TestACaseRunsOnClaudeCode(t *testing.T) {
 	if trial.Effort == nil || *trial.Effort != "low" {
 		t.Errorf("effort = %v", trial.Effort)
 	}
+	if trial.EffortSource == nil || !strings.Contains(*trial.EffortSource, "requested") {
+		t.Errorf("the result doesn't say the effort was only requested: %v", trial.EffortSource)
+	}
+	if !strings.Contains(w.runAnswering("y\n", "run", planPath).stdout, "effort: low (requested; Claude Code doesn't report the effort it applied)") {
+		t.Error("the plain result presents the requested effort as applied")
+	}
 	u := trial.Usage
 	if u == nil || u.InputTokens == nil || *u.InputTokens != 11 || u.OutputTokens == nil || *u.OutputTokens != 5 || u.Cost == nil || u.Estimated == nil || !*u.Estimated {
 		t.Errorf("usage = %+v", u)

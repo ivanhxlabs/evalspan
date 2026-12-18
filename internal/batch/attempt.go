@@ -152,6 +152,10 @@ func (o *Owner) Run(l Launch) (Trial, error) {
 	t.Answer = summary.Answer
 	if summary.Settings != nil {
 		t.Effort = summary.Settings.Effort
+		if t.Effort != nil && summary.Settings.EffortSource != "" {
+			source := summary.Settings.EffortSource
+			t.EffortSource = &source
+		}
 	}
 	t.Usage = summary.Usage
 	switch {

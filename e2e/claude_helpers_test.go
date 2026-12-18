@@ -309,9 +309,10 @@ func claudePlan(suite string, extra string) string {
 
 type claudeTrial struct {
 	resultTrial
-	CostUnknown *string `json:"costUnknown"`
-	Effort      *string `json:"effort"`
-	Usage       *struct {
+	CostUnknown  *string `json:"costUnknown"`
+	Effort       *string `json:"effort"`
+	EffortSource *string `json:"effortSource"`
+	Usage        *struct {
 		InputTokens  *int64   `json:"inputTokens"`
 		OutputTokens *int64   `json:"outputTokens"`
 		Cost         *float64 `json:"cost"`

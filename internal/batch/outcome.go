@@ -50,6 +50,7 @@ type Trial struct {
 	Answer        *string        `json:"answer"`
 	ReportedModel *string        `json:"reportedModel"`
 	Effort        *string        `json:"effort" added:"122"`
+	EffortSource  *string        `json:"effortSource" added:"122"`
 	Usage         *events.Usage  `json:"usage" added:"122"`
 	CostUnknown   *string        `json:"costUnknown" added:"122"`
 	Events        map[string]int `json:"events"`
@@ -144,7 +145,7 @@ func (r Result) validate(id string) error {
 					return fmt.Errorf("invalid event count at attempt %d", attempt)
 				}
 			}
-			if t.Usage != nil && t.Usage.Cost != nil && t.CostUnknown != nil || t.Answer != nil && t.Events["message"] == 0 || (t.ReportedModel != nil || t.Effort != nil) && t.Events["settings"] == 0 || t.Usage != nil && t.Events["usage"] == 0 {
+			if t.EffortSource != nil && t.Effort == nil || t.Usage != nil && t.Usage.Cost != nil && t.CostUnknown != nil || t.Answer != nil && t.Events["message"] == 0 || (t.ReportedModel != nil || t.Effort != nil) && t.Events["settings"] == 0 || t.Usage != nil && t.Events["usage"] == 0 {
 				return fmt.Errorf("missing evidence at attempt %d", attempt)
 			}
 			switch t.Status {

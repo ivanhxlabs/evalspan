@@ -416,7 +416,9 @@ func formatResult(r batch.Result) string {
 			} else {
 				b.WriteString("  model: not reported\n")
 			}
-			if t.Effort != nil {
+			if t.Effort != nil && t.EffortSource != nil {
+				fmt.Fprintf(&b, "  effort: %s (%s)\n", terminalText(*t.Effort), terminalText(*t.EffortSource))
+			} else if t.Effort != nil {
 				fmt.Fprintf(&b, "  effort: %s\n", terminalText(*t.Effort))
 			}
 			switch {

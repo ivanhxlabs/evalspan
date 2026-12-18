@@ -111,7 +111,7 @@ func (t *translator) sendSettings() {
 	}
 	if t.effort != "" {
 		s["effort"] = t.effort
-		s["details"] = map[string]any{"effortSource": "requested with --effort; Claude Code doesn't report the effort it applied"}
+		s["details"] = map[string]any{"effortSource": "requested; Claude Code doesn't report the effort it applied"}
 	} else {
 		missing = append(missing, "effort")
 	}
