@@ -24,11 +24,6 @@ linters:
       forbid:
         - pattern: ^(os|unix|syscall)\.Chmod$
           msg: chmod an opened file or a directory descriptor, never a path that could have been replaced
-    errcheck:
-      exclude-functions:
-        - fmt.Fprint
-        - fmt.Fprintf
-        - fmt.Fprintln
     gosec:
       excludes:
         - G204

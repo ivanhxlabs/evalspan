@@ -77,17 +77,21 @@ func (o output) failure(action string, e *Error) int {
 		}
 		return e.Exit
 	}
-	fmt.Fprintf(o.stderr, "evalspan: %s\n", e.Message)
+	o.diagnosticf("evalspan: %s\n", e.Message)
 	if e.NextAction != "" {
-		fmt.Fprintf(o.stderr, "%s\n", e.NextAction)
+		o.diagnosticf("%s\n", e.NextAction)
 	}
 	return e.Exit
+}
+
+func (o output) diagnosticf(format string, args ...any) {
+	fmt.Fprintf(o.stderr, format, args...) //nolint:errcheck // Best effort: a diagnostic failure must not mask the original error.
 }
 
 func (o output) writeJSON(v envelope) int {
 	data, err := json.Marshal(v)
 	if err != nil {
-		fmt.Fprintf(o.stderr, "evalspan: can't write JSON output: %v\n", err)
+		o.diagnosticf("evalspan: can't write JSON output: %v\n", err)
 		return exitInternal
 	}
 	if _, err := o.stdout.Write(append(data, '\n')); err != nil {

@@ -52,7 +52,7 @@ func Main(args []string, env Env) (code int) {
 	action := ""
 	defer func() {
 		if r := recover(); r != nil {
-			fmt.Fprintf(env.Stderr, "evalspan: internal error: %v\n%s", r, debug.Stack())
+			out.diagnosticf("evalspan: internal error: %v\n%s", r, debug.Stack())
 			code = out.failure(action, internal("internal_error", "EvalSpan failed unexpectedly. This is a bug in EvalSpan"))
 		}
 	}()
@@ -62,7 +62,7 @@ func Main(args []string, env Env) (code int) {
 	}
 	if req.help || len(req.words) == 0 {
 		if len(req.words) == 0 && !req.help {
-			fmt.Fprint(env.Stderr, usage)
+			out.diagnosticf("%s", usage)
 			return out.failure("", invalid("missing_command", "no command given"))
 		}
 		return out.success("help", map[string]string{"usage": usage}, usage)
