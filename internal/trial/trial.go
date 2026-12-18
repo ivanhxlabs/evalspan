@@ -217,7 +217,7 @@ func (f *Folders) list() ([]string, error) {
 		if err != nil {
 			return err
 		}
-		if d.IsDir() {
+		if !d.Type().IsRegular() {
 			return nil
 		}
 		rel, err := filepath.Rel(f.Workspace, p)

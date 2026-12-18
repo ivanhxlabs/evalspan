@@ -381,6 +381,8 @@ func TestFileExistsCountsOnlyFilesCreatedDuringTheTrial(t *testing.T) {
 		{"exists false, none created", `"path": "out/*.md", "exists": false`, map[string]string{"notes.log": "x"}, "passed"},
 		{"exists false, one created", `"path": "out/*.md", "exists": false`, map[string]string{"out/report.md": "x"}, "failed"},
 		{"exists false, only a pre-existing match", `"path": "fixtures/*.txt", "exists": false`, map[string]string{"fixtures/notes.txt": "rewritten"}, "passed"},
+		{"a link is not a file", `"path": "out/report.md"`, map[string]string{"link:out/report.md": "../fixtures/notes.txt"}, "failed"},
+		{"exists false ignores a link", `"path": "out/report.md", "exists": false`, map[string]string{"link:out/report.md": "../fixtures/notes.txt"}, "passed"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
