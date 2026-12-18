@@ -297,11 +297,20 @@ func (f *Folder) WriteFile(name string, data []byte) (err error) {
 	return nil
 }
 
-func (f *Folder) Sub(name string, create, exclusive bool) (*Folder, error) {
+type SubMode int
+
+const (
+	OpenExisting SubMode = iota
+	CreateOrOpen
+	CreateNew
+)
+
+func (f *Folder) Sub(name string, mode SubMode) (*Folder, error) {
 	if err := f.check(); err != nil {
 		return nil, err
 	}
 	path := f.Path(name)
+	create, exclusive := mode != OpenExisting, mode == CreateNew
 	if create {
 		mask := unix.Umask(0o077)
 		err := unix.Mkdirat(f.fd(), name, uint32(dirMode))

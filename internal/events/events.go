@@ -11,10 +11,9 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ivanhxlabs/evalspan/internal/adapter"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
-
-const ContractVersion = 1
 
 const maxLine = 64 << 20
 
@@ -74,7 +73,7 @@ var schemas = map[string]map[string]validator{
 	},
 }
 
-type Trace struct {
+type Summary struct {
 	Counts    map[string]int
 	Answer    *string
 	Model     string
@@ -96,8 +95,8 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("event on line %d %s", e.Line, e.Message)
 }
 
-func Read(r io.Reader) (Trace, error) {
-	t := Trace{Counts: map[string]int{}}
+func Read(r io.Reader) (Summary, error) {
+	t := Summary{Counts: map[string]int{}}
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64<<10), maxLine)
 	requests := map[string]bool{}
@@ -105,7 +104,7 @@ func Read(r io.Reader) (Trace, error) {
 	line := 0
 	for sc.Scan() {
 		line++
-		fail := func(format string, args ...any) (Trace, error) {
+		fail := func(format string, args ...any) (Summary, error) {
 			return t, &Error{Line: line, Message: fmt.Sprintf(format, args...)}
 		}
 		raw := sc.Bytes()
@@ -179,8 +178,8 @@ func Read(r io.Reader) (Trace, error) {
 		}
 		switch kind {
 		case "start":
-			if event.Contract != nil && *event.Contract != ContractVersion {
-				return fail("(start) reports contract %d, and this EvalSpan speaks only %d", *event.Contract, ContractVersion)
+			if event.Contract != nil && *event.Contract != adapter.ContractVersion {
+				return fail("(start) reports contract %d, and this EvalSpan speaks only %d", *event.Contract, adapter.ContractVersion)
 			}
 		case "settings":
 			if event.Model != nil {

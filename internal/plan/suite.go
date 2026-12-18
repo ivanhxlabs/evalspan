@@ -17,7 +17,7 @@ const suiteVersion = 1
 
 type nativeSuite struct {
 	Version *int          `json:"version"`
-	Evals   *[]nativeCase `json:"evals"`
+	Cases   *[]nativeCase `json:"evals"`
 }
 
 type nativeCase struct {
@@ -95,12 +95,12 @@ func readSuite(alias, where string, data []byte) ([]Case, error) {
 	if *s.Version != suiteVersion {
 		return fail("suite version %d isn't supported; use %d", *s.Version, suiteVersion)
 	}
-	if s.Evals == nil || len(*s.Evals) == 0 {
+	if s.Cases == nil || len(*s.Cases) == 0 {
 		return fail(`"evals" must list at least one case`)
 	}
 	var cases []Case
 	seen := map[int64]bool{}
-	for i, nc := range *s.Evals {
+	for i, nc := range *s.Cases {
 		at := fmt.Sprintf("$.evals[%d]", i)
 		if f := unbuilt(nc); f != "" {
 			return nil, &Error{Code: "case_field_not_built", Message: fmt.Sprintf("%s: case field %q at %s isn't built in this EvalSpan yet", where, f, at), Field: f}
