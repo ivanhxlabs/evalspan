@@ -119,7 +119,7 @@ reviews:
     osvScanner: { enabled: true }
     yamllint: { enabled: true }
     skillspector: { enabled: true }
-    markdownlint: { enabled: false }
+    markdownlint: { enabled: true }
     languagetool: { enabled: false }
 
 knowledge_base:

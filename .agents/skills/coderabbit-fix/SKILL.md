@@ -69,6 +69,6 @@ Leave _fix_ threads alone: CodeRabbit marks them "✅ Addressed in commit …" a
 
 List the commits pushed, the replies posted and the checks run with their results. End with the comment that asks for a new review, for the user to post. Each review uses up part of the plan's allowance, so the user decides when to spend it:
 
-```
+```text
 @coderabbitai review
 ```

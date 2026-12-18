@@ -585,25 +585,25 @@ In the documentation, and in the preview or report where they apply:
 
 **One seam: the built `evalspan` command.** Tests run the real executable on plan and case files in a temporary home and look only at what a user can see: versioned JSON, exit codes, stderr messages, Markdown exports, dashboard pages over HTTP and the effects recorded by fakes. They never import internal packages or read batch files to learn a result.
 
-**What makes a good test here**
+### What makes a good test here
 
 - It states an input and an outcome in glossary words, and would survive a rewrite of the internals.
 - It has a control that must come out the other way. A check that a refused request fails comes with the same trial without the request.
 - It checks effects from outside: what a listener received, which files changed and how often a fake was launched. An exit code or a success message isn't enough.
 - It uses invented data and needs no network, sign-in or quota.
 
-**Two stand-ins behind the seam, both public parts of the product**
+### Two stand-ins behind the seam, both public parts of the product
 
 - **A scripted adapter,** registered with `adapter register` like any external one. It replays events from a fixture, so each grading, coverage, recovery and adapter-error case is a file of events with an expected JSON result. One batch can carry many checks, which keeps large tables fast enough.
 - **The fake model service EvalSpan ships,** used by `adapter check` and the launch check to run the real harnesses offline.
 
-**Practical points**
+### Practical points
 
 - Confirmations go through a pseudo-terminal. Clear `CLAUDECODE` and similar variables from the child process in those tests, and have a separate test that sets one and expects exit 5.
 - Build the executable with Go's race detector for the recovery and concurrency tests.
 - Use short limits in the plan to test timeouts. A reboot or clock jump can't be reached from this seam, so check that accounting by hand before release.
 
-**What the tests must cover**
+### What the tests must cover
 
 | Area | Must show |
 |---|---|
