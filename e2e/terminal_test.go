@@ -31,7 +31,7 @@ func (s *sandbox) runInTerminal(input string, program string, args ...string) co
 	defer func() { _ = terminal.Close() }()
 
 	if input != "" {
-		if _, err := io.WriteString(terminal, input); err != nil {
+		if err := typeInto(terminal, input); err != nil {
 			s.t.Fatalf("type into the terminal: %v", err)
 		}
 	}
@@ -41,6 +41,14 @@ func (s *sandbox) runInTerminal(input string, program string, args ...string) co
 		s.t.Fatalf("%s in the terminal: %v\noutput so far:\n%s", program, err, res.stdout)
 	}
 	return res
+}
+
+func typeInto(terminal *os.File, input string) error {
+	_, err := io.WriteString(terminal, input)
+	if errors.Is(err, syscall.EIO) {
+		return nil
+	}
+	return err
 }
 
 func waitInTerminal(ctx context.Context, cmd *exec.Cmd, terminal *os.File, drain time.Duration) (commandOutput, error) {
@@ -157,7 +165,7 @@ func (s *sandbox) runAnswering(answer string, args ...string) confirmedOutput {
 	}
 	defer func() { _ = terminal.Close() }()
 	if answer != "" {
-		if _, err := io.WriteString(terminal, answer); err != nil {
+		if err := typeInto(terminal, answer); err != nil {
 			s.t.Fatalf("type into the terminal: %v", err)
 		}
 	}
