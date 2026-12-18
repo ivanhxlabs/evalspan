@@ -9,9 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
@@ -64,6 +65,7 @@ type targetEntry struct {
 // Plan is a resolved plan.
 type Plan struct {
 	Path    string   `json:"path"`
+	Source  []byte   `json:"-"`
 	Trials  *int     `json:"trials,omitempty"`
 	Suites  []Suite  `json:"suites"`
 	Targets []Target `json:"targets"`
@@ -133,11 +135,11 @@ func Read(path string) (*Plan, error) {
 	if f.Trials != nil && *f.Trials < 1 {
 		return fail(`"trials" must be at least 1`)
 	}
-	p := &Plan{Path: abs, Trials: f.Trials}
+	p := &Plan{Path: abs, Source: data, Trials: f.Trials}
 	dir := filepath.Dir(abs)
 
 	folded := map[string]string{}
-	for _, alias := range sortedKeys(*f.Suites) {
+	for _, alias := range slices.Sorted(maps.Keys(*f.Suites)) {
 		entry := (*f.Suites)[alias]
 		if !validName(alias) {
 			return fail("suite alias %q must be letters, digits, hyphens and underscores", alias)
@@ -203,7 +205,7 @@ func Read(path string) (*Plan, error) {
 		p.Cases = append(p.Cases, cases...)
 	}
 
-	for _, name := range sortedKeys(*f.Targets) {
+	for _, name := range slices.Sorted(maps.Keys(*f.Targets)) {
 		entry := (*f.Targets)[name]
 		if !validName(name) {
 			return fail("target name %q must be letters, digits, hyphens and underscores", name)
@@ -249,13 +251,4 @@ func validName(s string) bool {
 		}
 	}
 	return true
-}
-
-func sortedKeys[V any](m map[string]V) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
 }

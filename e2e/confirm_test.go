@@ -60,6 +60,8 @@ func TestRunWithoutAConfirmationLaunchesNothing(t *testing.T) {
 		code   string
 	}{
 		{name: "answer no", answer: "n\n", code: "confirmation_declined"},
+		{name: "EOF", answer: "\x04", code: "confirmation_declined"},
+		{name: "unfinished yes", answer: "yes\x04\x04", code: "confirmation_declined"},
 		{name: "empty answer", answer: "\n", code: "confirmation_declined"},
 		{name: "other answer", answer: "sure\n", code: "confirmation_declined"},
 		{name: "CLAUDECODE set", answer: "y\n", env: map[string]string{"CLAUDECODE": "1"}, code: "confirmation_refused_agent"},
@@ -90,6 +92,31 @@ func TestRunWithoutAConfirmationLaunchesNothing(t *testing.T) {
 	s, replay, planPath := confirmSetup(t)
 	if res := s.runAnswering("y\n", "run", planPath); res.exit != 0 || replay.runs() != 1 {
 		t.Errorf("answered yes: exit %d, launches %d", res.exit, replay.runs())
+	}
+}
+
+func TestTerminalControlsAreEscapedOnlyForDisplay(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	answer := "Port Amsel\x1b[2J\r\u009b\u202e"
+	replay := s.newReplayAdapter("replay", answerEvents(answer), "", 0)
+	replay.register("replay")
+	suite := strings.NewReplacer("Veloria", `Veloria\u001b[2J`, "names the capital", `name\r\n`, "Port Amsel", `Port Amsel\u001b`).Replace(oneCaseSuite)
+	path := s.writePlan("plan.json", planFor(s.writeSuite("geo.json", suite), "replay"))
+	res := s.runAnswering("yes\n", "--json", "1", "run", path)
+	r := decodeResult(t, res.stdout)
+	trial := r.onlyTrial(t)
+	if res.exit != 0 || trial.Answer == nil || *trial.Answer != answer || !strings.Contains(trial.Asked, "\x1b[2J") {
+		t.Fatalf("exit %d, trial %+v", res.exit, trial)
+	}
+	show := s.run("show", r.Batch)
+	for _, text := range []string{res.terminal, show.stdout} {
+		if strings.ContainsAny(text, "\x1b\r\u009b\u202e") || !strings.Contains(text, `Veloria\x1b[2J`) || !strings.Contains(text, `Port Amsel\x1b`) {
+			t.Errorf("unexpected display: %q", text)
+		}
+	}
+	if !strings.Contains(show.stdout, `\x1b[2J\r\u009b\u202e`) {
+		t.Errorf("answer not escaped: %q", show.stdout)
 	}
 }
 

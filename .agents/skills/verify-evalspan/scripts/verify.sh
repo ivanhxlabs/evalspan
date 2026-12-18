@@ -189,6 +189,7 @@ record() {
   echo "== $dir (exit $code)"
   echo "-- stdout"; cat "$dir/stdout"
   echo "-- stderr"; cat "$dir/stderr"
+  if [ -n "${ANSWER+x}" ] && [ ! -f "$dir/terminal" ]; then die "PTY helper failed; see $dir/stderr"; fi
   if [ -f "$dir/terminal" ]; then echo "-- terminal"; cat "$dir/terminal"; fi
   return 0
 }
@@ -199,33 +200,41 @@ record() {
 # stdout and stderr are inherited, so they stay separate from the terminal.
 # shellcheck disable=SC2016
 PTY_HELPER='
-import os, sys, pty, fcntl, termios, subprocess, select, time
+import errno, os, sys, pty, fcntl, termios, subprocess, select, time
 answer, log, argv = sys.argv[1], sys.argv[2], sys.argv[3:]
 master, slave = pty.openpty()
 def own_terminal():
     os.setsid()
     fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 child = subprocess.Popen(argv, stdin=slave, preexec_fn=own_terminal, close_fds=True)
-os.close(slave)
-os.write(master, answer.encode())
-shown = b""
-deadline = time.time() + 120
-while time.time() < deadline:
-    ready, _, _ = select.select([master], [], [], 0.2)
-    if ready:
-        try:
-            chunk = os.read(master, 65536)
-        except OSError:
+try:
+    os.close(slave)
+    os.write(master, answer.encode())
+    shown = bytearray()
+    deadline = time.monotonic() + 120
+    while time.monotonic() < deadline:
+        ready, _, _ = select.select([master], [], [], 0.2)
+        if ready:
+            try:
+                chunk = os.read(master, 65536)
+            except OSError as err:
+                # Linux reports EIO when the last slave descriptor closes.
+                if err.errno != errno.EIO:
+                    raise OSError(err.errno, "reading the verification terminal") from err
+                break
+            if not chunk:
+                break
+            shown.extend(chunk)
+        elif child.poll() is not None:
             break
-        if not chunk:
-            break
-        shown += chunk
-    elif child.poll() is not None:
-        break
-if child.poll() is None:
-    child.kill()
-code = child.wait()
-open(log, "wb").write(shown.replace(b"\r\n", b"\n"))
+    code = child.wait(timeout=max(0, deadline - time.monotonic()))
+finally:
+    if child.poll() is None:
+        child.kill()
+    child.wait()
+    os.close(master)
+with open(log, "wb") as terminal:
+    terminal.write(shown.replace(b"\r\n", b"\n"))
 sys.exit(code if code >= 0 else 128 - code)
 '
 

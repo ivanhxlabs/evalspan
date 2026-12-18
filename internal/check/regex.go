@@ -28,7 +28,9 @@ type Regex struct {
 	Flags    string `json:"flags,omitempty"`
 	Match    string `json:"match"`
 
-	count int // for count:N
+	count       int // for count:N
+	compiled    *regexp2.Regexp
+	preparation time.Duration
 }
 
 // NewRegex checks a regex check's options and compiles its pattern once, so
@@ -36,9 +38,7 @@ type Regex struct {
 func NewRegex(name, category, pattern, flags, match string) (Regex, error) {
 	r := Regex{Name: name, Type: "regex", Category: category, Target: "last_message", Pattern: pattern, Flags: flags, Match: match}
 	switch {
-	case match == "", match == "contains":
-		r.Match = "contains"
-	case match == "not_contains":
+	case match == "contains", match == "not_contains":
 	case strings.HasPrefix(match, "count:"):
 		n, err := strconv.Atoi(strings.TrimPrefix(match, "count:"))
 		if err != nil || n < 0 || strconv.Itoa(n) != strings.TrimPrefix(match, "count:") {
@@ -48,9 +48,13 @@ func NewRegex(name, category, pattern, flags, match string) (Regex, error) {
 	default:
 		return Regex{}, fmt.Errorf("match %q must be contains, not_contains or count:N", match)
 	}
-	if _, err := r.compile(); err != nil {
+	start := time.Now()
+	re, err := r.compile()
+	if err != nil {
 		return Regex{}, err
 	}
+	r.compiled = re
+	r.preparation = time.Since(start)
 	return r, nil
 }
 
@@ -109,11 +113,11 @@ func (r Regex) Decide(answer *string) Decision {
 	if answer == nil {
 		return Decision{Outcome: Inconclusive, Reason: "no final answer was reported, so the pattern couldn't be looked for"}
 	}
-	re, err := r.compile()
-	if err != nil {
-		return Decision{Outcome: GraderError, Reason: err.Error()}
-	}
-	n, err := countMatches(re, *answer, r.Match == "contains")
+	// Charge the one-time preparation, not time spent awaiting confirmation
+	// or running the adapter. Keep the mutable timeout local to this grade.
+	deadline := time.Now().Add(regexTotalTime - r.preparation)
+	re := *r.compiled
+	n, err := countMatches(&re, *answer, r.Match == "contains", deadline)
 	if err != nil {
 		return Decision{Outcome: GraderError, Reason: err.Error()}
 	}
@@ -146,24 +150,29 @@ func (r Regex) Decide(answer *string) Decision {
 
 // countMatches counts matches as JavaScript's global search does, over
 // UTF-16 code units, within the check's total time.
-func countMatches(re *regexp2.Regexp, text string, firstOnly bool) (int, error) {
-	deadline := time.Now().Add(regexTotalTime)
+func countMatches(re *regexp2.Regexp, text string, firstOnly bool, deadline time.Time) (int, error) {
 	tooSlow := fmt.Errorf("the pattern took longer than %s in total", regexTotalTime)
+	if time.Until(deadline) <= 0 {
+		return 0, tooSlow
+	}
 	units := toUnits(text)
 	n := 0
 	// Each search gets only what is left of the total, and the total is
 	// checked after every search, a successful one included.
 	re.MatchTimeout = time.Until(deadline)
+	if re.MatchTimeout <= 0 {
+		return 0, tooSlow
+	}
 	m, err := re.FindRunesMatch(units)
 	for ; m != nil && err == nil; m, err = re.FindNextMatch(m) {
 		n++
-		if time.Now().After(deadline) {
+		re.MatchTimeout = time.Until(deadline)
+		if re.MatchTimeout <= 0 {
 			return 0, tooSlow
 		}
 		if firstOnly {
 			return n, nil
 		}
-		re.MatchTimeout = time.Until(deadline)
 	}
 	switch {
 	case errors.Is(err, regexp2.ErrMatchTimeout):
@@ -198,23 +207,23 @@ func splitAstral(p string) string {
 	var b strings.Builder
 	escaped := false // the previous rune is a backslash that escapes this one
 	for _, r := range p {
-		switch {
-		case r > 0xFFFF:
-			if escaped {
-				s := b.String()
-				b.Reset()
-				b.WriteString(s[:len(s)-1])
-			}
+		if r == '\\' && !escaped {
+			escaped = true // delay writing until we know what it escapes
+			continue
+		}
+		if r > 0xFFFF {
 			hi, lo := utf16.EncodeRune(r)
 			fmt.Fprintf(&b, `\u%04X\u%04X`, hi, lo)
-			escaped = false
-		case r == '\\':
+		} else {
+			if escaped {
+				b.WriteByte('\\')
+			}
 			b.WriteRune(r)
-			escaped = !escaped
-		default:
-			b.WriteRune(r)
-			escaped = false
 		}
+		escaped = false
+	}
+	if escaped {
+		b.WriteByte('\\')
 	}
 	return b.String()
 }

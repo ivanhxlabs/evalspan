@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -54,7 +55,7 @@ type rawCheck struct {
 	Pattern    *string         `json:"pattern"`
 	Flags      *string         `json:"flags"`
 	Match      *string         `json:"match"`
-	Target     json.RawMessage `json:"target"`
+	Target     *string         `json:"target"`
 	Weight     json.RawMessage `json:"weight" built:"no"`
 	Arm        json.RawMessage `json:"arm" built:"no"`
 	Actor      json.RawMessage `json:"actor" built:"no"`
@@ -175,7 +176,7 @@ func readCheck(rc rawCheck, at string) (check.Regex, error) {
 	typ := *rc.Type
 	switch {
 	case typ == "regex":
-	case contains(checkTypes, typ):
+	case slices.Contains(checkTypes, typ):
 		return check.Regex{}, &Error{Code: "check_type_not_built", Message: fmt.Sprintf("%s: check type %q isn't built in this EvalSpan yet", at, typ), Field: typ}
 	default:
 		return fail("unknown check type %q; the types are %s", typ, strings.Join(checkTypes, ", "))
@@ -188,21 +189,18 @@ func readCheck(rc rawCheck, at string) (check.Regex, error) {
 	}
 	category := "correctness"
 	if rc.Category != nil {
-		if !contains(categories, *rc.Category) {
+		if !slices.Contains(categories, *rc.Category) {
 			return fail("unknown category %q; the categories are %s", *rc.Category, strings.Join(categories, ", "))
 		}
 		category = *rc.Category
 	}
-	if rc.Target != nil {
-		var target string
-		if err := json.Unmarshal(rc.Target, &target); err != nil || target != "last_message" {
-			return check.Regex{}, &Error{Code: "check_field_not_built", Message: fmt.Sprintf("%s: only target \"last_message\" is built in this EvalSpan yet", at), Field: "target"}
-		}
+	if rc.Target != nil && *rc.Target != "last_message" {
+		return check.Regex{}, &Error{Code: "check_field_not_built", Message: fmt.Sprintf("%s: only target \"last_message\" is built in this EvalSpan yet", at), Field: "target"}
 	}
 	if rc.Pattern == nil {
 		return fail(`needs a "pattern"`)
 	}
-	flags, match := "", ""
+	flags, match := "", "contains"
 	if rc.Flags != nil {
 		flags = *rc.Flags
 	}
@@ -244,13 +242,4 @@ func foreignField(rc rawCheck, typ string) (field, owner string) {
 func jsonName(f reflect.StructField) string {
 	name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
 	return name
-}
-
-func contains(list []string, s string) bool {
-	for _, x := range list {
-		if x == s {
-			return true
-		}
-	}
-	return false
 }

@@ -23,11 +23,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/ivanhxlabs/evalspan/internal/adapter"
@@ -35,6 +36,7 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/events"
 	"github.com/ivanhxlabs/evalspan/internal/home"
 	"github.com/ivanhxlabs/evalspan/internal/plan"
+	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
 
 // FormatVersion is the format of a batch folder.
@@ -154,13 +156,12 @@ type Owner struct {
 	unlock func()
 	reg    *home.Folder
 	getenv func(string) string
-	stderr io.Writer
 	next   int
 }
 
 // Begin creates the batch folder and saves the plan and exact copies of the
 // cases, before anything launches.
-func Begin(h *home.Folder, p *plan.Plan, planSource []byte, getenv func(string) string, stderr io.Writer) (*Owner, error) {
+func Begin(h *home.Folder, p *plan.Plan, getenv func(string) string) (*Owner, error) {
 	id, err := NewID(time.Now())
 	if err != nil {
 		return nil, err
@@ -178,7 +179,7 @@ func Begin(h *home.Folder, p *plan.Plan, planSource []byte, getenv func(string) 
 	if err != nil {
 		return nil, err
 	}
-	o := &Owner{ID: id, folder: folder, reg: h, getenv: getenv, stderr: stderr}
+	o := &Owner{ID: id, folder: folder, reg: h, getenv: getenv}
 	if o.unlock, err = folder.Lock(); err != nil {
 		_ = folder.Close()
 		return nil, err
@@ -195,7 +196,7 @@ func Begin(h *home.Folder, p *plan.Plan, planSource []byte, getenv func(string) 
 	}{
 		{"format.json", append(format, '\n')},
 		{"plan.json", append(resolved, '\n')},
-		{"plan-source.json", planSource},
+		{"plan-source.json", p.Source},
 	}
 	for _, w := range writes {
 		if err := folder.WriteFile(w.name, w.data); err != nil {
@@ -221,9 +222,6 @@ func Begin(h *home.Folder, p *plan.Plan, planSource []byte, getenv func(string) 
 	}
 	return o, nil
 }
-
-// Folder is the batch folder's path.
-func (o *Owner) Folder() string { return o.folder.Dir }
 
 // Close releases the batch.
 func (o *Owner) Close() {
@@ -258,10 +256,6 @@ type launchRecord struct {
 	ExitCode *int   `json:"exitCode,omitempty"`
 	Problem  string `json:"problem,omitempty"`
 }
-
-// ErrNotRegistered means an adapter's registration changed after the
-// preview, so it wasn't run.
-var ErrNotRegistered = adapter.ErrNotRegistered
 
 // Run launches one trial and grades it. An error means EvalSpan itself
 // failed; an adapter that misbehaves is reported in the trial.
@@ -309,27 +303,27 @@ func (o *Owner) Run(l Launch) (Trial, error) {
 	stderr := &cappedBuffer{limit: maxAdapterStderr}
 	cmd.Stderr = stderr
 
-	problem := ""
+	var problems []string
 	regErr, startErr := adapter.StartRegistered(o.reg, l.Registration, cmd)
 	switch {
 	case regErr != nil && errors.Is(regErr, adapter.ErrNotRegistered):
-		problem = fmt.Sprintf("adapter %q was removed or changed after the preview, so it wasn't run", l.Registration.Name)
+		problems = append(problems, fmt.Sprintf("adapter %q was removed or changed after the preview, so it wasn't run", l.Registration.Name))
 	case regErr != nil:
 		return t, regErr
 	case startErr != nil:
-		problem = fmt.Sprintf("adapter %q couldn't start: %v", l.Registration.Name, startErr)
+		problems = append(problems, fmt.Sprintf("adapter %q couldn't start: %v", l.Registration.Name, startErr))
 	default:
 		waitErr := cmd.Wait()
 		var exitErr *exec.ExitError
 		switch {
 		case ctx.Err() != nil:
-			problem = fmt.Sprintf("adapter %q didn't finish within %s", l.Registration.Name, attemptTimeout)
+			problems = append(problems, fmt.Sprintf("adapter %q didn't finish within %s", l.Registration.Name, attemptTimeout))
 		case errors.As(waitErr, &exitErr):
 			code := exitErr.ExitCode()
 			record.ExitCode = &code
-			problem = fmt.Sprintf("adapter %q exited with status %d", l.Registration.Name, code)
+			problems = append(problems, fmt.Sprintf("adapter %q exited with status %d", l.Registration.Name, code))
 		case waitErr != nil:
-			problem = fmt.Sprintf("adapter %q failed: %v", l.Registration.Name, waitErr)
+			problems = append(problems, fmt.Sprintf("adapter %q failed: %v", l.Registration.Name, waitErr))
 		default:
 			zero := 0
 			record.ExitCode = &zero
@@ -341,12 +335,12 @@ func (o *Owner) Run(l Launch) (Trial, error) {
 	if err := attempt.WriteFile("adapter-stderr", stderr.buf.Bytes()); err != nil {
 		return t, err
 	}
-	if captured.overflow && problem == "" {
-		problem = fmt.Sprintf("adapter %q printed more than %d bytes of events", l.Registration.Name, maxEvents)
+	if captured.overflow {
+		problems = append(problems, fmt.Sprintf("adapter events truncated at %d bytes", maxEvents))
 	}
 	// The adapter may have replaced the file it was given; keep it private.
-	if err := attempt.MakeFilePrivate("harness-output"); err != nil && problem == "" {
-		problem = fmt.Sprintf("the harness output wasn't saved where EvalSpan asked: %v", err)
+	if err := attempt.MakeFilePrivate("harness-output"); err != nil {
+		problems = append(problems, fmt.Sprintf("the harness output wasn't saved where EvalSpan asked: %v", err))
 	}
 
 	trace, readErr := events.Read(bytes.NewReader(captured.buf.Bytes()))
@@ -356,29 +350,36 @@ func (o *Owner) Run(l Launch) (Trial, error) {
 		t.ReportedModel = &model
 	}
 	t.Answer = trace.Answer
-	if problem == "" && readErr != nil {
-		problem = fmt.Sprintf("adapter %q broke the event contract: %v", l.Registration.Name, readErr)
+	if readErr != nil {
+		problems = append(problems, fmt.Sprintf("adapter %q broke the event contract: %v", l.Registration.Name, readErr))
 	}
+	adapterError := len(problems) != 0
 	switch {
-	case problem != "":
+	case adapterError:
 		t.Status = "adapter error"
-		t.Problem = problem
 	case !trace.Ended:
 		t.Status = "cut off"
-		t.Problem = "the adapter's output ended without an end event"
-	case trace.EndStatus != "completed" || !trace.Captured:
+		problems = append(problems, "the adapter's output ended without an end event")
+	case trace.EndStatus != "completed" || trace.Captured == nil || !*trace.Captured:
 		t.Status = "incomplete"
-		t.Problem = fmt.Sprintf("the harness ended %s (%s)", trace.EndStatus, trace.EndReason)
-		if !trace.Captured {
-			t.Problem += ", and its output wasn't captured to the end"
+		problems = append(problems, fmt.Sprintf("the harness ended %s (%s)", trace.EndStatus, trace.EndReason))
+		if trace.Captured == nil {
+			problems = append(problems, "the adapter didn't report whether output was captured to the end")
+		} else if !*trace.Captured {
+			problems = append(problems, "its output wasn't captured to the end")
 		}
-	case trace.Model != l.Target.Model && trace.Model != "":
-		// Kept as evidence, but neither a pass nor a fail.
-		t.Status = "set aside"
-		t.Problem = fmt.Sprintf("the trial ran on model %s, and the plan named %s", trace.Model, l.Target.Model)
 	default:
 		t.Status = "completed"
 	}
+	// Model exclusion is independent of how the attempt ended.
+	if trace.Model != "" && trace.Model != l.Target.Model {
+		t.Status = "set aside"
+		problems = append(problems, fmt.Sprintf("the trial ran on model %s, and the plan named %s", trace.Model, l.Target.Model))
+	}
+	if stderr.overflow {
+		problems = append(problems, fmt.Sprintf("adapter stderr truncated at %d bytes", maxAdapterStderr))
+	}
+	t.Problem = strings.Join(problems, "; ")
 	record.Phase = "finished"
 	record.Problem = t.Problem
 	if err := o.log(record); err != nil {
@@ -387,7 +388,7 @@ func (o *Owner) Run(l Launch) (Trial, error) {
 
 	for _, c := range l.Case.Checks {
 		f := Finding{Check: c.Name, Type: c.Type, Category: c.Category, Expected: Expected(c)}
-		if t.Status == "adapter error" {
+		if adapterError {
 			// An adapter error never fails the skill: its evidence isn't trusted.
 			f.Outcome = check.Inconclusive
 			f.Reason = "the adapter broke its contract, so its evidence can't decide this check"
@@ -426,8 +427,17 @@ func (o *Owner) log(r launchRecord) error {
 // Finish works out the outcome and saves the result.
 func (o *Owner) Finish(evals []Evaluation, planned int) (Result, error) {
 	r := Result{Batch: o.ID, Folder: o.folder.Dir, Format: FormatVersion, Status: "finished", Evaluations: evals}
-	r.Counts.PlannedTrials = planned
-	for _, e := range evals {
+	r.summarize(planned)
+	data, err := json.MarshalIndent(r, "", "  ")
+	if err != nil {
+		return r, err
+	}
+	return r, o.folder.WriteFile("result.json", append(data, '\n'))
+}
+
+func (r *Result) summarize(planned int) {
+	r.Counts = Counts{PlannedTrials: planned}
+	for _, e := range r.Evaluations {
 		for _, t := range e.Trials {
 			switch t.Status {
 			case "completed":
@@ -466,11 +476,6 @@ func (o *Owner) Finish(evals []Evaluation, planned int) (Result, error) {
 	default:
 		r.Outcome, r.ExitCode = "passed", 0
 	}
-	data, err := json.MarshalIndent(r, "", "  ")
-	if err != nil {
-		return r, err
-	}
-	return r, o.folder.WriteFile("result.json", append(data, '\n'))
 }
 
 // ErrNotFound means no batch has that ID.
@@ -505,13 +510,86 @@ func Load(h *home.Folder, id string) (Result, error) {
 		return Result{}, err
 	}
 	var r Result
-	if err := json.Unmarshal(data, &r); err != nil {
+	if err := strictjson.DecodeRecord(data, &r); err != nil {
 		return Result{}, fmt.Errorf("the result of batch %s can't be read: %w", id, err)
 	}
 	if r.Format != FormatVersion {
 		return Result{}, fmt.Errorf("batch %s has format %d, which this EvalSpan can't read", id, r.Format)
 	}
+	if err := r.validate(id); err != nil {
+		return Result{}, fmt.Errorf("invalid result of batch %s: %w", id, err)
+	}
 	return r, nil
+}
+
+func (r Result) validate(id string) error {
+	if r.Batch != id || !filepath.IsAbs(r.Folder) || filepath.Base(r.Folder) != id || r.Status != "finished" || len(r.Evaluations) == 0 {
+		return errors.New("expected a finished batch with the requested ID and evaluations")
+	}
+	targets := map[string]bool{}
+	attempt := 0
+	for _, e := range r.Evaluations {
+		if e.Target == "" || targets[e.Target] || e.Adapter == "" || e.Model == "" || len(e.Trials) == 0 {
+			return errors.New("invalid or duplicate evaluation")
+		}
+		targets[e.Target] = true
+		trials := map[string]int{}
+		for _, t := range e.Trials {
+			attempt++
+			trials[t.Case]++
+			if t.Case == "" || t.Asked == "" || t.Trial != trials[t.Case] || t.Attempt != attempt || len(t.Findings) == 0 {
+				return fmt.Errorf("invalid trial at attempt %d", attempt)
+			}
+			for kind, count := range t.Events {
+				if kind == "" || count < 1 {
+					return fmt.Errorf("invalid event count at attempt %d", attempt)
+				}
+			}
+			if t.Answer != nil && t.Events["message"] == 0 || t.ReportedModel != nil && t.Events["settings"] == 0 {
+				return fmt.Errorf("missing evidence at attempt %d", attempt)
+			}
+			switch t.Status {
+			case "completed", "incomplete":
+				if t.Events["start"] != 1 || t.Events["end"] != 1 {
+					return fmt.Errorf("missing start or end at attempt %d", attempt)
+				}
+			case "cut off":
+				if t.Events["end"] != 0 {
+					return fmt.Errorf("unexpected end at attempt %d", attempt)
+				}
+			case "adapter error", "set aside":
+			default:
+				return fmt.Errorf("invalid status at attempt %d", attempt)
+			}
+			wrongModel := t.ReportedModel != nil && *t.ReportedModel != e.Model
+			if wrongModel != (t.Status == "set aside") || (t.Status != "completed" && t.Problem == "") {
+				return fmt.Errorf("inconsistent status at attempt %d", attempt)
+			}
+			checks := map[string]bool{}
+			for _, f := range t.Findings {
+				if f.Check == "" || checks[f.Check] || f.Expected == "" || f.Seen == "" || f.Reason == "" ||
+					f.Type != "regex" || f.Category == "" || f.Matches != nil && *f.Matches < 0 {
+					return fmt.Errorf("invalid finding at attempt %d", attempt)
+				}
+				checks[f.Check] = true
+				switch f.Outcome {
+				case check.Passed, check.Failed, check.GraderError:
+					if t.Answer == nil || t.Status == "adapter error" {
+						return fmt.Errorf("unsupported finding at attempt %d", attempt)
+					}
+				case check.Inconclusive:
+				default:
+					return fmt.Errorf("invalid finding outcome at attempt %d", attempt)
+				}
+			}
+		}
+	}
+	counts, outcome, exit := r.Counts, r.Outcome, r.ExitCode
+	r.summarize(attempt)
+	if counts != r.Counts || outcome != r.Outcome || exit != r.ExitCode {
+		return errors.New("summary doesn't match the saved trials")
+	}
+	return nil
 }
 
 // ErrUnfinished means the batch has no result yet.

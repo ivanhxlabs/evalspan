@@ -3,7 +3,8 @@ package cli
 import (
 	"errors"
 	"fmt"
-	"os"
+	"math"
+	"strconv"
 	"strings"
 
 	"github.com/ivanhxlabs/evalspan/internal/adapter"
@@ -55,13 +56,11 @@ type previewLaunches struct {
 
 // prepared is a plan checked against the registered adapters.
 type prepared struct {
-	plan     *plan.Plan
-	source   []byte
-	regs     map[string]adapter.Registration
-	preview  previewData
-	launches []batch.Launch
-	folder   *home.Folder
-	home     home.Home
+	plan    *plan.Plan
+	regs    map[string]adapter.Registration
+	preview previewData
+	folder  *home.Folder
+	home    home.Home
 }
 
 func (p *prepared) close() {
@@ -82,15 +81,11 @@ func prepare(c commandContext, usage string) (*prepared, *Error) {
 	if err != nil {
 		return nil, planError(err)
 	}
-	source, err := os.ReadFile(p.Path)
-	if err != nil {
-		return nil, invalid("plan_unreadable", "can't read the plan %s: %v", path, err)
-	}
 	h, folder, err := home.Open(c.env.Getenv)
 	if err != nil {
 		return nil, homeError(err)
 	}
-	pr := &prepared{plan: p, source: source, regs: map[string]adapter.Registration{}, folder: folder, home: h}
+	pr := &prepared{plan: p, regs: map[string]adapter.Registration{}, folder: folder, home: h}
 	regs, err := adapter.Load(folder)
 	if err != nil {
 		pr.close()
@@ -149,15 +144,13 @@ func prepare(c commandContext, usage string) (*prepared, *Error) {
 			})
 		}
 		pv.Cases = append(pv.Cases, pc)
-	}
-	for _, t := range p.Targets {
-		for _, cs := range p.Cases {
-			for i := 1; i <= p.TrialsFor(cs); i++ {
-				pr.launches = append(pr.launches, batch.Launch{Target: t, Registration: pr.regs[t.Name], Case: cs, Trial: i})
-			}
+		if pc.Trials > (math.MaxInt-pv.Launches.Trials)/len(p.Targets) {
+			pr.close()
+			return nil, invalid("plan_invalid", "the total number of trial launches exceeds %d", math.MaxInt)
 		}
+		pv.Launches.Trials += pc.Trials * len(p.Targets)
 	}
-	pv.Launches = previewLaunches{Trials: len(pr.launches), Total: len(pr.launches)}
+	pv.Launches.Total = pv.Launches.Trials
 	pr.preview = pv
 	return pr, nil
 }
@@ -202,29 +195,30 @@ func runCommand(c commandContext) int {
 		}
 		pr.folder = folder
 	}
-	owner, err := batch.Begin(folder, pr.plan, pr.source, c.env.Getenv, c.env.Stderr)
+	owner, err := batch.Begin(folder, pr.plan, c.env.Getenv)
 	if err != nil {
 		return c.fail(batchError(err))
 	}
 	defer owner.Close()
-	fmt.Fprintf(c.env.Stderr, "Batch %s\n", owner.ID)
+	if _, err := fmt.Fprintf(c.env.Stderr, "Batch %s\n", owner.ID); err != nil {
+		return c.fail(internal("batch_id_unwritable", "can't write the batch ID to stderr: %v", err))
+	}
 
 	var evals []batch.Evaluation
 	for _, t := range pr.plan.Targets {
 		ev := batch.Evaluation{Target: t.Name, Adapter: t.Adapter, Model: t.Model, Trials: []batch.Trial{}}
-		for _, l := range pr.launches {
-			if l.Target.Name != t.Name {
-				continue
+		for _, cs := range pr.plan.Cases {
+			for i := range pr.plan.TrialsFor(cs) {
+				trial, err := owner.Run(batch.Launch{Target: t, Registration: pr.regs[t.Name], Case: cs, Trial: i + 1})
+				if err != nil {
+					return c.fail(batchError(err))
+				}
+				ev.Trials = append(ev.Trials, trial)
 			}
-			trial, err := owner.Run(l)
-			if err != nil {
-				return c.fail(batchError(err))
-			}
-			ev.Trials = append(ev.Trials, trial)
 		}
 		evals = append(evals, ev)
 	}
-	result, err := owner.Finish(evals, len(pr.launches))
+	result, err := owner.Finish(evals, pr.preview.Launches.Total)
 	if err != nil {
 		return c.fail(batchError(err))
 	}
@@ -276,11 +270,11 @@ func showCommand(c commandContext) int {
 
 func formatPreview(p previewData) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Plan %s\n\n", p.Plan)
+	fmt.Fprintf(&b, "Plan %s\n\n", terminalText(p.Plan))
 	for _, t := range p.Targets {
-		fmt.Fprintf(&b, "Target %s: adapter %s, model %s\n", t.Name, t.Adapter, t.Model)
-		fmt.Fprintf(&b, "  harness: %s %s\n", t.Harness.Name, t.Harness.Version)
-		fmt.Fprintf(&b, "  program: %s\n", t.Program)
+		fmt.Fprintf(&b, "Target %s: adapter %s, model %s\n", terminalText(t.Name), terminalText(t.Adapter), terminalText(t.Model))
+		fmt.Fprintf(&b, "  harness: %s %s\n", terminalText(t.Harness.Name), terminalText(t.Harness.Version))
+		fmt.Fprintf(&b, "  program: %s\n", terminalText(t.Program))
 	}
 	b.WriteString("\n")
 	for _, cs := range p.Cases {
@@ -288,10 +282,10 @@ func formatPreview(p previewData) string {
 		if cs.Name != "" {
 			title += " (" + cs.Name + ")"
 		}
-		fmt.Fprintf(&b, "Case %s, %d trial(s) per target\n", title, cs.Trials)
-		fmt.Fprintf(&b, "  prompt: %s\n", indent(cs.Prompt))
+		fmt.Fprintf(&b, "Case %s, %d trial(s) per target\n", terminalText(title), cs.Trials)
+		fmt.Fprintf(&b, "  prompt: %s\n", terminalText(cs.Prompt))
 		for _, ch := range cs.Checks {
-			fmt.Fprintf(&b, "  check %s (%s, %s): %s\n", ch.Name, ch.Type, ch.Category, ch.Expected)
+			fmt.Fprintf(&b, "  check %s (%s, %s): %s\n", terminalText(ch.Name), ch.Type, ch.Category, terminalText(ch.Expected))
 		}
 	}
 	fmt.Fprintf(&b, "\nLaunches: %d trial(s), %d judge vote(s), %d in total\n", p.Launches.Trials, p.Launches.Judge, p.Launches.Total)
@@ -304,20 +298,20 @@ func formatResult(r batch.Result) string {
 	for _, e := range r.Evaluations {
 		for _, t := range e.Trials {
 			// What was asked, expected and seen come before any verdict.
-			fmt.Fprintf(&b, "%s on %s, trial %d\n", t.Case, e.Target, t.Trial)
-			fmt.Fprintf(&b, "  asked: %s\n", indent(t.Asked))
+			fmt.Fprintf(&b, "%s on %s, trial %d\n", terminalText(t.Case), terminalText(e.Target), t.Trial)
+			fmt.Fprintf(&b, "  asked: %s\n", terminalText(t.Asked))
 			for _, f := range t.Findings {
-				fmt.Fprintf(&b, "  check %s\n", f.Check)
-				fmt.Fprintf(&b, "    expected: %s\n", f.Expected)
-				fmt.Fprintf(&b, "    seen: %s\n", indent(f.Seen))
-				fmt.Fprintf(&b, "    finding: %s, %s\n", strings.ToUpper(string(f.Outcome)), f.Reason)
+				fmt.Fprintf(&b, "  check %s\n", terminalText(f.Check))
+				fmt.Fprintf(&b, "    expected: %s\n", terminalText(f.Expected))
+				fmt.Fprintf(&b, "    seen: %s\n", terminalText(f.Seen))
+				fmt.Fprintf(&b, "    finding: %s, %s\n", strings.ToUpper(string(f.Outcome)), terminalText(f.Reason))
 			}
 			fmt.Fprintf(&b, "  trial: %s\n", t.Status)
 			if t.Problem != "" {
-				fmt.Fprintf(&b, "  problem: %s\n", t.Problem)
+				fmt.Fprintf(&b, "  problem: %s\n", terminalText(t.Problem))
 			}
 			if t.ReportedModel != nil && *t.ReportedModel != e.Model {
-				fmt.Fprintf(&b, "  model: the plan named %s and the adapter reported %s\n", e.Model, *t.ReportedModel)
+				fmt.Fprintf(&b, "  model: the plan named %s and the adapter reported %s\n", terminalText(e.Model), terminalText(*t.ReportedModel))
 			}
 		}
 	}
@@ -329,6 +323,16 @@ func formatResult(r batch.Result) string {
 	return b.String()
 }
 
-func indent(s string) string {
-	return strings.ReplaceAll(s, "\n", "\n    ")
+// Keep each untrusted value on one line, without terminal or bidi controls.
+func terminalText(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if strconv.IsPrint(r) {
+			b.WriteRune(r)
+		} else {
+			quoted := strconv.QuoteRune(r)
+			b.WriteString(quoted[1 : len(quoted)-1])
+		}
+	}
+	return b.String()
 }

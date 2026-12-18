@@ -129,6 +129,7 @@ func TestEveryExitCodeOfRun(t *testing.T) {
 		{name: "1 a check failed", events: fail, answer: "y\n", exit: 1},
 		{name: "2 invalid plan", events: pass, suite: `{"version": 1, "evals": []}`, answer: "y\n", exit: 2, code: "case_invalid"},
 		{name: "3 incomplete", events: cutOff, answer: "y\n", exit: 3},
+		{name: "4 failed and incomplete", events: fail[:len(fail)-1], answer: "y\n", exit: 4},
 		{name: "5 refused", events: pass, answer: "n\n", exit: 5, code: "confirmation_declined"},
 		{name: "6 EvalSpan failed", events: pass, answer: "y\n", exit: 6, code: "batch_unwritable", prepare: func(s *sandbox) {
 			// EvalSpan's folder holds a file where its batches folder goes.
@@ -164,10 +165,16 @@ func TestEveryExitCodeOfRun(t *testing.T) {
 				if r.ExitCode != tc.exit {
 					t.Errorf("result exitCode %d, want %d", r.ExitCode, tc.exit)
 				}
+				if tc.exit == 4 && (r.Counts["failed"] != 1 || r.Counts["incompleteTrials"] != 1) {
+					t.Errorf("exit 4 counts = %v", r.Counts)
+				}
 			}
-			launched := replay.runs()
-			if tc.exit >= 2 && tc.exit != 3 && launched != 0 {
-				t.Errorf("exit %d still launched %d trials", tc.exit, launched)
+			wantLaunches := 1
+			if tc.code != "" {
+				wantLaunches = 0
+			}
+			if launched := replay.runs(); launched != wantLaunches {
+				t.Errorf("exit %d launched %d trials, want %d", tc.exit, launched, wantLaunches)
 			}
 		})
 	}
@@ -225,25 +232,95 @@ func TestARunRefusesABatchesFolderOthersCanWrite(t *testing.T) {
 	}
 }
 
+func TestCannotLaunchWithoutPublishingTheBatchID(t *testing.T) {
+	t.Parallel()
+	s, replay, plan := confirmSetup(t)
+	// Use a read-only descriptor instead of a full filesystem.
+	res := s.runInTerminal("y\n", "/bin/sh", "-c", `exec "$@" 2</dev/null`, "run", evalspanBin, "--json", "1", "run", plan)
+	if res.exit != 6 || !strings.Contains(res.stdout, `"code":"batch_id_unwritable"`) || replay.runs() != 0 {
+		t.Errorf("exit %d, launches %d, terminal %s", res.exit, replay.runs(), res.stdout)
+	}
+}
+
+func TestShowRejectsDamagedResults(t *testing.T) {
+	t.Parallel()
+	s, replay, plan := confirmSetup(t)
+	res := s.runAnswering("y\n", "--json", "1", "run", plan)
+	r := decodeResult(t, res.stdout)
+	env, shown := s.runJSON("show", r.Batch)
+	if res.exit != 0 || shown.exit != 0 || !env.OK {
+		t.Fatalf("control: %s", shown.stdout)
+	}
+	original := string(env.Data)
+	for _, broken := range []string{
+		`{"format":1}`,
+		strings.Replace(original, r.Batch, "b-20000101-000000-00000000", 1),
+		strings.Replace(original, `"exitCode":0,`, "", 1),
+		strings.Replace(original, `"failed":0`, `"failed":1`, 1),
+		strings.Replace(original, `"findings":`, `"lost":`, 1),
+		strings.Replace(original, `"outcome":"passed"`, `"outcome":"failed"`, 1),
+	} {
+		if err := os.WriteFile(filepath.Join(r.Folder, "result.json"), []byte(broken), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		env, shown = s.runJSON("show", r.Batch)
+		expectError(t, env, shown, 6, "batch_unreadable")
+	}
+	if replay.runs() != 1 {
+		t.Errorf("launches = %d", replay.runs())
+	}
+}
+
+func TestAdapterStderrTruncationIsDisclosedAlongsideExitStatus(t *testing.T) {
+	t.Parallel()
+	s, replay, plan := confirmSetup(t)
+	data, err := os.ReadFile(replay.fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture := strings.Replace(string(data), `"exit":0`, `"exit":9,"stderr":"`+strings.Repeat("x", 1<<20+1)+`"`, 1)
+	if err := os.WriteFile(replay.fixture, []byte(fixture), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res := s.runAnswering("y\n", "--json", "1", "run", plan)
+	r := decodeResult(t, res.stdout)
+	trial := r.onlyTrial(t)
+	if res.exit != 3 || !strings.Contains(trial.Problem, "status 9") || !strings.Contains(trial.Problem, "stderr truncated") {
+		t.Errorf("exit %d, trial %+v", res.exit, trial)
+	}
+	if info, err := os.Stat(filepath.Join(r.Folder, "attempts/1/adapter-stderr")); err != nil || info.Size() != 1<<20 {
+		t.Errorf("saved stderr: %v, %v", info, err)
+	}
+}
+
 func TestALinkInPlaceOfHarnessOutputIsNeverFollowed(t *testing.T) {
 	t.Parallel()
-	s := newSandbox(t)
-	outside := s.writeFile("outside.txt", "the maintainer's own file\n", 0o644)
-	replay := s.newReplayAdapter("replay", answerEvents("Port Amsel"), "", 0)
-	rel, _ := filepath.Rel(s.dir, replay.fixture)
-	data, _ := os.ReadFile(replay.fixture)
-	s.writeFile(rel, strings.Replace(string(data), `"exit":0`, `"exit":0,"replaceOutputWithLinkTo":"`+outside+`"`, 1), 0o600)
-	replay.register("replay")
-	planPath := s.writePlan("plan.json", planFor(s.writeSuite("evals/geo.json", oneCaseSuite), "replay"))
+	for _, field := range []string{"replaceOutputWithLinkTo", "replaceOutputWithHardLinkTo"} {
+		t.Run(field, func(t *testing.T) {
+			s := newSandbox(t)
+			outside := s.writeFile("outside.txt", "the maintainer's own file\n", 0o644)
+			replay := s.newReplayAdapter("replay", answerEvents("Port Amsel"), "", 0)
+			data, err := os.ReadFile(replay.fixture)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fixture := strings.Replace(string(data), `"exit":0`, `"exit":0,"`+field+`":"`+outside+`"`, 1)
+			if err := os.WriteFile(replay.fixture, []byte(fixture), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			replay.register("replay")
+			planPath := s.writePlan("plan.json", planFor(s.writeSuite("evals/geo.json", oneCaseSuite), "replay"))
 
-	res := s.runAnswering("y\n", "--json", "1", "run", planPath)
-	r := decodeResult(t, res.stdout)
-	// The file the link points to is untouched, and the trial says why it
-	// can't be trusted.
-	if info, err := os.Stat(outside); err != nil || info.Mode().Perm() != 0o644 {
-		t.Errorf("the linked file changed: %v %v", info.Mode(), err)
-	}
-	if trial := r.onlyTrial(t); res.exit != 3 || trial.Status != "adapter error" || !strings.Contains(trial.Problem, "harness output") {
-		t.Errorf("exit %d, trial %+v", res.exit, trial)
+			res := s.runAnswering("y\n", "--json", "1", "run", planPath)
+			r := decodeResult(t, res.stdout)
+			// The file the link points to is untouched, and the trial says why it
+			// can't be trusted.
+			if info, err := os.Stat(outside); err != nil || info.Mode().Perm() != 0o644 {
+				t.Errorf("the linked file changed: %v %v", info, err)
+			}
+			if trial := r.onlyTrial(t); res.exit != 3 || trial.Status != "adapter error" || !strings.Contains(trial.Problem, "harness output") {
+				t.Errorf("exit %d, trial %+v", res.exit, trial)
+			}
+		})
 	}
 }

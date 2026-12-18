@@ -450,6 +450,9 @@ func (f *Folder) MakeFilePrivate(name string) error {
 	if err := checkOwnerAndMode(path, false, &st); err != nil {
 		return err
 	}
+	if st.Nlink != 1 {
+		return fmt.Errorf("%s must have exactly one hard link", path)
+	}
 	return file.Chmod(fileMode)
 }
 

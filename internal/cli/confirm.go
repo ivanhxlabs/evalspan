@@ -58,8 +58,8 @@ func confirm(lookupEnv func(string) (string, bool), text, question string) *Erro
 		return refusal("confirmation_needs_terminal", "the question couldn't be shown on the terminal, so nothing was launched")
 	}
 	answer, err := bufio.NewReader(tty).ReadString('\n')
-	if err != nil && answer == "" {
-		return refusal("confirmation_declined", "no answer was given, so nothing was launched")
+	if err != nil {
+		return refusal("confirmation_declined", "no complete answer was given, so nothing was launched")
 	}
 	switch strings.ToLower(strings.TrimSpace(answer)) {
 	case "y", "yes":

@@ -141,12 +141,11 @@ func Describe(reg Registration, registeredIn *home.Folder, getenv func(string) s
 	if registeredIn == nil {
 		err = cmd.Start()
 	} else {
-		unlock, lockErr := lockRegistration(registeredIn, reg)
-		if lockErr != nil {
-			return Description{}, lockErr
+		var regErr error
+		regErr, err = StartRegistered(registeredIn, reg, cmd)
+		if regErr != nil {
+			return Description{}, regErr
 		}
-		err = cmd.Start()
-		unlock() // Never wait for an external program under the registry lock.
 	}
 	if err == nil {
 		err = cmd.Wait()

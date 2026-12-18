@@ -39,9 +39,11 @@ type runFixture struct {
 	HarnessOutput string            `json:"harnessOutput"`
 	Events        []json.RawMessage `json:"events"`
 	Exit          int               `json:"exit"`
+	Stderr        string            `json:"stderr"`
 	// ReplaceOutputWithLinkTo replaces the harness output file with a link
 	// to this path, as a misbehaving adapter could.
-	ReplaceOutputWithLinkTo string `json:"replaceOutputWithLinkTo"`
+	ReplaceOutputWithLinkTo     string `json:"replaceOutputWithLinkTo"`
+	ReplaceOutputWithHardLinkTo string `json:"replaceOutputWithHardLinkTo"`
 }
 
 // runRequest is the part of EvalSpan's request the adapter uses.
@@ -144,19 +146,28 @@ func replay(fx fixture, requestsPath string, stdin io.Reader, stdout, stderr io.
 	}
 	// Accept one JSON object and nothing else.
 	var req runRequest
-	dec := json.NewDecoder(bytes.NewReader(data))
-	if err := dec.Decode(&req); err != nil || dec.More() {
-		fmt.Fprintln(stderr, "scripted-adapter: stdin isn't one JSON request")
+	if err := json.Unmarshal(data, &req); err != nil {
+		fmt.Fprintln(stderr, "scripted-adapter: stdin isn't one JSON request:", err)
 		return 1
 	}
 	if req.HarnessOutput == "" {
 		fmt.Fprintln(stderr, "scripted-adapter: the request names no harness output path")
 		return 1
 	}
-	if fx.Run.ReplaceOutputWithLinkTo != "" {
+	if _, err := io.WriteString(stderr, fx.Run.Stderr); err != nil {
+		return 1
+	}
+	if fx.Run.ReplaceOutputWithLinkTo != "" || fx.Run.ReplaceOutputWithHardLinkTo != "" {
 		// A misbehaving adapter: swap the output for a link elsewhere.
-		_ = os.Remove(req.HarnessOutput)
-		if err := os.Symlink(fx.Run.ReplaceOutputWithLinkTo, req.HarnessOutput); err != nil {
+		if err := os.Remove(req.HarnessOutput); err != nil {
+			fmt.Fprintln(stderr, "scripted-adapter:", err)
+			return 1
+		}
+		link, target := os.Symlink, fx.Run.ReplaceOutputWithLinkTo
+		if fx.Run.ReplaceOutputWithHardLinkTo != "" {
+			link, target = os.Link, fx.Run.ReplaceOutputWithHardLinkTo
+		}
+		if err := link(target, req.HarnessOutput); err != nil {
 			fmt.Fprintln(stderr, "scripted-adapter:", err)
 			return 1
 		}
@@ -166,8 +177,12 @@ func replay(fx fixture, requestsPath string, stdin io.Reader, stdout, stderr io.
 	}
 	for _, ev := range fx.Run.Events {
 		var line []byte
-		var verbatim string
-		if json.Unmarshal(ev, &verbatim) == nil {
+		if ev[0] == '"' {
+			var verbatim string
+			if err := json.Unmarshal(ev, &verbatim); err != nil {
+				fmt.Fprintln(stderr, "scripted-adapter: decode event line:", err)
+				return 1
+			}
 			line = []byte(verbatim)
 		} else {
 			var compact bytes.Buffer

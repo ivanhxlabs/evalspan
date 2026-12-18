@@ -23,6 +23,9 @@ func TestRegexOnTheFinalAnswerMatchesAsJavaScriptDoes(t *testing.T) {
 		{"count one short", "a, a", `"pattern": "a", "match": "count:3"`, "failed"},
 		{"count one over", "a, a, a, a", `"pattern": "a", "match": "count:3"`, "failed"},
 		// Without the u flag an emoji is two code units, so . matches each.
+		{"paired JSON surrogates", "🌋", `"pattern": "^\ud83c\udf0b$"`, "passed"},
+		{"escaped backslash then emoji", `\🌋`, `"pattern": "^\\\\🌋$"`, "passed"},
+		{"literal replacement character", "�", `"pattern": "�"`, "passed"},
 		{"emoji is two units", "🌋", `"pattern": "^..$"`, "passed"},
 		{"emoji is not one unit", "🌋", `"pattern": "^.$"`, "failed"},
 		// An escaped emoji escapes its first code unit, which is still that unit.
@@ -52,9 +55,16 @@ func TestRegexOnTheFinalAnswerMatchesAsJavaScriptDoes(t *testing.T) {
 	}
 }
 
+func TestUnpairedJSONSurrogatesCannotBecomeReplacementCharacters(t *testing.T) {
+	t.Parallel()
+	for _, escape := range []string{`\ud800`, `\udfff`, `\uD800\u0041`} {
+		previewError(t, planFor("evals/geo.json", "replay"), strings.Replace(oneCaseSuite, "Port Amsel", escape, 1), "case_invalid", "unpaired UTF-16")
+	}
+}
+
 func TestAnInvalidPatternIsAnInvalidCase(t *testing.T) {
 	t.Parallel()
-	for _, check := range []string{`"pattern": "Port ("`, `"pattern": "x", "flags": "q"`, `"pattern": "x", "match": "count:many"`} {
+	for _, check := range []string{`"pattern": "Port ("`, `"pattern": "x", "flags": "q"`, `"pattern": "x", "match": "count:many"`, `"pattern": "x", "match": ""`} {
 		quoted, _ := json.Marshal(check)
 		t.Run(string(quoted), func(t *testing.T) {
 			t.Parallel()

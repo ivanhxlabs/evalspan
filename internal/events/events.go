@@ -10,8 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
-	"sort"
 	"strings"
 
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
@@ -22,9 +22,6 @@ const ContractVersion = 1
 
 // maxLine bounds one event.
 const maxLine = 64 << 20
-
-// Kinds are the nine event kinds, in the order the contract lists them.
-var Kinds = []string{"start", "settings", "agent", "request", "result", "refusal", "message", "usage", "end"}
 
 // Caller is the agent name of the agent that received the prompt.
 const Caller = "caller"
@@ -97,7 +94,7 @@ type Trace struct {
 	Ended     bool
 	EndStatus string
 	EndReason string
-	Captured  bool
+	Captured  *bool // nil when the adapter listed it in missing
 }
 
 // Error is an adapter that broke the contract.
@@ -178,59 +175,68 @@ func Read(r io.Reader) (Trace, error) {
 				return fail("(%s) field %q %v", kind, name, err)
 			}
 		}
-		for _, name := range sortedNames(schema) {
+		for _, name := range slices.Sorted(maps.Keys(schema)) {
 			if _, ok := fields[name]; !ok && !missing[name] {
 				return fail("(%s) leaves out field %q without listing it in \"missing\"", kind, name)
 			}
 		}
 		t.Counts[kind]++
 
-		str := func(name string) (string, bool) {
-			var s string
-			if v, ok := fields[name]; ok && json.Unmarshal(v, &s) == nil {
-				return s, true
-			}
-			return "", false
+		// The schema above checked the full event. Decode just the fields
+		// used by the trace, keeping listed gaps distinct from zero values.
+		var event struct {
+			Contract                 *int
+			Model, ID, Request, Text *string
+			Agent, Status, Reason    string
+			Final                    bool
+			Captured                 *bool
+		}
+		if err := json.Unmarshal(raw, &event); err != nil {
+			return fail("(%s) cannot decode event: %v", kind, err)
 		}
 		switch kind {
 		case "start":
-			var contract int
-			_ = json.Unmarshal(fields["contract"], &contract)
-			if fields["contract"] != nil && contract != ContractVersion {
-				return fail("(start) reports contract %d, and this EvalSpan speaks only %d", contract, ContractVersion)
+			if event.Contract != nil && *event.Contract != ContractVersion {
+				return fail("(start) reports contract %d, and this EvalSpan speaks only %d", *event.Contract, ContractVersion)
 			}
 		case "settings":
-			if m, ok := str("model"); ok {
+			if event.Model != nil {
+				m := *event.Model
+				if m == "" {
+					return fail("(settings) reports an empty model")
+				}
+				if t.Model != "" && t.Model != m {
+					previous := t.Model
+					t.Model = "" // Neither report is authoritative.
+					return fail("(settings) reports conflicting models %q and %q", previous, m)
+				}
 				t.Model = m
 			}
 		case "request":
-			if id, ok := str("id"); ok {
+			if event.ID != nil {
+				id := *event.ID
 				if requests[id] {
 					return fail("(request) repeats request id %q", id)
 				}
 				requests[id] = true
 			}
 		case "result", "refusal":
-			if id, ok := str("request"); ok && !requests[id] {
-				return fail("(%s) answers request %q, which no earlier request event has", kind, id)
+			if event.Request != nil && !requests[*event.Request] {
+				return fail("(%s) answers request %q, which no earlier request event has", kind, *event.Request)
 			}
 		case "message":
-			var final bool
-			_ = json.Unmarshal(fields["final"], &final)
-			// A final message whose agent isn't reported can't be the
-			// caller's answer: nothing is concluded from a gap.
-			if agent, _ := str("agent"); final && agent == Caller {
-				if text, ok := str("text"); ok {
-					t.Answer = &text
-				} else {
-					t.Answer = nil // reported, but its text is missing
+			if event.Final && event.Agent == Caller && event.Text != nil {
+				if t.Answer != nil && *t.Answer != *event.Text {
+					t.Answer = nil
+					return fail("(message) reports conflicting final answers from the caller")
 				}
+				t.Answer = event.Text
 			}
 		case "end":
 			t.Ended = true
-			t.EndStatus, _ = str("status")
-			t.EndReason, _ = str("reason")
-			_ = json.Unmarshal(fields["captured"], &t.Captured)
+			t.EndStatus = event.Status
+			t.EndReason = event.Reason
+			t.Captured = event.Captured
 		}
 	}
 	if err := sc.Err(); err != nil {
@@ -261,15 +267,6 @@ func readMissing(raw json.RawMessage, schema map[string]validator) (map[string]b
 		out[n] = true
 	}
 	return out, nil
-}
-
-func sortedNames(m map[string]validator) []string {
-	names := make([]string, 0, len(m))
-	for k := range m {
-		names = append(names, k)
-	}
-	sort.Strings(names)
-	return names
 }
 
 func text(v json.RawMessage) error {
@@ -317,10 +314,7 @@ func integer(v json.RawMessage) error {
 func object(v json.RawMessage) error {
 	var m map[string]any
 	if err := strictjson.Decode(v, &m); err != nil {
-		if strings.Contains(err.Error(), "duplicate key") {
-			return err
-		}
-		return errors.New("must be an object")
+		return fmt.Errorf("invalid object: %w", err)
 	}
 	if m == nil {
 		return errors.New("must be an object")

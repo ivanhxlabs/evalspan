@@ -96,6 +96,21 @@ func TestPreviewWorksOfflineWithoutATerminal(t *testing.T) {
 	}
 }
 
+func TestPreviewCountsLargePlansWithoutLaunching(t *testing.T) {
+	t.Parallel()
+	s, replay, path := confirmSetup(t)
+	plan := strings.Replace(planFor("evals/geo.json", "replay"), `"main":`, `"second":{"adapter":"replay","model":"replay-model-1"}, "main":`, 1)
+	s.writePlan("plan.json", strings.Replace(plan, `"version":`, `"trials":1000000000,"version":`, 1))
+	var p struct{ Launches struct{ Total int } }
+	decodeData(t, mustPreview(t, s, path), &p)
+	if p.Launches.Total != 2000000000 || replay.runs() != 0 {
+		t.Errorf("preview %+v, launches %d", p, replay.runs())
+	}
+	s.writePlan("plan.json", strings.Replace(plan, `"version":`, `"trials":9223372036854775807,"version":`, 1))
+	env, res := s.runJSON("preview", path)
+	expectError(t, env, res, 2, "plan_invalid")
+}
+
 func mustPreview(t *testing.T, s *sandbox, planPath string) envelope {
 	t.Helper()
 	env, res := s.runJSON("preview", planPath)
@@ -146,6 +161,17 @@ func TestUnknownFieldsAndDuplicateKeysAreErrorsThatNameThem(t *testing.T) {
 		t.Parallel()
 		previewError(t, plan, strings.Replace(oneCaseSuite, `"What is the capital of the invented country Veloria?"`, `"  "`, 1), "case_invalid", `"prompt"`)
 	})
+}
+
+func TestExplicitNullNeverSelectsADefault(t *testing.T) {
+	t.Parallel()
+	plan := planFor("evals/geo.json", "replay")
+	previewError(t, strings.Replace(plan, `"version":`, `"trials":null,"version":`, 1), oneCaseSuite, "plan_invalid", "trials")
+	previewError(t, strings.Replace(plan, `"file":`, `"cases":null,"file":`, 1), oneCaseSuite, "plan_invalid", "cases")
+	previewError(t, plan, strings.Replace(oneCaseSuite, `"id":`, `"runs":null,"id":`, 1), "case_invalid", "runs")
+	for _, key := range []string{"category", "flags", "match", "target"} {
+		previewError(t, plan, strings.Replace(oneCaseSuite, `"pattern":`, `"`+key+`":null,"pattern":`, 1), "case_invalid", key)
+	}
 }
 
 func TestSettingsAndChecksNotBuiltYetAreRefusedByName(t *testing.T) {

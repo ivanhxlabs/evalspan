@@ -54,7 +54,11 @@ func TestEventsAreReadStrictly(t *testing.T) {
 		events []string
 		says   string
 	}{
+		{"conflicting models", []string{evStart, strings.Replace(evSettings, "model-1", "model-2", 1), evSettings, evAnswer, evEnd}, "conflicting models"},
+		{"conflicting answers", []string{evStart, strings.Replace(evAnswer, "Port Amsel", "Lindmark", 1), evAnswer, evEnd}, "conflicting final answers"},
 		{"unknown event", []string{evStart, `{"type":"thought","text":"hm"}`, evAnswer, evEnd}, `unknown type "thought"`},
+		{"unpaired surrogate", []string{evStart, `"{\"type\":\"message\",\"agent\":\"caller\",\"text\":\"\\ud800\",\"final\":true}"`, evEnd}, "unpaired UTF-16"},
+		{"nested number out of range", []string{evStart, `{"type":"refusal","request":"r-1","details":{"n":1e999}}`, evEnd}, "1e999"},
 		{"unknown field", []string{evStart, `{"type":"message","agent":"caller","text":"Port Amsel","final":true,"mood":"calm"}`, evEnd}, `unknown field "mood"`},
 		{"field left out", []string{evStart, `{"type":"message","agent":"caller","text":"Port Amsel"}`, evEnd}, `leaves out field "final"`},
 		{"duplicate key", []string{evStart, `{"type":"message","agent":"caller","agent":"caller","text":"Port Amsel","final":true}`, evEnd}, `duplicate key "agent"`},
@@ -104,6 +108,19 @@ func TestAGapListedInMissingIsAccepted(t *testing.T) {
 	}
 }
 
+func TestMissingCaptureIsNotAnObservedFailure(t *testing.T) {
+	t.Parallel()
+	missing := strings.Replace(evEnd, `"captured":true`, `"missing":["captured"]`, 1)
+	trial, _, res := runEvents(t, []string{evStart, evAnswer, missing}, 0)
+	if res.exit != 3 || trial.Status != "incomplete" || !strings.Contains(trial.Problem, "didn't report whether") {
+		t.Errorf("missing: exit %d, trial %+v", res.exit, trial)
+	}
+	trial, _, res = runEvents(t, []string{evStart, evAnswer, strings.Replace(evEnd, "true", "false", 1)}, 0)
+	if res.exit != 3 || !strings.Contains(trial.Problem, "wasn't captured") {
+		t.Errorf("false: exit %d, trial %+v", res.exit, trial)
+	}
+}
+
 func TestAnAdapterThatFailsIsNeverAFailedCheck(t *testing.T) {
 	t.Parallel()
 	trial, r, res := runEvents(t, []string{evStart, `{"type":"message","agent":"caller","text":"Lindmark","final":true}`, evEnd}, 9)
@@ -140,6 +157,16 @@ func TestATrialOnAnotherModelIsSetAside(t *testing.T) {
 	// Neither a pass nor a fail, and the run exits 3.
 	if res.exit != 3 || trial.Status != "set aside" || r.Counts["passed"] != 0 || r.Counts["failed"] != 0 || r.Counts["setAside"] != 1 {
 		t.Errorf("exit %d, status %q, counts %v", res.exit, trial.Status, r.Counts)
+	}
+	wrong := strings.Replace(evAnswer, "Port Amsel", "Lindmark", 1)
+	for _, events := range [][]string{{evStart, other, wrong, evEnd}, {evStart, other, wrong}, {evStart, other, evAnswer}, {evStart, other, wrong, strings.Replace(evEnd, "true", "false", 1)}} {
+		trial, r, res = runEvents(t, events, 0)
+		if res.exit != 3 || trial.Status != "set aside" || r.Counts["checks"] != 0 || r.Counts["setAside"] != 1 {
+			t.Errorf("exit %d, trial %+v, counts %v", res.exit, trial, r.Counts)
+		}
+		if len(events) == 3 && !strings.Contains(trial.Problem, "without an end event") {
+			t.Errorf("missing cutoff: %s", trial.Problem)
+		}
 	}
 	// Control: the planned model counts.
 	trial, r, res = runEvents(t, []string{evStart, evSettings, evAnswer, evEnd}, 0)
