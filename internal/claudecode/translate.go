@@ -15,6 +15,7 @@ type translator struct {
 
 	settingsSent bool
 	model        string
+	conflict     string
 	final        *string
 	result       *streamResult
 	lines        int
@@ -82,12 +83,15 @@ func (t *translator) line(raw []byte) {
 		return
 	}
 	switch {
-	case head.Type == "system" && head.Subtype == "init":
-		t.model = head.Model
 	case head.Type == "assistant" && head.Message != nil && head.ParentToolUseID == nil:
-		if head.Message.Model != "" && head.Message.Model != "<synthetic>" {
-			t.model = head.Message.Model
+		m := head.Message.Model
+		if m == "" || m == "<synthetic>" {
+			break
 		}
+		if t.model != "" && t.model != m {
+			t.conflict = fmt.Sprintf("Claude Code reported replies from both %s and %s", t.model, m)
+		}
+		t.model = m
 	case head.Type == "result":
 		var r streamResult
 		if json.Unmarshal(raw, &r) == nil {
@@ -104,6 +108,10 @@ func (t *translator) sendSettings() {
 		return
 	}
 	t.settingsSent = true
+	if t.conflict != "" {
+		t.err = fmt.Errorf("%s", t.conflict)
+		return
+	}
 	s := map[string]any{"type": "settings", "tools": []string{}, "skills": []string{}, "permissionMode": "default", "invokedSkills": []string{}}
 	var missing []string
 	if t.model != "" {

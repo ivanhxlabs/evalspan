@@ -596,3 +596,19 @@ func TestThePreviewListsSetupScripts(t *testing.T) {
 		}
 	}
 }
+
+func TestAModelThatNeverAnsweredIsNotReported(t *testing.T) {
+	t.Parallel()
+	w := newClaudeWorld(t, false, "--refuse-model-calls")
+	planPath := w.writePlan("plan.json", claudePlan(w.writeSuite("evals/geo.json", claudeSuite), ""))
+	res, trial := w.runClaude(planPath)
+	if res.exit != 3 || trial.Status != "incomplete" {
+		t.Fatalf("exit %d, trial %+v", res.exit, trial)
+	}
+	if trial.ReportedModel != nil {
+		t.Errorf("no model answered, yet the result reports %q", *trial.ReportedModel)
+	}
+	if !strings.Contains(w.runAnswering("y\n", "run", planPath).stdout, "model: not reported") {
+		t.Error("the plain result doesn't say the model wasn't reported")
+	}
+}

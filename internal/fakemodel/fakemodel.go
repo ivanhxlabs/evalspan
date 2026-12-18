@@ -36,6 +36,7 @@ type Reply struct {
 type Config struct {
 	Reply        Reply
 	RefreshDelay time.Duration
+	RefuseModel  bool
 	Log          io.Writer
 }
 
@@ -211,7 +212,7 @@ func (s *Service) messages(host string, r *http.Request, body []byte) (int, stri
 		entry["body"] = json.RawMessage(body)
 	}
 	s.record(entry)
-	if !authorized {
+	if !authorized || s.cfg.RefuseModel {
 		return jsonReply(http.StatusUnauthorized, map[string]any{"type": "error", "error": map[string]any{"type": "authentication_error", "message": "invalid or expired token"}})
 	}
 	reply := s.cfg.Reply

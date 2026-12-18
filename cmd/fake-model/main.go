@@ -26,6 +26,7 @@ func run(args []string, stop <-chan os.Signal, stdout, stderr io.Writer) int {
 	inputTokens := flags.Int("input-tokens", 11, "input tokens every reply reports")
 	outputTokens := flags.Int("output-tokens", 5, "output tokens every reply reports")
 	refreshDelay := flags.Duration("refresh-delay", 0, "how long a sign-in refresh takes")
+	refuseModel := flags.Bool("refuse-model-calls", false, "answer every model call as unauthorized")
 	logPath := flags.String("log", "", "file that records every request, one JSON object per line")
 	caPath := flags.String("ca", "", "file to write the throwaway certificate authority to (required)")
 	readyPath := flags.String("ready", "", "file to write the ready line to, as well as stdout")
@@ -39,6 +40,7 @@ func run(args []string, stop <-chan os.Signal, stdout, stderr io.Writer) int {
 	cfg := fakemodel.Config{
 		Reply:        fakemodel.Reply{Text: *text, Model: *model, InputTokens: *inputTokens, OutputTokens: *outputTokens},
 		RefreshDelay: *refreshDelay,
+		RefuseModel:  *refuseModel,
 	}
 	if *logPath != "" {
 		f, err := os.OpenFile(*logPath, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
