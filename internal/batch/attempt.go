@@ -154,6 +154,14 @@ func (o *Owner) Run(l Launch) (Trial, error) {
 		t.Effort = summary.Settings.Effort
 	}
 	t.Usage = summary.Usage
+	switch {
+	case summary.Usage == nil:
+		reason := "the adapter reported no usage"
+		t.CostUnknown = &reason
+	case summary.Usage.Cost == nil:
+		reason := "the adapter listed the cost as missing"
+		t.CostUnknown = &reason
+	}
 	if readErr != nil {
 		problems = append(problems, fmt.Sprintf("adapter %q broke the event contract: %v", l.Registration.Name, readErr))
 	}

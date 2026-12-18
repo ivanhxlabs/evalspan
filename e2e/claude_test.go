@@ -32,6 +32,9 @@ func TestACaseRunsOnClaudeCode(t *testing.T) {
 	if u == nil || u.InputTokens == nil || *u.InputTokens != 11 || u.OutputTokens == nil || *u.OutputTokens != 5 || u.Cost == nil || u.Estimated == nil || !*u.Estimated {
 		t.Errorf("usage = %+v", u)
 	}
+	if trial.CostUnknown != nil {
+		t.Errorf("a reported cost is called unknown: %s", *trial.CostUnknown)
+	}
 	if trial.Findings[0].Outcome != "passed" {
 		t.Errorf("finding = %+v", trial.Findings[0])
 	}
@@ -622,6 +625,9 @@ func TestHarnessStderrStaysOutOfTheResult(t *testing.T) {
 	if !strings.Contains(trial.Problem, "exit status 1") {
 		t.Errorf("the problem doesn't say how Claude Code ended: %s", trial.Problem)
 	}
+	if trial.Usage != nil || trial.CostUnknown == nil || *trial.CostUnknown == "" {
+		t.Errorf("usage %+v, cost unknown because %v", trial.Usage, trial.CostUnknown)
+	}
 }
 
 func TestEndlessOutputFromClaudeCodesOwnCommandsIsCapped(t *testing.T) {
@@ -724,5 +730,42 @@ func TestAnAPIKeySignInWithoutABillingTypeSaysSo(t *testing.T) {
 	decodeData(t, env, &data)
 	if got := data.Targets[0].SignIn; got.Method != "api_key" || got.Billing != "billing type not reported" {
 		t.Errorf("sign-in = %+v", got)
+	}
+}
+
+func (w *claudeWorld) replayStream(lines ...string) {
+	w.t.Helper()
+	stand := filepath.Join(w.bin, "claude")
+	if err := os.Remove(stand); err != nil {
+		w.t.Fatal(err)
+	}
+	stream := filepath.Join(w.dir, "stream.jsonl")
+	if err := os.WriteFile(stream, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		w.t.Fatal(err)
+	}
+	script := "#!/bin/sh\nif [ \"$1\" = -p ]; then cat >/dev/null; cat '" + stream + "'; exit 0; fi\nexec '" + claudeBin + "' \"$@\"\n"
+	if err := os.WriteFile(stand, []byte(script), 0o700); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+func TestAKnownTokenCountIsKeptWhenTheOtherIsMissing(t *testing.T) {
+	t.Parallel()
+	w := newClaudeWorld(t, false, "--reply", "Port Amsel")
+	w.replayStream(
+		`{"type":"assistant","message":{"model":"claude-veloria-1","content":[{"type":"text","text":"Port Amsel"}]},"parent_tool_use_id":null}`,
+		`{"type":"result","subtype":"success","is_error":false,"result":"Port Amsel","terminal_reason":"completed","usage":{"output_tokens":5}}`,
+	)
+	planPath := w.writePlan("plan.json", claudePlan(w.writeSuite("evals/geo.json", claudeSuite), ""))
+	res, trial := w.runClaude(planPath)
+	if res.exit != 0 || trial.Status != "completed" {
+		t.Fatalf("exit %d, trial %+v", res.exit, trial)
+	}
+	u := trial.Usage
+	if u == nil || u.OutputTokens == nil || *u.OutputTokens != 5 || u.InputTokens != nil || u.Cost != nil {
+		t.Errorf("usage = %+v", u)
+	}
+	if trial.CostUnknown == nil {
+		t.Error("the cost isn't marked unknown")
 	}
 }

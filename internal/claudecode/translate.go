@@ -129,7 +129,7 @@ func (t *translator) finish(ctxErr, scanErr, waitErr error) {
 	if r := t.result; r != nil {
 		u := map[string]any{"type": "usage"}
 		var missing []string
-		if r.Usage != nil && r.Usage.InputTokens != nil && r.Usage.OutputTokens != nil {
+		if r.Usage != nil && r.Usage.InputTokens != nil {
 			in := *r.Usage.InputTokens
 			for _, extra := range []*int64{r.Usage.CacheCreationTokens, r.Usage.CacheReadTokens} {
 				if extra != nil {
@@ -137,9 +137,13 @@ func (t *translator) finish(ctxErr, scanErr, waitErr error) {
 				}
 			}
 			u["inputTokens"] = in
+		} else {
+			missing = append(missing, "inputTokens")
+		}
+		if r.Usage != nil && r.Usage.OutputTokens != nil {
 			u["outputTokens"] = *r.Usage.OutputTokens
 		} else {
-			missing = append(missing, "inputTokens", "outputTokens")
+			missing = append(missing, "outputTokens")
 		}
 		if r.TotalCost != nil {
 			u["cost"] = *r.TotalCost

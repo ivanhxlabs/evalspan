@@ -419,8 +419,13 @@ func formatResult(r batch.Result) string {
 			if t.Effort != nil {
 				fmt.Fprintf(&b, "  effort: %s\n", terminalText(*t.Effort))
 			}
-			if t.Usage != nil {
+			switch {
+			case t.Usage != nil && t.Usage.Cost != nil:
 				fmt.Fprintf(&b, "  usage: %s input and %s output tokens, cost %s\n", count(t.Usage.InputTokens), count(t.Usage.OutputTokens), cost(t.Usage))
+			case t.Usage != nil:
+				fmt.Fprintf(&b, "  usage: %s input and %s output tokens, cost unknown: %s\n", count(t.Usage.InputTokens), count(t.Usage.OutputTokens), terminalText(*t.CostUnknown))
+			case t.CostUnknown != nil:
+				fmt.Fprintf(&b, "  usage: unknown: %s\n", terminalText(*t.CostUnknown))
 			}
 		}
 	}
