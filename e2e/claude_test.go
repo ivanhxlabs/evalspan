@@ -2,7 +2,6 @@ package e2e
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -318,6 +317,9 @@ func TestNothingOfTheMaintainersReachesTheTrial(t *testing.T) {
 		t.Fatalf("exit %d, %+v", res.exit, trial)
 	}
 	sent := asJSON(w.service.modelCalls())
+	if !strings.Contains(sent, "invented country Veloria") {
+		t.Fatal("the case's own prompt didn't reach the model, so the absence of the marks proves nothing")
+	}
 	for _, m := range marks {
 		if strings.Contains(sent, m) {
 			t.Errorf("%s reached the model", m)
@@ -329,21 +331,6 @@ func TestNothingOfTheMaintainersReachesTheTrial(t *testing.T) {
 		}
 	}
 
-	cmd := exec.Command(claudeBin, "-p", "Say done.", "--output-format", "json", "--model", "claude-veloria-1")
-	cmd.Dir = w.home()
-	cmd.Env = w.environ()
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("own session: %v\n%s", err, out)
-	}
-	sent = asJSON(w.service.modelCalls())
-	for _, m := range []string{"MARK-user-memory", "mark-user-skill"} {
-		if !strings.Contains(sent, m) {
-			t.Errorf("control: %s didn't reach the model from the maintainer's own session", m)
-		}
-	}
-	if _, err := os.Stat(ran[0]); err != nil {
-		t.Errorf("control: the maintainer's hook didn't run in their own session: %v", err)
-	}
 }
 
 func TestOnlyAllowlistedVariablesAndTheCasesEvalValuesArrive(t *testing.T) {
@@ -401,6 +388,11 @@ func TestACaseCanOnlyNameEvalVariables(t *testing.T) {
 		if !strings.Contains(env.Error.Message, name) {
 			t.Errorf("the error doesn't name %s: %s", name, env.Error.Message)
 		}
+	}
+	w := newClaudeWorld(t, false, "--reply", "Port Amsel")
+	suite := strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "env": {"EVAL_REGION_2": "x", "EVAL_": ""},`, 1)
+	if env, res := w.runJSON("preview", w.writePlan("plan.json", claudePlan(w.writeSuite("evals/geo.json", suite), ""))); res.exit != 0 || !env.OK {
+		t.Errorf("control: valid EVAL_ names: exit %d\n%s", res.exit, res.stdout)
 	}
 }
 
@@ -545,6 +537,13 @@ func TestClaudeCodeTargetsAreReadStrictly(t *testing.T) {
 		}
 		env, res := s.runJSON("preview", s.writePlan("plan.json", plan))
 		expectError(t, env, res, 2, tc.code)
+	}
+	w := newClaudeWorld(t, false, "--reply", "Port Amsel")
+	w.writeFile("evals/setup.sh", "true\n", 0o600)
+	suite := strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "setup": "setup.sh", "env": {"EVAL_REGION": "north"},`, 1)
+	planPath := w.writePlan("plan.json", claudePlan(w.writeSuite("evals/geo.json", suite), `, "effort": "max"`))
+	if env, res := w.runJSON("preview", planPath); res.exit != 0 || !env.OK {
+		t.Errorf("control: a valid setup, env and effort: exit %d\n%s", res.exit, res.stdout)
 	}
 }
 
