@@ -363,3 +363,45 @@ func TestALinkInPlaceOfTheLaunchLogIsNeverWritten(t *testing.T) {
 		}
 	}
 }
+
+func TestShowOpensABatchSavedBeforeEffortAndUsageWereRecorded(t *testing.T) {
+	t.Parallel()
+	s, _, plan := confirmSetup(t)
+	res := s.runAnswering("y\n", "--json", "1", "run", plan)
+	r := decodeResult(t, res.stdout)
+	saved := filepath.Join(r.Folder, "result.json")
+	data, err := os.ReadFile(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result map[string]any
+	if err := json.Unmarshal(data, &result); err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range result["evaluations"].([]any) {
+		for _, tr := range e.(map[string]any)["trials"].([]any) {
+			delete(tr.(map[string]any), "effort")
+			delete(tr.(map[string]any), "usage")
+		}
+	}
+	older, _ := json.MarshalIndent(result, "", "  ")
+	if err := os.WriteFile(saved, older, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env, shown := s.runJSON("show", r.Batch)
+	if shown.exit != 0 || !env.OK {
+		t.Fatalf("a result saved without effort and usage can't be opened: exit %d\n%s", shown.exit, shown.stdout)
+	}
+	var trial struct {
+		Evaluations []struct {
+			Trials []struct {
+				Effort *string `json:"effort"`
+				Usage  *any    `json:"usage"`
+			} `json:"trials"`
+		} `json:"evaluations"`
+	}
+	decodeData(t, env, &trial)
+	if got := trial.Evaluations[0].Trials[0]; got.Effort != nil || got.Usage != nil {
+		t.Errorf("unknown effort and usage came back as %v and %v", got.Effort, got.Usage)
+	}
+}

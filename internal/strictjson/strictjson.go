@@ -172,7 +172,7 @@ func walk(dec *json.Decoder, t reflect.Type, path string, record bool) error {
 				if name == "" {
 					name = f.Name
 				}
-				if f.IsExported() && name != "-" && opts != "omitempty" && !seen[name] {
+				if f.IsExported() && name != "-" && opts != "omitempty" && f.Tag.Get("added") == "" && !seen[name] {
 					return fmt.Errorf("missing field %q at %s", name, path)
 				}
 			}

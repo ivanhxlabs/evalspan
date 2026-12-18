@@ -49,8 +49,8 @@ type Trial struct {
 	Problem       string         `json:"problem,omitempty"`
 	Answer        *string        `json:"answer"`
 	ReportedModel *string        `json:"reportedModel"`
-	Effort        *string        `json:"effort"`
-	Usage         *events.Usage  `json:"usage"`
+	Effort        *string        `json:"effort" added:"122"`
+	Usage         *events.Usage  `json:"usage" added:"122"`
 	Events        map[string]int `json:"events"`
 	Findings      []Finding      `json:"findings"`
 }
