@@ -150,12 +150,22 @@ func touchWorkspace(run *runFixture, workspace string) error {
 			return err
 		}
 	}
+	root, err := os.OpenRoot(workspace)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
 	for rel, content := range run.WriteFiles {
-		path := filepath.Join(workspace, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		target, isLink := strings.CutPrefix(rel, "link:")
+		if err := root.MkdirAll(filepath.Dir(target), 0o700); err != nil {
 			return err
 		}
-		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		if isLink {
+			err = root.Symlink(content, target)
+		} else {
+			err = root.WriteFile(target, []byte(content), 0o600)
+		}
+		if err != nil {
 			return err
 		}
 	}
