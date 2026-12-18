@@ -79,55 +79,72 @@ func (f *Folders) Remove() {
 }
 
 func copyInput(in plan.Input, workspace string) error {
-	dest := filepath.Join(workspace, filepath.FromSlash(in.To))
-	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
-		return err
-	}
-	if !in.Dir {
-		return copyFile(in.From, dest)
-	}
-	return filepath.WalkDir(in.From, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(in.From, p)
-		if err != nil {
-			return err
-		}
-		target := filepath.Join(dest, rel)
-		switch {
-		case d.IsDir():
-			return os.MkdirAll(target, 0o700)
-		case d.Type().IsRegular():
-			return copyFile(p, target)
-		default:
-			return fmt.Errorf("%s is neither a file nor a folder", rel)
-		}
-	})
-}
-
-func copyFile(from, to string) error {
-	src, err := os.Open(from) //nolint:gosec // G304: copying an input the case lists, checked to sit in the suite's folder.
+	src, err := os.OpenRoot(in.Root)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = src.Close() }()
-	info, err := src.Stat()
+	dst, err := os.OpenRoot(workspace)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dst.Close() }()
+	entry, to := filepath.FromSlash(in.Entry), filepath.FromSlash(in.To)
+	if err := dst.MkdirAll(filepath.Dir(to), 0o700); err != nil {
+		return err
+	}
+	info, err := src.Stat(entry)
+	if err != nil {
+		return err
+	}
+	if info.IsDir() != in.Dir {
+		return fmt.Errorf("%s changed between a file and a folder after the preview", in.Entry)
+	}
+	if !in.Dir {
+		return copyFile(src, entry, dst, to)
+	}
+	return fs.WalkDir(src.FS(), filepath.ToSlash(entry), func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(entry, filepath.FromSlash(p))
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(to, rel)
+		switch {
+		case d.IsDir():
+			return dst.MkdirAll(target, 0o700)
+		case d.Type().IsRegular():
+			return copyFile(src, filepath.FromSlash(p), dst, target)
+		default:
+			return fmt.Errorf("%s is neither a file nor a folder", p)
+		}
+	})
+}
+
+func copyFile(src *os.Root, from string, dst *os.Root, to string) error {
+	in, err := src.Open(from)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = in.Close() }()
+	info, err := in.Stat()
 	if err != nil {
 		return err
 	}
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("%s isn't a regular file", from)
 	}
-	dst, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, info.Mode().Perm()&0o700|0o600) //nolint:gosec // G304: the destination is inside the trial's new workspace.
+	out, err := dst.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, info.Mode().Perm()&0o700|0o600)
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(dst, src); err != nil {
-		_ = dst.Close()
+	if _, err := io.Copy(out, in); err != nil {
+		_ = out.Close()
 		return err
 	}
-	return dst.Close()
+	return out.Close()
 }
 
 const maxSetupOutput = 1 << 20
@@ -135,6 +152,9 @@ const maxSetupOutput = 1 << 20
 func (f *Folders) RunSetup(s *plan.Setup, getenv func(string) string) ([]byte, error) {
 	if s == nil {
 		return nil, nil
+	}
+	if err := s.Recheck(); err != nil {
+		return nil, fmt.Errorf("setup script %w", err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), plan.SetupLimit)
 	defer cancel()

@@ -86,6 +86,7 @@ type Case struct {
 
 type Input struct {
 	Entry string `json:"entry"`
+	Root  string `json:"root"`
 	From  string `json:"from"`
 	To    string `json:"to"`
 	Dir   bool   `json:"dir"`
@@ -95,7 +96,19 @@ const SetupLimit = 120 * time.Second
 
 type Setup struct {
 	Entry string `json:"entry"`
+	Root  string `json:"root"`
 	Path  string `json:"path"`
+}
+
+func (s Setup) Recheck() error {
+	path, err := within(s.Root, s.Entry)
+	if err != nil {
+		return err
+	}
+	if path != s.Path {
+		return fmt.Errorf("%q now resolves to %s, not %s as previewed", s.Entry, path, s.Path)
+	}
+	return nil
 }
 
 func (c Case) Ref() string { return c.Suite + ":" + strconv.FormatInt(c.ID, 10) }
@@ -169,7 +182,7 @@ func readSuite(alias, where, dir string, data []byte) ([]Case, error) {
 			if info, err := os.Stat(script); err != nil || !info.Mode().IsRegular() {
 				return fail("%s: setup script %q isn't a file", at, *nc.Setup)
 			}
-			c.Setup = &Setup{Entry: *nc.Setup, Path: script}
+			c.Setup = &Setup{Entry: *nc.Setup, Root: dir, Path: script}
 		}
 		names := map[string]bool{}
 		for j, rc := range *nc.Checks {
@@ -348,7 +361,7 @@ func readInput(dir, entry string) (Input, error) {
 	if err != nil {
 		return Input{}, fmt.Errorf("%q can't be read: %w", entry, err)
 	}
-	in := Input{Entry: entry, From: real, To: entry, Dir: info.IsDir()}
+	in := Input{Entry: entry, Root: dir, From: real, To: entry, Dir: info.IsDir()}
 	if !in.Dir && !info.Mode().IsRegular() {
 		return Input{}, fmt.Errorf("%q is neither a file nor a folder", entry)
 	}

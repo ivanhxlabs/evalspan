@@ -629,3 +629,66 @@ func TestFieldsForPeopleDontAffectATrial(t *testing.T) {
 		previewError(t, planFor("evals/geo.json", "replay"), suiteWith(bad, ""), "case_invalid", strings.Split(bad, `"`)[1])
 	}
 }
+
+func TestASetupScriptSwappedForALinkAfterThePreviewNeverRuns(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, swap, status string
+		ran                bool
+	}{
+		{"swapped for an outward link", `rm second.sh && ln -s "$OUTSIDE" second.sh`, "setup error", false},
+		{"left in place", `true`, "completed", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s, _, planPath := workspaceSetup(t)
+			marker := filepath.Join(s.dir, "outside-ran")
+			outside := s.writeFile("outside/second.sh", "touch "+marker+"\n", 0o600)
+			s.writeFile("evals/second.sh", "touch "+marker+"\n", 0o600)
+			s.writeFile("evals/swap.sh", "cd "+filepath.Join(s.dir, "evals")+"\nOUTSIDE="+outside+"\n"+tc.swap+"\n", 0o600)
+			s.writeSuite("evals/geo.json", `{"version": 1, "evals": [
+			  {"id": 7, "prompt": "Say Port Amsel.", "setup": "swap.sh", "checks": [{"name": "c", "type": "regex", "pattern": "Port Amsel"}]},
+			  {"id": 8, "prompt": "Say Port Amsel.", "setup": "second.sh", "checks": [{"name": "c", "type": "regex", "pattern": "Port Amsel"}]}
+			]}`)
+			s.writePlan("plan.json", planFor("evals/geo.json", "replay"))
+			r, _ := runConfirmed(t, s, planPath)
+			if trials := r.Evaluations[0].Trials; len(trials) != 2 || trials[1].Status != tc.status {
+				t.Fatalf("trials = %+v, want case 8 %s", trials, tc.status)
+			}
+			if _, err := os.Stat(marker); (err == nil) != tc.ran {
+				t.Errorf("marker exists = %v, want %v", err == nil, tc.ran)
+			}
+		})
+	}
+}
+
+func TestAnInputSwappedForALinkAfterThePreviewIsNeverCopied(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, swap, status string
+	}{
+		{"swapped for an outward link", `rm fixtures/notes.txt && ln -s "$SECRET" fixtures/notes.txt`, "setup error"},
+		{"left in place", `true`, "completed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s, replay, planPath := workspaceSetup(t)
+			record := replay.recordWorkspace(answerEvents("Port Amsel"), nil)
+			secret := s.writeFile("outside/secret.txt", "invented secret\n", 0o600)
+			s.writeFile("evals/swap.sh", "cd "+filepath.Join(s.dir, "evals")+"\nSECRET="+secret+"\n"+tc.swap+"\n", 0o600)
+			s.writeSuite("evals/geo.json", `{"version": 1, "evals": [
+			  {"id": 7, "prompt": "Say Port Amsel.", "setup": "swap.sh", "checks": [{"name": "c", "type": "regex", "pattern": "Port Amsel"}]},
+			  {"id": 8, "prompt": "Say Port Amsel.", "files": ["fixtures/notes.txt"], "checks": [{"name": "c", "type": "regex", "pattern": "Port Amsel"}]}
+			]}`)
+			s.writePlan("plan.json", planFor("evals/geo.json", "replay"))
+			r, _ := runConfirmed(t, s, planPath)
+			trials := r.Evaluations[0].Trials
+			if len(trials) != 2 || trials[1].Status != tc.status {
+				t.Fatalf("trials = %+v, want case 8 %s", trials, tc.status)
+			}
+			if seen := readWorkspaceRecord(t, record); strings.Contains(seen.Files["fixtures/notes.txt"], "invented secret") {
+				t.Errorf("a file outside the suite's folder reached the workspace")
+			}
+		})
+	}
+}
