@@ -131,7 +131,7 @@ func (t *translator) sendSettings() {
 	t.emit(s)
 }
 
-func (t *translator) finish(ctxErr, scanErr, waitErr error, stderr string) {
+func (t *translator) finish(ctxErr, scanErr, waitErr error) {
 	t.sendSettings()
 	if t.final != nil {
 		t.emit(map[string]any{"type": "message", "agent": "caller", "text": *t.final, "final": true})
@@ -178,9 +178,6 @@ func (t *translator) finish(ctxErr, scanErr, waitErr error, stderr string) {
 		if waitErr != nil {
 			reason = fmt.Sprintf("Claude Code ended without a result: %v", waitErr)
 		}
-		if stderr != "" {
-			reason += ": " + firstLine(stderr)
-		}
 		end["status"], end["reason"], end["captured"] = "failed", reason, false
 	case t.result.IsError:
 		reason := "Claude Code reported an error"
@@ -197,16 +194,4 @@ func (t *translator) finish(ctxErr, scanErr, waitErr error, stderr string) {
 		}
 	}
 	t.emit(end)
-}
-
-func firstLine(s string) string {
-	for i, r := range s {
-		if r == '\n' {
-			return s[:i]
-		}
-	}
-	if len(s) > 300 {
-		return s[:300]
-	}
-	return s
 }

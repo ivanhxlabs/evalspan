@@ -612,3 +612,28 @@ func TestAModelThatNeverAnsweredIsNotReported(t *testing.T) {
 		t.Error("the plain result doesn't say the model wasn't reported")
 	}
 }
+
+func TestHarnessStderrStaysOutOfTheResult(t *testing.T) {
+	t.Parallel()
+	w := newClaudeWorld(t, false, "--reply", "Port Amsel")
+	stand := filepath.Join(w.bin, "claude")
+	if err := os.Remove(stand); err != nil {
+		t.Fatal(err)
+	}
+	script := "#!/bin/sh\nif [ \"$1\" = -p ]; then echo 'MARK-stderr-secret sk-ant-planted' >&2; exit 1; fi\nexec '" + claudeBin + "' \"$@\"\n"
+	if err := os.WriteFile(stand, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	planPath := w.writePlan("plan.json", claudePlan(w.writeSuite("evals/geo.json", claudeSuite), ""))
+	res, trial := w.runClaude(planPath)
+	if res.exit != 3 || trial.Status != "incomplete" || trial.Problem == "" {
+		t.Fatalf("exit %d, trial %+v", res.exit, trial)
+	}
+	shown := res.stdout + w.runAnswering("y\n", "run", planPath).stdout
+	if strings.Contains(shown, "MARK-stderr-secret") || strings.Contains(shown, "sk-ant-planted") {
+		t.Errorf("Claude Code's stderr reached the result: %s", trial.Problem)
+	}
+	if !strings.Contains(trial.Problem, "exit status 1") {
+		t.Errorf("the problem doesn't say how Claude Code ended: %s", trial.Problem)
+	}
+}

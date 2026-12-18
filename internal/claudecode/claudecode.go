@@ -415,8 +415,7 @@ func (p *Prepared) Run(ctx context.Context, events io.Writer) error {
 	if err != nil {
 		return err
 	}
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	cmd.Stderr = io.Discard
 	if err := cmd.Start(); err != nil {
 		return err
 	}
@@ -431,7 +430,7 @@ func (p *Prepared) Run(ctx context.Context, events io.Writer) error {
 	scanErr := sc.Err()
 	_, _ = io.Copy(p.req.HarnessOutput, stdout)
 	waitErr := cmd.Wait()
-	tr.finish(ctx.Err(), scanErr, waitErr, stderr.String())
+	tr.finish(ctx.Err(), scanErr, waitErr)
 	return tr.err
 }
 
