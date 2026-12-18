@@ -54,7 +54,7 @@ func run(m *testing.M) int {
 }
 
 func build(out, pkg string) error {
-	cmd := exec.Command("go", "build", "-o", out, pkg)
+	cmd := exec.Command("go", "build", "-o", out, pkg) //nolint:gosec // G204: TestMain builds a package of this module into its own temporary folder.
 	cmd.Stdout = os.Stderr
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {

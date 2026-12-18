@@ -181,7 +181,7 @@ func runWithTwoTerminals(t *testing.T, asking, other string) (commandOutput, int
 	s, replay, planPath := confirmSetup(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, evalspanBin, "--json", "1", "run", planPath)
+	cmd := exec.CommandContext(ctx, evalspanBin, "--json", "1", "run", planPath) //nolint:gosec // G204: evalspanBin is the executable TestMain built.
 	cmd.Env = s.environ()
 	cmd.Dir = s.dir
 	var stdout bytes.Buffer

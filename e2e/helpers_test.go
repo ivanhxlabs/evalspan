@@ -58,7 +58,7 @@ func (s *sandbox) run(args ...string) commandOutput {
 
 func (s *sandbox) runProgram(program string, args ...string) commandOutput {
 	s.t.Helper()
-	cmd := exec.Command(program, args...)
+	cmd := exec.Command(program, args...) //nolint:gosec // G204: each test names the program it runs, a binary TestMain built.
 	cmd.Env = s.environ()
 	cmd.Dir = s.dir
 	var stdout, stderr bytes.Buffer

@@ -29,7 +29,10 @@ linters:
   exclusions:
     rules:
       - path: _test\.go
-        linters: [gosec, forbidigo]
+        linters: [forbidigo]
+      - path: _test\.go
+        linters: [gosec]
+        text: "^G(301|302|304|306|703):"
 
 formatters:
   enable:
