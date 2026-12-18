@@ -162,9 +162,25 @@ func TestNothingSkipsTheQuestion(t *testing.T) {
 
 func TestTheAnswerComesFromTheTerminalThatAsked(t *testing.T) {
 	t.Parallel()
-	s, replay, planPath := confirmSetup(t)
 	// The command's own terminal answers no, while its stdin is another
 	// terminal that answers yes. Only the terminal that asked counts.
+	res, launches := runWithTwoTerminals(t, "n\n", "y\n")
+	expectError(t, parseEnvelope(t, res), res, 5, "confirmation_declined")
+	if launches != 0 {
+		t.Errorf("launches %d, want 0", launches)
+	}
+	// Control: the answers swapped, the asking terminal's yes launches.
+	res, launches = runWithTwoTerminals(t, "y\n", "n\n")
+	if res.exit != 0 || launches != 1 {
+		t.Errorf("swapped: exit %d, launches %d; stdout %s", res.exit, launches, res.stdout)
+	}
+}
+
+// runWithTwoTerminals runs evalspan with asking as its controlling terminal
+// and stdin, a second terminal, typing other.
+func runWithTwoTerminals(t *testing.T, asking, other string) (commandOutput, int) {
+	t.Helper()
+	s, replay, planPath := confirmSetup(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, evalspanBin, "--json", "1", "run", planPath)
@@ -177,11 +193,11 @@ func TestTheAnswerComesFromTheTerminalThatAsked(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = terminal.Close() }()
-	other, otherTTY, err := pty.Open()
+	otherTerminal, otherTTY, err := pty.Open()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = other.Close() }()
+	defer func() { _ = otherTerminal.Close() }()
 	cmd.Stdin = otherTTY
 	cmd.Stderr = tty
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 2}
@@ -190,17 +206,15 @@ func TestTheAnswerComesFromTheTerminalThatAsked(t *testing.T) {
 	}
 	_ = tty.Close()
 	_ = otherTTY.Close()
-	if _, err := io.WriteString(other, "y\n"); err != nil {
+	if _, err := io.WriteString(otherTerminal, other); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := io.WriteString(terminal, "n\n"); err != nil {
+	if _, err := io.WriteString(terminal, asking); err != nil {
 		t.Fatal(err)
 	}
 	res, err := waitInTerminal(ctx, cmd, terminal, 2*time.Second)
 	if err != nil {
 		t.Fatalf("%v\n%s", err, res.stdout)
 	}
-	if res.exit != 5 || replay.runs() != 0 {
-		t.Errorf("exit %d, launches %d; stdout %s", res.exit, replay.runs(), stdout.String())
-	}
+	return commandOutput{stdout: stdout.String(), exit: res.exit}, replay.runs()
 }
