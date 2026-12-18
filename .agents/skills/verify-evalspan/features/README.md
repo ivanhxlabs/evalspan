@@ -8,7 +8,7 @@ This directory is the maintained source for verifying what a maintainer can do w
 - `EVALSPAN_HOME=$RUN/sandbox/evalspan-home` does not exist yet, so no adapters are registered.
 - `$RUN/fixtures/answer.json` replays one attempt for `run`, and `$RUN/sandbox/work` holds `plan.json` and `evals/geo.json` (see run.md).
 - `$RUN/fixtures/replay.json` holds the valid describe reply (`scripted 0.3.1`, `Replay Harness 7.2.0`, capabilities `answer, requests, results`, setting `effort (low, high)`, short model names `swift, steady`).
-- Never drive the maintainer's own `~/.evalspan` or a real harness adapter.
+- Never drive the maintainer's own `~/.evalspan`, register a real harness as an adapter, or sign a harness in for real. The built-in `claude-code` adapter runs the installed Claude Code only against the fake model service, through `verify.sh claude` (see claude-code.md).
 
 ## Driving conventions
 
@@ -36,5 +36,6 @@ Each feature file starts with an H1 and one paragraph on what the maintainer see
 - [EvalSpan's folder](./evalspan-home.md): `EVALSPAN_HOME`, `~/.evalspan`, repository and permission rules.
 - [Output and exit codes](./output-and-exit-codes.md): `--json 1`, `--help`, usage errors, exit codes 0, 2, 5 and 6.
 - [Preview, run and show](./run.md): native suites and plans, the terminal confirmation, strict events, the batch folder, `run` exit codes 0 to 6.
+- [Run a case on Claude Code](./claude-code.md): the built-in `claude-code` adapter, trial homes, sign-in links and status, personal settings off, the environment allowlist, a simultaneous refresh and a different reported model. Uses `verify.sh claude` and the fake model service.
 
-Not built yet, so not mapped: `resume`, `stop`, `delete`, `regrade`, the built-in adapters, the dashboard and the companion skill (see docs/first-release-spec.md). Add a file here when one ships.
+Not built yet, so not mapped: `resume`, `stop`, `delete`, `regrade`, the `pi` and `codex-cli` built-in adapters, the Claude Code sandbox and launch check, the dashboard and the companion skill (see docs/first-release-spec.md). Add a file here when one ships.

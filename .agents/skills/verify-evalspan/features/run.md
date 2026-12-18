@@ -43,6 +43,6 @@ Preconditions:
 ## Gotchas
 
 - Always pass the answer with `$'…'` so it ends in a real newline.
-- Built-in adapter names (`claude-code`, `pi`, `codex-cli`) in a plan give exit 2 `adapter_not_built`: no built-in adapter exists yet.
+- Built-in adapter names `pi` and `codex-cli` in a plan give exit 2 `adapter_not_built`. `claude-code` is built; see claude-code.md.
 - `preview` runs each target's `describe`, which sends nothing to a model, so the launch log counts it.
 - Results come from `run` and `show`; reading `result.json` proves the folder holds it, not what the maintainer sees.

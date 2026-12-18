@@ -9,6 +9,9 @@
 #   verify.sh answer  RUN LABEL TEXT [--] ARG..
 #                                          run evalspan ARG.. with a terminal as stdin and
 #                                          controlling terminal, type TEXT into it, recorded
+#   verify.sh claude  RUN [FAKE-MODEL ARG..]
+#                                          sign the sandbox in to the installed Claude Code
+#                                          with a fake token and start the fake model service
 #   verify.sh cleanup RUN                  remove the sandbox and binaries, keep evidence
 set -euo pipefail
 
@@ -52,7 +55,12 @@ need_run() {
 
 sandbox_env() {
   local run=$1
-  echo "PATH=$run/bin:/usr/bin:/bin"
+  if [ -f "$run/claude.env" ]; then
+    echo "PATH=$run/bin:$run/harness-bin:/usr/bin:/bin"
+    cat "$run/claude.env"
+  else
+    echo "PATH=$run/bin:/usr/bin:/bin"
+  fi
   echo "LANG=C"
   echo "HOME=$run/sandbox/home"
   echo "EVALSPAN_HOME=$run/sandbox/evalspan-home"
@@ -139,6 +147,11 @@ cmd_doctor() {
   fi
   check "evalspan binary is executable" '[ -x "$run/bin/evalspan" ]'
   check "scripted-adapter binary is executable" '[ -x "$run/bin/scripted-adapter" ]'
+  check "fake-model binary is executable" '[ -x "$run/bin/fake-model" ]'
+  if [ -f "$run/claude.env" ]; then
+    check "fake model service is running" '[ -f "$run/fake-model/pid" ] && kill -0 "$(cat "$run/fake-model/pid")" 2>/dev/null'
+    check "claude spy is on the sandbox PATH" '[ -x "$run/harness-bin/claude" ]'
+  fi
   want=$(source_rev); got=$(sed -n 's/^SOURCE_REV=//p' "$run/run.env")
   check "binaries match the checkout ($got)" '[ "$want" = "$got" ]'
   [ "$want" = "$got" ] || echo "     checkout is now $want; run launch again"
@@ -258,12 +271,91 @@ cmd_exec() {
   record "$run" "$label" "$@"
 }
 
+# cmd_claude RUN [FAKE-MODEL ARG..]: start the fake model service with the
+# given arguments (--reply TEXT, --reply-model MODEL, --refresh-delay 2s),
+# store a fake sign-in for it in the sandbox home (a throwaway keychain on
+# macOS, Claude Code's file elsewhere; EXPIRED=1 makes the token expired),
+# and put the installed claude behind a spy on the sandbox PATH. The spy
+# appends each launch's arguments, working folder, sign-in links and
+# environment to $RUN/evidence/claude-spy.log. Run it again to restart the
+# service with other arguments; the sign-in is replaced each time.
+cmd_claude() {
+  local run real home cred expires
+  run=$(need_run "${1:-}"); shift
+  [ -d "$run/sandbox" ] || die "$run was cleaned up; run launch for a new run"
+  real=${CLAUDE_BIN:-$(command -v claude || true)}
+  [ -n "$real" ] || die "claude isn't on PATH; install Claude Code or set CLAUDE_BIN"
+  real=$(cd "$(dirname "$real")" && pwd -P)/$(basename "$real")
+  while [ -L "$real" ]; do
+    local target; target=$(readlink "$real")
+    case "$target" in /*) real=$target ;; *) real=$(dirname "$real")/$target ;; esac
+  done
+  stop_fake_model "$run"
+  mkdir -p "$run/harness-bin" "$run/fake-model"
+  rm -f "$run/fake-model/ready"
+  "$run/bin/fake-model" --ca "$run/fake-model/ca.pem" --log "$run/evidence/fake-model.log" --ready "$run/fake-model/ready" "$@" \
+    >/dev/null 2>"$run/fake-model/stderr" </dev/null &
+  echo $! >"$run/fake-model/pid"
+  for _ in $(seq 50); do [ -s "$run/fake-model/ready" ] && break; sleep 0.1; done
+  [ -s "$run/fake-model/ready" ] || die "the fake model service didn't start; see $run/fake-model/stderr"
+  local proxy access refresh
+  proxy=$(sed -n 's/.*"proxy":"\([^"]*\)".*/\1/p' "$run/fake-model/ready")
+  access=$(sed -n 's/.*"accessToken":"\([^"]*\)".*/\1/p' "$run/fake-model/ready")
+  refresh=$(sed -n 's/.*"refreshToken":"\([^"]*\)".*/\1/p' "$run/fake-model/ready")
+  printf 'USER=maintainer\nHTTPS_PROXY=%s\nNODE_EXTRA_CA_CERTS=%s\n' "$proxy" "$run/fake-model/ca.pem" >"$run/claude.env"
+  home=$run/sandbox/home
+  expires=4102444800000; [ "${EXPIRED:-}" = 1 ] && expires=1000
+  cred='{"claudeAiOauth":{"accessToken":"'$access'","refreshToken":"'$refresh'","expiresAt":'$expires',"scopes":["user:inference","user:profile"],"subscriptionType":"'${SUBSCRIPTION:-pro}'"}}'
+  [ "${SUBSCRIPTION-x}" = "" ] && cred=${cred/,\"subscriptionType\":\"\"/}
+  mkdir -p "$home/.claude"
+  [ -f "$home/.claude.json" ] || echo '{"hasCompletedOnboarding": true}' >"$home/.claude.json"
+  if [ "$(uname -s)" = Darwin ]; then
+    local kc=$home/Library/Keychains/login.keychain-db
+    mkdir -p "$home/Library/Keychains" "$home/Library/Preferences"
+    if [ ! -f "$kc" ]; then
+      env -i HOME="$home" PATH=/usr/bin:/bin security create-keychain -p fake "$kc"
+      env -i HOME="$home" PATH=/usr/bin:/bin security set-keychain-settings "$kc"
+    fi
+    env -i HOME="$home" PATH=/usr/bin:/bin security delete-generic-password -a maintainer -s "Claude Code-credentials" "$kc" >/dev/null 2>&1 || true
+    env -i HOME="$home" PATH=/usr/bin:/bin security add-generic-password -a maintainer -s "Claude Code-credentials" -w "$cred" -T /usr/bin/security "$kc"
+  else
+    printf '%s\n' "$cred" >"$home/.claude/.credentials.json"
+    chmod 600 "$home/.claude/.credentials.json"
+  fi
+  cat >"$run/harness-bin/claude" <<SPY
+#!/bin/sh
+{
+  echo "--- launch"
+  echo "args: \$*"
+  echo "cwd: \$(pwd -P)"
+  for l in "\$HOME/.claude" "\$HOME/Library/Keychains"; do
+    if [ -L "\$l" ]; then echo "link: \${l#\$HOME/} -> \$(readlink "\$l")"; fi
+  done
+  env | sort | sed 's/^/env: /'
+} >> '$run/evidence/claude-spy.log'
+exec '$real' "\$@"
+SPY
+  chmod 700 "$run/harness-bin/claude"
+  echo "verify: Claude Code $("$real" --version) at $real, behind $run/harness-bin/claude"
+  echo "verify: fake model service at $proxy, log $run/evidence/fake-model.log"
+  echo "verify: sandbox home signed in with a fake token$( [ "${EXPIRED:-}" = 1 ] && echo ' that has expired')"
+}
+
+stop_fake_model() {
+  local run=$1 pid
+  [ -f "$run/fake-model/pid" ] || return 0
+  pid=$(cat "$run/fake-model/pid")
+  kill "$pid" 2>/dev/null || true
+  rm -f "$run/fake-model/pid"
+}
+
 cmd_cleanup() {
   local run
   run=$(need_run "${1:-}")
+  stop_fake_model "$run"
   # Only what launch created; evidence and fixtures stay.
   chmod -R u+rwx "$run/sandbox" 2>/dev/null || true
-  rm -rf "${run:?}/sandbox" "${run:?}/bin"
+  rm -rf "${run:?}/sandbox" "${run:?}/bin" "${run:?}/harness-bin"
   echo "verify: removed $run/sandbox and $run/bin"
   echo "verify: evidence kept at $run/evidence"
 }
@@ -274,6 +366,7 @@ case "${1:-}" in
   run) shift; cmd_run "$@" ;;
   exec) shift; cmd_exec "$@" ;;
   answer) shift; cmd_answer "$@" ;;
+  claude) shift; cmd_claude "$@" ;;
   cleanup) shift; cmd_cleanup "$@" ;;
-  *) sed -n '2,10p' "$0" >&2; exit 2 ;;
+  *) sed -n '2,13p' "$0" >&2; exit 2 ;;
 esac

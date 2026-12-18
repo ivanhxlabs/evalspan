@@ -1,13 +1,13 @@
 ---
 name: verify-evalspan
-description: Drive the real `evalspan` CLI (Go executable from cmd/evalspan) in a disposable sandbox and capture stdout, stderr, exit codes, what the terminal showed, the saved registry and batch folders as proof. Use when you need to show that an EvalSpan command behaves as the spec says (adapter register, list, remove, preview, run with its confirmation, show, --json 1 output, EVALSPAN_HOME handling), before claiming a CLI change works, or when reproducing a reported CLI bug.
+description: Drive the real `evalspan` CLI (Go executable from cmd/evalspan) in a disposable sandbox and capture stdout, stderr, exit codes, what the terminal showed, the saved registry and batch folders, and what the fake model service received as proof. Use when you need to show that an EvalSpan command behaves as the spec says (adapter register, list, remove, preview, run with its confirmation, show, the built-in claude-code adapter and its trial home, --json 1 output, EVALSPAN_HOME handling), before claiming a CLI change works, or when reproducing a reported CLI bug.
 ---
 
 # Verify EvalSpan
 
-EvalSpan is a Go command-line tool. Its only user surface today is the `evalspan` executable: `adapter list`, `adapter register NAME PROGRAM [ARG...]`, `adapter remove NAME`, `preview PLAN`, `run PLAN` (asks on the terminal), `show ID`, `--json 1` and `--help`. No server, dashboard or TUI exists yet. `resume`, `stop`, `delete`, the built-in adapters and the dashboard are in [the spec](../../../docs/first-release-spec.md) but aren't built; don't try to verify them.
+EvalSpan is a Go command-line tool. Its only user surface today is the `evalspan` executable: `adapter list`, `adapter register NAME PROGRAM [ARG...]`, `adapter remove NAME`, `preview PLAN`, `run PLAN` (asks on the terminal), `show ID`, `--json 1` and `--help`. A plan target can name the built-in `claude-code` adapter. No server, dashboard or TUI exists yet. `resume`, `stop`, `delete`, the `pi` and `codex-cli` built-in adapters and the dashboard are in [the spec](../../../docs/first-release-spec.md) but aren't built; don't try to verify them.
 
-A second executable, `scripted-adapter` (cmd/scripted-adapter), replays a JSON fixture in place of a harness: `describe` prints the fixture's reply, and `run` reads EvalSpan's request on stdin and prints the fixture's events. It is the fake for every adapter path. Never register a real harness (pi, Codex CLI, Claude Code) or anything that calls a model; AGENTS.md requires explicit permission for that.
+A second executable, `scripted-adapter` (cmd/scripted-adapter), replays a JSON fixture in place of a harness: `describe` prints the fixture's reply, and `run` reads EvalSpan's request on stdin and prints the fixture's events. It is the fake for every registered-adapter path. A third, `fake-model` (cmd/fake-model), is the fake model service EvalSpan ships: the built-in `claude-code` adapter runs the installed Claude Code against it, offline, through `verify.sh claude` (see [features/claude-code.md](features/claude-code.md)). Never register a real harness (pi, Codex CLI, Claude Code), sign one in for real, or run anything that reaches a real model; AGENTS.md requires explicit permission for that.
 
 Everything goes through [`scripts/verify.sh`](scripts/verify.sh) (executable, run it from the repo root). Each run lives in its own directory under `/tmp/evalspan-verify/<id>/` (override with `EVALSPAN_VERIFY_ROOT`, which must be outside any Git repository), so parallel runs never share state and the maintainer's `~/.evalspan` is never touched.
 
@@ -24,7 +24,7 @@ Keep the `RUN=` path; every other command takes it. Launch builds both executabl
 
 | Path | What it is |
 | --- | --- |
-| `$RUN/bin/` | `evalspan` and `scripted-adapter`, first on the sandbox PATH |
+| `$RUN/bin/` | `evalspan`, `scripted-adapter` and `fake-model`, first on the sandbox PATH |
 | `$RUN/fixtures/replay.json` | a valid `describe` reply (adapter `scripted 0.3.1`, harness `Replay Harness 7.2.0`), same as `validDescribe` in e2e/helpers_test.go |
 | `$RUN/sandbox/home` | `HOME` |
 | `$RUN/sandbox/evalspan-home` | `EVALSPAN_HOME`, not created until a command needs it |
@@ -92,10 +92,18 @@ It also echoes all of this so you can read it at once. Proof standards:
 
 When reporting, name the run directory, the step folders that prove each claim and the source revision from `$RUN/run.env`.
 
+## Claude Code
+
+```sh
+.agents/skills/verify-evalspan/scripts/verify.sh claude "$RUN" --reply "The capital of Veloria is Port Amsel."
+```
+
+Starts the fake model service in the background, gives `$RUN/sandbox/home` a fake Claude Code sign-in for it (a throwaway keychain on macOS), and puts a spy in front of the installed `claude` (or `CLAUDE_BIN`) on the sandbox PATH. From then on every step's environment also has `USER=maintainer`, `HTTPS_PROXY` and `NODE_EXTRA_CA_CERTS` pointing at the fake service, which refuses every other host. It records requests in `$RUN/evidence/fake-model.log`, and the spy records each launch in `$RUN/evidence/claude-spy.log`. Recipes are in [features/claude-code.md](features/claude-code.md).
+
 ## Cleanup
 
 ```sh
 .agents/skills/verify-evalspan/scripts/verify.sh cleanup "$RUN"
 ```
 
-It removes only `$RUN/sandbox` and `$RUN/bin`, and refuses any directory outside `/tmp/evalspan-verify` or without the `run.env` that launch wrote. `$RUN/evidence`, `$RUN/fixtures` and `$RUN/run.env` stay as the proof. No processes outlive a command (the CLI is short-lived and kills `describe` after 30 seconds), so there is nothing to kill. After cleanup, `doctor` reports the run as cleaned up and `run` refuses it. Delete old evidence by hand with `rm -rf /tmp/evalspan-verify/<id>` once nobody needs it. Run cleanup after a failed attempt too.
+It stops the fake model service and removes only `$RUN/sandbox`, `$RUN/bin` and `$RUN/harness-bin`, and refuses any directory outside `/tmp/evalspan-verify` or without the `run.env` that launch wrote. `$RUN/evidence`, `$RUN/fixtures` and `$RUN/run.env` stay as the proof. Only the fake model service outlives a command, and cleanup stops it. After cleanup, `doctor` reports the run as cleaned up and `run` refuses it. Delete old evidence by hand with `rm -rf /tmp/evalspan-verify/<id>` once nobody needs it. Run cleanup after a failed attempt too.
