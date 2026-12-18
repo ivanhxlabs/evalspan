@@ -46,31 +46,31 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if flags.NArg() != 1 {
-		fmt.Fprintln(stderr, "scripted-adapter: expected one command: describe or run")
+		diagnosticln(stderr, "expected one command: describe or run")
 		return 2
 	}
 	command := flags.Arg(0)
 
 	if *logPath != "" {
 		if err := appendLine(*logPath, command); err != nil {
-			fmt.Fprintln(stderr, "scripted-adapter:", err)
+			diagnosticln(stderr, err)
 			return 1
 		}
 	}
 	if *fixturePath == "" {
-		fmt.Fprintln(stderr, "scripted-adapter: --fixture is required")
+		diagnosticln(stderr, "--fixture is required")
 		return 2
 	}
 	fx, err := readFixture(*fixturePath)
 	if err != nil {
-		fmt.Fprintln(stderr, "scripted-adapter:", err)
+		diagnosticln(stderr, err)
 		return 2
 	}
 
 	switch command {
 	case "describe":
 		if fx.Describe == nil {
-			fmt.Fprintln(stderr, "scripted-adapter: the fixture has no describe")
+			diagnosticln(stderr, "the fixture has no describe")
 			return 1
 		}
 		if _, err := stdout.Write(append(fx.Describe, '\n')); err != nil {
@@ -80,9 +80,13 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case "run":
 		return replay(fx, *requestsPath, stdin, stdout, stderr)
 	default:
-		fmt.Fprintf(stderr, "scripted-adapter: unknown command %q\n", command)
+		diagnosticln(stderr, fmt.Sprintf("unknown command %q", command))
 		return 2
 	}
+}
+
+func diagnosticln(stderr io.Writer, args ...any) {
+	fmt.Fprintln(stderr, append([]any{"scripted-adapter:"}, args...)...) //nolint:errcheck // Best effort: a diagnostic failure must not mask the original error.
 }
 
 func readFixture(path string) (fixture, error) {
@@ -111,27 +115,27 @@ func appendLine(path, line string) error {
 
 func replay(fx fixture, requestsPath string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if fx.Run == nil {
-		fmt.Fprintln(stderr, "scripted-adapter: the fixture has no run")
+		diagnosticln(stderr, "the fixture has no run")
 		return 1
 	}
 	data, err := io.ReadAll(stdin)
 	if err != nil {
-		fmt.Fprintln(stderr, "scripted-adapter: read request:", err)
+		diagnosticln(stderr, "read request:", err)
 		return 1
 	}
 	if requestsPath != "" {
 		if err := appendLine(requestsPath, strings.TrimRight(string(data), "\n")); err != nil {
-			fmt.Fprintln(stderr, "scripted-adapter:", err)
+			diagnosticln(stderr, err)
 			return 1
 		}
 	}
 	var req runRequest
 	if err := json.Unmarshal(data, &req); err != nil {
-		fmt.Fprintln(stderr, "scripted-adapter: stdin isn't one JSON request:", err)
+		diagnosticln(stderr, "stdin isn't one JSON request:", err)
 		return 1
 	}
 	if req.HarnessOutput == "" {
-		fmt.Fprintln(stderr, "scripted-adapter: the request names no harness output path")
+		diagnosticln(stderr, "the request names no harness output path")
 		return 1
 	}
 	if _, err := io.WriteString(stderr, fx.Run.Stderr); err != nil {
@@ -140,17 +144,17 @@ func replay(fx fixture, requestsPath string, stdin io.Reader, stdout, stderr io.
 	if fx.Run.HardLinkLaunchLogTo != "" {
 		launches := filepath.Join(filepath.Dir(filepath.Dir(filepath.Dir(req.HarnessOutput))), "launches.jsonl")
 		if err := os.Remove(launches); err != nil {
-			fmt.Fprintln(stderr, "scripted-adapter:", err)
+			diagnosticln(stderr, err)
 			return 1
 		}
 		if err := os.Link(fx.Run.HardLinkLaunchLogTo, launches); err != nil {
-			fmt.Fprintln(stderr, "scripted-adapter:", err)
+			diagnosticln(stderr, err)
 			return 1
 		}
 	}
 	if fx.Run.ReplaceOutputWithLinkTo != "" || fx.Run.ReplaceOutputWithHardLinkTo != "" {
 		if err := os.Remove(req.HarnessOutput); err != nil {
-			fmt.Fprintln(stderr, "scripted-adapter:", err)
+			diagnosticln(stderr, err)
 			return 1
 		}
 		link, target := os.Symlink, fx.Run.ReplaceOutputWithLinkTo
@@ -158,11 +162,11 @@ func replay(fx fixture, requestsPath string, stdin io.Reader, stdout, stderr io.
 			link, target = os.Link, fx.Run.ReplaceOutputWithHardLinkTo
 		}
 		if err := link(target, req.HarnessOutput); err != nil {
-			fmt.Fprintln(stderr, "scripted-adapter:", err)
+			diagnosticln(stderr, err)
 			return 1
 		}
 	} else if err := os.WriteFile(req.HarnessOutput, []byte(fx.Run.HarnessOutput), 0o600); err != nil {
-		fmt.Fprintln(stderr, "scripted-adapter: write harness output:", err)
+		diagnosticln(stderr, "write harness output:", err)
 		return 1
 	}
 	for _, ev := range fx.Run.Events {
@@ -170,14 +174,14 @@ func replay(fx fixture, requestsPath string, stdin io.Reader, stdout, stderr io.
 		if ev[0] == '"' {
 			var verbatim string
 			if err := json.Unmarshal(ev, &verbatim); err != nil {
-				fmt.Fprintln(stderr, "scripted-adapter: decode event line:", err)
+				diagnosticln(stderr, "decode event line:", err)
 				return 1
 			}
 			line = []byte(verbatim)
 		} else {
 			var compact bytes.Buffer
 			if err := json.Compact(&compact, ev); err != nil {
-				fmt.Fprintln(stderr, "scripted-adapter:", err)
+				diagnosticln(stderr, err)
 				return 1
 			}
 			line = compact.Bytes()
