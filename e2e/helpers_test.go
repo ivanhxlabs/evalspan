@@ -206,6 +206,7 @@ func (s *sandbox) register(name string, a *scriptedAdapter) {
 
 type listed struct {
 	Name     string          `json:"name"`
+	BuiltIn  bool            `json:"builtIn"`
 	Program  string          `json:"program"`
 	Args     []string        `json:"args"`
 	Describe json.RawMessage `json:"describe"`
@@ -232,7 +233,9 @@ func listedByName(t *testing.T, env envelope) map[string]listed {
 	decodeData(t, env, &data)
 	out := map[string]listed{}
 	for _, a := range data.Adapters {
-		out[a.Name] = a
+		if !a.BuiltIn {
+			out[a.Name] = a
+		}
 	}
 	return out
 }

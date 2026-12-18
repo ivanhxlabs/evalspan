@@ -803,3 +803,63 @@ func TestAnUnreadableStreamLineMeansTheOutputWasNotCaptured(t *testing.T) {
 		})
 	}
 }
+
+func TestAdapterListShowsTheBuiltInClaudeCode(t *testing.T) {
+	t.Parallel()
+	w := newClaudeWorld(t, false, "--reply", "Port Amsel")
+	env, res := w.runJSON("adapter", "list")
+	if res.exit != 0 {
+		t.Fatalf("list: exit %d\n%s", res.exit, res.stdout)
+	}
+	var data struct {
+		Adapters []struct {
+			Name     string `json:"name"`
+			BuiltIn  bool   `json:"builtIn"`
+			Describe *struct {
+				Adapter         struct{ Name, Version string } `json:"adapter"`
+				Harness         struct{ Name, Version string } `json:"harness"`
+				ShortModelNames []string                       `json:"shortModelNames"`
+			} `json:"describe"`
+		} `json:"adapters"`
+	}
+	decodeData(t, env, &data)
+	var found bool
+	for _, a := range data.Adapters {
+		if a.Name != "claude-code" {
+			continue
+		}
+		found = true
+		if !a.BuiltIn || a.Describe == nil || a.Describe.Harness.Name != "Claude Code" || a.Describe.Harness.Version == "" || !slices.Contains(a.Describe.ShortModelNames, "opus") {
+			t.Errorf("claude-code entry = %+v", a)
+		}
+	}
+	if !found {
+		t.Fatalf("adapter list doesn't show claude-code: %s", env.Data)
+	}
+	text := w.run("adapter", "list").stdout
+	if !strings.Contains(text, "claude-code (built-in)") || !strings.Contains(text, "harness: Claude Code") {
+		t.Errorf("plain list:\n%s", text)
+	}
+	if n := len(w.service.modelCalls()); n != 0 {
+		t.Errorf("listing sent %d model calls", n)
+	}
+	if _, err := os.Stat(w.env["EVALSPAN_HOME"]); !os.IsNotExist(err) {
+		t.Errorf("listing created EvalSpan's folder: %v", err)
+	}
+
+	without := newSandbox(t)
+	env, res = without.runJSON("adapter", "list")
+	if res.exit != 0 {
+		t.Fatalf("control list: exit %d\n%s", res.exit, res.stdout)
+	}
+	data.Adapters = nil
+	decodeData(t, env, &data)
+	if len(data.Adapters) != 1 || data.Adapters[0].Name != "claude-code" {
+		t.Errorf("control: list = %s", env.Data)
+	}
+	for _, a := range data.Adapters {
+		if a.Name == "claude-code" && (!a.BuiltIn || a.Describe != nil) {
+			t.Errorf("control: without Claude Code installed, claude-code is listed as %+v", a)
+		}
+	}
+}

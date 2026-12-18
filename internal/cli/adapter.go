@@ -3,11 +3,13 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/ivanhxlabs/evalspan/internal/adapter"
+	"github.com/ivanhxlabs/evalspan/internal/claudecode"
 	"github.com/ivanhxlabs/evalspan/internal/home"
 )
 
@@ -19,8 +21,37 @@ var adapterCommands = map[string]func(commandContext) int{
 
 type adapterEntry struct {
 	adapter.Registration
+	BuiltIn  bool                 `json:"builtIn"`
 	Describe *adapter.Description `json:"describe,omitempty"`
 	Error    *errorBody           `json:"error,omitempty"`
+}
+
+func claudeCodeEntry(getenv func(string) string) adapterEntry {
+	entry := adapterEntry{Registration: adapter.Registration{Name: claudecode.Name, Args: []string{}}, BuiltIn: true}
+	harness, err := claudecode.Find(getenv)
+	if err != nil {
+		var p *claudecode.Problem
+		e := internal("harness_unavailable", "%v", err)
+		if errors.As(err, &p) {
+			e = invalid(p.Code, "%s", p.Message)
+		}
+		entry.Error = &errorBody{Code: e.Code, Message: e.Message}
+		return entry
+	}
+	entry.Program = harness.Program
+	versions := []int{adapter.ContractVersion}
+	capabilities := []string{"answer"}
+	settings := []adapter.Setting{{Name: "effort", Values: claudecode.Efforts}}
+	shortNames := slices.Clone(claudecode.ShortModelNames)
+	entry.Describe = &adapter.Description{
+		Adapter:          adapter.Version{Name: claudecode.Name, Version: claudecode.AdapterVersion},
+		Harness:          adapter.Version{Name: "Claude Code", Version: harness.Version},
+		ContractVersions: &versions,
+		Capabilities:     &capabilities,
+		Settings:         &settings,
+		ShortModelNames:  &shortNames,
+	}
+	return entry
 }
 
 func adapterRegister(c commandContext) int {
@@ -96,7 +127,7 @@ func adapterList(c commandContext) int {
 	if err != nil {
 		return c.fail(registryError(err))
 	}
-	entries := []adapterEntry{}
+	entries := []adapterEntry{claudeCodeEntry(c.env.Getenv)}
 	for _, reg := range regs {
 		entry := adapterEntry{Registration: reg}
 		desc, err := adapter.Describe(reg, folder, c.env.Getenv, c.env.Stderr)
@@ -116,14 +147,14 @@ func adapterList(c commandContext) int {
 		entries = append(entries, entry)
 	}
 	var text strings.Builder
-	if len(entries) == 0 {
-		text.WriteString("No adapters are registered.\n")
-	}
 	for i, entry := range entries {
 		if i > 0 {
 			text.WriteString("\n")
 		}
 		text.WriteString(formatEntry(entry))
+	}
+	if len(entries) == 1 {
+		text.WriteString("\nNo adapters are registered.\n")
 	}
 	return c.out.success(c.action, map[string]any{"adapters": entries}, text.String())
 }
@@ -239,8 +270,17 @@ func shellQuote(s string) string {
 
 func formatEntry(e adapterEntry) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s\n", e.Name)
-	fmt.Fprintf(&b, "  program: %s\n", strings.Join(append([]string{e.Program}, quoteAll(e.Args)...), " "))
+	if e.BuiltIn {
+		fmt.Fprintf(&b, "%s (built-in)\n", e.Name)
+		if e.Error != nil {
+			fmt.Fprintf(&b, "  unavailable: %s\n", e.Error.Message)
+			return b.String()
+		}
+		fmt.Fprintf(&b, "  harness program: %s\n", e.Program)
+	} else {
+		fmt.Fprintf(&b, "%s\n", e.Name)
+		fmt.Fprintf(&b, "  program: %s\n", strings.Join(append([]string{e.Program}, quoteAll(e.Args)...), " "))
+	}
 	if e.Error != nil {
 		fmt.Fprintf(&b, "  describe failed: %s\n", e.Error.Message)
 		return b.String()
