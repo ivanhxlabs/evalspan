@@ -96,7 +96,7 @@ func (e *Error) Error() string {
 }
 
 func Read(r io.Reader) (Summary, error) {
-	t := Summary{Counts: map[string]int{}}
+	summary := Summary{Counts: map[string]int{}}
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64<<10), maxLine)
 	requests := map[string]bool{}
@@ -105,13 +105,13 @@ func Read(r io.Reader) (Summary, error) {
 	for sc.Scan() {
 		line++
 		fail := func(format string, args ...any) (Summary, error) {
-			return t, &Error{Line: line, Message: fmt.Sprintf(format, args...)}
+			return summary, &Error{Line: line, Message: fmt.Sprintf(format, args...)}
 		}
 		raw := sc.Bytes()
 		if len(bytes.TrimSpace(raw)) == 0 {
 			return fail("is blank")
 		}
-		if t.Ended {
+		if summary.Ended {
 			return fail("comes after the end event")
 		}
 		var fields map[string]json.RawMessage
@@ -164,7 +164,7 @@ func Read(r io.Reader) (Summary, error) {
 				return fail("(%s) leaves out field %q without listing it in \"missing\"", kind, name)
 			}
 		}
-		t.Counts[kind]++
+		summary.Counts[kind]++
 
 		var event struct {
 			Contract                 *int
@@ -187,12 +187,12 @@ func Read(r io.Reader) (Summary, error) {
 				if m == "" {
 					return fail("(settings) reports an empty model")
 				}
-				if t.Model != "" && t.Model != m {
-					previous := t.Model
-					t.Model = ""
+				if summary.Model != "" && summary.Model != m {
+					previous := summary.Model
+					summary.Model = ""
 					return fail("(settings) reports conflicting models %q and %q", previous, m)
 				}
-				t.Model = m
+				summary.Model = m
 			}
 		case "request":
 			if event.ID != nil {
@@ -211,29 +211,29 @@ func Read(r io.Reader) (Summary, error) {
 			mayBeFinal := missing["final"] || event.Final
 			if mayBeCaller && mayBeFinal && (missing["agent"] || missing["final"] || missing["text"]) {
 				answerUnknown = true
-				t.Answer = nil
+				summary.Answer = nil
 			}
 			if !answerUnknown && event.Final && event.Agent == Caller && event.Text != nil {
-				if t.Answer != nil && *t.Answer != *event.Text {
-					t.Answer = nil
+				if summary.Answer != nil && *summary.Answer != *event.Text {
+					summary.Answer = nil
 					return fail("(message) reports conflicting final answers from the caller")
 				}
-				t.Answer = event.Text
+				summary.Answer = event.Text
 			}
 		case "end":
-			t.Ended = true
-			t.EndStatus = event.Status
-			t.EndReason = event.Reason
-			t.Captured = event.Captured
+			summary.Ended = true
+			summary.EndStatus = event.Status
+			summary.EndReason = event.Reason
+			summary.Captured = event.Captured
 		}
 	}
 	if err := sc.Err(); err != nil {
 		if errors.Is(err, bufio.ErrTooLong) {
-			return t, &Error{Line: line + 1, Message: fmt.Sprintf("is longer than %d bytes", maxLine)}
+			return summary, &Error{Line: line + 1, Message: fmt.Sprintf("is longer than %d bytes", maxLine)}
 		}
-		return t, &Error{Message: fmt.Sprintf("events couldn't be read: %v", err)}
+		return summary, &Error{Message: fmt.Sprintf("events couldn't be read: %v", err)}
 	}
-	return t, nil
+	return summary, nil
 }
 
 func readMissing(raw json.RawMessage, schema map[string]validator) (map[string]bool, error) {
