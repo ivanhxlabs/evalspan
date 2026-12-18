@@ -22,13 +22,11 @@ func TestJSONOutputIsOneVersionedObject(t *testing.T) {
 		t.Errorf("list envelope = %s", res.stdout)
 	}
 
-	// The flag works after the command words too.
 	res = s.run("adapter", "list", "--json", "1")
 	if env := parseEnvelope(t, res); env.Action != "adapter.list" || !env.OK {
 		t.Errorf("--json after the command: %s", res.stdout)
 	}
 
-	// Control: a failure is an object with an error and no data.
 	env, res = s.runJSON("adapter", "remove", "absent")
 	if env.Version != 1 || env.Action != "adapter.remove" || env.OK || env.Data != nil || env.Error == nil {
 		t.Errorf("error envelope = %s", res.stdout)
@@ -38,7 +36,6 @@ func TestJSONOutputIsOneVersionedObject(t *testing.T) {
 		t.Error("the error suggests no next action")
 	}
 
-	// Without --json, stdout isn't JSON.
 	res = s.run("adapter", "list")
 	if json.Valid([]byte(res.stdout)) {
 		t.Errorf("plain output is JSON: %s", res.stdout)
@@ -62,7 +59,6 @@ func TestUnsupportedJSONVersionIsRefusedBeforeAnythingHappens(t *testing.T) {
 				t.Errorf("EvalSpan's folder was created: %v", err)
 			}
 
-			// Control: version 1 registers the same adapter.
 			args[1] = "1"
 			if env := parseEnvelope(t, s.run(args...)); !env.OK {
 				t.Fatalf("--json 1 failed: %+v", env.Error)
@@ -98,7 +94,6 @@ func TestEmptyJSONVersionIsRefused(t *testing.T) {
 	res := s.run("--json=", "adapter", "list")
 	expectError(t, parseEnvelope(t, res), res, 2, "json_version_unsupported")
 
-	// Control: --json=1 is accepted.
 	res = s.run("--json=1", "adapter", "list")
 	if env := parseEnvelope(t, res); !env.OK || res.exit != 0 {
 		t.Errorf("--json=1: exit %d %s", res.exit, res.stdout)
@@ -118,7 +113,6 @@ func TestHelpWithJSONIsOneObject(t *testing.T) {
 		t.Errorf("help as JSON: exit %d %s", res.exit, res.stdout)
 	}
 
-	// Control: without --json, help is plain text.
 	res = s.run("--help")
 	if json.Valid([]byte(res.stdout)) || !strings.Contains(res.stdout, "Usage:") {
 		t.Errorf("plain help: %q", res.stdout)
@@ -141,7 +135,6 @@ func TestInvalidRequestExits2(t *testing.T) {
 		{"register no program", []string{"adapter", "register", "replay"}, "invalid_arguments"},
 		{"remove no name", []string{"adapter", "remove"}, "invalid_arguments"},
 		{"list with arguments", []string{"adapter", "list", "extra"}, "invalid_arguments"},
-		// A name that can't be registered is refused before the program runs.
 		{"invalid name", replay.registerArgs("Replay Adapter"), "invalid_adapter_name"},
 	}
 	for _, tc := range cases {
@@ -149,7 +142,6 @@ func TestInvalidRequestExits2(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) { expectError(t, env, res, 2, tc.code) })
 	}
 
-	// Without a version, --json falls back to plain output that says why.
 	res := s.run("adapter", "list", "--json")
 	if res.exit != 2 || !strings.Contains(res.stderr, "--json needs a version") || res.stdout != "" {
 		t.Errorf("missing --json value: exit %d, stdout %q, stderr %q", res.exit, res.stdout, res.stderr)
@@ -159,7 +151,6 @@ func TestInvalidRequestExits2(t *testing.T) {
 		t.Errorf("an invalid request launched the adapter %d times", n)
 	}
 
-	// Control: the same adapter under a valid name is launched and registered.
 	s.register("replay", replay)
 	if replay.launches() != 1 {
 		t.Errorf("a valid register launched the adapter %d times, want 1", replay.launches())
@@ -170,7 +161,6 @@ func TestFailureOfEvalSpanItselfExits6(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t)
 	replay := s.newScriptedAdapter("replay", validDescribe)
-	// EvalSpan's folder can't be created under a regular file.
 	blocker := s.writeFile("blocker", "not a folder\n", 0o600)
 	s.env["EVALSPAN_HOME"] = filepath.Join(blocker, "evalspan")
 
@@ -187,7 +177,6 @@ func TestFailureOfEvalSpanItselfExits6(t *testing.T) {
 		t.Errorf("the adapter was launched %d times although nothing could be saved", n)
 	}
 
-	// Control: with a usable folder, the same request succeeds and is saved.
 	s.env["EVALSPAN_HOME"] = filepath.Join(s.dir, "usable")
 	if env, res := s.runJSON(args...); res.exit != 0 || !env.OK {
 		t.Errorf("exit %d: %s", res.exit, res.stdout)

@@ -1,0 +1,11 @@
+# Adapters are launched only as registered and only after a recheck under the registry lock
+
+EvalSpan runs programs that the maintainer registered, and nothing else.
+
+- Only an explicit `adapter register` probes a new program with `describe` (`Describe` with a nil registry folder). Every other launch rechecks the saved registration's name, program and arguments under the registry lock, because a removed name may have been registered again. The lock is held from that check until the process starts, then released before waiting, because an adapter may itself call another registry command.
+- Program paths are built without `filepath.Abs` or `filepath.Join`: lexical cleaning can remove a symlink followed by `..` before the filesystem resolves it, and so select a different executable. Programs must pass the operating system's execute-access check (`access(X_OK)`), not just carry an execute bit that may belong to another account. As on a shell's `PATH` lookup, candidates the user can't execute are skipped.
+- Program paths and arguments must be valid UTF-8 before registration, because JSON would silently replace invalid bytes and save a different command from the one `describe` checked. `describe` output is validated as UTF-8 before decoding for the same reason.
+- Adapters get a short allowlist of environment variables and never `EVALSPAN_HOME` (spec, launch step 6; `TestAdapterNeverReceivesEvalSpanHome`). An adapter that calls EvalSpan reaches the same registry through `HOME`.
+- `describe` sends nothing to a model (adapter contract), so offline preview may run it.
+- Adapter output is capped. The capture buffer is a named field, not an embedded `bytes.Buffer`, because embedding exposes `ReadFrom` to `io.Copy` and bypasses the bounded `Write`. Past the cap, EvalSpan keeps draining output and reports discarded bytes as consumed, so the adapter can go on writing.
+- Confirmations are asked and read on the controlling terminal, and piped input is refused. There is no bypass. This keeps stdout free for JSON, though it can't prove a human is present, since software can drive a terminal. Text shown on the terminal is escaped for display only; JSON evidence keeps the original bytes.

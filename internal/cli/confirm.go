@@ -10,8 +10,6 @@ import (
 	"golang.org/x/term"
 )
 
-// agentVariables are set by coding agents in the commands they run. Seeing
-// any of them, EvalSpan refuses to ask: an agent could answer.
 var agentVariables = []string{
 	"CLAUDECODE",
 	"CLAUDE_CODE_ENTRYPOINT",
@@ -24,20 +22,13 @@ var agentVariables = []string{
 	"OPENCODE",
 }
 
-// refusal is why a confirmation wasn't asked or wasn't given.
 func refusal(code, format string, args ...any) *Error {
 	return &Error{Exit: exitRefused, Code: code, Message: fmt.Sprintf(format, args...),
 		NextAction: "Run the command yourself, at your own terminal, and answer the question."}
 }
 
-// confirm shows text and a question on the process's controlling terminal
-// and reads the answer from that same terminal, never from a pipe, so
-// stdout stays clean for --json 1. A terminal isn't proof that a person
-// answered: a program can open one and type into it. No flag or variable
-// skips the question.
 func confirm(lookupEnv func(string) (string, bool), text, question string) *Error {
 	for _, name := range agentVariables {
-		// Set at all counts, even empty.
 		if _, set := lookupEnv(name); set {
 			return refusal("confirmation_refused_agent", "%s is set, so a coding agent may be running this command, and only a person can confirm", name)
 		}

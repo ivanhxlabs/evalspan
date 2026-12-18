@@ -1,6 +1,3 @@
-// Package events reads the events an adapter prints for one attempt, one JSON
-// object per line, strictly: an unknown event or field, or a field left out
-// without being named in `missing`, is an adapter error.
 package events
 
 import (
@@ -17,19 +14,14 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
 
-// ContractVersion is the adapter contract the events follow.
 const ContractVersion = 1
 
-// maxLine bounds one event.
 const maxLine = 64 << 20
 
-// Caller is the agent name of the agent that received the prompt.
 const Caller = "caller"
 
 type validator func(json.RawMessage) error
 
-// schemas lists each kind's fields. Every field is required unless the
-// event names it in `missing`.
 var schemas = map[string]map[string]validator{
 	"start": {
 		"contract": integer,
@@ -82,22 +74,16 @@ var schemas = map[string]map[string]validator{
 	},
 }
 
-// Trace is what EvalSpan learned from an attempt's events.
 type Trace struct {
-	Counts map[string]int
-	// Answer is the caller's final answer, nil when none was reported.
-	Answer *string
-	// Model is the model the adapter reported, empty when not reported.
-	Model string
-	// Ended is true when an end event arrived. Without one the output was
-	// cut off.
+	Counts    map[string]int
+	Answer    *string
+	Model     string
 	Ended     bool
 	EndStatus string
 	EndReason string
-	Captured  *bool // nil when the adapter listed it in missing
+	Captured  *bool
 }
 
-// Error is an adapter that broke the contract.
 type Error struct {
 	Line    int
 	Message string
@@ -110,15 +96,11 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("event on line %d %s", e.Line, e.Message)
 }
 
-// Read reads every event. A trace is returned with the error too, holding
-// what was read before it.
 func Read(r io.Reader) (Trace, error) {
 	t := Trace{Counts: map[string]int{}}
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64<<10), maxLine)
 	requests := map[string]bool{}
-	// answerUnknown is set once a message may have been the caller's final
-	// answer without saying so, and no later message can settle it.
 	answerUnknown := false
 	line := 0
 	for sc.Scan() {
@@ -185,8 +167,6 @@ func Read(r io.Reader) (Trace, error) {
 		}
 		t.Counts[kind]++
 
-		// The schema above checked the full event. Decode just the fields
-		// used by the trace, keeping listed gaps distinct from zero values.
 		var event struct {
 			Contract                 *int
 			Model, ID, Request, Text *string
@@ -210,7 +190,7 @@ func Read(r io.Reader) (Trace, error) {
 				}
 				if t.Model != "" && t.Model != m {
 					previous := t.Model
-					t.Model = "" // Neither report is authoritative.
+					t.Model = ""
 					return fail("(settings) reports conflicting models %q and %q", previous, m)
 				}
 				t.Model = m
@@ -318,8 +298,6 @@ func integer(v json.RawMessage) error {
 	return nil
 }
 
-// object accepts a JSON object. Its keys are checked for duplicates at
-// every depth.
 func object(v json.RawMessage) error {
 	var m map[string]any
 	if err := strictjson.Decode(v, &m); err != nil {

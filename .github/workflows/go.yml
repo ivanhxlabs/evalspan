@@ -1,8 +1,5 @@
 name: Go
 
-# Pull requests run a reduced set of platforms; main, the weekly run and a
-# manual run cover all of them. Workflows skipped by the path filter can't be
-# required status checks.
 on:
   pull_request:
     paths:
@@ -24,7 +21,7 @@ on:
       - "tools/**"
       - .github/workflows/go.yml
   schedule:
-    - cron: "41 6 * * 1" # weekly, on every platform
+    - cron: "41 6 * * 1"
   workflow_dispatch:
 
 permissions: {}
@@ -33,8 +30,6 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-# No secrets, provider keys or harness sign-in here. CI never runs a live
-# trial or a live judge.
 
 jobs:
   lint:
@@ -124,8 +119,6 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Pull requests: Linux x86-64 and macOS ARM64. Otherwise also Linux ARM64
-        # and macOS x86-64.
         os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04", "macos-15"]' || '["ubuntu-24.04", "ubuntu-24.04-arm", "macos-15", "macos-15-intel"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -142,7 +135,6 @@ jobs:
         run: |
           export EVALSPAN_BIN="$RUNNER_TEMP/bin/evalspan"
           export EVALSPAN_SCRIPTED_ADAPTER="$RUNNER_TEMP/bin/scripted-adapter"
-          # The test package doesn't import the separately built executables.
           go test -count=1 ./...
 
   race:
@@ -154,7 +146,6 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Pull requests: Linux only. Otherwise also macOS.
         os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04"]' || '["ubuntu-24.04", "macos-15"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -163,7 +154,6 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      # The race detector needs cgo.
       - name: Build the executables with the race detector
         env:
           CGO_ENABLED: "1"

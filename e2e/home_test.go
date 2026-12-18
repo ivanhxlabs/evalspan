@@ -34,8 +34,6 @@ func TestEvalspanHomeMovesRegistrations(t *testing.T) {
 		t.Errorf("another EVALSPAN_HOME lists %v", got)
 	}
 
-	// Control: without EVALSPAN_HOME, registrations go to ~/.evalspan and
-	// stay apart from the moved folder.
 	delete(s.env, "EVALSPAN_HOME")
 	s.register("default", replay)
 	if got := s.list(); len(got) != 1 || got["default"].Name == "" {
@@ -57,7 +55,6 @@ func TestEvalspanHomeMustBeAbsolute(t *testing.T) {
 	s.env["EVALSPAN_HOME"] = "relative/evalspan"
 	env, res := s.runJSON(replay.registerArgs("replay")...)
 	expectError(t, env, res, 2, "invalid_home")
-	// Nothing was created under the working folder, and nothing ran.
 	if _, err := os.Stat(filepath.Join(s.dir, "relative")); !os.IsNotExist(err) {
 		t.Errorf("a relative EVALSPAN_HOME was created under the working folder: %v", err)
 	}
@@ -65,7 +62,6 @@ func TestEvalspanHomeMustBeAbsolute(t *testing.T) {
 		t.Errorf("the adapter was launched %d times", n)
 	}
 
-	// Control: an absolute path works and is created.
 	s.env["EVALSPAN_HOME"] = filepath.Join(s.dir, "absolute")
 	s.register("replay", replay)
 	if _, err := os.Stat(s.env["EVALSPAN_HOME"]); err != nil {
@@ -111,7 +107,6 @@ func TestFolderInsideGitRepositoryIsRefused(t *testing.T) {
 				t.Errorf("the adapter was launched %d times", n)
 			}
 
-			// A link from outside into the repository is refused too.
 			link := filepath.Join(s.dir, "link")
 			if err := os.Symlink(filepath.Join(repo, "tools"), link); err != nil {
 				t.Fatal(err)
@@ -120,7 +115,6 @@ func TestFolderInsideGitRepositoryIsRefused(t *testing.T) {
 			env, res = s.runJSON(args...)
 			expectError(t, env, res, 2, "home_in_repository")
 
-			// Control: a folder outside the repository works.
 			s.env["EVALSPAN_HOME"] = outside
 			s.register("replay", replay)
 		})
@@ -152,13 +146,10 @@ func TestHomeFollowsLinksBeforeParentComponents(t *testing.T) {
 	if replay.launches() != 0 {
 		t.Fatal("an unsafe home allowed describe to run")
 	}
-	// Control: the lexically cleaned path is outside the repository.
 	s.env["EVALSPAN_HOME"] = filepath.Join(s.dir, "data")
 	s.register("replay", replay)
 }
 
-// The lexical form of a linked home can pass through a file. That rules out a
-// repository there, so the real home is still usable.
 func TestHomeWhoseLexicalPathPassesThroughAFile(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t)
@@ -169,7 +160,6 @@ func TestHomeWhoseLexicalPathPassesThroughAFile(t *testing.T) {
 	if err := os.Symlink("actual/sub", filepath.Join(s.dir, "link")); err != nil {
 		t.Fatal(err)
 	}
-	// Lexically, link/../plain/evalspan is plain/evalspan, inside this file.
 	s.writeFile("plain", "not a folder\n", 0o600)
 	s.env["EVALSPAN_HOME"] = s.dir + "/link/../plain/evalspan"
 	s.register("replay", replay)
@@ -177,7 +167,6 @@ func TestHomeWhoseLexicalPathPassesThroughAFile(t *testing.T) {
 		t.Errorf("the registration isn't in the real home: %v", err)
 	}
 
-	// Control: a repository on the lexical path is still refused.
 	if err := os.Remove(filepath.Join(s.dir, "plain")); err != nil {
 		t.Fatal(err)
 	}
@@ -276,7 +265,6 @@ func TestDefaultFolderInHomeThatIsARepositoryIsRefused(t *testing.T) {
 		t.Error("the refusal doesn't say how to move the folder")
 	}
 
-	// Control: EVALSPAN_HOME outside the repository works.
 	s.env["EVALSPAN_HOME"] = filepath.Join(s.dir, "evalspan")
 	if _, res := s.runJSON("adapter", "list"); res.exit != 0 {
 		t.Errorf("exit %d: %s", res.exit, res.stdout)
@@ -287,7 +275,6 @@ func TestFolderIsPrivateWhateverTheUmask(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t)
 	replay := s.newScriptedAdapter("replay", validDescribe)
-	// The folder exists already, readable by everyone.
 	if err := os.MkdirAll(s.env["EVALSPAN_HOME"], 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -295,7 +282,6 @@ func TestFolderIsPrivateWhateverTheUmask(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// A permissive umask would leave new files readable by everyone.
 	openUmask := func(program string, args ...string) commandOutput {
 		return s.runProgram("/bin/sh", append([]string{"-c", `umask 000; exec "$@"`, "sh", program}, args...)...)
 	}
@@ -308,8 +294,6 @@ func TestFolderIsPrivateWhateverTheUmask(t *testing.T) {
 	}
 	checkPrivateFolder(t, s.env["EVALSPAN_HOME"])
 
-	// Control: under the same umask, a folder and file that EvalSpan didn't
-	// make are open to everyone.
 	other := filepath.Join(s.dir, "other")
 	if res := openUmask("/bin/mkdir", other); res.exit != 0 {
 		t.Fatal(res.stderr)
@@ -328,8 +312,6 @@ func TestFolderIsPrivateWhateverTheUmask(t *testing.T) {
 	}
 }
 
-// The home is absent at the first check. A link planted during describe
-// must not redirect either the permission change or the registration.
 func TestHomeReplacedByLinkBeforeCreation(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t)
@@ -353,7 +335,6 @@ echo '`+validDescribe+`'
 		t.Fatalf("unexpected registry in substituted folder: %v", err)
 	}
 
-	// Control: the same path without a substitution is created and used.
 	if err := os.Remove(dir); err != nil {
 		t.Fatal(err)
 	}
@@ -361,7 +342,6 @@ echo '`+validDescribe+`'
 	checkPrivateFolder(t, dir)
 }
 
-// Even a umask that removes all owner permissions must leave a usable home.
 func TestNewFolderIsUsableUnderAnyUmask(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t)
@@ -376,7 +356,6 @@ func TestNewFolderIsUsableUnderAnyUmask(t *testing.T) {
 		checkPrivateFolder(t, dir)
 	}
 
-	// Control: under the same umask, a folder made by mkdir can't be read.
 	other := filepath.Join(s.dir, "other")
 	if res := s.runProgram("/bin/sh", "-c", `umask 0477; exec /bin/mkdir "$1"`, "sh", other); res.exit != 0 {
 		t.Fatal(res.stderr)
@@ -429,20 +408,17 @@ func checkPrivateFolder(t *testing.T, dir string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Control: the walk saw the folder and at least one file in it.
 	if dirs == 0 || files == 0 {
 		t.Errorf("found %d folders and %d files, want at least one of each", dirs, files)
 	}
 }
 
-// Another account that can change EvalSpan's folder or its registry could
-// choose the program EvalSpan runs, so every adapter command refuses both.
 func TestHomeOthersCanChangeIsRefused(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name             string
 		dirMode, regMode fs.FileMode
-		item             string // what the repair command targets
+		item             string
 	}{
 		{"registry writable by the group", 0o700, 0o620, "adapters.json"},
 		{"folder writable by others", 0o702, 0o600, "evalspan-home"},
@@ -480,7 +456,6 @@ func TestHomeOthersCanChangeIsRefused(t *testing.T) {
 			if n := other.launches(); n != 0 {
 				t.Errorf("the adapter being registered was launched %d times", n)
 			}
-			// The plain refusal says how to fix it.
 			res := s.run("adapter", "list")
 			if res.exit != 2 {
 				t.Errorf("plain refusal: exit %d, want 2", res.exit)
@@ -494,8 +469,6 @@ func TestHomeOthersCanChangeIsRefused(t *testing.T) {
 				t.Errorf("the refused folder's mode changed: %v %v", info, err)
 			}
 
-			// Control: the same registry at 0600 in a 0700 folder lists, runs,
-			// registers and removes.
 			chmod(t, dir, 0o700)
 			if got := readBytes(t, registry); string(got) != string(before) {
 				t.Errorf("refused commands changed adapters.json:\n%s", got)
@@ -515,8 +488,6 @@ func TestHomeOthersCanChangeIsRefused(t *testing.T) {
 	}
 }
 
-// A registry EvalSpan can't even open is still refused for who can change
-// it, not reported as unreadable.
 func TestUnopenableRegistryOthersCanChangeIsRefused(t *testing.T) {
 	t.Parallel()
 	if os.Geteuid() == 0 {
@@ -530,7 +501,6 @@ func TestUnopenableRegistryOthersCanChangeIsRefused(t *testing.T) {
 	env, res := s.runJSON("adapter", "list")
 	expectError(t, env, res, 2, "home_writable_by_others")
 
-	// Control: unopenable but writable by no one else is a plain read failure.
 	chmod(t, registry, 0o000)
 	env, res = s.runJSON("adapter", "list")
 	expectError(t, env, res, 6, "registrations_unreadable")
@@ -539,8 +509,6 @@ func TestUnopenableRegistryOthersCanChangeIsRefused(t *testing.T) {
 	}
 }
 
-// A folder or registry others can only read is harmless. Writing tightens
-// the folder.
 func TestHomeOthersCanOnlyReadIsAccepted(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t)
@@ -552,7 +520,6 @@ func TestHomeOthersCanOnlyReadIsAccepted(t *testing.T) {
 	if s.list()["replay"].Describe == nil || replay.launches() != 2 {
 		t.Fatalf("a readable registry didn't list and run: %d launches", replay.launches())
 	}
-	// Control: list, which writes nothing, leaves the folder as it was.
 	if info, err := os.Stat(dir); err != nil || info.Mode().Perm() != 0o755 {
 		t.Fatalf("list changed the folder: %v %v", info, err)
 	}
@@ -562,8 +529,6 @@ func TestHomeOthersCanOnlyReadIsAccepted(t *testing.T) {
 	}
 }
 
-// Root is another account too, unless EvalSpan runs as root, so this needs
-// root to hand a file to someone else.
 func TestHomeOwnedByAnotherUserIsRefused(t *testing.T) {
 	t.Parallel()
 	if os.Geteuid() != 0 {
@@ -589,7 +554,6 @@ func TestHomeOwnedByAnotherUserIsRefused(t *testing.T) {
 			if replay.launches() != 1 {
 				t.Error("an adapter registered in a file another user owns was launched")
 			}
-			// Control: given back, it lists and runs.
 			if err := os.Chown(target, 0, 0); err != nil {
 				t.Fatal(err)
 			}

@@ -5,8 +5,6 @@ import (
 	"testing"
 )
 
-// previewError previews a plan and suite written from text and expects exit 2
-// with code, and a message naming name.
 func previewError(t *testing.T, plan, suite, code, name string) {
 	t.Helper()
 	s := newSandbox(t)
@@ -30,8 +28,6 @@ func TestPreviewWorksOfflineWithoutATerminal(t *testing.T) {
 	replay := s.newReplayAdapter("replay", answerEvents("Port Amsel"), "", 0)
 	replay.register("replay")
 	planPath := s.writePlan("plan.json", planFor(s.writeSuite("evals/geo.json", oneCaseSuite), "replay"))
-	// No network or harness is needed: the environment has no PATH beyond
-	// the system's, and stdin isn't a terminal.
 	env, res := s.runJSON("preview", planPath)
 	if res.exit != 0 {
 		t.Fatalf("preview: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
@@ -71,11 +67,9 @@ func TestPreviewWorksOfflineWithoutATerminal(t *testing.T) {
 	if p.Launches.Trials != 1 || p.Launches.Total != 1 {
 		t.Errorf("launches = %+v", p.Launches)
 	}
-	// It only described the adapter, never ran it.
 	if replay.runs() != 0 {
 		t.Errorf("preview ran the adapter %d times", replay.runs())
 	}
-	// The plain form shows the same things to a person.
 	plain := s.run("preview", planPath)
 	for _, want := range []string{"geo:7", "Veloria", "names-capital", "Port Amsel", "main", "replay-model-1", "Launches: 1 trial"} {
 		if !strings.Contains(plain.stdout, want) {
@@ -83,7 +77,6 @@ func TestPreviewWorksOfflineWithoutATerminal(t *testing.T) {
 		}
 	}
 
-	// Trials multiply launches: the case's runs, or the plan's trials.
 	s.writeSuite("evals/geo.json", strings.Replace(oneCaseSuite, `"id": 7,`, `"id": 7, "runs": 2,`, 1))
 	decodeData(t, mustPreview(t, s, planPath), &p)
 	if p.Launches.Total != 2 {
@@ -237,7 +230,6 @@ func TestSettingsAndChecksNotBuiltYetAreRefusedByName(t *testing.T) {
 
 func TestAShortModelNameIsInvalid(t *testing.T) {
 	t.Parallel()
-	// validDescribe lists "swift" as a short model name.
 	previewError(t, strings.Replace(planFor("evals/geo.json", "replay"), "replay-model-1", "swift", 1), oneCaseSuite, "plan_model_short_name", "swift")
 }
 
@@ -248,13 +240,11 @@ func TestAProjectFileCanNameAnAdapterButNeverRegisterOne(t *testing.T) {
 	suite := s.writeSuite("evals/geo.json", oneCaseSuite)
 	planPath := s.writePlan("plan.json", planFor(suite, "replay"))
 
-	// Naming an unregistered adapter is an error, and nothing runs.
 	env, res := s.runJSON("preview", planPath)
 	expectError(t, env, res, 2, "adapter_not_registered")
 	answered := s.runAnswering("y\n", "--json", "1", "run", planPath)
 	expectError(t, parseEnvelope(t, answered.commandOutput), answered.commandOutput, 2, "adapter_not_registered")
 
-	// A plan that tries to say which program to run is refused by name.
 	withProgram := strings.Replace(planFor(suite, "replay"), `"adapter": "replay",`,
 		`"adapter": "replay", "program": "`+scriptedAdapterBin+`",`, 1)
 	s.writePlan("plan.json", withProgram)
@@ -274,7 +264,6 @@ func TestAProjectFileCanNameAnAdapterButNeverRegisterOne(t *testing.T) {
 		t.Errorf("a plan registered adapters: %v", got)
 	}
 
-	// Control: once the maintainer registers it, the same plan previews.
 	s.writePlan("plan.json", planFor(suite, "replay"))
 	replay.register("replay")
 	if _, res := s.runJSON("preview", planPath); res.exit != 0 {
@@ -284,11 +273,9 @@ func TestAProjectFileCanNameAnAdapterButNeverRegisterOne(t *testing.T) {
 
 func TestSuiteAliasesThatDifferOnlyInCaseAreRefused(t *testing.T) {
 	t.Parallel()
-	// Their copies would overwrite each other on a case-insensitive disk.
 	two := `{"version": 1, "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}, "Geo": {"format": "evalspan", "file": "evals/geo.json"}},
 	  "targets": {"main": {"adapter": "replay", "model": "replay-model-1"}}}`
 	previewError(t, two, oneCaseSuite, "plan_invalid", `"Geo"`)
-	// Control: two different aliases preview.
 	s := newSandbox(t)
 	replay := s.newReplayAdapter("replay", answerEvents("Port Amsel"), "", 0)
 	replay.register("replay")
@@ -305,7 +292,6 @@ func TestTheSuggestedRegisterCommandQuotesTheName(t *testing.T) {
 	if !strings.Contains(env.Error.NextAction, `evalspan adapter register 'ghost; touch owned' PROGRAM`) {
 		t.Errorf("next action = %q", env.Error.NextAction)
 	}
-	// Control: a plain name needs no quotes.
 	planPath = s.writePlan("plan.json", planFor("evals/geo.json", "ghost"))
 	env, res = s.runJSON("preview", planPath)
 	expectError(t, env, res, 2, "adapter_not_registered")

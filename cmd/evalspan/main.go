@@ -1,6 +1,3 @@
-// Command evalspan runs a maintainer's cases for skills and agents through
-// the harnesses they already use, then shows what happened and what the
-// evidence supports.
 package main
 
 import (

@@ -12,9 +12,6 @@ import (
 	"testing"
 )
 
-// sandbox is a maintainer's machine in miniature: a home folder, an
-// EvalSpan folder and an environment built from scratch, so nothing from the
-// machine running the tests, such as CLAUDECODE, reaches the command.
 type sandbox struct {
 	t   *testing.T
 	dir string
@@ -24,7 +21,6 @@ type sandbox struct {
 func newSandbox(t *testing.T) *sandbox {
 	t.Helper()
 	dir := t.TempDir()
-	// Resolve links such as /var -> /private/var, so paths compare exactly.
 	dir, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -49,14 +45,12 @@ func (s *sandbox) environ() []string {
 	return env
 }
 
-// commandOutput is what a maintainer sees after one command.
 type commandOutput struct {
 	stdout string
 	stderr string
 	exit   int
 }
 
-// run runs evalspan with args, without a terminal.
 func (s *sandbox) run(args ...string) commandOutput {
 	s.t.Helper()
 	return s.runProgram(evalspanBin, args...)
@@ -82,7 +76,6 @@ func (s *sandbox) runProgram(program string, args ...string) commandOutput {
 	return commandOutput{stdout: stdout.String(), stderr: stderr.String(), exit: exit}
 }
 
-// envelope is the versioned JSON object that `--json 1` writes to stdout.
 type envelope struct {
 	Version int             `json:"version"`
 	Action  string          `json:"action"`
@@ -98,8 +91,6 @@ type envelope struct {
 	Page     json.RawMessage `json:"page"`
 }
 
-// runJSON runs evalspan with `--json 1` and parses stdout, which must hold
-// exactly one JSON object with no unknown fields.
 func (s *sandbox) runJSON(args ...string) (envelope, commandOutput) {
 	s.t.Helper()
 	res := s.run(append([]string{"--json", "1"}, args...)...)
@@ -120,7 +111,6 @@ func parseEnvelope(t *testing.T, res commandOutput) envelope {
 	return env
 }
 
-// decodeData decodes an envelope's data into v.
 func decodeData(t *testing.T, env envelope, v any) {
 	t.Helper()
 	if !env.OK {
@@ -131,7 +121,6 @@ func decodeData(t *testing.T, env envelope, v any) {
 	}
 }
 
-// expectError checks that a command failed with an exit code and error code.
 func expectError(t *testing.T, env envelope, res commandOutput, exit int, code string) {
 	t.Helper()
 	if res.exit != exit {
@@ -148,7 +137,6 @@ func expectError(t *testing.T, env envelope, res commandOutput, exit int, code s
 	}
 }
 
-// writeFile writes content to a path inside the sandbox and returns the path.
 func (s *sandbox) writeFile(rel, content string, mode os.FileMode) string {
 	s.t.Helper()
 	p := filepath.Join(s.dir, rel)
@@ -161,15 +149,12 @@ func (s *sandbox) writeFile(rel, content string, mode os.FileMode) string {
 	return p
 }
 
-// scriptedAdapter is one registration of the scripted adapter, with its own
-// describe fixture and a launch log so a test can see how often it started.
 type scriptedAdapter struct {
 	s       *sandbox
 	fixture string
 	log     string
 }
 
-// newScriptedAdapter writes a fixture whose describe output is the given JSON.
 func (s *sandbox) newScriptedAdapter(name, describe string) *scriptedAdapter {
 	s.t.Helper()
 	a := &scriptedAdapter{
@@ -190,17 +175,14 @@ func (a *scriptedAdapter) setDescribe(describe string) {
 	a.s.writeFile(rel, `{"describe": `+describe+`}`, 0o600)
 }
 
-// command is the program and arguments to register.
 func (a *scriptedAdapter) command() []string {
 	return []string{scriptedAdapterBin, "--fixture", a.fixture, "--log", a.log}
 }
 
-// registerArgs are the arguments that register the adapter under name.
 func (a *scriptedAdapter) registerArgs(name string) []string {
 	return append([]string{"adapter", "register", name}, a.command()...)
 }
 
-// launches is how many times the adapter has been started.
 func (a *scriptedAdapter) launches() int {
 	a.s.t.Helper()
 	data, err := os.ReadFile(a.log)
@@ -213,7 +195,6 @@ func (a *scriptedAdapter) launches() int {
 	return strings.Count(string(data), "\n")
 }
 
-// register registers the adapter under name and expects success.
 func (s *sandbox) register(name string, a *scriptedAdapter) {
 	s.t.Helper()
 	args := a.registerArgs(name)
@@ -223,7 +204,6 @@ func (s *sandbox) register(name string, a *scriptedAdapter) {
 	}
 }
 
-// listed is one adapter as `adapter list --json 1` shows it.
 type listed struct {
 	Name     string          `json:"name"`
 	Program  string          `json:"program"`
@@ -235,7 +215,6 @@ type listed struct {
 	} `json:"error"`
 }
 
-// list returns the registered adapters by name.
 func (s *sandbox) list() map[string]listed {
 	s.t.Helper()
 	env, res := s.runJSON("adapter", "list")
@@ -258,7 +237,6 @@ func listedByName(t *testing.T, env envelope) map[string]listed {
 	return out
 }
 
-// validDescribe is an invented adapter's describe output.
 const validDescribe = `{
   "adapter": {"name": "scripted", "version": "0.3.1"},
   "harness": {"name": "Replay Harness", "version": "7.2.0"},

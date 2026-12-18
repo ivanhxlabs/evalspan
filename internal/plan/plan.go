@@ -1,7 +1,3 @@
-// Package plan reads a plan and the native suites it names into one resolved
-// form. Reading is strict: an unknown field or a duplicate key is an error
-// that names it, and a setting or check type this EvalSpan doesn't build yet
-// is refused by name, never ignored.
 package plan
 
 import (
@@ -18,11 +14,8 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
 
-// planVersion is the only plan format.
 const planVersion = 1
 
-// Error is a plan or case that can't be used. Code is stable; Field names
-// the setting, field or check type at fault when there is one.
 type Error struct {
 	Code    string
 	Message string
@@ -31,7 +24,6 @@ type Error struct {
 
 func (e *Error) Error() string { return e.Message }
 
-// file is a plan as written.
 type file struct {
 	Version     *int                    `json:"version"`
 	Suites      *map[string]suiteEntry  `json:"suites"`
@@ -62,7 +54,6 @@ type targetEntry struct {
 	TurnLimit json.RawMessage `json:"turnLimit" built:"no"`
 }
 
-// Plan is a resolved plan.
 type Plan struct {
 	Path    string   `json:"path"`
 	Source  []byte   `json:"-"`
@@ -72,7 +63,6 @@ type Plan struct {
 	Cases   []Case   `json:"cases"`
 }
 
-// Suite is a suite the plan names, with its file's exact bytes.
 type Suite struct {
 	Alias  string `json:"alias"`
 	Format string `json:"format"`
@@ -80,15 +70,12 @@ type Suite struct {
 	Source []byte `json:"-"`
 }
 
-// Target is a named adapter and model.
 type Target struct {
 	Name    string `json:"name"`
 	Adapter string `json:"adapter"`
 	Model   string `json:"model"`
 }
 
-// TrialsFor is how many trials a case gets: the plan's value, or the case's
-// own runs.
 func (p *Plan) TrialsFor(c Case) int {
 	if p.Trials != nil {
 		return *p.Trials
@@ -96,7 +83,6 @@ func (p *Plan) TrialsFor(c Case) int {
 	return c.Runs
 }
 
-// Read reads the plan at path and every suite it names.
 func Read(path string) (*Plan, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
@@ -144,7 +130,6 @@ func Read(path string) (*Plan, error) {
 		if !validName(alias) {
 			return fail("suite alias %q must be letters, digits, hyphens and underscores", alias)
 		}
-		// Each suite's copy is saved under its alias, and a disk may ignore case.
 		if other, ok := folded[strings.ToLower(alias)]; ok {
 			return fail("suite aliases %q and %q differ only in case", other, alias)
 		}
@@ -224,8 +209,6 @@ func Read(path string) (*Plan, error) {
 	return p, nil
 }
 
-// readRegular reads a regular file, following links as the maintainer's
-// own path would.
 func readRegular(path string) ([]byte, error) {
 	info, err := os.Stat(path)
 	if err != nil {

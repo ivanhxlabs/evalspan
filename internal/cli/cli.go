@@ -1,5 +1,3 @@
-// Package cli is EvalSpan's command line: it reads the arguments, runs one
-// command and writes its result as plain text or versioned JSON.
 package cli
 
 import (
@@ -29,7 +27,6 @@ Options:
   --help     Show this help
 `
 
-// Env is what a command can see of the process it runs in.
 type Env struct {
 	Getenv    func(string) string
 	LookupEnv func(string) (string, bool)
@@ -37,21 +34,18 @@ type Env struct {
 	Stderr    io.Writer
 }
 
-// OSEnv is the real process environment.
 func OSEnv() Env {
 	return Env{Getenv: os.Getenv, LookupEnv: os.LookupEnv, Stdout: os.Stdout, Stderr: os.Stderr}
 }
 
-// commandLine is the parsed arguments.
 type commandLine struct {
 	json        bool
 	help        bool
-	words       []string // command words and positional arguments
-	passthrough []string // a program and its arguments, taken verbatim
+	words       []string
+	passthrough []string
 	parseErr    *Error
 }
 
-// Main runs one command and returns its exit code.
 func Main(args []string, env Env) (code int) {
 	req := parse(args)
 	out := output{json: req.json, stdout: env.Stdout, stderr: env.Stderr}
@@ -100,7 +94,6 @@ func usageError(code, format string, args ...any) *Error {
 	return e
 }
 
-// commandContext is what a command receives.
 type commandContext struct {
 	env         Env
 	out         output
@@ -111,9 +104,6 @@ type commandContext struct {
 
 func (c commandContext) fail(e *Error) int { return c.out.failure(c.action, e) }
 
-// parse reads flags anywhere before a passed-through program. `--` ends the
-// flags, and for `adapter register` the program's own arguments are taken
-// verbatim, so they can carry flags of their own.
 func parse(args []string) commandLine {
 	var req commandLine
 	setErr := func(e *Error) {
@@ -160,8 +150,6 @@ func parse(args []string) commandLine {
 	return req
 }
 
-// takesProgram reports whether the next positional argument starts a
-// program to pass through verbatim.
 func takesProgram(words []string) bool {
 	return len(words) == 3 && words[0] == "adapter" && words[1] == "register"
 }

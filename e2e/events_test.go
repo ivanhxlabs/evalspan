@@ -17,8 +17,6 @@ const (
 	evEnd      = `{"type":"end","status":"completed","reason":"finished","captured":true,"blindSpots":[]}`
 )
 
-// runEvents runs the one-case plan with an adapter that prints events, and
-// returns the result's only trial and the exit code.
 func runEvents(t *testing.T, events []string, adapterExit int) (resultTrial, runResult, confirmedOutput) {
 	t.Helper()
 	s := newSandbox(t)
@@ -75,7 +73,6 @@ func TestEventsAreReadStrictly(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			trial, r, res := runEvents(t, tc.events, 0)
-			// An adapter error is incomplete work (exit 3), never a failed check.
 			if res.exit != 3 || r.Outcome != "incomplete" {
 				t.Errorf("exit %d outcome %q, want 3 incomplete", res.exit, r.Outcome)
 			}
@@ -91,14 +88,12 @@ func TestEventsAreReadStrictly(t *testing.T) {
 
 func TestAGapListedInMissingIsAccepted(t *testing.T) {
 	t.Parallel()
-	// The harness doesn't report effort or cost, and says so.
 	settings := `{"type":"settings","model":"replay-model-1","tools":[],"skills":[],"permissionMode":"default","invokedSkills":[],"missing":["effort"]}`
 	usage := `{"type":"usage","inputTokens":12,"outputTokens":7,"estimated":false,"missing":["cost"]}`
 	trial, _, res := runEvents(t, []string{evStart, settings, evAnswer, usage, evEnd}, 0)
 	if res.exit != 0 || trial.Status != "completed" {
 		t.Errorf("exit %d, trial %+v", res.exit, trial)
 	}
-	// Control: the same gaps without listing them are adapter errors.
 	settings = strings.Replace(settings, `,"missing":["effort"]`, "", 1)
 	trial, _, res = runEvents(t, []string{evStart, settings, evAnswer, usage, evEnd}, 0)
 	if res.exit != 3 || trial.Status != "adapter error" || !strings.Contains(trial.Problem, `"effort"`) {
@@ -125,7 +120,6 @@ func TestAnAdapterThatFailsIsNeverAFailedCheck(t *testing.T) {
 	if res.exit != 3 || trial.Status != "adapter error" || !strings.Contains(trial.Problem, "status 9") || r.Counts["failed"] != 0 {
 		t.Errorf("exit %d, trial %+v, counts %v", res.exit, trial, r.Counts)
 	}
-	// Control: the same wrong answer from an adapter that exits 0 fails.
 	trial, _, res = runEvents(t, []string{evStart, `{"type":"message","agent":"caller","text":"Lindmark","final":true}`, evEnd}, 0)
 	if res.exit != 1 || trial.Findings[0].Outcome != "failed" {
 		t.Errorf("exit %d, trial %+v", res.exit, trial)
@@ -134,7 +128,6 @@ func TestAnAdapterThatFailsIsNeverAFailedCheck(t *testing.T) {
 
 func TestOutputCutOffIsIncomplete(t *testing.T) {
 	t.Parallel()
-	// No end event: nothing can be concluded from silence.
 	trial, r, res := runEvents(t, []string{evStart, evSettings}, 0)
 	if res.exit != 3 || trial.Status != "cut off" || r.Outcome != "incomplete" {
 		t.Errorf("exit %d, trial %+v", res.exit, trial)
@@ -148,11 +141,9 @@ func TestATrialOnAnotherModelIsSetAside(t *testing.T) {
 	t.Parallel()
 	other := strings.Replace(evSettings, "replay-model-1", "replay-model-2", 1)
 	trial, r, res := runEvents(t, []string{evStart, other, evAnswer, evEnd}, 0)
-	// Still inspectable: the model, the answer and the finding are kept.
 	if trial.ReportedModel == nil || *trial.ReportedModel != "replay-model-2" || trial.Answer == nil {
 		t.Errorf("reported model %v, answer %v", trial.ReportedModel, trial.Answer)
 	}
-	// Neither a pass nor a fail, and the run exits 3.
 	if res.exit != 3 || trial.Status != "set aside" || r.Counts["passed"] != 0 || r.Counts["failed"] != 0 || r.Counts["setAside"] != 1 {
 		t.Errorf("exit %d, status %q, counts %v", res.exit, trial.Status, r.Counts)
 	}
@@ -166,7 +157,6 @@ func TestATrialOnAnotherModelIsSetAside(t *testing.T) {
 			t.Errorf("missing cutoff: %s", trial.Problem)
 		}
 	}
-	// Control: the planned model counts.
 	trial, r, res = runEvents(t, []string{evStart, evSettings, evAnswer, evEnd}, 0)
 	if res.exit != 0 || trial.Status != "completed" || r.Counts["passed"] != 1 {
 		t.Errorf("planned model: exit %d, status %q, counts %v", res.exit, trial.Status, r.Counts)
@@ -180,7 +170,6 @@ func TestAFinalAnswerFromAnUnreportedAgentDecidesNothing(t *testing.T) {
 	if res.exit != 3 || trial.Findings[0].Outcome != "inconclusive" {
 		t.Errorf("exit %d, finding %+v", res.exit, trial.Findings[0])
 	}
-	// Control: the same message from the caller decides the check.
 	trial, _, res = runEvents(t, []string{evStart, evAnswer, evEnd}, 0)
 	if res.exit != 0 || trial.Findings[0].Outcome != "passed" {
 		t.Errorf("exit %d, finding %+v", res.exit, trial.Findings[0])
@@ -189,8 +178,6 @@ func TestAFinalAnswerFromAnUnreportedAgentDecidesNothing(t *testing.T) {
 
 func TestALaterFinalAnswerFromAnUnreportedAgentLeavesTheAnswerUnknown(t *testing.T) {
 	t.Parallel()
-	// The caller answered, then a final message came whose agent wasn't
-	// reported: it may be the caller's real final answer.
 	later := func(agent string) string {
 		if agent == "" {
 			return `{"type":"message","text":"Lindmark","final":true,"missing":["agent"]}`
@@ -205,8 +192,6 @@ func TestALaterFinalAnswerFromAnUnreportedAgentLeavesTheAnswerUnknown(t *testing
 			t.Errorf("%s: exit %d, finding %+v", name, res.exit, trial.Findings[0])
 		}
 	}
-	// Control: the same later message from a known helper agent, or known
-	// not to be final, leaves the caller's answer deciding the check.
 	notFinal := `{"type":"message","agent":"caller","text":"Lindmark","final":false}`
 	for name, ev := range map[string]string{"helper": later("verifier"), "not final": notFinal} {
 		trial, _, res := runEvents(t, []string{evStart, evAnswer, ev, evEnd}, 0)

@@ -1,18 +1,3 @@
-// Package batch owns one confirmed batch: it creates the batch folder, records
-// each launch before it starts, runs the adapter, saves its output unchanged
-// and grades the checks.
-//
-// A batch folder holds:
-//
-//	format.json        the folder's format version
-//	lock               held by the batch owner while it runs
-//	plan.json          the resolved plan
-//	plan-source.json   the plan file exactly as read
-//	cases/ALIAS.json   each suite file exactly as read
-//	launches.jsonl     one line before each launch and one after it
-//	attempts/N/        request.json, harness-output, events.jsonl, adapter-stderr
-//	grades.jsonl       one line per grade
-//	result.json        what `show` reads
 package batch
 
 import (
@@ -39,26 +24,20 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
 
-// FormatVersion is the format of a batch folder.
 const FormatVersion = 1
 
-// attemptTimeout is the plan's default attemptSeconds.
 const attemptTimeout = 600 * time.Second
 
-// maxAdapterStderr bounds what is kept of an adapter's stderr.
 const maxAdapterStderr = 1 << 20
 
-// maxEvents bounds the events kept from one attempt.
 const maxEvents = 256 << 20
 
 const batchesDir = "batches"
 
 var idPattern = regexp.MustCompile(`^b-[0-9]{8}-[0-9]{6}-[0-9a-f]{8}$`)
 
-// ValidID reports whether id can name a batch.
 func ValidID(id string) bool { return idPattern.MatchString(id) }
 
-// NewID makes a batch ID.
 func NewID(now time.Time) (string, error) {
 	var b [4]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -67,7 +46,6 @@ func NewID(now time.Time) (string, error) {
 	return "b-" + now.UTC().Format("20060102-150405") + "-" + hex.EncodeToString(b[:]), nil
 }
 
-// Launch is one planned launch: one trial of one case on one target.
 type Launch struct {
 	Target       plan.Target
 	Registration adapter.Registration
@@ -75,7 +53,6 @@ type Launch struct {
 	Trial        int
 }
 
-// Result is a batch's outcome, as `run` and `show` report it.
 type Result struct {
 	Batch       string       `json:"batch"`
 	Folder      string       `json:"folder"`
@@ -87,7 +64,6 @@ type Result struct {
 	Evaluations []Evaluation `json:"evaluations"`
 }
 
-// Counts are the denominators behind the outcome.
 type Counts struct {
 	PlannedTrials    int `json:"plannedTrials"`
 	CompletedTrials  int `json:"completedTrials"`
@@ -100,7 +76,6 @@ type Counts struct {
 	GraderErrors     int `json:"graderErrors"`
 }
 
-// Evaluation is one target's results.
 type Evaluation struct {
 	Target  string  `json:"target"`
 	Adapter string  `json:"adapter"`
@@ -108,7 +83,6 @@ type Evaluation struct {
 	Trials  []Trial `json:"trials"`
 }
 
-// Trial is one trial's results.
 type Trial struct {
 	Asked         string         `json:"asked"`
 	Case          string         `json:"case"`
@@ -123,8 +97,6 @@ type Trial struct {
 	Findings      []Finding      `json:"findings"`
 }
 
-// Finding is what one check concluded about one trial, led by what was
-// expected and what was seen.
 type Finding struct {
 	Expected string        `json:"expected"`
 	Seen     string        `json:"seen"`
@@ -136,7 +108,6 @@ type Finding struct {
 	Matches  *int          `json:"matches,omitempty"`
 }
 
-// Expected says in plain words what a check requires.
 func Expected(r check.Regex) string {
 	pattern := "/" + r.Pattern + "/" + r.Flags
 	switch r.Match {
@@ -149,7 +120,6 @@ func Expected(r check.Regex) string {
 	}
 }
 
-// Owner runs one batch. Create it with Begin.
 type Owner struct {
 	ID     string
 	folder *home.Folder
@@ -159,14 +129,11 @@ type Owner struct {
 	next   int
 }
 
-// Begin creates the batch folder and saves the plan and exact copies of the
-// cases, before anything launches.
 func Begin(h *home.Folder, p *plan.Plan, getenv func(string) string) (*Owner, error) {
 	id, err := NewID(time.Now())
 	if err != nil {
 		return nil, err
 	}
-	// The next write makes EvalSpan's folder 0700 again.
 	if err := h.MakePrivate(); err != nil {
 		return nil, err
 	}
@@ -223,7 +190,6 @@ func Begin(h *home.Folder, p *plan.Plan, getenv func(string) string) (*Owner, er
 	return o, nil
 }
 
-// Close releases the batch.
 func (o *Owner) Close() {
 	if o.unlock != nil {
 		o.unlock()
@@ -232,7 +198,6 @@ func (o *Owner) Close() {
 	_ = o.folder.Close()
 }
 
-// request is what an adapter's `run` reads on stdin.
 type request struct {
 	Contract      int      `json:"contract"`
 	Batch         string   `json:"batch"`
@@ -257,8 +222,6 @@ type launchRecord struct {
 	Problem  string `json:"problem,omitempty"`
 }
 
-// Run launches one trial and grades it. An error means EvalSpan itself
-// failed; an adapter that misbehaves is reported in the trial.
 func (o *Owner) Run(l Launch) (Trial, error) {
 	o.next++
 	n := o.next
@@ -296,8 +259,6 @@ func (o *Owner) Run(l Launch) (Trial, error) {
 	defer cancel()
 	cmd := adapter.Command(ctx, l.Registration, o.getenv, "run")
 	cmd.Stdin = bytes.NewReader(req)
-	// Events are kept in memory and saved after the adapter exits, so a
-	// failure to save them is EvalSpan's, never the adapter's.
 	captured := &cappedBuffer{limit: maxEvents}
 	cmd.Stdout = captured
 	stderr := &cappedBuffer{limit: maxAdapterStderr}
@@ -338,7 +299,6 @@ func (o *Owner) Run(l Launch) (Trial, error) {
 	if captured.overflow {
 		problems = append(problems, fmt.Sprintf("adapter events truncated at %d bytes", maxEvents))
 	}
-	// The adapter may have replaced the file it was given; keep it private.
 	if err := attempt.MakeFilePrivate("harness-output"); err != nil {
 		problems = append(problems, fmt.Sprintf("the harness output wasn't saved where EvalSpan asked: %v", err))
 	}
@@ -371,7 +331,6 @@ func (o *Owner) Run(l Launch) (Trial, error) {
 	default:
 		t.Status = "completed"
 	}
-	// Model exclusion is independent of how the attempt ended.
 	if trace.Model != "" && trace.Model != l.Target.Model {
 		t.Status = "set aside"
 		problems = append(problems, fmt.Sprintf("the trial ran on model %s, and the plan named %s", trace.Model, l.Target.Model))
@@ -389,7 +348,6 @@ func (o *Owner) Run(l Launch) (Trial, error) {
 	for _, c := range l.Case.Checks {
 		f := Finding{Check: c.Name, Type: c.Type, Category: c.Category, Expected: Expected(c)}
 		if adapterError {
-			// An adapter error never fails the skill: its evidence isn't trusted.
 			f.Outcome = check.Inconclusive
 			f.Reason = "the adapter broke its contract, so its evidence can't decide this check"
 			f.Seen = "nothing that can be trusted: " + t.Problem
@@ -424,7 +382,6 @@ func (o *Owner) log(r launchRecord) error {
 	return o.folder.AppendFile("launches.jsonl", append(line, '\n'))
 }
 
-// Finish works out the outcome and saves the result.
 func (o *Owner) Finish(evals []Evaluation, planned int) (Result, error) {
 	r := Result{Batch: o.ID, Folder: o.folder.Dir, Format: FormatVersion, Status: "finished", Evaluations: evals}
 	r.summarize(planned)
@@ -444,7 +401,7 @@ func (r *Result) summarize(planned int) {
 				r.Counts.CompletedTrials++
 			case "set aside":
 				r.Counts.SetAside++
-				continue // its findings stay in the trial and out of the counts
+				continue
 			default:
 				r.Counts.IncompleteTrials++
 			}
@@ -478,10 +435,8 @@ func (r *Result) summarize(planned int) {
 	}
 }
 
-// ErrNotFound means no batch has that ID.
 var ErrNotFound = errors.New("no such batch")
 
-// Load reads a saved batch's result.
 func Load(h *home.Folder, id string) (Result, error) {
 	if h == nil || !ValidID(id) {
 		return Result{}, ErrNotFound
@@ -592,7 +547,6 @@ func (r Result) validate(id string) error {
 	return nil
 }
 
-// ErrUnfinished means the batch has no result yet.
 var ErrUnfinished = errors.New("the batch has no result yet")
 
 type cappedBuffer struct {
@@ -611,5 +565,5 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 	} else {
 		b.buf.Write(p)
 	}
-	return len(p), nil // Keep draining, so the adapter never blocks.
+	return len(p), nil
 }

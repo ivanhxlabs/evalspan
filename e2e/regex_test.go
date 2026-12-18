@@ -22,16 +22,13 @@ func TestRegexOnTheFinalAnswerMatchesAsJavaScriptDoes(t *testing.T) {
 		{"count exact", "a, a, a", `"pattern": "a", "match": "count:3"`, "passed"},
 		{"count one short", "a, a", `"pattern": "a", "match": "count:3"`, "failed"},
 		{"count one over", "a, a, a, a", `"pattern": "a", "match": "count:3"`, "failed"},
-		// Without the u flag an emoji is two code units, so . matches each.
 		{"paired JSON surrogates", "🌋", `"pattern": "^\ud83c\udf0b$"`, "passed"},
 		{"escaped backslash then emoji", `\🌋`, `"pattern": "^\\\\🌋$"`, "passed"},
 		{"literal replacement character", "�", `"pattern": "�"`, "passed"},
 		{"emoji is two units", "🌋", `"pattern": "^..$"`, "passed"},
 		{"emoji is not one unit", "🌋", `"pattern": "^.$"`, "failed"},
-		// An escaped emoji escapes its first code unit, which is still that unit.
 		{"escaped emoji", "🌋", `"pattern": "^\\🌋$"`, "passed"},
 		{"escaped emoji, other emoji", "🌊", `"pattern": "^\\🌋$"`, "failed"},
-		// A literal U+FFFF in a pattern is kept.
 		{"U+FFFF kept", "a\uffffb", `"pattern": "a\uffffb"`, "passed"},
 		{"U+FFFF not dropped", "ab", `"pattern": "a\uffffb"`, "failed"},
 		{"dot stops at a newline", "Port\nAmsel", `"pattern": "Port.Amsel"`, "failed"},

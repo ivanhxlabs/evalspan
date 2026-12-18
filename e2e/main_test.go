@@ -1,6 +1,3 @@
-// Package e2e drives the built evalspan executable the way a maintainer does.
-// Tests look only at what a user can see: versioned JSON, exit codes, stderr
-// and effects recorded by fakes. They never import EvalSpan's packages.
 package e2e
 
 import (
@@ -12,14 +9,10 @@ import (
 )
 
 var (
-	// evalspanBin is the executable under test.
-	evalspanBin string
-	// scriptedAdapterBin is the scripted adapter that replays a fixture.
+	evalspanBin        string
 	scriptedAdapterBin string
 )
 
-// TestMain uses the executables named by EVALSPAN_BIN and
-// EVALSPAN_SCRIPTED_ADAPTER when CI has built them, and otherwise builds both.
 func TestMain(m *testing.M) {
 	os.Exit(run(m))
 }
