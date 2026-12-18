@@ -16,8 +16,9 @@ refuse() {
 	else
 		got=$?
 	fi
-	if [ "$got" -ne "${3-1}" ]; then
-		echo "audit refused $1 with status $got, not ${3-1}:" >&2
+	expected=${3-1}
+	if [ "$got" -ne "$expected" ]; then
+		echo "audit refused $1 with status $got, not $expected:" >&2
 		cat "$tmp/stderr" >&2
 		exit 1
 	fi
