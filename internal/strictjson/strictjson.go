@@ -17,12 +17,25 @@ import (
 
 // Decode reads exactly one JSON value from data into v. Field names must
 // match exactly: encoding/json would otherwise accept "Name" for "name".
-// Bytes that aren't UTF-8 are refused, not replaced with U+FFFD.
+// A pointer lets the caller detect omission, not accept an explicit null.
 func Decode(data []byte, v any) error {
+	return decode(data, v, false)
+}
+
+// DecodeRecord reads a record written by json.Marshal. Fields without
+// omitempty are required, including pointers whose saved value can be null.
+func DecodeRecord(data []byte, v any) error {
+	return decode(data, v, true)
+}
+
+func decode(data []byte, v any, record bool) error {
 	if !utf8.Valid(data) {
 		return errors.New("not valid UTF-8")
 	}
-	if err := checkKeys(data, reflect.TypeOf(v).Elem()); err != nil {
+	if err := checkSurrogates(data); err != nil {
+		return err
+	}
+	if err := checkKeys(data, reflect.TypeOf(v).Elem(), record); err != nil {
 		return err
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
@@ -32,6 +45,36 @@ func Decode(data []byte, v any) error {
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return errors.New("unexpected data after the JSON value")
+	}
+	return nil
+}
+
+// encoding/json silently replaces unpaired UTF-16 escapes with U+FFFD.
+// Skip escaped backslashes so a literal `\ud800` in a regex stays literal.
+func checkSurrogates(data []byte) error {
+	for i := 0; i+6 <= len(data); i++ {
+		if data[i] != '\\' {
+			continue
+		}
+		if data[i+1] != 'u' {
+			i++
+			continue
+		}
+		unit, err := strconv.ParseUint(string(data[i+2:i+6]), 16, 16)
+		if err != nil {
+			return fmt.Errorf("invalid Unicode escape at byte %d: %w", i+1, err)
+		}
+		if unit >= 0xd800 && unit <= 0xdfff {
+			if unit >= 0xdc00 || i+12 > len(data) || data[i+6] != '\\' || data[i+7] != 'u' {
+				return fmt.Errorf("unpaired UTF-16 surrogate at byte %d", i+1)
+			}
+			low, err := strconv.ParseUint(string(data[i+8:i+12]), 16, 16)
+			if err != nil || low < 0xdc00 || low > 0xdfff {
+				return fmt.Errorf("unpaired UTF-16 surrogate at byte %d", i+1)
+			}
+			i += 6
+		}
+		i += 5
 	}
 	return nil
 }
@@ -73,10 +116,10 @@ func jsonKind(k string) string {
 // checkKeys walks the tokens of data beside the type they decode into, and
 // refuses a key repeated in one object or one that matches no field exactly,
 // naming its path.
-func checkKeys(data []byte, t reflect.Type) error {
+func checkKeys(data []byte, t reflect.Type, record bool) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
-	if err := walk(dec, t, "$"); err != nil {
+	if err := walk(dec, t, "$", record); err != nil {
 		return explain(err)
 	}
 	return nil
@@ -87,8 +130,8 @@ var rawMessage = reflect.TypeFor[json.RawMessage]()
 // walk reads one value. t is the Go type it decodes into, or nil when the
 // value is untyped and its keys aren't checked against fields. A value kept
 // raw is skipped whole: it is passed on unchanged, so it isn't read here.
-func walk(dec *json.Decoder, t reflect.Type, path string) error {
-	nullable := t != nil && t.Kind() == reflect.Pointer
+func walk(dec *json.Decoder, t reflect.Type, path string, record bool) error {
+	nullable := record && t != nil && t.Kind() == reflect.Pointer
 	for t != nil && t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
@@ -137,8 +180,19 @@ func walk(dec *json.Decoder, t reflect.Type, path string) error {
 					child = t.Elem()
 				}
 			}
-			if err := walk(dec, child, path+"."+key); err != nil {
+			if err := walk(dec, child, path+"."+key, record); err != nil {
 				return err
+			}
+		}
+		if record && t != nil && t.Kind() == reflect.Struct {
+			for _, f := range reflect.VisibleFields(t) {
+				name, opts, _ := strings.Cut(f.Tag.Get("json"), ",")
+				if name == "" {
+					name = f.Name
+				}
+				if f.IsExported() && name != "-" && opts != "omitempty" && !seen[name] {
+					return fmt.Errorf("missing field %q at %s", name, path)
+				}
 			}
 		}
 	case '[':
@@ -147,7 +201,7 @@ func walk(dec *json.Decoder, t reflect.Type, path string) error {
 			elem = t.Elem()
 		}
 		for i := 0; dec.More(); i++ {
-			if err := walk(dec, elem, path+"["+strconv.Itoa(i)+"]"); err != nil {
+			if err := walk(dec, elem, path+"["+strconv.Itoa(i)+"]", record); err != nil {
 				return err
 			}
 		}

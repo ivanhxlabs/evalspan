@@ -146,3 +146,43 @@ func TestTerminalHelperGivesTheCommandATerminal(t *testing.T) {
 		t.Errorf("without a terminal: exit %d, output %q", res.exit, res.stdout)
 	}
 }
+
+// confirmedOutput is what a maintainer sees after a command that asks on the
+// terminal: the terminal's text, and stdout and stderr kept apart.
+type confirmedOutput struct {
+	commandOutput
+	terminal string
+}
+
+// runAnswering runs evalspan with a pseudo-terminal as its stdin and
+// controlling terminal, and types answer into it. Stdout and stderr stay
+// pipes, so a test can see that the question never reaches stdout.
+func (s *sandbox) runAnswering(answer string, args ...string) confirmedOutput {
+	s.t.Helper()
+	ctx, cancel := context.WithTimeout(s.t.Context(), 60*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, evalspanBin, args...)
+	cmd.Env = s.environ()
+	cmd.Dir = s.dir
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	terminal, err := pty.StartWithSize(cmd, &pty.Winsize{Rows: 40, Cols: 120})
+	if err != nil {
+		s.t.Fatalf("start evalspan in a terminal: %v", err)
+	}
+	defer func() { _ = terminal.Close() }()
+	if answer != "" {
+		if _, err := io.WriteString(terminal, answer); err != nil {
+			s.t.Fatalf("type into the terminal: %v", err)
+		}
+	}
+	res, err := waitInTerminal(ctx, cmd, terminal, 2*time.Second)
+	if err != nil {
+		s.t.Fatalf("evalspan in the terminal: %v\nterminal so far:\n%s\nstderr: %s", err, res.stdout, stderr.String())
+	}
+	return confirmedOutput{
+		commandOutput: commandOutput{stdout: stdout.String(), stderr: stderr.String(), exit: res.exit},
+		terminal:      res.stdout,
+	}
+}

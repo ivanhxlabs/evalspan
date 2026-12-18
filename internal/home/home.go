@@ -10,6 +10,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -342,6 +343,154 @@ func (f *Folder) WriteFile(name string, data []byte) (err error) {
 		return &os.LinkError{Op: "rename", Old: f.Path(tmpName), New: f.Path(name), Err: err}
 	}
 	return nil
+}
+
+// Sub opens the folder name inside f. With create, a missing folder is
+// created first and the folder is made private; with exclusive too, a folder
+// that already exists is refused. A link is never followed.
+func (f *Folder) Sub(name string, create, exclusive bool) (*Folder, error) {
+	if err := f.check(); err != nil {
+		return nil, err
+	}
+	path := f.Path(name)
+	if create {
+		// As in Create: never chmod by name, so start from owner access.
+		mask := unix.Umask(0o077)
+		err := unix.Mkdirat(f.fd(), name, uint32(dirMode))
+		unix.Umask(mask)
+		if err != nil && (exclusive || !errors.Is(err, unix.EEXIST)) {
+			return nil, &os.PathError{Op: "mkdir", Path: path, Err: err}
+		}
+	}
+	fd, err := unix.Openat(f.fd(), name, directoryAccess|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		if unsafe := refuseUnopenable(f.fd(), name, path, true, err); unsafe != nil {
+			return nil, unsafe
+		}
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	sub := &Folder{Dir: path, f: os.NewFile(uintptr(fd), path)}
+	if err := sub.check(); err != nil {
+		_ = sub.Close()
+		return nil, err
+	}
+	if create {
+		if err := sub.MakePrivate(); err != nil {
+			_ = sub.Close()
+			return nil, err
+		}
+	}
+	return sub, nil
+}
+
+// CreateFile creates a new file readable only by the maintainer and opens it
+// for writing. It refuses a name that already exists.
+func (f *Folder) CreateFile(name string) (*os.File, error) {
+	return f.openForWriting(name, unix.O_EXCL)
+}
+
+// ReadFile reads a regular file in the folder, refusing a link and a file
+// another account can change.
+func (f *Folder) ReadFile(name string) ([]byte, error) {
+	file, err := f.OpenFile(name)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s isn't a regular file", file.Name())
+	}
+	return io.ReadAll(file)
+}
+
+// AppendFile adds data to the end of a file, creating it private if needed,
+// and waits until it is on disk.
+func (f *Folder) AppendFile(name string, data []byte) error {
+	file, err := f.openForWriting(name, unix.O_APPEND)
+	if err != nil {
+		return err
+	}
+	if _, err := file.Write(data); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		return err
+	}
+	return file.Close()
+}
+
+// MakeFilePrivate makes an existing file in the folder readable only by the
+// maintainer, such as one another program wrote to. It refuses a link, a
+// file that isn't regular, and one that another account owns or that the
+// group or others can write.
+func (f *Folder) MakeFilePrivate(name string) error {
+	if err := f.check(); err != nil {
+		return err
+	}
+	path := f.Path(name)
+	fd, err := unix.Openat(f.fd(), name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	file := os.NewFile(uintptr(fd), path)
+	defer func() { _ = file.Close() }()
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return &os.PathError{Op: "stat", Path: path, Err: err}
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG {
+		return fmt.Errorf("%s isn't a regular file", path)
+	}
+	if err := checkOwnerAndMode(path, false, &st); err != nil {
+		return err
+	}
+	if st.Nlink != 1 {
+		return fmt.Errorf("%s must have exactly one hard link", path)
+	}
+	return file.Chmod(fileMode)
+}
+
+func (f *Folder) openForWriting(name string, flag int) (*os.File, error) {
+	if err := f.check(); err != nil {
+		return nil, err
+	}
+	path := f.Path(name)
+	// O_NONBLOCK: a FIFO planted under this name fails instead of blocking.
+	fd, err := unix.Openat(f.fd(), name, unix.O_WRONLY|unix.O_CREAT|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC|flag, uint32(fileMode))
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	file := os.NewFile(uintptr(fd), path)
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		_ = file.Close()
+		return nil, &os.PathError{Op: "stat", Path: path, Err: err}
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG {
+		_ = file.Close()
+		return nil, fmt.Errorf("%s isn't a regular file", path)
+	}
+	if err := checkOwnerAndMode(path, false, &st); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	// Another name for the same file may be outside the folder.
+	if st.Nlink != 1 {
+		_ = file.Close()
+		return nil, fmt.Errorf("%s must have exactly one hard link", path)
+	}
+	// The umask may have removed owner access; never leave group or other.
+	if err := file.Chmod(fileMode); err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	return file, nil
 }
 
 // Lock holds an exclusive lock on the folder until unlock is called. The
