@@ -63,16 +63,12 @@ func TestRunOneCaseAndSeeItsFinding(t *testing.T) {
 
 func TestShowWithAnUnknownIDIsAnError(t *testing.T) {
 	t.Parallel()
-	s := newSandbox(t)
+	s, _, planPath := confirmSetup(t)
+	ran := decodeResult(t, s.runAnswering("y\n", "--json", "1", "run", planPath).stdout)
 	env, res := s.runJSON("show", "b-20260101-000000-00000000")
 	expectError(t, env, res, 2, "not_found")
 	env, res = s.runJSON("show", "../../etc")
 	expectError(t, env, res, 2, "not_found")
-
-	replay := s.newReplayAdapter("replay", answerEvents("Port Amsel"), "", 0)
-	replay.register("replay")
-	planPath := s.writePlan("plan.json", planFor(s.writeSuite("evals/geo.json", oneCaseSuite), "replay"))
-	ran := decodeResult(t, s.runAnswering("y\n", "--json", "1", "run", planPath).stdout)
 	env, res = s.runJSON("show", ran.Batch)
 	var shown runResult
 	decodeData(t, env, &shown)
