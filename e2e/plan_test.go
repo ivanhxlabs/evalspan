@@ -22,6 +22,18 @@ func previewError(t *testing.T, plan, suite, code, name string) {
 	}
 }
 
+func previewOK(t *testing.T, plan, suite string) {
+	t.Helper()
+	s := newSandbox(t)
+	replay := s.newReplayAdapter("replay", answerEvents("Port Amsel"), "", 0)
+	replay.register("replay")
+	s.writeSuite("evals/geo.json", suite)
+	env, res := s.runJSON("preview", s.writePlan("plan.json", plan))
+	if res.exit != 0 || !env.OK {
+		t.Errorf("corrected input: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
+	}
+}
+
 func TestPreviewWorksOfflineWithoutATerminal(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t)
@@ -154,6 +166,10 @@ func TestUnknownFieldsAndDuplicateKeysAreErrorsThatNameThem(t *testing.T) {
 		t.Parallel()
 		previewError(t, plan, strings.Replace(oneCaseSuite, `"What is the capital of the invented country Veloria?"`, `"  "`, 1), "case_invalid", `"prompt"`)
 	})
+	t.Run("corrected input", func(t *testing.T) {
+		t.Parallel()
+		previewOK(t, plan, oneCaseSuite)
+	})
 }
 
 func TestExplicitNullNeverSelectsADefault(t *testing.T) {
@@ -165,6 +181,8 @@ func TestExplicitNullNeverSelectsADefault(t *testing.T) {
 	for _, key := range []string{"category", "flags", "match", "target"} {
 		previewError(t, plan, strings.Replace(oneCaseSuite, `"pattern":`, `"`+key+`":null,"pattern":`, 1), "case_invalid", key)
 	}
+	previewOK(t, strings.Replace(plan, `"file":`, `"cases":[7],"file":`, 1),
+		strings.Replace(oneCaseSuite, `"pattern":`, `"category":"correctness","flags":"i","match":"contains","pattern":`, 1))
 }
 
 func TestSettingsAndChecksNotBuiltYetAreRefusedByName(t *testing.T) {
@@ -226,11 +244,16 @@ func TestSettingsAndChecksNotBuiltYetAreRefusedByName(t *testing.T) {
 		t.Parallel()
 		previewError(t, plan, strings.Replace(oneCaseSuite, check, `{"name": "c", "type": "script"}`, 1), "case_invalid", `"script"`)
 	})
+	t.Run("corrected input", func(t *testing.T) {
+		t.Parallel()
+		previewOK(t, plan, oneCaseSuite)
+	})
 }
 
 func TestAShortModelNameIsInvalid(t *testing.T) {
 	t.Parallel()
 	previewError(t, strings.Replace(planFor("evals/geo.json", "replay"), "replay-model-1", "swift", 1), oneCaseSuite, "plan_model_short_name", "swift")
+	previewOK(t, planFor("evals/geo.json", "replay"), oneCaseSuite)
 }
 
 func TestAProjectFileCanNameAnAdapterButNeverRegisterOne(t *testing.T) {
