@@ -15,6 +15,7 @@ type translator struct {
 	settingsSent bool
 	model        string
 	conflict     string
+	unreadable   int
 	final        *string
 	result       *streamResult
 }
@@ -70,6 +71,7 @@ func (t *translator) line(raw []byte) {
 		ParentToolUseID *string `json:"parent_tool_use_id"`
 	}
 	if json.Unmarshal(raw, &head) != nil {
+		t.unreadable++
 		return
 	}
 	switch {
@@ -167,6 +169,8 @@ func (t *translator) finish(ctxErr, scanErr, waitErr error) {
 		end["status"], end["reason"], end["captured"] = "stopped", "the attempt reached its time limit", false
 	case scanErr != nil:
 		end["status"], end["reason"], end["captured"] = "failed", fmt.Sprintf("the output couldn't be read: %v", scanErr), false
+	case t.unreadable > 0:
+		end["status"], end["reason"], end["captured"] = "failed", fmt.Sprintf("%d line(s) of Claude Code's output weren't valid JSON", t.unreadable), false
 	case t.result == nil:
 		reason := "Claude Code ended without a result"
 		if waitErr != nil {

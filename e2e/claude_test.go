@@ -775,3 +775,31 @@ func TestAKnownTokenCountIsKeptWhenTheOtherIsMissing(t *testing.T) {
 		t.Error("the cost isn't marked unknown")
 	}
 }
+
+func TestAnUnreadableStreamLineMeansTheOutputWasNotCaptured(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		middle string
+		status string
+		exit   int
+	}{
+		{name: "unreadable line", middle: `{"type":"assistant","message":`, status: "incomplete", exit: 3},
+		{name: "readable lines (control)", middle: `{"type":"rate_limit_event"}`, status: "completed", exit: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := newClaudeWorld(t, false, "--reply", "Port Amsel")
+			w.replayStream(
+				`{"type":"assistant","message":{"model":"claude-veloria-1"},"parent_tool_use_id":null}`,
+				tc.middle,
+				`{"type":"result","subtype":"success","is_error":false,"result":"Port Amsel","terminal_reason":"completed","usage":{"input_tokens":1,"output_tokens":1},"total_cost_usd":0}`,
+			)
+			planPath := w.writePlan("plan.json", claudePlan(w.writeSuite("evals/geo.json", claudeSuite), ""))
+			res, trial := w.runClaude(planPath)
+			if res.exit != tc.exit || trial.Status != tc.status {
+				t.Errorf("exit %d, trial %+v", res.exit, trial)
+			}
+		})
+	}
+}
