@@ -77,9 +77,9 @@ func TestEventsAreReadStrictly(t *testing.T) {
 	}
 	t.Run("no fault", func(t *testing.T) {
 		t.Parallel()
-		for _, events := range [][]string{allNineEvents, {evStart, evAnswer, evEnd}} {
+		for _, events := range [][]string{allNineEvents, {evStart, evSettings, evAnswer, evEnd}} {
 			trial, r, res := runEvents(t, events, 0)
-			if res.exit != 0 || r.Outcome != "passed" || trial.Status != "completed" || trial.Findings[0].Outcome != "passed" {
+			if res.exit != 0 || r.Outcome != "passed" || trial.Status != "completed" || len(trial.Findings) != 1 || trial.Findings[0].Outcome != "passed" {
 				t.Errorf("exit %d outcome %q, trial %+v", res.exit, r.Outcome, trial)
 			}
 		}
@@ -149,6 +149,10 @@ func TestOutputCutOffIsIncomplete(t *testing.T) {
 	}
 	if f := trial.Findings[0]; f.Outcome != "inconclusive" {
 		t.Errorf("finding %+v, want inconclusive", f)
+	}
+	trial, r, res = runEvents(t, []string{evStart, evSettings, evAnswer, evEnd}, 0)
+	if res.exit != 0 || trial.Status != "completed" || r.Outcome != "passed" || len(trial.Findings) != 1 || trial.Findings[0].Outcome != "passed" {
+		t.Errorf("completed with an answer and an end: exit %d, trial %+v", res.exit, trial)
 	}
 }
 
