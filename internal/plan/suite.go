@@ -13,18 +13,13 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
 
-// suiteVersion is the only native suite format.
 const suiteVersion = 1
 
-// nativeSuite is a native suite file as written.
 type nativeSuite struct {
 	Version *int          `json:"version"`
 	Evals   *[]nativeCase `json:"evals"`
 }
 
-// nativeCase is one case as written. Fields the spec defines but this
-// EvalSpan doesn't build yet are kept raw so they can be refused by name: a
-// raw value present in the file is never nil, even when it is null.
 type nativeCase struct {
 	ID              *int64          `json:"id"`
 	Prompt          *string         `json:"prompt"`
@@ -47,7 +42,6 @@ type nativeCase struct {
 	History         json.RawMessage `json:"history" built:"no"`
 }
 
-// rawCheck holds every field any check type can have.
 type rawCheck struct {
 	Name       *string         `json:"name"`
 	Type       *string         `json:"type"`
@@ -72,12 +66,10 @@ type rawCheck struct {
 	Focus      json.RawMessage `json:"focus" only:"llm"`
 }
 
-// checkTypes are the five types the spec defines. Only regex is built.
 var checkTypes = []string{"regex", "tool_used", "tool_order", "file_exists", "llm"}
 
 var categories = []string{"correctness", "activation", "adherence", "authorization", "efficiency"}
 
-// Case is one resolved case.
 type Case struct {
 	Suite  string        `json:"suite"`
 	ID     int64         `json:"id"`
@@ -87,10 +79,8 @@ type Case struct {
 	Checks []check.Regex `json:"checks"`
 }
 
-// Ref is the case's reference, SUITE:ID.
 func (c Case) Ref() string { return c.Suite + ":" + strconv.FormatInt(c.ID, 10) }
 
-// readSuite reads a native suite strictly. where names the file in errors.
 func readSuite(alias, where string, data []byte) ([]Case, error) {
 	fail := func(format string, args ...any) ([]Case, error) {
 		return nil, &Error{Code: "case_invalid", Message: where + ": " + fmt.Sprintf(format, args...)}
@@ -214,8 +204,6 @@ func readCheck(rc rawCheck, at string) (check.Regex, error) {
 	return r, nil
 }
 
-// unbuilt returns the JSON name of the first field present that is marked
-// as not built.
 func unbuilt(v any) string {
 	rv := reflect.ValueOf(v)
 	for i := range rv.NumField() {
@@ -227,7 +215,6 @@ func unbuilt(v any) string {
 	return ""
 }
 
-// foreignField returns a present field that belongs to another check type.
 func foreignField(rc rawCheck, typ string) (field, owner string) {
 	rv := reflect.ValueOf(rc)
 	for i := range rv.NumField() {

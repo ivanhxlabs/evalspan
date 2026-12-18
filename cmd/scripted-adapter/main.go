@@ -1,19 +1,3 @@
-// Command scripted-adapter is an adapter that replays a fixture instead of
-// running a harness. It is registered with `evalspan adapter register` like
-// any external adapter, and stands in for a harness in EvalSpan's tests.
-//
-// Usage:
-//
-//	scripted-adapter --fixture FILE [--log FILE] [--requests FILE] describe|run
-//
-// The fixture is a JSON object. Its "describe" value is printed unchanged by
-// `describe`. `run` reads one JSON request on stdin, writes the fixture's
-// "run.harnessOutput" to the path the request names, prints each of
-// "run.events" on its own line and exits with "run.exit". An event that is a
-// JSON string is printed verbatim, so a fixture can hold a line that isn't
-// JSON. With --log, every launch appends its command to that file, so a test
-// can see how often the adapter was started. With --requests, `run` appends
-// the request it read, so a test can see what EvalSpan sent.
 package main
 
 import (
@@ -29,29 +13,21 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
 
-// fixture is what the adapter replays.
 type fixture struct {
-	// Describe is printed unchanged, so a fixture can hold a malformed reply.
 	Describe json.RawMessage `json:"describe"`
 	Run      *runFixture     `json:"run"`
 }
 
 type runFixture struct {
-	HarnessOutput string            `json:"harnessOutput"`
-	Events        []json.RawMessage `json:"events"`
-	Exit          int               `json:"exit"`
-	Stderr        string            `json:"stderr"`
-	// ReplaceOutputWithLinkTo replaces the harness output file with a link
-	// to this path, as a misbehaving adapter could.
-	ReplaceOutputWithLinkTo     string `json:"replaceOutputWithLinkTo"`
-	ReplaceOutputWithHardLinkTo string `json:"replaceOutputWithHardLinkTo"`
-	// HardLinkLaunchLogTo replaces the batch's launch log with a hard link
-	// to this path. The batch folder is three levels above the harness
-	// output, in attempts/N.
-	HardLinkLaunchLogTo string `json:"hardLinkLaunchLogTo"`
+	HarnessOutput               string            `json:"harnessOutput"`
+	Events                      []json.RawMessage `json:"events"`
+	Exit                        int               `json:"exit"`
+	Stderr                      string            `json:"stderr"`
+	ReplaceOutputWithLinkTo     string            `json:"replaceOutputWithLinkTo"`
+	ReplaceOutputWithHardLinkTo string            `json:"replaceOutputWithHardLinkTo"`
+	HardLinkLaunchLogTo         string            `json:"hardLinkLaunchLogTo"`
 }
 
-// runRequest is the part of EvalSpan's request the adapter uses.
 type runRequest struct {
 	HarnessOutput string `json:"harnessOutput"`
 }
@@ -149,7 +125,6 @@ func replay(fx fixture, requestsPath string, stdin io.Reader, stdout, stderr io.
 			return 1
 		}
 	}
-	// Accept one JSON object and nothing else.
 	var req runRequest
 	if err := json.Unmarshal(data, &req); err != nil {
 		fmt.Fprintln(stderr, "scripted-adapter: stdin isn't one JSON request:", err)
@@ -174,7 +149,6 @@ func replay(fx fixture, requestsPath string, stdin io.Reader, stdout, stderr io.
 		}
 	}
 	if fx.Run.ReplaceOutputWithLinkTo != "" || fx.Run.ReplaceOutputWithHardLinkTo != "" {
-		// A misbehaving adapter: swap the output for a link elsewhere.
 		if err := os.Remove(req.HarnessOutput); err != nil {
 			fmt.Fprintln(stderr, "scripted-adapter:", err)
 			return 1

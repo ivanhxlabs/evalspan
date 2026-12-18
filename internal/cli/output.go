@@ -6,10 +6,8 @@ import (
 	"io"
 )
 
-// JSONVersion is the only version of the JSON output this EvalSpan writes.
 const JSONVersion = 1
 
-// Exit codes shared by every command.
 const (
 	exitOK       = 0
 	exitInvalid  = 2
@@ -17,11 +15,6 @@ const (
 	exitInternal = 6
 )
 
-// Error is a failure a maintainer or script can act on. Code is stable.
-// Message is safe to show: it names what is wrong, such as a path, a setting
-// or the field or value an adapter got wrong, and quotes nothing else. It
-// never holds an adapter's stderr, other environment values or the contents
-// of a file.
 type Error struct {
 	Exit       int
 	Code       string
@@ -40,7 +33,6 @@ func internal(code, format string, args ...any) *Error {
 	return &Error{Exit: exitInternal, Code: code, Message: fmt.Sprintf(format, args...)}
 }
 
-// output writes a command's result as plain text or versioned JSON.
 type output struct {
 	json   bool
 	stdout io.Writer
@@ -62,7 +54,6 @@ type errorBody struct {
 	NextAction string         `json:"nextAction,omitempty"`
 }
 
-// success writes data, or text when the output is plain.
 func (o output) success(action string, data any, text string) int {
 	if o.json {
 		return o.writeJSON(envelope{Version: JSONVersion, Action: &action, OK: true, Data: data})
@@ -73,8 +64,6 @@ func (o output) success(action string, data any, text string) int {
 	return exitOK
 }
 
-// failure writes an error and returns its exit code. action is empty when
-// the command couldn't be identified.
 func (o output) failure(action string, e *Error) int {
 	if o.json {
 		var a *string

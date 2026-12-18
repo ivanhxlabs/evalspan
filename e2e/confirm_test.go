@@ -13,7 +13,6 @@ import (
 	"github.com/creack/pty"
 )
 
-// confirmSetup registers an adapter that would pass, and writes a plan.
 func confirmSetup(t *testing.T) (*sandbox, *replayAdapter, string) {
 	t.Helper()
 	s := newSandbox(t)
@@ -34,14 +33,12 @@ func TestRunShowsThePreviewAndAsksOnTheTerminal(t *testing.T) {
 	if res.exit != 0 {
 		t.Fatalf("run: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
 	}
-	// The terminal showed the same preview, then the question.
 	if !strings.Contains(res.terminal, strings.TrimSpace(preview.stdout)) {
 		t.Errorf("the terminal didn't show the preview.\npreview:\n%s\nterminal:\n%s", preview.stdout, res.terminal)
 	}
 	if !strings.Contains(res.terminal, "Launch 1 trials now? [y/N]") {
 		t.Errorf("no question on the terminal:\n%s", res.terminal)
 	}
-	// Neither reached stdout, which holds only the JSON result.
 	if strings.Contains(res.stdout, "[y/N]") || strings.Contains(res.stdout, "Plan ") {
 		t.Errorf("the question reached stdout: %s", res.stdout)
 	}
@@ -87,8 +84,6 @@ func TestRunWithoutAConfirmationLaunchesNothing(t *testing.T) {
 			}
 		})
 	}
-	// Control: the same command answered yes, with none of those variables,
-	// launches.
 	s, replay, planPath := confirmSetup(t)
 	if res := s.runAnswering("y\n", "run", planPath); res.exit != 0 || replay.runs() != 1 {
 		t.Errorf("answered yes: exit %d, launches %d", res.exit, replay.runs())
@@ -128,7 +123,6 @@ func TestRunWithoutATerminalIsRefused(t *testing.T) {
 	if replay.runs() != 0 {
 		t.Errorf("the adapter ran %d times", replay.runs())
 	}
-	// Plain output says why on stderr and nothing on stdout.
 	res = s.run("run", planPath)
 	if res.exit != 5 || res.stdout != "" || !strings.Contains(res.stderr, "terminal") {
 		t.Errorf("plain: exit %d, stdout %q, stderr %q", res.exit, res.stdout, res.stderr)
@@ -147,7 +141,6 @@ func TestNothingSkipsTheQuestion(t *testing.T) {
 	}
 	env, res := s.runJSON("run", planPath)
 	expectError(t, env, res, 5, "confirmation_needs_terminal")
-	// A plan setting for it is refused by name.
 	s.writePlan("plan.json", `{"version": 1, "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
 	  "targets": {"main": {"adapter": "replay", "model": "replay-model-1"}}, "confirm": false}`)
 	env, res = s.runJSON("run", planPath)
@@ -162,22 +155,17 @@ func TestNothingSkipsTheQuestion(t *testing.T) {
 
 func TestTheAnswerComesFromTheTerminalThatAsked(t *testing.T) {
 	t.Parallel()
-	// The command's own terminal answers no, while its stdin is another
-	// terminal that answers yes. Only the terminal that asked counts.
 	res, launches := runWithTwoTerminals(t, "n\n", "y\n")
 	expectError(t, parseEnvelope(t, res), res, 5, "confirmation_declined")
 	if launches != 0 {
 		t.Errorf("launches %d, want 0", launches)
 	}
-	// Control: the answers swapped, the asking terminal's yes launches.
 	res, launches = runWithTwoTerminals(t, "y\n", "n\n")
 	if res.exit != 0 || launches != 1 {
 		t.Errorf("swapped: exit %d, launches %d; stdout %s", res.exit, launches, res.stdout)
 	}
 }
 
-// runWithTwoTerminals runs evalspan with asking as its controlling terminal
-// and stdin, a second terminal, typing other.
 func runWithTwoTerminals(t *testing.T, asking, other string) (commandOutput, int) {
 	t.Helper()
 	s, replay, planPath := confirmSetup(t)

@@ -22,7 +22,6 @@ func TestRegisteredAdapterIsListedUntilRemoved(t *testing.T) {
 
 	s.register("replay", replay)
 
-	// Each command is its own process, so the registration was saved.
 	got := s.list()
 	entry, ok := got["replay"]
 	if !ok || len(got) != 1 {
@@ -129,8 +128,6 @@ func TestListShowsWhatDescribeReports(t *testing.T) {
 		}
 	}
 
-	// Control: after the adapter is updated, list shows the new report, so
-	// it comes from describe and not from what was saved at registration.
 	replay.setDescribe(strings.NewReplacer(`"0.3.1"`, `"0.4.0"`, `"swift", "steady"`, `"brisk"`).Replace(validDescribe))
 	d = describeOf()
 	if d.Adapter.Version != "0.4.0" || !slices.Equal(d.ShortModelNames, []string{"brisk"}) {
@@ -144,7 +141,7 @@ func TestDescribeIsReadStrictly(t *testing.T) {
 		name     string
 		describe string
 		code     string
-		message  string // part of the message, which names the problem
+		message  string
 	}{
 		{"unknown field", strings.Replace(validDescribe, `"contractVersions"`, `"shade": "teal", "contractVersions"`, 1), "adapter_describe_invalid", "unknown field \"shade\""},
 		{"duplicate key", strings.Replace(validDescribe, `"contractVersions": [1]`, `"contractVersions": [1], "contractVersions": [1]`, 1), "adapter_describe_invalid", "duplicate key \"contractVersions\""},
@@ -175,7 +172,6 @@ func TestDescribeIsReadStrictly(t *testing.T) {
 				t.Errorf("a rejected adapter was registered: %v", got)
 			}
 
-			// Control: the same adapter with a valid reply registers.
 			bad.setDescribe(validDescribe)
 			s.register("bad", bad)
 		})
@@ -185,9 +181,7 @@ func TestDescribeIsReadStrictly(t *testing.T) {
 func TestDescribeOutputIsBounded(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t)
-	// The scripted adapter adds one newline. Both replies are valid JSON.
 	atLimit := strings.Replace(validDescribe, "scripted", "scripted"+strings.Repeat("x", (1<<20)-len(validDescribe)-1), 1)
-	// Put the extra byte inside the object so raw JSON decoding keeps it.
 	replay := s.newScriptedAdapter("replay", "{ "+atLimit[1:])
 	env, res := s.runJSON(replay.registerArgs("replay")...)
 	if env.OK {
@@ -219,7 +213,6 @@ func TestDescribeThatFailsIsNotRegistered(t *testing.T) {
 		t.Errorf("failed registrations were saved: %v", got)
 	}
 
-	// Control: a program that answers describe registers.
 	s.writeFile("bin/broken-adapter", "#!/bin/sh\ncat <<'JSON'\n"+validDescribe+"\nJSON\n", 0o700)
 	env, res = s.runJSON("adapter", "register", "broken", broken)
 	if res.exit != 0 || !env.OK {
@@ -251,8 +244,6 @@ func TestRemoveFromMissingHomeDoesNotCreateIt(t *testing.T) {
 		t.Fatalf("expected the home to remain absent, got %v", err)
 	}
 
-	// Control: registering creates the home at that path, and removing
-	// the adapter then succeeds.
 	s.register("present", s.newScriptedAdapter("present", validDescribe))
 	if _, err := os.Stat(s.env["EVALSPAN_HOME"]); err != nil {
 		t.Fatalf("register didn't create the home: %v", err)
@@ -283,7 +274,6 @@ func TestBuiltInNamesAreReserved(t *testing.T) {
 		t.Errorf("a built-in name was registered: %v", got)
 	}
 
-	// Control: a name that only resembles a built-in one registers.
 	s.register("pi-fork", impostor)
 	if _, ok := s.list()["pi-fork"]; !ok {
 		t.Error("pi-fork wasn't registered")
@@ -298,7 +288,6 @@ func TestUnregisteredAdapterIsNeverRun(t *testing.T) {
 	s.register("kept", kept)
 	s.register("dropped", dropped)
 
-	// Control: while registered, list runs each adapter's describe.
 	before := dropped.launches()
 	s.list()
 	if dropped.launches() != before+1 {
@@ -319,7 +308,6 @@ func TestUnregisteredAdapterIsNeverRun(t *testing.T) {
 		t.Errorf("the adapter still registered wasn't described by each list")
 	}
 
-	// Naming an unregistered adapter is an invalid request and runs nothing.
 	env, res := s.runJSON("adapter", "remove", "dropped")
 	expectError(t, env, res, 2, "adapter_not_registered")
 	if n := dropped.launches() - afterRemove; n != 0 {
@@ -330,7 +318,6 @@ func TestUnregisteredAdapterIsNeverRun(t *testing.T) {
 func TestListDoesNotLaunchAnAdapterRemovedWhileDescribingAnother(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t)
-	// The child inherits HOME but never EVALSPAN_HOME.
 	delete(s.env, "EVALSPAN_HOME")
 	first := s.writeFile("first", "#!/bin/sh\necho '"+validDescribe+"'\n", 0o700)
 	if res := s.run("adapter", "register", "first", first, evalspanBin); res.exit != 0 {
@@ -338,8 +325,6 @@ func TestListDoesNotLaunchAnAdapterRemovedWhileDescribingAnother(t *testing.T) {
 	}
 	second := s.newScriptedAdapter("second", validDescribe)
 	s.register("second", second)
-	// The first describe waits for a separate remove process to succeed.
-	// This also rules out holding the registry lock until describe exits.
 	s.writeFile("first", `#!/bin/sh
 set -eu
 "$1" adapter remove second >&2
@@ -367,7 +352,6 @@ func TestRegisteringATakenNameIsRefused(t *testing.T) {
 		t.Errorf("the first registration was replaced: %v", got.Args)
 	}
 
-	// Control: after removing it, the name can be registered again.
 	s.run("adapter", "remove", "replay")
 	s.register("replay", second)
 	if got := s.list()["replay"]; !slices.Contains(got.Args, second.fixture) {
@@ -383,7 +367,6 @@ func TestListShowsAnAdapterWhoseDescribeFails(t *testing.T) {
 	s.register("broken", broken)
 	s.register("working", working)
 
-	// The broken adapter now replies with something that isn't a description.
 	broken.setDescribe(`"not a description"`)
 	env, res := s.runJSON("adapter", "list")
 	if res.exit != 0 || !env.OK {
@@ -398,14 +381,11 @@ func TestListShowsAnAdapterWhoseDescribeFails(t *testing.T) {
 		t.Errorf("plain list doesn't say describe failed:\n%s", text.stdout)
 	}
 
-	// Control: the other adapter is still described in the same list.
 	if w := got["working"]; w.Error != nil || w.Describe == nil {
 		t.Errorf("working adapter entry = %+v, want a description", w)
 	}
 }
 
-// JSON can't hold bytes that aren't UTF-8, so a registration saved from them
-// would name a different argument than the one describe checked.
 func TestRegisterRefusesArgumentsThatAreNotUTF8(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t)
@@ -425,8 +405,6 @@ func TestRegisterRefusesArgumentsThatAreNotUTF8(t *testing.T) {
 	if got := launches(); got != "" {
 		t.Errorf("the adapter ran before its arguments were refused: %q", got)
 	}
-	// A program found on PATH in a folder whose name isn't UTF-8. Some
-	// filesystems, such as APFS, can't hold that name at all.
 	badDir := filepath.Join(s.dir, "bin-\xff")
 	switch err := os.Mkdir(badDir, 0o700); {
 	case errors.Is(err, syscall.EILSEQ):
@@ -449,7 +427,6 @@ func TestRegisterRefusesArgumentsThatAreNotUTF8(t *testing.T) {
 		t.Errorf("list = %v, want nothing", got)
 	}
 
-	// Control: UTF-8 outside ASCII is run and saved exactly.
 	if env, res := s.runJSON("adapter", "register", "echo", program, "mode-é"); !env.OK || res.exit != 0 {
 		t.Fatalf("register with UTF-8: %s %s", res.stdout, res.stderr)
 	}
@@ -461,7 +438,6 @@ func TestRegisterRefusesArgumentsThatAreNotUTF8(t *testing.T) {
 	}
 }
 
-// A shell skips a PATH entry it can't execute, so register must too.
 func TestRegisterSkipsPathEntriesThisUserCannotRun(t *testing.T) {
 	t.Parallel()
 	if os.Geteuid() == 0 {
@@ -474,7 +450,6 @@ func TestRegisterSkipsPathEntriesThisUserCannotRun(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Executable by the group only, which the owner isn't granted.
 	locked := s.writeFile("locked/replay", "#!/bin/sh\nexit 3\n", 0o700)
 	if err := os.Chmod(locked, 0o070); err != nil {
 		t.Fatal(err)
@@ -493,7 +468,6 @@ func TestRegisterSkipsPathEntriesThisUserCannotRun(t *testing.T) {
 		t.Errorf("registered %q with %d launches, want %s/open/replay", got, replay.launches(), s.dir)
 	}
 
-	// Control: once the owner may run it, the first entry wins and fails.
 	if err := os.Chmod(locked, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -502,7 +476,6 @@ func TestRegisterSkipsPathEntriesThisUserCannotRun(t *testing.T) {
 	expectError(t, env, res, 2, "adapter_describe_failed")
 }
 
-// encoding/json would turn these bytes into U+FFFD without saying so.
 func TestDescribeThatIsNotUTF8IsRefused(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t)
@@ -514,7 +487,6 @@ func TestDescribeThatIsNotUTF8IsRefused(t *testing.T) {
 	env, res := register("broken", "Replay \xff Harness")
 	expectError(t, env, res, 2, "adapter_describe_invalid")
 
-	// Control: a literal U+FFFD is valid UTF-8 and is kept.
 	env, res = register("literal", "Replay \uFFFD Harness")
 	if !env.OK || res.exit != 0 {
 		t.Fatalf("register: %s", res.stdout)
@@ -524,5 +496,26 @@ func TestDescribeThatIsNotUTF8IsRefused(t *testing.T) {
 	}
 	if _, ok := s.list()["broken"]; ok {
 		t.Error("the refused adapter was registered")
+	}
+}
+
+func TestAdapterNeverReceivesEvalSpanHome(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	seen := filepath.Join(s.dir, "env")
+	program := s.writeFile("dump", "#!/bin/sh\nenv > '"+seen+"'\necho '"+validDescribe+"'\n", 0o700)
+	if res := s.run("adapter", "register", "dump", program); res.exit != 0 {
+		t.Fatal(res.stderr)
+	}
+	data, err := os.ReadFile(seen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := "\n" + string(data)
+	if !strings.Contains(env, "\nHOME="+s.env["HOME"]+"\n") {
+		t.Fatalf("the adapter didn't receive HOME:\n%s", data)
+	}
+	if strings.Contains(env, "\nEVALSPAN_HOME=") {
+		t.Errorf("the adapter received EVALSPAN_HOME:\n%s", data)
 	}
 }

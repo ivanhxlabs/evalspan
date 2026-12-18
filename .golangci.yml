@@ -1,35 +1,44 @@
-# golangci-lint configuration. CI runs it, and CodeRabbit reads it.
 version: "2"
 
 linters:
-  default: standard # errcheck, govet, ineffassign, staticcheck, unused
+  default: standard
   enable:
     - bodyclose
+    - depguard
     - errorlint
+    - forbidigo
     - gosec
     - misspell
     - nolintlint
     - unconvert
   settings:
+    depguard:
+      rules:
+        e2e:
+          files: ["**/e2e/**"]
+          deny:
+            - pkg: github.com/ivanhxlabs/evalspan
+              desc: e2e tests drive the built executable, never EvalSpan's packages
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: ^(os|unix|syscall)\.Chmod$
+          msg: chmod an opened file or a directory descriptor, never a path that could have been replaced
     errcheck:
       exclude-functions:
-        # Diagnostics to stderr. Writes to stdout are checked.
         - fmt.Fprint
         - fmt.Fprintf
         - fmt.Fprintln
     gosec:
       excludes:
-        # EvalSpan's job is to run programs the maintainer registered and
-        # read files the maintainer named.
-        - G204 # subprocess launched with a variable
-        - G304 # file path from a variable
+        - G204
+        - G304
     misspell:
       locale: US
   exclusions:
     rules:
-      # Tests write fixtures to their own temporary folders.
       - path: _test\.go
-        linters: [gosec]
+        linters: [gosec, forbidigo]
 
 formatters:
   enable:

@@ -1,6 +1,3 @@
-// Package strictjson reads JSON the way EvalSpan reads every file and reply
-// it doesn't control: an unknown field, a duplicate key or anything after the
-// value is an error that names the problem, never silently ignored.
 package strictjson
 
 import (
@@ -15,15 +12,10 @@ import (
 	"unicode/utf8"
 )
 
-// Decode reads exactly one JSON value from data into v. Field names must
-// match exactly: encoding/json would otherwise accept "Name" for "name".
-// A pointer lets the caller detect omission, not accept an explicit null.
 func Decode(data []byte, v any) error {
 	return decode(data, v, false)
 }
 
-// DecodeRecord reads a record written by json.Marshal. Fields without
-// omitempty are required, including pointers whose saved value can be null.
 func DecodeRecord(data []byte, v any) error {
 	return decode(data, v, true)
 }
@@ -49,8 +41,6 @@ func decode(data []byte, v any, record bool) error {
 	return nil
 }
 
-// encoding/json silently replaces unpaired UTF-16 escapes with U+FFFD.
-// Skip escaped backslashes so a literal `\ud800` in a regex stays literal.
 func checkSurrogates(data []byte) error {
 	for i := 0; i+6 <= len(data); i++ {
 		if data[i] != '\\' {
@@ -79,7 +69,6 @@ func checkSurrogates(data []byte) error {
 	return nil
 }
 
-// explain turns encoding/json's errors into messages that name the field.
 func explain(err error) error {
 	var typeErr *json.UnmarshalTypeError
 	if errors.As(err, &typeErr) {
@@ -113,9 +102,6 @@ func jsonKind(k string) string {
 	}
 }
 
-// checkKeys walks the tokens of data beside the type they decode into, and
-// refuses a key repeated in one object or one that matches no field exactly,
-// naming its path.
 func checkKeys(data []byte, t reflect.Type, record bool) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
@@ -127,9 +113,6 @@ func checkKeys(data []byte, t reflect.Type, record bool) error {
 
 var rawMessage = reflect.TypeFor[json.RawMessage]()
 
-// walk reads one value. t is the Go type it decodes into, or nil when the
-// value is untyped and its keys aren't checked against fields. A value kept
-// raw is skipped whole: it is passed on unchanged, so it isn't read here.
 func walk(dec *json.Decoder, t reflect.Type, path string, record bool) error {
 	nullable := record && t != nil && t.Kind() == reflect.Pointer
 	for t != nil && t.Kind() == reflect.Pointer {
@@ -146,7 +129,6 @@ func walk(dec *json.Decoder, t reflect.Type, path string, record bool) error {
 	if err != nil {
 		return err
 	}
-	// encoding/json silently leaves primitive fields unchanged for null.
 	if tok == nil && t != nil && !nullable {
 		return fmt.Errorf("%s must be %s, not null", path, jsonKind(t.Kind().String()))
 	}
@@ -206,11 +188,10 @@ func walk(dec *json.Decoder, t reflect.Type, path string, record bool) error {
 			}
 		}
 	}
-	_, err = dec.Token() // closing delimiter
+	_, err = dec.Token()
 	return err
 }
 
-// fieldByExactName finds the exported struct field whose JSON name is key.
 func fieldByExactName(t reflect.Type, key string) (reflect.StructField, bool) {
 	for _, f := range reflect.VisibleFields(t) {
 		if !f.IsExported() || f.Anonymous {

@@ -17,8 +17,6 @@ var adapterCommands = map[string]func(commandContext) int{
 	"remove":   adapterRemove,
 }
 
-// adapterEntry is one adapter in JSON output: its registration and either
-// what its describe reported or why that failed.
 type adapterEntry struct {
 	adapter.Registration
 	Describe *adapter.Description `json:"describe,omitempty"`
@@ -33,8 +31,6 @@ func adapterRegister(c commandContext) int {
 	if e := checkName(name); e != nil {
 		return c.fail(e)
 	}
-	// JSON can't hold these bytes, so the saved registration would differ
-	// from the program and arguments describe checked.
 	for _, arg := range c.passthrough {
 		if !utf8.ValidString(arg) {
 			return c.fail(usageError("invalid_arguments", "the program and its arguments must be valid UTF-8, and %q isn't", arg))
@@ -105,7 +101,7 @@ func adapterList(c commandContext) int {
 		entry := adapterEntry{Registration: reg}
 		desc, err := adapter.Describe(reg, folder, c.env.Getenv, c.env.Stderr)
 		if errors.Is(err, adapter.ErrNotRegistered) {
-			continue // Removed or replaced since the list was read.
+			continue
 		}
 		if err != nil {
 			var de *adapter.DescribeError
@@ -200,7 +196,6 @@ func describeError(err error) *Error {
 	}
 }
 
-// homeError reports a folder EvalSpan can't use.
 func homeError(err error) *Error {
 	var inRepo *home.InRepositoryError
 	var relative *home.RelativeError
@@ -235,7 +230,6 @@ func registryError(err error) *Error {
 	return internal("registrations_unreadable", "%v", err)
 }
 
-// shellQuote quotes a path for a command the maintainer can paste.
 func shellQuote(s string) string {
 	if s != "" && !strings.ContainsAny(s, " \t\n'\"\\$`*?[]{}()<>|&;#~!") {
 		return s
@@ -243,7 +237,6 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// formatEntry shows an adapter as plain text.
 func formatEntry(e adapterEntry) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s\n", e.Name)

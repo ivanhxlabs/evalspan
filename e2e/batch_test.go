@@ -9,17 +9,14 @@ import (
 	"testing"
 )
 
-// The batch folder is checked here for what it keeps and how, never to learn
-// a result: results come from run and show.
 func TestTheBatchFolderKeepsEverythingPrivately(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t)
 	events := []string{evStart, evSettings, evRequest, evResult, evAnswer, evUsage, evEnd}
-	// Any text the fixture's JSON can carry: a NUL, no final newline.
 	harnessOutput := "raw \x00 bytes from the harness\n{\"not\": \"parsed\"}"
 	replay := s.newReplayAdapter("replay", events, harnessOutput, 0)
 	replay.register("replay")
-	suiteText := oneCaseSuite + "\n\n" // exact bytes, trailing blank lines included
+	suiteText := oneCaseSuite + "\n\n"
 	planText := planFor("evals/geo.json", "replay") + "\n"
 	s.writeSuite("evals/geo.json", suiteText)
 	planPath := s.writePlan("plan.json", planText)
@@ -71,7 +68,6 @@ func TestTheBatchFolderKeepsEverythingPrivately(t *testing.T) {
 	if !strings.Contains(read("attempts/1/request.json"), "Veloria") {
 		t.Errorf("request not saved")
 	}
-	// The launch is recorded before it starts and again after.
 	var phases []string
 	sc := bufio.NewScanner(strings.NewReader(read("launches.jsonl")))
 	for sc.Scan() {
@@ -90,7 +86,6 @@ func TestTheBatchFolderKeepsEverythingPrivately(t *testing.T) {
 		t.Errorf("grades = %q", read("grades.jsonl"))
 	}
 
-	// Folders 0700 and files 0600, everywhere in EvalSpan's folder.
 	err := filepath.Walk(s.env["EVALSPAN_HOME"], func(p string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
@@ -132,7 +127,6 @@ func TestEveryExitCodeOfRun(t *testing.T) {
 		{name: "4 failed and incomplete", events: fail[:len(fail)-1], answer: "y\n", exit: 4},
 		{name: "5 refused", events: pass, answer: "n\n", exit: 5, code: "confirmation_declined"},
 		{name: "6 EvalSpan failed", events: pass, answer: "y\n", exit: 6, code: "batch_unwritable", prepare: func(s *sandbox) {
-			// EvalSpan's folder holds a file where its batches folder goes.
 			if err := os.WriteFile(filepath.Join(s.env["EVALSPAN_HOME"], "batches"), nil, 0o600); err != nil {
 				s.t.Fatal(err)
 			}
@@ -160,7 +154,6 @@ func TestEveryExitCodeOfRun(t *testing.T) {
 			if tc.code != "" {
 				expectError(t, env, res.commandOutput, tc.exit, tc.code)
 			} else {
-				// ok means the command worked, not that checks passed.
 				r := decodeResult(t, res.stdout)
 				if r.ExitCode != tc.exit {
 					t.Errorf("result exitCode %d, want %d", r.ExitCode, tc.exit)
@@ -186,11 +179,9 @@ func TestARunMakesEvalSpansFolderPrivateAgain(t *testing.T) {
 	replay := s.newReplayAdapter("replay", answerEvents("Port Amsel"), "", 0)
 	replay.register("replay")
 	planPath := s.writePlan("plan.json", planFor(s.writeSuite("evals/geo.json", oneCaseSuite), "replay"))
-	// Others may read EvalSpan's folder; the next write makes it 0700 again.
 	if err := os.Chmod(s.env["EVALSPAN_HOME"], 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// Control: preview writes nothing, so the folder stays as it is.
 	if _, res := s.runJSON("preview", planPath); res.exit != 0 {
 		t.Fatalf("preview: exit %d", res.exit)
 	}
@@ -223,7 +214,6 @@ func TestARunRefusesABatchesFolderOthersCanWrite(t *testing.T) {
 	if replay.runs() != 0 {
 		t.Errorf("launched %d", replay.runs())
 	}
-	// Control: once it is private again, the same run launches.
 	if err := os.Chmod(batches, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -235,7 +225,6 @@ func TestARunRefusesABatchesFolderOthersCanWrite(t *testing.T) {
 func TestCannotLaunchWithoutPublishingTheBatchID(t *testing.T) {
 	t.Parallel()
 	s, replay, plan := confirmSetup(t)
-	// Use a read-only descriptor instead of a full filesystem.
 	res := s.runInTerminal("y\n", "/bin/sh", "-c", `exec "$@" 2</dev/null`, "run", evalspanBin, "--json", "1", "run", plan)
 	if res.exit != 6 || !strings.Contains(res.stdout, `"code":"batch_id_unwritable"`) || replay.runs() != 0 {
 		t.Errorf("exit %d, launches %d, terminal %s", res.exit, replay.runs(), res.stdout)
@@ -313,8 +302,6 @@ func TestALinkInPlaceOfHarnessOutputIsNeverFollowed(t *testing.T) {
 
 			res := s.runAnswering("y\n", "--json", "1", "run", planPath)
 			r := decodeResult(t, res.stdout)
-			// The file the link points to is untouched, and the trial says why it
-			// can't be trusted.
 			if info, err := os.Stat(outside); err != nil || info.Mode().Perm() != 0o644 {
 				t.Errorf("the linked file changed: %v %v", info, err)
 			}
@@ -322,8 +309,6 @@ func TestALinkInPlaceOfHarnessOutputIsNeverFollowed(t *testing.T) {
 				t.Errorf("exit %d, trial %+v", res.exit, trial)
 			}
 
-			// Control: the same plan with an adapter that leaves its output in
-			// place completes, and the outside file is still untouched.
 			if err := os.WriteFile(replay.fixture, data, 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -364,11 +349,9 @@ func TestALinkInPlaceOfTheLaunchLogIsNeverWritten(t *testing.T) {
 		if err != nil || info.Mode().Perm() != 0o644 || string(data) != outsideText {
 			t.Errorf("linked %v: the outside file changed: %v %v %q", linked, info, err, data)
 		}
-		// A run that can't keep its launch log is EvalSpan's failure.
 		if linked && res.exit != 6 {
 			t.Errorf("linked: exit %d, want 6\n%s", res.exit, res.stdout)
 		}
-		// Control: without the link the same run passes.
 		if !linked && res.exit != 0 {
 			t.Errorf("not linked: exit %d\n%s", res.exit, res.stdout)
 		}

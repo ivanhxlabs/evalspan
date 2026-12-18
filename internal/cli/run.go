@@ -13,7 +13,6 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/plan"
 )
 
-// previewData is what `preview` reports and `run` shows before asking.
 type previewData struct {
 	Plan     string          `json:"plan"`
 	Cases    []previewCase   `json:"cases"`
@@ -54,7 +53,6 @@ type previewLaunches struct {
 	Total  int `json:"total"`
 }
 
-// prepared is a plan checked against the registered adapters.
 type prepared struct {
 	plan    *plan.Plan
 	regs    map[string]adapter.Registration
@@ -69,9 +67,6 @@ func (p *prepared) close() {
 	}
 }
 
-// prepare reads the plan and resolves each target's adapter. It never runs
-// an adapter's `run`, and never sends anything to a model. A project file
-// names an adapter, but only `adapter register` can bind it to a program.
 func prepare(c commandContext, usage string) (*prepared, *Error) {
 	if len(c.args) != 1 || len(c.passthrough) != 0 {
 		return nil, usageError("invalid_arguments", "usage: %s", usage)
@@ -110,7 +105,6 @@ func prepare(c commandContext, usage string) (*prepared, *Error) {
 		}
 		pr.regs[t.Name] = reg
 		pt.Program = strings.Join(append([]string{reg.Program}, quoteAll(reg.Args)...), " ")
-		// describe sends nothing to a model, so the preview stays offline.
 		desc, err := adapter.Describe(reg, folder, c.env.Getenv, c.env.Stderr)
 		if err != nil {
 			pr.close()
@@ -228,8 +222,6 @@ func runCommand(c commandContext) int {
 	return result.ExitCode
 }
 
-// batchError keeps the code and advice for a folder another account can
-// change, and reports anything else as EvalSpan failing to save the batch.
 func batchError(err error) *Error {
 	var unsafe *home.UnsafeError
 	if errors.As(err, &unsafe) {
@@ -297,7 +289,6 @@ func formatResult(r batch.Result) string {
 	var b strings.Builder
 	for _, e := range r.Evaluations {
 		for _, t := range e.Trials {
-			// What was asked, expected and seen come before any verdict.
 			fmt.Fprintf(&b, "%s on %s, trial %d\n", terminalText(t.Case), terminalText(e.Target), t.Trial)
 			fmt.Fprintf(&b, "  asked: %s\n", terminalText(t.Asked))
 			for _, f := range t.Findings {
@@ -323,7 +314,6 @@ func formatResult(r batch.Result) string {
 	return b.String()
 }
 
-// Keep each untrusted value on one line, without terminal or bidi controls.
 func terminalText(s string) string {
 	var b strings.Builder
 	for _, r := range s {

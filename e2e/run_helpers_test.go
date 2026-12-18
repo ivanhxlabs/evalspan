@@ -9,15 +9,11 @@ import (
 	"testing"
 )
 
-// replayAdapter is a scripted adapter that also replays one attempt for
-// `run`, and records each request EvalSpan sent it.
 type replayAdapter struct {
 	*scriptedAdapter
 	requests string
 }
 
-// newReplayAdapter writes a fixture with validDescribe and a run that prints
-// events, writes harnessOutput and exits with exit.
 func (s *sandbox) newReplayAdapter(name string, events []string, harnessOutput string, exit int) *replayAdapter {
 	s.t.Helper()
 	a := &replayAdapter{scriptedAdapter: s.newScriptedAdapter(name, validDescribe)}
@@ -33,7 +29,6 @@ func (a *replayAdapter) setRun(events []string, harnessOutput string, exit int) 
 		if json.Valid([]byte(e)) {
 			raw = append(raw, json.RawMessage(e))
 		} else {
-			// Printed verbatim by the adapter.
 			quoted, _ := json.Marshal(e)
 			raw = append(raw, quoted)
 		}
@@ -50,7 +45,6 @@ func (a *replayAdapter) command() []string {
 	return append(a.scriptedAdapter.command(), "--requests", a.requests)
 }
 
-// register registers the adapter under name.
 func (a *replayAdapter) register(name string) {
 	a.s.t.Helper()
 	args := append([]string{"adapter", "register", name}, a.command()...)
@@ -60,7 +54,6 @@ func (a *replayAdapter) register(name string) {
 	}
 }
 
-// runs is how many times `run` was started.
 func (a *replayAdapter) runs() int {
 	a.s.t.Helper()
 	data, err := os.ReadFile(a.log)
@@ -73,7 +66,6 @@ func (a *replayAdapter) runs() int {
 	return strings.Count(string(data), "run\n")
 }
 
-// requestsSent are the requests the adapter read on stdin, one per launch.
 func (a *replayAdapter) requestsSent() []string {
 	a.s.t.Helper()
 	data, err := os.ReadFile(a.requests)
@@ -86,8 +78,6 @@ func (a *replayAdapter) requestsSent() []string {
 	return strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
 }
 
-// Invented events for one attempt that ends normally with answer as the
-// caller's final answer.
 func answerEvents(answer string) []string {
 	text, _ := json.Marshal(answer)
 	return []string{
@@ -99,22 +89,17 @@ func answerEvents(answer string) []string {
 	}
 }
 
-// writeSuite writes a native suite and returns its path relative to the
-// sandbox.
 func (s *sandbox) writeSuite(rel, content string) string {
 	s.t.Helper()
 	s.writeFile(rel, content, 0o600)
 	return rel
 }
 
-// writePlan writes a plan in the sandbox and returns its path.
 func (s *sandbox) writePlan(rel, content string) string {
 	s.t.Helper()
 	return s.writeFile(rel, content, 0o600)
 }
 
-// oneCaseSuite is an invented native suite with one case and one regex check
-// on the final answer.
 const oneCaseSuite = `{
   "version": 1,
   "evals": [
@@ -129,7 +114,6 @@ const oneCaseSuite = `{
   ]
 }`
 
-// planFor is a plan that runs suite on one target with adapter.
 func planFor(suite, adapterName string) string {
 	return `{
   "version": 1,
@@ -138,7 +122,6 @@ func planFor(suite, adapterName string) string {
 }`
 }
 
-// runResult is the part of a batch result the tests read.
 type runResult struct {
 	Batch       string         `json:"batch"`
 	Outcome     string         `json:"outcome"`
@@ -179,7 +162,6 @@ func decodeResult(t *testing.T, stdout string) runResult {
 	return r
 }
 
-// onlyTrial returns the single trial in a one-trial result.
 func (r runResult) onlyTrial(t *testing.T) resultTrial {
 	t.Helper()
 	if len(r.Evaluations) != 1 || len(r.Evaluations[0].Trials) != 1 {

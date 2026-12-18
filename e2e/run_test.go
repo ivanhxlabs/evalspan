@@ -21,7 +21,6 @@ func TestRunOneCaseAndSeeItsFinding(t *testing.T) {
 	if res.exit != 0 {
 		t.Fatalf("run: exit %d\nstdout: %s\nstderr: %s\nterminal: %s", res.exit, res.stdout, res.stderr, res.terminal)
 	}
-	// The batch ID is on stderr at the start, and stdout is one JSON object.
 	m := batchLine.FindStringSubmatch(res.stderr)
 	if m == nil {
 		t.Fatalf("no batch ID on stderr: %q", res.stderr)
@@ -44,7 +43,6 @@ func TestRunOneCaseAndSeeItsFinding(t *testing.T) {
 		t.Errorf("the adapter ran %d times, want 1", replay.runs())
 	}
 
-	// show opens the same result later.
 	env, shown := s.runJSON("show", r.Batch)
 	if shown.exit != 0 {
 		t.Fatalf("show: exit %d\n%s%s", shown.exit, shown.stdout, shown.stderr)
@@ -55,7 +53,6 @@ func TestRunOneCaseAndSeeItsFinding(t *testing.T) {
 		t.Errorf("show = %s", shown.stdout)
 	}
 
-	// Control: the same case with an answer that doesn't match fails, exit 1.
 	replay.setRun(answerEvents("The capital of Veloria is Lindmark."), "", 0)
 	res = s.runAnswering("y\n", "--json", "1", "run", planPath)
 	r = decodeResult(t, res.stdout)
@@ -69,7 +66,6 @@ func TestShowWithAnUnknownIDIsAnError(t *testing.T) {
 	s := newSandbox(t)
 	env, res := s.runJSON("show", "b-20260101-000000-00000000")
 	expectError(t, env, res, 2, "not_found")
-	// Control: a path is never an ID.
 	env, res = s.runJSON("show", "../../etc")
 	expectError(t, env, res, 2, "not_found")
 }

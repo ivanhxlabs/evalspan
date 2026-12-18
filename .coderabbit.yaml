@@ -7,27 +7,21 @@ tone_instructions: >-
 reviews:
   profile: chill
   high_level_summary: true
-  high_level_summary_in_walkthrough: true   # leave the PR body to its author
+  high_level_summary_in_walkthrough: true
   poem: false
   in_progress_fortune: false
-  suggested_labels: false                   # labels here are issue triage roles
+  suggested_labels: false
   suggested_reviewers: false
-  assess_linked_issues: true                # tickets carry the acceptance criteria
+  assess_linked_issues: true
   related_issues: true
   related_prs: true
   enable_prompt_for_ai_agents: true
   fail_commit_status: false
 
-  # Essentials bills every reviewed push, so only the first push is reviewed automatically: open the PR
-  # as a draft and mark it ready when it is. After that, push the fixes together and comment
-  # `@coderabbitai review`. Pushing again while a review runs throws that review away, and it still counts.
   auto_review:
-    enabled: true
-    drafts: false
+    enabled: false
     auto_incremental_review: false
-    base_branches: []                       # default branch only; add an integration branch here if one is used
-    ignore_title_keywords: ["wip", "do not review"]
-    ignore_usernames: ["dependabot[bot]"]   # action bumps are checked by actionlint and zizmor in CI
+    base_branches: []
 
   path_filters:
     - "!**/go.sum"
@@ -86,8 +80,6 @@ reviews:
         commit SHA. `persist-credentials: false` on checkout. No `pull_request_target` with a checkout of the
         PR head. No provider keys or harness sign-in in any workflow: CI never runs a live trial or a live judge.
 
-  # Essentials includes 3 pre-merge checks per review, built-in and custom together; more cost credits.
-  # Custom checks on Essentials depend on the public-repo exception, and run in list order.
   pre_merge_checks:
     title:
       mode: "off"
@@ -111,14 +103,14 @@ reviews:
           ID, private filesystem path (such as /Users/<name>/ or /home/<name>/), raw harness session log or
           proprietary prompt. Invented placeholders are fine. Pass otherwise.
 
-  finishing_touches:                        # code comes through tickets and their tests, not bot commits
+  finishing_touches:
     unit_tests: { enabled: false }
     autofix: { enabled: false }
     simplify: { enabled: false }
     fix_ci: { enabled: false }
     resolve_merge_conflict: { enabled: false }
 
-  tools:                                    # golangci-lint, actionlint and zizmor run in CI with pinned versions
+  tools:
     golangci-lint: { enabled: false }
     gitleaks: { enabled: true }
     actionlint: { enabled: false }
@@ -126,13 +118,13 @@ reviews:
     shellcheck: { enabled: true }
     osvScanner: { enabled: true }
     yamllint: { enabled: true }
-    skillspector: { enabled: true }         # the companion is an Agent Skill
-    markdownlint: { enabled: false }        # one-line paragraphs trip MD013; revisit with a .markdownlint.yaml
-    languagetool: { enabled: false }        # the docs follow their own house style
+    skillspector: { enabled: true }
+    markdownlint: { enabled: false }
+    languagetool: { enabled: false }
 
 knowledge_base:
   code_guidelines:
-    enabled: true                           # AGENTS.md is read by default
+    enabled: true
     filePatterns:
       - "docs/first-release-spec.md"
       - "GLOSSARY.md"
@@ -144,8 +136,8 @@ knowledge_base:
 
 issue_enrichment:
   auto_enrich: { enabled: false }
-  planning: { enabled: false }              # tickets are written deliberately; no bot plans on issues
+  planning: { enabled: false }
 
 chat:
   art: false
-  allow_non_org_members: false              # only collaborators can open PRs
+  allow_non_org_members: false
