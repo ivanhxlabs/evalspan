@@ -139,7 +139,6 @@ func Find(getenv func(string) string) (*Harness, error) {
 	return h, nil
 }
 
-
 func lookPath(name, path string) (string, error) {
 	for _, dir := range strings.Split(path, ":") {
 		if dir == "" || !strings.HasPrefix(dir, "/") {
