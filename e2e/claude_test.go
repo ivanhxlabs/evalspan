@@ -664,3 +664,48 @@ func TestEndlessOutputFromClaudeCodesOwnCommandsIsCapped(t *testing.T) {
 		})
 	}
 }
+
+func TestALinkTheTrialReplacedIsLeftAlone(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		replace bool
+	}{{"replaced", true}, {"untouched (control)", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := newClaudeWorld(t, false, "--reply", "Port Amsel")
+			stand := filepath.Join(w.bin, "claude")
+			if err := os.Remove(stand); err != nil {
+				t.Fatal(err)
+			}
+			elsewhere := filepath.Join(w.dir, "elsewhere")
+			if err := os.MkdirAll(elsewhere, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			record := filepath.Join(w.dir, "trial-home")
+			swap := ""
+			if tc.replace {
+				swap = "rm \"$HOME/.claude\" && ln -s '" + elsewhere + "' \"$HOME/.claude\"\n"
+			}
+			script := "#!/bin/sh\nif [ \"$1\" = -p ]; then echo \"$HOME\" > '" + record + "'\n" + swap + "fi\nexec '" + claudeBin + "' \"$@\"\n"
+			if err := os.WriteFile(stand, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			planPath := w.writePlan("plan.json", claudePlan(w.writeSuite("evals/geo.json", claudeSuite), ""))
+			w.runAnswering("y\n", "--json", "1", "run", planPath)
+			data, err := os.ReadFile(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			link := filepath.Join(strings.TrimSpace(string(data)), ".claude")
+			target, err := os.Readlink(link)
+			if tc.replace {
+				if err != nil || target != elsewhere {
+					t.Errorf("the replaced link %s was removed or changed: %q, %v", link, target, err)
+				}
+			} else if !os.IsNotExist(err) {
+				t.Errorf("control: the link %s is still there: %q, %v", link, target, err)
+			}
+		})
+	}
+}

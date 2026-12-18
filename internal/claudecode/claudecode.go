@@ -165,7 +165,12 @@ func baseEnv(getenv func(string) string, home string) []string {
 
 type trialHome struct {
 	dir   string
-	links []string
+	links []homeLink
+}
+
+type homeLink struct {
+	path   string
+	target string
 }
 
 func newTrialHome(getenv func(string) string) (*trialHome, error) {
@@ -244,14 +249,14 @@ func (t *trialHome) link(rel, target string) error {
 		}
 		return err
 	}
-	t.links = append(t.links, path)
+	t.links = append(t.links, homeLink{path: path, target: target})
 	return nil
 }
 
 func (t *trialHome) unlink() error {
 	var errs []error
-	for _, path := range t.links {
-		info, err := os.Lstat(path)
+	for _, l := range t.links {
+		info, err := os.Lstat(l.path)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
@@ -259,11 +264,11 @@ func (t *trialHome) unlink() error {
 			errs = append(errs, err)
 			continue
 		}
-		if info.Mode()&fs.ModeSymlink == 0 {
-			errs = append(errs, fmt.Errorf("%s isn't the link EvalSpan made any more, so it was left alone", path))
+		if target, rerr := os.Readlink(l.path); info.Mode()&fs.ModeSymlink == 0 || rerr != nil || target != l.target {
+			errs = append(errs, fmt.Errorf("%s isn't the link EvalSpan made any more, so it was left alone", l.path))
 			continue
 		}
-		if err := os.Remove(path); err != nil {
+		if err := os.Remove(l.path); err != nil {
 			errs = append(errs, err)
 		}
 	}
