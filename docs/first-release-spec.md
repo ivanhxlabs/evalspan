@@ -1,5 +1,7 @@
 # EvalSpan's first release
 
+<!-- markdownlint-disable-file MD029 -->
+
 **Nothing here is built.** This is what to build, in the words of [the glossary](../GLOSSARY.md). Where a statement rests on an experiment, it links to it. [What is unproven](#what-the-evidence-does-and-doesnt-show) is listed at the end.
 
 The reasons behind each choice are on [the map](https://github.com/ivanhxlabs/evalspan/issues/3). Where they differ from this file, this file wins. A requirement that isn't here isn't in the first release.

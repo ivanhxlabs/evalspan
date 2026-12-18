@@ -1,5 +1,4 @@
 default: true
 MD013: false
-MD029: false
 MD041:
   front_matter_title: "^\\s*name\\s*[:=]"
