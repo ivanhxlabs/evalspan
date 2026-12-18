@@ -85,19 +85,20 @@ func waitInTerminal(ctx context.Context, cmd *exec.Cmd, terminal *os.File, drain
 
 func TestTerminalTimeouts(t *testing.T) {
 	t.Parallel()
-	s := newSandbox(t)
-	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+	s, replay, planPath := confirmSetup(t)
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/bin/sh", "-c", "echo started; exec sleep 10")
+	cmd := exec.CommandContext(ctx, evalspanBin, "run", planPath)
 	cmd.Env = s.environ()
+	cmd.Dir = s.dir
 	terminal, err := pty.Start(cmd)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = terminal.Close() }()
 	res, err := waitInTerminal(ctx, cmd, terminal, time.Second)
-	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(res.stdout, "started") {
-		t.Errorf("command timeout: output %q, error %v", res.stdout, err)
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(res.stdout, "[y/N]") || replay.runs() != 0 {
+		t.Errorf("command timeout: output %q, error %v, launches %d", res.stdout, err, replay.runs())
 	}
 	master, slave, err := pty.Open()
 	if err != nil {
@@ -105,30 +106,33 @@ func TestTerminalTimeouts(t *testing.T) {
 	}
 	defer func() { _ = master.Close() }()
 	defer func() { _ = slave.Close() }()
-	cmd = exec.CommandContext(t.Context(), "/bin/sh", "-c", "echo done")
-	cmd.Env, cmd.Stdout = s.environ(), slave
+	cmd = exec.CommandContext(t.Context(), evalspanBin, "--json", "1", "--help")
+	cmd.Env, cmd.Dir, cmd.Stdout = s.environ(), s.dir, slave
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	res, err = waitInTerminal(t.Context(), cmd, master, 50*time.Millisecond)
-	if !errors.Is(err, os.ErrDeadlineExceeded) || !strings.Contains(res.stdout, "done") {
+	if !errors.Is(err, os.ErrDeadlineExceeded) || !strings.Contains(res.stdout, `"ok":true`) {
 		t.Errorf("drain timeout: output %q, error %v", res.stdout, err)
 	}
 }
 
-func TestTerminalHelperGivesTheCommandATerminal(t *testing.T) {
+func TestTerminalHelperAnswersRunsConfirmation(t *testing.T) {
 	t.Parallel()
-	s := newSandbox(t)
-	probe := `if [ -t 0 ] && [ -t 1 ]; then read answer; echo "terminal:$answer"; else echo "no terminal"; exit 9; fi`
+	s, replay, planPath := confirmSetup(t)
 
-	res := s.runInTerminal("yes\n", "/bin/sh", "-c", probe)
-	if res.exit != 0 || !strings.Contains(res.stdout, "terminal:yes") {
-		t.Errorf("in the terminal: exit %d, output %q", res.exit, res.stdout)
+	env, res := s.runJSON("run", planPath)
+	expectError(t, env, res, 5, "confirmation_needs_terminal")
+	if replay.runs() != 0 {
+		t.Fatalf("without a terminal the adapter launched %d times", replay.runs())
 	}
 
-	res = s.runProgram("/bin/sh", "-c", probe)
-	if res.exit != 9 || !strings.Contains(res.stdout, "no terminal") {
-		t.Errorf("without a terminal: exit %d, output %q", res.exit, res.stdout)
+	res = s.runInTerminal("y\n", evalspanBin, "--json", "1", "run", planPath)
+	if res.exit != 0 || !strings.Contains(res.stdout, "Launch 1 trials now? [y/N]") {
+		t.Errorf("in the terminal: exit %d, output %q", res.exit, res.stdout)
+	}
+	if replay.runs() != 1 {
+		t.Errorf("in the terminal the adapter launched %d times, want 1", replay.runs())
 	}
 }
 
