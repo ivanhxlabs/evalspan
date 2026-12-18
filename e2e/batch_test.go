@@ -321,6 +321,19 @@ func TestALinkInPlaceOfHarnessOutputIsNeverFollowed(t *testing.T) {
 			if trial := r.onlyTrial(t); res.exit != 3 || trial.Status != "adapter error" || !strings.Contains(trial.Problem, "harness output") {
 				t.Errorf("exit %d, trial %+v", res.exit, trial)
 			}
+
+			// Control: the same plan with an adapter that leaves its output in
+			// place completes, and the outside file is still untouched.
+			if err := os.WriteFile(replay.fixture, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			res = s.runAnswering("y\n", "--json", "1", "run", planPath)
+			if trial := decodeResult(t, res.stdout).onlyTrial(t); res.exit != 0 || trial.Status != "completed" {
+				t.Errorf("no link: exit %d, trial %+v", res.exit, trial)
+			}
+			if got, err := os.ReadFile(outside); err != nil || string(got) != "the maintainer's own file\n" {
+				t.Errorf("no link: the outside file changed: %q %v", got, err)
+			}
 		})
 	}
 }
