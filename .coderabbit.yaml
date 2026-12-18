@@ -19,12 +19,9 @@ reviews:
   fail_commit_status: false
 
   auto_review:
-    enabled: true
-    drafts: false
+    enabled: false
     auto_incremental_review: false
     base_branches: []
-    ignore_title_keywords: ["wip", "do not review"]
-    ignore_usernames: ["dependabot[bot]"]
 
   path_filters:
     - "!**/go.sum"
