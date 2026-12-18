@@ -141,10 +141,21 @@ func readSuite(alias, where, dir string, data []byte) ([]Case, error) {
 			if script == "" || filepath.IsAbs(script) || slices.Contains(strings.Split(script, "/"), "..") {
 				return fail(`%s: "setup" must be a path inside the suite's folder, not %q`, at, script)
 			}
-			c.Setup = filepath.Join(dir, script)
-			if _, err := readRegular(c.Setup); err != nil {
+			resolved, err := filepath.EvalSymlinks(filepath.Join(dir, script))
+			if err != nil {
 				return fail(`%s: can't read the setup script %q: %v`, at, script, err)
 			}
+			realDir, err := filepath.EvalSymlinks(dir)
+			if err != nil {
+				return fail(`%s: can't resolve the suite's folder: %v`, at, err)
+			}
+			if !strings.HasPrefix(resolved, realDir+"/") {
+				return fail(`%s: the setup script %q resolves to %s, outside the suite's folder`, at, script, resolved)
+			}
+			if _, err := readRegular(resolved); err != nil {
+				return fail(`%s: can't read the setup script %q: %v`, at, script, err)
+			}
+			c.Setup = resolved
 		}
 		if nc.Env != nil {
 			for name := range *nc.Env {

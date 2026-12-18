@@ -536,6 +536,10 @@ func TestClaudeCodeTargetsAreReadStrictly(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t)
 	s.writeFile("evals/setup.sh", "true\n", 0o600)
+	outside := s.writeFile("outside.sh", "true\n", 0o600)
+	if err := os.Symlink(outside, filepath.Join(s.dir, "evals", "escape.sh")); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name  string
 		suite string
@@ -549,6 +553,7 @@ func TestClaudeCodeTargetsAreReadStrictly(t *testing.T) {
 		{name: "setup outside the suite", suite: `"setup": "../setup.sh",`, code: "case_invalid"},
 		{name: "absolute setup", suite: `"setup": "/bin/true",`, code: "case_invalid"},
 		{name: "missing setup", suite: `"setup": "absent.sh",`, code: "case_invalid"},
+		{name: "setup linked outside the suite", suite: `"setup": "escape.sh",`, code: "case_invalid"},
 	} {
 		suite := strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, `+tc.suite, 1)
 		plan := claudePlan(s.writeSuite("evals/geo.json", suite), tc.extra)
