@@ -863,3 +863,18 @@ func TestAdapterListShowsTheBuiltInClaudeCode(t *testing.T) {
 		}
 	}
 }
+
+func TestALaterFailedResultLeavesNoAnswer(t *testing.T) {
+	t.Parallel()
+	w := newClaudeWorld(t, false, "--reply", "Port Amsel")
+	w.replayStream(
+		`{"type":"assistant","message":{"model":"claude-veloria-1"},"parent_tool_use_id":null}`,
+		`{"type":"result","subtype":"success","is_error":false,"result":"Port Amsel","terminal_reason":"completed","usage":{"input_tokens":1,"output_tokens":1},"total_cost_usd":0}`,
+		`{"type":"result","subtype":"error_during_execution","is_error":true,"result":"it broke","terminal_reason":"api_error","usage":{"input_tokens":1,"output_tokens":1},"total_cost_usd":0}`,
+	)
+	planPath := w.writePlan("plan.json", claudePlan(w.writeSuite("evals/geo.json", claudeSuite), ""))
+	res, trial := w.runClaude(planPath)
+	if res.exit != 3 || trial.Answer != nil || trial.Findings[0].Outcome != "inconclusive" {
+		t.Errorf("exit %d, answer %v, finding %+v", res.exit, trial.Answer, trial.Findings[0])
+	}
+}

@@ -88,6 +88,7 @@ func (t *translator) line(raw []byte) {
 		var r streamResult
 		if json.Unmarshal(raw, &r) == nil {
 			t.result = &r
+			t.final = nil
 			if r.Result != nil && !r.IsError {
 				t.final = r.Result
 			}
