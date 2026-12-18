@@ -242,6 +242,35 @@ cat fixtures/notes.txt >> made-by-setup.txt
 	}
 }
 
+func TestTheSetupScriptGetsOnlyASmallFixedEnvironment(t *testing.T) {
+	t.Parallel()
+	s, replay, planPath := workspaceSetup(t)
+	record := replay.recordWorkspace(answerEvents("Port Amsel"), nil)
+	s.env["LC_ALL"] = "C"
+	s.env["TZ"] = "UTC"
+	s.env["EVAL_TOKEN"] = "invented-token"
+	s.writeFile("evals/setup.sh", "env | cut -d= -f1 | sort > env-names.txt\nprintf '%s' \"$HOME\" > home.txt\n", 0o600)
+	s.writeSuite("evals/geo.json", suiteWith(`"setup": "setup.sh",`, ""))
+	s.writePlan("plan.json", planFor("evals/geo.json", "replay"))
+	if _, res := runConfirmed(t, s, planPath); res.exit != 0 {
+		t.Fatalf("run: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
+	}
+	seen := readWorkspaceRecord(t, record)
+	allowed := map[string]bool{"PATH": true, "HOME": true, "TMPDIR": true, "TERM": true, "PWD": true, "SHLVL": true, "_": true, "OLDPWD": true}
+	for name := range strings.FieldsSeq(seen.Files["env-names.txt"]) {
+		if !allowed[name] {
+			t.Errorf("the setup script got %s", name)
+		}
+	}
+	if !strings.Contains(seen.Files["env-names.txt"], "PATH") || !strings.Contains(seen.Files["env-names.txt"], "TERM") {
+		t.Errorf("the setup script's environment lacks PATH or TERM: %q", seen.Files["env-names.txt"])
+	}
+	home := seen.Files["home.txt"]
+	if home == "" || home == s.env["HOME"] || strings.HasPrefix(seen.Workspace, home+"/") {
+		t.Errorf("the setup script's HOME is %q, want the trial's own home beside workspace %q", home, seen.Workspace)
+	}
+}
+
 func TestAFailedSetupIsASetupErrorNotAFailedCheck(t *testing.T) {
 	t.Parallel()
 	s, replay, planPath := workspaceSetup(t)

@@ -148,11 +148,6 @@ func (f *Folders) RunSetup(s *plan.Setup, getenv func(string) string) ([]byte, e
 	cmd := exec.Command("/bin/bash", s.Path) //nolint:gosec // G204: the setup script the case names, which the maintainer confirmed in the preview.
 	cmd.Dir = f.Workspace
 	cmd.Env = []string{"HOME=" + f.Home, "TMPDIR=" + f.Root, "TERM=dumb", "PATH=" + getenv("PATH")}
-	for _, k := range []string{"LANG", "LC_ALL", "LC_CTYPE", "USER", "LOGNAME", "TZ"} {
-		if v := getenv(k); v != "" {
-			cmd.Env = append(cmd.Env, k+"="+v)
-		}
-	}
 	cmd.Stdin = nil
 	out := &capped{limit: maxSetupOutput}
 	cmd.Stdout, cmd.Stderr = out, out
