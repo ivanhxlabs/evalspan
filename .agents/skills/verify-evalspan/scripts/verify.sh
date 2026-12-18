@@ -64,7 +64,7 @@ sandbox_env() {
   echo "LANG=C"
   echo "HOME=$run/sandbox/home"
   echo "EVALSPAN_HOME=$run/sandbox/evalspan-home"
-  echo "TMPDIR=$run/sandbox/tmp"
+  [ -f "$run/claude.env" ] || echo "TMPDIR=$run/sandbox/tmp"
 }
 
 # in_sandbox RUN PROGRAM ARG..: run with only the sandbox environment.
@@ -302,11 +302,18 @@ cmd_claude() {
   proxy=$(sed -n 's/.*"proxy":"\([^"]*\)".*/\1/p' "$run/fake-model/ready")
   access=$(sed -n 's/.*"accessToken":"\([^"]*\)".*/\1/p' "$run/fake-model/ready")
   refresh=$(sed -n 's/.*"refreshToken":"\([^"]*\)".*/\1/p' "$run/fake-model/ready")
-  printf 'USER=maintainer\nHTTPS_PROXY=%s\nNODE_EXTRA_CA_CERTS=%s\n' "$proxy" "$run/fake-model/ca.pem" >"$run/claude.env"
+  local tmp
+  tmp=$(mktemp -d /tmp/t.XXXXXX)
+  echo "$tmp" >"$run/fake-model/tmpdir"
+  printf 'USER=maintainer\nHTTPS_PROXY=%s\nNODE_EXTRA_CA_CERTS=%s\nTMPDIR=%s\n' "$proxy" "$run/fake-model/ca.pem" "$tmp" >"$run/claude.env"
   home=$run/sandbox/home
   expires=4102444800000; [ "${EXPIRED:-}" = 1 ] && expires=1000
-  cred='{"claudeAiOauth":{"accessToken":"'$access'","refreshToken":"'$refresh'","expiresAt":'$expires',"scopes":["user:inference","user:profile"],"subscriptionType":"'${SUBSCRIPTION:-pro}'"}}'
-  [ "${SUBSCRIPTION-x}" = "" ] && cred=${cred/,\"subscriptionType\":\"\"/}
+  local subscription=',"subscriptionType":"pro"'
+  if [ "${SUBSCRIPTION+set}" = set ]; then
+    subscription=''
+    [ -n "$SUBSCRIPTION" ] && subscription=',"subscriptionType":"'$SUBSCRIPTION'"'
+  fi
+  cred='{"claudeAiOauth":{"accessToken":"'$access'","refreshToken":"'$refresh'","expiresAt":'$expires',"scopes":["user:inference","user:profile"]'$subscription'}}'
   mkdir -p "$home/.claude"
   [ -f "$home/.claude.json" ] || echo '{"hasCompletedOnboarding": true}' >"$home/.claude.json"
   if [ "$(uname -s)" = Darwin ]; then
@@ -343,6 +350,10 @@ SPY
 
 stop_fake_model() {
   local run=$1 pid
+  if [ -f "$run/fake-model/tmpdir" ]; then
+    case "$(cat "$run/fake-model/tmpdir")" in /tmp/t.*) rm -rf "$(cat "$run/fake-model/tmpdir")" ;; esac
+    rm -f "$run/fake-model/tmpdir"
+  fi
   [ -f "$run/fake-model/pid" ] || return 0
   pid=$(cat "$run/fake-model/pid")
   kill "$pid" 2>/dev/null || true
