@@ -9,7 +9,7 @@ EvalSpan keeps everything it saves, adapter registrations included, in `~/.evals
 - `home-relative` refuses a relative `EVALSPAN_HOME` (exit 2 `invalid_home`).
 - `home-in-repo` refuses a folder inside a Git repository, also through a symlink (exit 2 `home_in_repository`).
 - `home-unusable` refuses a folder under a regular file (exit 6 `home_unavailable`) without launching the adapter.
-- `home-private` makes the folder 0700 and `adapters.json` 0600 under `umask 000`.
+- `home-private` makes the folder 0700 and `adapters.json` 0600 under `umask 000`. A folder that was loosened by hand is read as long as only its owner can write it, and the next `run` sets it back to 0700.
 
 ## How to get to it (user POV)
 
@@ -27,6 +27,7 @@ Preconditions:
 - **In a repository.** `verify.sh exec "$RUN" git-init -- /usr/bin/git init -q "$RUN/sandbox/work/repo"`, then `verify.sh exec "$RUN" in-repo -- /usr/bin/env EVALSPAN_HOME="$RUN/sandbox/work/repo/es" evalspan --json 1 adapter list`. Exit 2 `home_in_repository`, `nextAction` says to choose a folder outside any Git repository.
 - **Unusable.** `verify.sh exec "$RUN" blocker -- /usr/bin/touch "$RUN/sandbox/work/blocker"`, then register with `EVALSPAN_HOME="$RUN/sandbox/work/blocker/es"` and `--log "$L"`. Exit 6 `home_unavailable`; `$L` gains no line.
 - **Private under an open umask.** In a fresh run (a new `launch`), make this the first register, so the folder is created under `umask 000` rather than reused: `verify.sh exec "$RUN" umask -- /bin/sh -c 'umask 000; exec evalspan adapter register priv scripted-adapter --fixture "$0"' "$F"`. `evalspan-home.ls` shows `drwx------` and `-rw-------`.
+- **A run restores privacy.** With `replay` registered from `answer.json` (see run.md), `verify.sh exec "$RUN" loosen -- /bin/chmod 755 "$RUN/sandbox/evalspan-home"`, then `verify.sh answer "$RUN" run-loose $'y\n' -- --json 1 run plan.json`. Exit 0, and `ls -ld` on the folder shows `drwx------` again.
 
 ## Gotchas
 

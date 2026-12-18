@@ -4,7 +4,7 @@ A maintainer lists the registered adapters. For each, EvalSpan runs `describe` a
 
 ## Sub-features
 
-- `list-empty` says `No adapters are registered.` (JSON `{"adapters":[]}`).
+- `list-empty` says `No adapters are registered.` (JSON `"data":{"adapters":[]}`).
 - `list-described` shows each adapter's fresh description, sorted by name.
 - `list-describe-fails` keeps listing when one adapter's describe now fails, marking that entry with an error.
 - `list-registry-corrupt` refuses the whole list when the saved registrations can't be read (exit 6).

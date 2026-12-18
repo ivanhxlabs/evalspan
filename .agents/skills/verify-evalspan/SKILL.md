@@ -59,7 +59,7 @@ Read-only. It checks that both binaries exist, that they were built from the che
 
 stdout and stderr stay separate files, and what the terminal showed is saved as `terminal` in the step folder, so you can show the question never reached stdout. To add a variable such as `CLAUDECODE` for one `answer` step, prefix the step with it: `ANSWER_ENV='CLAUDECODE=1' verify.sh answer ...` (space-separated `NAME=value` words).
 
-Prefer `--json 1` for assertions: stdout is exactly one object `{"version":1,"action":...,"ok":...,"data"|"error":{code,message,nextAction}}`. Assert on `error.code` and the exit code, never on message wording. Exit codes: 0 ok, 2 invalid request, 5 refused, 6 EvalSpan failed. Check the plain-text form once per feature too, because that is what a maintainer reads.
+Prefer `--json 1` for assertions: stdout is exactly one object `{"version":1,"action":...,"ok":...,"data"|"error":{code,message,nextAction}}`. Assert on `error.code` and the exit code, never on message wording. Exit codes: 0 ok, 2 invalid request, 5 refused, 6 EvalSpan failed; `run` adds 1 (a check failed), 3 (incomplete) and 4 (both). Check the plain-text form once per feature too, because that is what a maintainer reads.
 
 A typical register, using the fixture (`scripted-adapter` resolves through the sandbox PATH; `--log` makes the adapter append each launch, so you can count launches):
 

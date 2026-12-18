@@ -1,10 +1,10 @@
 # Output and exit codes
 
-Every command writes plain text for a person, or with `--json 1` exactly one versioned JSON object on stdout for a script. Exit codes are shared: 0 ok, 2 invalid request, 5 refused, 6 EvalSpan failed.
+Every command writes plain text for a person, or with `--json 1` exactly one versioned JSON object on stdout for a script. Exit codes are shared: 0 ok, 2 invalid request, 5 refused, 6 EvalSpan failed. `run` also uses 1, 3 and 4 for its outcome (see run.md).
 
 ## Sub-features
 
-- `json-envelope` writes `{"version":1,"action":...,"ok":...}` with `data` or `error{code,message,nextAction}`.
+- `json-envelope` writes `{"version":1,"action":...,"ok":...}` with `data` or `error{code,message}`, plus `nextAction` and `details` when there are any. `action` is `null` when no command was recognised.
 - `json-version` refuses any `--json` version but `1` before doing anything (`json_version_unsupported`, `details.supported` `[1]`).
 - `help` prints usage with exit 0, also as JSON (`action` `help`).
 - `usage-errors` gives exit 2 for no command, unknown command or flag, and wrong arguments.
@@ -21,7 +21,7 @@ Preconditions:
 
 - Baseline run, `doctor` passes.
 
-- **Help.** `verify.sh run "$RUN" help -- --help`. Exit 0, usage lists `adapter list`, `adapter register`, `adapter remove`. `verify.sh run "$RUN" help-json -- --json 1 --help`: one object, `"action":"help","ok":true`, `data.usage` holds the same text.
+- **Help.** `verify.sh run "$RUN" help -- --help`. Exit 0, usage lists `preview`, `run`, `show`, `adapter list`, `adapter register` and `adapter remove`. `verify.sh run "$RUN" help-json -- --json 1 --help`: one object, `"action":"help","ok":true`, `data.usage` holds the same text.
 - **No command.** `verify.sh run "$RUN" none -- --json 1`. Exit 2 `missing_command`, `"action"` is `null`. Usage also goes to stderr.
 - **Unknown command and flag.** `... --json 1 rehearse` gives exit 2 `unknown_command`; `... --json 1 adapter list --shade` gives exit 2 `unknown_flag`. Both have `nextAction` `Run evalspan --help for the commands.`
 - **Bad JSON version.** `verify.sh run "$RUN" json2 -- --json 2 adapter list`. Exit 2 `json_version_unsupported`, `details.supported` `[1]`. `--json` with no value (`... adapter list --json`) gives exit 2, empty stdout and `--json needs a version` on stderr.
