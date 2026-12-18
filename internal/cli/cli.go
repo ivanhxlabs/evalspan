@@ -68,23 +68,19 @@ func Main(args []string, env Env) (code int) {
 		return out.success("help", map[string]string{"usage": usage}, usage)
 	}
 
-	if req.words[0] == "adapter" {
-		if len(req.words) < 2 {
+	table, key, args, name := commands, req.words[0], req.words[1:], req.words[0]
+	if key == "adapter" {
+		if len(args) == 0 {
 			return out.failure("", usageError("missing_command", "adapter needs a command: list, register or remove"))
 		}
-		action = "adapter." + req.words[1]
-		cmd, ok := adapterCommands[req.words[1]]
-		if !ok {
-			return out.failure("", usageError("unknown_command", "unknown command %q", "adapter "+req.words[1]))
-		}
-		return cmd(commandContext{env: env, out: out, action: action, args: req.words[2:], passthrough: req.passthrough})
+		table, key, args, name = adapterCommands, args[0], args[1:], "adapter "+args[0]
 	}
-	cmd, ok := commands[req.words[0]]
+	cmd, ok := table[key]
 	if !ok {
-		return out.failure("", usageError("unknown_command", "unknown command %q", req.words[0]))
+		return out.failure("", usageError("unknown_command", "unknown command %q", name))
 	}
-	action = req.words[0]
-	return cmd(commandContext{env: env, out: out, action: action, args: req.words[1:], passthrough: req.passthrough})
+	action = strings.Replace(name, " ", ".", 1)
+	return cmd(commandContext{env: env, out: out, action: action, args: args, passthrough: req.passthrough})
 }
 
 var commands = map[string]func(commandContext) int{
