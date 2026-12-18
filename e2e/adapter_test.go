@@ -526,3 +526,24 @@ func TestDescribeThatIsNotUTF8IsRefused(t *testing.T) {
 		t.Error("the refused adapter was registered")
 	}
 }
+
+func TestAdapterNeverReceivesEvalSpanHome(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	seen := filepath.Join(s.dir, "env")
+	program := s.writeFile("dump", "#!/bin/sh\nenv > '"+seen+"'\necho '"+validDescribe+"'\n", 0o700)
+	if res := s.run("adapter", "register", "dump", program); res.exit != 0 {
+		t.Fatal(res.stderr)
+	}
+	data, err := os.ReadFile(seen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := "\n" + string(data)
+	if !strings.Contains(env, "\nHOME="+s.env["HOME"]+"\n") {
+		t.Fatalf("the adapter didn't receive HOME:\n%s", data)
+	}
+	if strings.Contains(env, "\nEVALSPAN_HOME=") {
+		t.Errorf("the adapter received EVALSPAN_HOME:\n%s", data)
+	}
+}

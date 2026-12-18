@@ -10,7 +10,8 @@ on:
       - go.mod
       - go.sum
       - .golangci.yml
-      - "tools/modules/**"
+      - mise.toml
+      - "tools/**"
       - .github/workflows/go.yml
   push:
     branches: [main]
@@ -19,7 +20,8 @@ on:
       - go.mod
       - go.sum
       - .golangci.yml
-      - "tools/modules/**"
+      - mise.toml
+      - "tools/**"
       - .github/workflows/go.yml
   schedule:
     - cron: "41 6 * * 1" # weekly, on every platform
@@ -58,6 +60,10 @@ jobs:
           fi
       - name: go mod tidy
         run: go mod tidy -diff
+      - name: Tool versions match mise.toml
+        run: tools/ci/versions.sh
+      - name: Comment ratchet
+        run: go run ./tools/comments
       - name: go vet
         run: go vet ./...
       - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0

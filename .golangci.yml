@@ -5,12 +5,26 @@ linters:
   default: standard # errcheck, govet, ineffassign, staticcheck, unused
   enable:
     - bodyclose
+    - depguard
     - errorlint
+    - forbidigo
     - gosec
     - misspell
     - nolintlint
     - unconvert
   settings:
+    depguard:
+      rules:
+        e2e:
+          files: ["**/e2e/**"]
+          deny:
+            - pkg: github.com/ivanhxlabs/evalspan
+              desc: e2e tests drive the built executable, never EvalSpan's packages
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: ^(os|unix|syscall)\.Chmod$
+          msg: chmod an opened file or a directory descriptor, never a path that could have been replaced
     errcheck:
       exclude-functions:
         # Diagnostics to stderr. Writes to stdout are checked.
@@ -29,7 +43,7 @@ linters:
     rules:
       # Tests write fixtures to their own temporary folders.
       - path: _test\.go
-        linters: [gosec]
+        linters: [gosec, forbidigo]
 
 formatters:
   enable:
