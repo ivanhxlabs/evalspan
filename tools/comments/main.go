@@ -129,7 +129,7 @@ func isExempt(f string) bool {
 }
 
 func comments(f string) ([]comment, error) {
-	src, err := os.ReadFile(f)
+	src, err := os.ReadFile(f) //nolint:gosec // G304: f comes from git ls-files in the maintainer's own checkout.
 	if err != nil {
 		return nil, err
 	}

@@ -247,7 +247,7 @@ func (b *limitedBuffer) Write(p []byte) (int, error) {
 
 func Command(ctx context.Context, reg Registration, getenv func(string) string, subcommand string) *exec.Cmd {
 	args := append(slices.Clone(reg.Args), subcommand)
-	cmd := exec.CommandContext(ctx, reg.Program, args...)
+	cmd := exec.CommandContext(ctx, reg.Program, args...) //nolint:gosec // G204: launching the program the maintainer registered is the adapter boundary.
 	cmd.Dir = "/"
 	cmd.Env = []string{}
 	for _, k := range passedEnv {

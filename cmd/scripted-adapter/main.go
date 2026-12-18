@@ -90,7 +90,7 @@ func diagnosticln(stderr io.Writer, args ...any) {
 }
 
 func readFixture(path string) (fixture, error) {
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) //nolint:gosec // G304: the test harness names the fixture file on the command line.
 	if err != nil {
 		return fixture{}, fmt.Errorf("read fixture: %w", err)
 	}
@@ -102,7 +102,7 @@ func readFixture(path string) (fixture, error) {
 }
 
 func appendLine(path, line string) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600) //nolint:gosec // G304: the test harness names the requests log on the command line.
 	if err != nil {
 		return err
 	}
