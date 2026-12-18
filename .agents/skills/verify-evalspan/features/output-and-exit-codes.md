@@ -26,7 +26,7 @@ Preconditions:
 - **Unknown command and flag.** `... --json 1 rehearse` gives exit 2 `unknown_command`; `... --json 1 adapter list --shade` gives exit 2 `unknown_flag`. Both have `nextAction` `Run evalspan --help for the commands.`
 - **Bad JSON version.** `verify.sh run "$RUN" json2 -- --json 2 adapter list`. Exit 2 `json_version_unsupported`, `details.supported` `[1]`. `--json` with no value (`... adapter list --json`) gives exit 2, empty stdout and `--json needs a version` on stderr.
 - **Refused (5).** Register `replay` twice; the second is exit 5 `adapter_already_registered` (see adapter-register.md).
-- **Failed (6).** Register with `EVALSPAN_HOME` under a regular file (see evalspan-home.md). Exit 6 `home_unavailable`; the plain form's stderr starts `evalspan: `.
+- **Failed (6).** Register with `EVALSPAN_HOME` under a regular file (see evalspan-home.md). Exit 6 `home_unavailable`; the plain form's stderr starts with `evalspan:` and a space.
 - **Proof.** For each JSON step, `stdout` holds one line that parses as one object (`verify.sh exec "$RUN" parse -- /usr/bin/python3 -I -c 'import json,sys; json.load(open(sys.argv[1]))' "$RUN/evidence/NN-label/stdout"` exits 0).
 
 ## Gotchas
