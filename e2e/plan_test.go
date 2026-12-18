@@ -222,7 +222,7 @@ func TestSettingsAndChecksNotBuiltYetAreRefusedByName(t *testing.T) {
 			previewError(t, plan, strings.Replace(oneCaseSuite, `"pattern": "Port Amsel"`, `"pattern": "Port Amsel", `+field, 1), code, name)
 		})
 	}
-	for _, field := range []string{`"setup": "setup.sh"`, `"files": ["a.txt"]`, `"history": "h.json"`, `"max_turns": 3`} {
+	for _, field := range []string{`"files": ["a.txt"]`, `"history": "h.json"`, `"max_turns": 3`} {
 		name := strings.Split(field, `"`)[1]
 		t.Run("case field "+name, func(t *testing.T) {
 			t.Parallel()
@@ -243,15 +243,15 @@ func TestSettingsAndChecksNotBuiltYetAreRefusedByName(t *testing.T) {
 			previewError(t, strings.Replace(plan, `"version": 1,`, `"version": 1, `+field+`,`, 1), oneCaseSuite, "plan_setting_not_built", name)
 		})
 	}
-	t.Run("case field setup as null", func(t *testing.T) {
+	t.Run("case field files as null", func(t *testing.T) {
 		t.Parallel()
-		previewError(t, plan, strings.Replace(oneCaseSuite, `"id": 7,`, `"id": 7, "setup": null,`, 1), "case_field_not_built", "setup")
+		previewError(t, plan, strings.Replace(oneCaseSuite, `"id": 7,`, `"id": 7, "files": null,`, 1), "case_field_not_built", "files")
 	})
 	t.Run("check field weight as null", func(t *testing.T) {
 		t.Parallel()
 		previewError(t, plan, strings.Replace(oneCaseSuite, `"pattern": "Port Amsel"`, `"pattern": "Port Amsel", "weight": null`, 1), "check_field_not_built", "weight")
 	})
-	t.Run("target setting effort", func(t *testing.T) {
+	t.Run("target setting effort on a registered adapter", func(t *testing.T) {
 		t.Parallel()
 		previewError(t, strings.Replace(plan, `"model": "replay-model-1"`, `"model": "replay-model-1", "effort": "high"`, 1), oneCaseSuite, "plan_setting_not_built", "effort")
 	})

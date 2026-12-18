@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 
 	"github.com/ivanhxlabs/evalspan/internal/check"
+	"github.com/ivanhxlabs/evalspan/internal/events"
 )
 
 type Result struct {
@@ -48,6 +49,8 @@ type Trial struct {
 	Problem       string         `json:"problem,omitempty"`
 	Answer        *string        `json:"answer"`
 	ReportedModel *string        `json:"reportedModel"`
+	Effort        *string        `json:"effort"`
+	Usage         *events.Usage  `json:"usage"`
 	Events        map[string]int `json:"events"`
 	Findings      []Finding      `json:"findings"`
 }
@@ -60,6 +63,7 @@ const (
 	CutOff       TrialStatus = "cut off"
 	Incomplete   TrialStatus = "incomplete"
 	SetAside     TrialStatus = "set aside"
+	SetupFailed  TrialStatus = "setup error"
 )
 
 type Finding struct {
@@ -139,7 +143,7 @@ func (r Result) validate(id string) error {
 					return fmt.Errorf("invalid event count at attempt %d", attempt)
 				}
 			}
-			if t.Answer != nil && t.Events["message"] == 0 || t.ReportedModel != nil && t.Events["settings"] == 0 {
+			if t.Answer != nil && t.Events["message"] == 0 || (t.ReportedModel != nil || t.Effort != nil) && t.Events["settings"] == 0 || t.Usage != nil && t.Events["usage"] == 0 {
 				return fmt.Errorf("missing evidence at attempt %d", attempt)
 			}
 			switch t.Status {
@@ -151,7 +155,7 @@ func (r Result) validate(id string) error {
 				if t.Events["end"] != 0 {
 					return fmt.Errorf("unexpected end at attempt %d", attempt)
 				}
-			case AdapterError, SetAside:
+			case AdapterError, SetAside, SetupFailed:
 			default:
 				return fmt.Errorf("invalid status at attempt %d", attempt)
 			}
@@ -168,7 +172,7 @@ func (r Result) validate(id string) error {
 				checks[f.Check] = true
 				switch f.Outcome {
 				case check.Passed, check.Failed, check.GraderError:
-					if t.Answer == nil || t.Status == AdapterError {
+					if t.Answer == nil || t.Status == AdapterError || t.Status == SetupFailed {
 						return fmt.Errorf("unsupported finding at attempt %d", attempt)
 					}
 				case check.Inconclusive:

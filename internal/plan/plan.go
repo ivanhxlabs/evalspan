@@ -48,7 +48,7 @@ type suiteEntry struct {
 type targetEntry struct {
 	Adapter   *string         `json:"adapter"`
 	Model     *string         `json:"model"`
-	Effort    json.RawMessage `json:"effort" built:"no"`
+	Effort    *string         `json:"effort"`
 	Skills    json.RawMessage `json:"skills" built:"no"`
 	Agents    json.RawMessage `json:"agents" built:"no"`
 	TurnLimit json.RawMessage `json:"turnLimit" built:"no"`
@@ -74,6 +74,7 @@ type Target struct {
 	Name    string `json:"name"`
 	Adapter string `json:"adapter"`
 	Model   string `json:"model"`
+	Effort  string `json:"effort,omitempty"`
 }
 
 func (p *Plan) TrialsFor(c Case) int {
@@ -159,7 +160,7 @@ func Read(path string) (*Plan, error) {
 		if err != nil {
 			return nil, &Error{Code: "case_unreadable", Message: fmt.Sprintf("plan %s: can't read suite %q at %s: %v", path, alias, *entry.File, err)}
 		}
-		cases, err := readSuite(alias, *entry.File, source)
+		cases, err := readSuite(alias, *entry.File, filepath.Dir(suitePath), source)
 		if err != nil {
 			return nil, err
 		}
@@ -204,7 +205,14 @@ func Read(path string) (*Plan, error) {
 		if entry.Model == nil || strings.TrimSpace(*entry.Model) == "" {
 			return fail(`target %q needs a "model"`, name)
 		}
-		p.Targets = append(p.Targets, Target{Name: name, Adapter: *entry.Adapter, Model: *entry.Model})
+		target := Target{Name: name, Adapter: *entry.Adapter, Model: *entry.Model}
+		if entry.Effort != nil {
+			if strings.TrimSpace(*entry.Effort) == "" {
+				return fail(`target %q: "effort" can't be blank`, name)
+			}
+			target.Effort = *entry.Effort
+		}
+		p.Targets = append(p.Targets, target)
 	}
 	return p, nil
 }

@@ -127,6 +127,14 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - name: Install zsh
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y --no-install-recommends zsh
+      - name: Install the pinned harnesses
+        run: tools/ci/harnesses.sh "$RUNNER_TEMP/harnesses"
       - name: Build the executables
         env:
           CGO_ENABLED: "0"
@@ -135,6 +143,8 @@ jobs:
         run: |
           export EVALSPAN_BIN="$RUNNER_TEMP/bin/evalspan"
           export EVALSPAN_SCRIPTED_ADAPTER="$RUNNER_TEMP/bin/scripted-adapter"
+          export EVALSPAN_FAKE_MODEL="$RUNNER_TEMP/bin/fake-model"
+          export EVALSPAN_CLAUDE_BIN="$RUNNER_TEMP/harnesses/bin/claude"
           go test -count=1 ./...
 
   race:
@@ -154,6 +164,14 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - name: Install zsh
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y --no-install-recommends zsh
+      - name: Install the pinned harnesses
+        run: tools/ci/harnesses.sh "$RUNNER_TEMP/harnesses"
       - name: Build the executables with the race detector
         env:
           CGO_ENABLED: "1"
@@ -164,4 +182,6 @@ jobs:
         run: |
           export EVALSPAN_BIN="$RUNNER_TEMP/bin/evalspan"
           export EVALSPAN_SCRIPTED_ADAPTER="$RUNNER_TEMP/bin/scripted-adapter"
+          export EVALSPAN_FAKE_MODEL="$RUNNER_TEMP/bin/fake-model"
+          export EVALSPAN_CLAUDE_BIN="$RUNNER_TEMP/harnesses/bin/claude"
           go test -race -count=1 ./...

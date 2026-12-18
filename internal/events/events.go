@@ -77,10 +77,28 @@ type Summary struct {
 	Counts    map[string]int
 	Answer    *string
 	Model     string
+	Settings  *Settings
+	Usage     *Usage
 	Ended     bool
 	EndStatus string
 	EndReason string
 	Captured  *bool
+}
+
+type Settings struct {
+	Model          *string         `json:"model"`
+	Effort         *string         `json:"effort"`
+	Tools          *[]string       `json:"tools"`
+	Skills         *[]string       `json:"skills"`
+	PermissionMode *string         `json:"permissionMode"`
+	Details        json.RawMessage `json:"details,omitempty"`
+}
+
+type Usage struct {
+	InputTokens  *int64   `json:"inputTokens"`
+	OutputTokens *int64   `json:"outputTokens"`
+	Cost         *float64 `json:"cost"`
+	Estimated    *bool    `json:"estimated"`
 }
 
 type Error struct {
@@ -177,6 +195,22 @@ func Read(r io.Reader) (Summary, error) {
 			return fail("(%s) cannot decode event: %v", kind, err)
 		}
 		switch kind {
+		case "settings":
+			if summary.Settings == nil {
+				var st Settings
+				if err := json.Unmarshal(raw, &st); err != nil {
+					return fail("(settings) cannot decode event: %v", err)
+				}
+				summary.Settings = &st
+			}
+		case "usage":
+			var u Usage
+			if err := json.Unmarshal(raw, &u); err != nil {
+				return fail("(usage) cannot decode event: %v", err)
+			}
+			summary.Usage = addUsage(summary.Usage, u)
+		}
+		switch kind {
 		case "start":
 			if event.Contract != nil && *event.Contract != adapter.ContractVersion {
 				return fail("(start) reports contract %d, and this EvalSpan speaks only %d", *event.Contract, adapter.ContractVersion)
@@ -234,6 +268,34 @@ func Read(r io.Reader) (Summary, error) {
 		return summary, &Error{Message: fmt.Sprintf("events couldn't be read: %v", err)}
 	}
 	return summary, nil
+}
+
+func addUsage(total *Usage, u Usage) *Usage {
+	if total == nil {
+		return &u
+	}
+	sum := func(a, b *int64) *int64 {
+		if a == nil || b == nil {
+			return nil
+		}
+		n := *a + *b
+		return &n
+	}
+	total.InputTokens = sum(total.InputTokens, u.InputTokens)
+	total.OutputTokens = sum(total.OutputTokens, u.OutputTokens)
+	if total.Cost == nil || u.Cost == nil {
+		total.Cost = nil
+	} else {
+		c := *total.Cost + *u.Cost
+		total.Cost = &c
+	}
+	if total.Estimated == nil || u.Estimated == nil {
+		total.Estimated = nil
+	} else {
+		e := *total.Estimated || *u.Estimated
+		total.Estimated = &e
+	}
+	return total
 }
 
 func readMissing(raw json.RawMessage, schema map[string]validator) (map[string]bool, error) {
