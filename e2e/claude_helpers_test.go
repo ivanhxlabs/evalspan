@@ -183,7 +183,7 @@ func (w *claudeWorld) signIn(expired bool) {
 	}})
 	w.writeHome(".claude.json", `{"hasCompletedOnboarding": true}`)
 	if runtime.GOOS != "darwin" {
-		w.writeHome(".claude/.credentials.json", string(cred))
+		w.storeCredentials(string(cred))
 		return
 	}
 	if err := os.MkdirAll(filepath.Join(w.home(), ".claude"), 0o700); err != nil {
@@ -194,13 +194,11 @@ func (w *claudeWorld) signIn(expired bool) {
 			w.t.Fatal(err)
 		}
 	}
-	keychain := w.keychain()
-	w.security("delete-generic-password", "-a", w.env["USER"], "-s", "Claude Code-credentials", keychain)
-	if _, err := os.Stat(keychain); os.IsNotExist(err) {
-		w.security("create-keychain", "-p", "fake", keychain)
-		w.security("set-keychain-settings", keychain)
+	if _, err := os.Stat(w.keychain()); os.IsNotExist(err) {
+		w.security("create-keychain", "-p", "fake", w.keychain())
+		w.security("set-keychain-settings", w.keychain())
 	}
-	w.security("add-generic-password", "-a", w.env["USER"], "-s", "Claude Code-credentials", "-w", string(cred), "-T", "/usr/bin/security", keychain)
+	w.storeCredentials(string(cred))
 }
 
 func (w *claudeWorld) keychain() string {
