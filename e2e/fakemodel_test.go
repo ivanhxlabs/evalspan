@@ -27,6 +27,7 @@ func throughFakeService(t *testing.T, f *fakeService, connectTo, host string) in
 	if err != nil {
 		t.Fatal(err)
 	}
+	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return resp.StatusCode
 	}

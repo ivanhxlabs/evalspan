@@ -160,12 +160,8 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 			}
 			return nil, describeError(err)
 		}
-		for _, short := range *desc.ShortModelNames {
-			if short == t.Model {
-				e := invalid("plan_model_short_name", "target %q uses model %q, a short name that adapter %q lists; write the full model name", t.Name, t.Model, t.Adapter)
-				e.Details = map[string]any{"target": t.Name, "model": t.Model}
-				return nil, e
-			}
+		if e := checkShortName(t, *desc.ShortModelNames); e != nil {
+			return nil, e
 		}
 		harness := desc.Harness
 		target.Harness = &harness
@@ -192,12 +188,8 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 }
 
 func checkClaudeTarget(t plan.Target) *Error {
-	for _, short := range claudecode.ShortModelNames {
-		if short == t.Model {
-			e := invalid("plan_model_short_name", "target %q uses model %q, a short name that adapter %q lists; write the full model name", t.Name, t.Model, t.Adapter)
-			e.Details = map[string]any{"target": t.Name, "model": t.Model}
-			return e
-		}
+	if e := checkShortName(t, claudecode.ShortModelNames); e != nil {
+		return e
 	}
 	if t.Effort != "" && !slices.Contains(claudecode.Efforts, t.Effort) {
 		e := invalid("plan_invalid", "target %q sets effort %q; Claude Code accepts %s", t.Name, t.Effort, strings.Join(claudecode.Efforts, ", "))
@@ -205,6 +197,15 @@ func checkClaudeTarget(t plan.Target) *Error {
 		return e
 	}
 	return nil
+}
+
+func checkShortName(t plan.Target, shortNames []string) *Error {
+	if !slices.Contains(shortNames, t.Model) {
+		return nil
+	}
+	e := invalid("plan_model_short_name", "target %q uses model %q, a short name that adapter %q lists; write the full model name", t.Name, t.Model, t.Adapter)
+	e.Details = map[string]any{"target": t.Name, "model": t.Model}
+	return e
 }
 
 func harnessError(t plan.Target, err error) *Error {

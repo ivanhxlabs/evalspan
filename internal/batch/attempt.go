@@ -124,11 +124,11 @@ func (o *Owner) Run(l Launch) (Trial, error) {
 			record.ExitCode = &zero
 		}
 	} else {
-		launched, err := o.runRegistered(ctx, l, req, captured, stderr, &record)
+		launchProblems, err := o.runRegistered(ctx, l, req, captured, stderr, &record)
 		if err != nil {
 			return t, err
 		}
-		problems = append(problems, launched...)
+		problems = append(problems, launchProblems...)
 	}
 	if err := attempt.WriteFile("events.jsonl", captured.buf.Bytes()); err != nil {
 		return t, err

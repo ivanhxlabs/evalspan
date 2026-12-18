@@ -382,7 +382,7 @@ func (w *claudeWorld) spyOnClaude() string {
 	script := `#!/bin/sh
 {
   echo "--- launch"
-  if [ "$1" = -p ]; then touch '` + spyLog + `.started'; fi
+  if [ "$1" = -p ] || [ "$1" = auth ]; then [ -e '` + spyLog + `.started' ] || touch '` + spyLog + `.started'; fi
   echo "args: $*"
   echo "cwd: $(pwd -P)"
   echo "parent: $(ps -o comm= -p $PPID 2>/dev/null)"

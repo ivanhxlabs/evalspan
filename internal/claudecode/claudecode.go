@@ -240,17 +240,21 @@ func (t *trialHome) link(rel, target string) error {
 		case err != nil:
 			return err
 		case info.Mode()&fs.ModeSymlink != 0 || !info.IsDir():
-			return &Problem{Code: "signin_path_taken", Message: fmt.Sprintf("the case's setup already created %s in the trial home, so the sign-in wasn't linked and Claude Code wasn't started", strings.TrimPrefix(parent, t.dir+"/"))}
+			return pathTaken(strings.TrimPrefix(parent, t.dir+"/"))
 		}
 	}
 	if err := os.Symlink(target, path); err != nil {
 		if errors.Is(err, fs.ErrExist) {
-			return &Problem{Code: "signin_path_taken", Message: fmt.Sprintf("the case's setup already created %s in the trial home, so the sign-in wasn't linked and Claude Code wasn't started", rel)}
+			return pathTaken(rel)
 		}
 		return err
 	}
 	t.links = append(t.links, homeLink{path: path, target: target})
 	return nil
+}
+
+func pathTaken(rel string) *Problem {
+	return &Problem{Code: "signin_path_taken", Message: fmt.Sprintf("the case's setup already created %s in the trial home, so the sign-in wasn't linked and Claude Code wasn't started", rel)}
 }
 
 func (t *trialHome) unlink() error {
@@ -290,7 +294,6 @@ type Prepared struct {
 	tmp     string
 	req     Request
 	SignIn  SignIn
-	Home    string
 	removed bool
 }
 
@@ -303,7 +306,7 @@ func (h *Harness) Prepare(req Request) (*Prepared, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &Prepared{h: h, home: home, req: req, Home: home.dir, work: home.dir + "/work", tmp: home.dir + "/tmp"}
+	p := &Prepared{h: h, home: home, req: req, work: home.dir + "/work", tmp: home.dir + "/tmp"}
 	fail := func(err error) (*Prepared, error) {
 		_ = p.Close()
 		return nil, err
@@ -428,8 +431,6 @@ func (p *Prepared) Close() error {
 	return p.home.remove()
 }
 
-func (p *Prepared) Unlink() error { return p.home.unlink() }
-
 func (p *Prepared) Args() []string {
 	args := []string{"-p", "--output-format", "stream-json", "--verbose", "--model", p.req.Model, "--tools", "",
 		"--setting-sources", "", "--strict-mcp-config", "--no-session-persistence"}
@@ -450,7 +451,7 @@ func (p *Prepared) Run(ctx context.Context, events io.Writer) error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	tr := newTranslator(p.h.Version, p.req.Model, p.req.Effort, events)
+	tr := newTranslator(p.h.Version, p.req.Effort, events)
 	tr.start()
 	tee := io.TeeReader(stdout, p.req.HarnessOutput)
 	sc := bufio.NewScanner(tee)

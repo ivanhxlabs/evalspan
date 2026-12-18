@@ -444,7 +444,11 @@ func TestASimultaneousRefreshLeavesBothSignedIn(t *testing.T) {
 	waitAll(t, 2*time.Minute,
 		func() { res, trial = w.runClaude(planPath) },
 		func() {
-			time.Sleep(time.Second)
+			for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+				if _, err := os.Stat(spy + ".started"); err == nil {
+					break
+				}
+			}
 			ownStarted = time.Now()
 			ownOK = ownSessionSignedIn(t, own)
 		},
@@ -470,7 +474,7 @@ func TestASimultaneousRefreshLeavesBothSignedIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	if first := ends[0]; !started.ModTime().Before(first) || !ownStarted.Before(first) {
-		t.Errorf("the two sessions didn't overlap the refresh: trial started %s, own session %s, refresh ended %s",
+		t.Errorf("the two sessions didn't overlap the first refresh: the trial's first claude started %s, own session %s, refresh ended %s",
 			started.ModTime().Format(time.RFC3339Nano), ownStarted.Format(time.RFC3339Nano), first.Format(time.RFC3339Nano))
 	}
 }

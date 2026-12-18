@@ -9,7 +9,6 @@ import (
 type translator struct {
 	out            io.Writer
 	harnessVersion string
-	plannedModel   string
 	effort         string
 	err            error
 
@@ -18,16 +17,14 @@ type translator struct {
 	conflict     string
 	final        *string
 	result       *streamResult
-	lines        int
 }
 
 type streamResult struct {
-	Subtype    string             `json:"subtype"`
-	IsError    bool               `json:"is_error"`
-	Result     *string            `json:"result"`
-	TotalCost  *float64           `json:"total_cost_usd"`
-	Terminal   string             `json:"terminal_reason"`
-	ModelUsage map[string]modelUs `json:"modelUsage"`
+	IsError    bool                  `json:"is_error"`
+	Result     *string               `json:"result"`
+	TotalCost  *float64              `json:"total_cost_usd"`
+	Terminal   string                `json:"terminal_reason"`
+	ModelUsage map[string]modelUsage `json:"modelUsage"`
 	Usage      *struct {
 		InputTokens         *int64 `json:"input_tokens"`
 		OutputTokens        *int64 `json:"output_tokens"`
@@ -36,12 +33,12 @@ type streamResult struct {
 	} `json:"usage"`
 }
 
-type modelUs struct {
+type modelUsage struct {
 	CostBasis string `json:"costBasis"`
 }
 
-func newTranslator(harnessVersion, model, effort string, out io.Writer) *translator {
-	return &translator{out: out, harnessVersion: harnessVersion, plannedModel: model, effort: effort}
+func newTranslator(harnessVersion, effort string, out io.Writer) *translator {
+	return &translator{out: out, harnessVersion: harnessVersion, effort: effort}
 }
 
 func (t *translator) emit(v map[string]any) {
@@ -65,17 +62,10 @@ func (t *translator) start() {
 }
 
 func (t *translator) line(raw []byte) {
-	t.lines++
 	var head struct {
 		Type    string `json:"type"`
-		Subtype string `json:"subtype"`
-		Model   string `json:"model"`
 		Message *struct {
-			Model   string `json:"model"`
-			Content []struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
-			} `json:"content"`
+			Model string `json:"model"`
 		} `json:"message"`
 		ParentToolUseID *string `json:"parent_tool_use_id"`
 	}
