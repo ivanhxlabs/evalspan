@@ -44,7 +44,7 @@ type Trial struct {
 	CaseName      string         `json:"caseName,omitempty"`
 	Trial         int            `json:"trial"`
 	Attempt       int            `json:"attempt"`
-	Status        Status         `json:"status"`
+	Status        TrialStatus    `json:"status"`
 	Problem       string         `json:"problem,omitempty"`
 	Answer        *string        `json:"answer"`
 	ReportedModel *string        `json:"reportedModel"`
@@ -52,14 +52,14 @@ type Trial struct {
 	Findings      []Finding      `json:"findings"`
 }
 
-type Status string
+type TrialStatus string
 
 const (
-	Completed    Status = "completed"
-	AdapterError Status = "adapter error"
-	CutOff       Status = "cut off"
-	Incomplete   Status = "incomplete"
-	SetAside     Status = "set aside"
+	Completed    TrialStatus = "completed"
+	AdapterError TrialStatus = "adapter error"
+	CutOff       TrialStatus = "cut off"
+	Incomplete   TrialStatus = "incomplete"
+	SetAside     TrialStatus = "set aside"
 )
 
 type Finding struct {
