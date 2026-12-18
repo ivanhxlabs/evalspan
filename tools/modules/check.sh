@@ -17,21 +17,27 @@ entries() {
 approved=$(entries "$dir/approved.txt")
 blocked=$(entries "$dir/blocked.txt")
 
+matches() {
+	if detail=$(printf '%s\n' "$1" | grep "$2" -- "$3" 2>&1 >/dev/null); then
+		return 0
+	elif [ "$?" -eq 1 ]; then
+		return 1
+	fi
+	printf "can't match modules against the policy list %s: %s\n" "$4" "$detail" >&2
+	exit 2
+}
+
 status=0
 count=0
 while IFS= read -r module; do
 	[ -n "$module" ] || continue
 	count=$((count + 1))
-	if printf '%s\n' "$module" | grep -Ei -- "$blocked" >/dev/null; then
+	if matches "$module" -Ei "$blocked" "$dir/blocked.txt"; then
 		echo "blocked module: $module matches $dir/blocked.txt" >&2
 		status=1
-	elif [ "$?" -ne 1 ]; then
-		exit 2
 	fi
-	if printf '%s\n' "$module" | grep -Fx -- "$approved" >/dev/null; then
+	if matches "$module" -Fx "$approved" "$dir/approved.txt"; then
 		continue
-	elif [ "$?" -ne 1 ]; then
-		exit 2
 	fi
 	echo "module not approved: $module. Review it, then add it to $dir/approved.txt" >&2
 	status=1
