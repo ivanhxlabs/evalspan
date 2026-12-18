@@ -52,7 +52,7 @@ type rawCheck struct {
 	Pattern    *string         `json:"pattern" only:"regex"`
 	Flags      *string         `json:"flags" only:"regex"`
 	Match      *string         `json:"match" only:"regex"`
-	Target     json.RawMessage `json:"target"`
+	Target     json.RawMessage `json:"target" only:"regex"`
 	Weight     json.RawMessage `json:"weight" built:"no"`
 	Arm        json.RawMessage `json:"arm" built:"no"`
 	Actor      json.RawMessage `json:"actor" built:"no"`
@@ -249,15 +249,19 @@ func readCheck(rc rawCheck, at string) (check.Check, error) {
 			Source *string `json:"source"`
 			Path   *string `json:"path"`
 		}
+		nameErr := strictjson.Decode(rc.Target, &name)
+		objectErr := strictjson.Decode(rc.Target, &target)
 		switch {
-		case strictjson.Decode(rc.Target, &name) == nil:
+		case string(rc.Target) == "null":
+			return fail(`"target" must be a string or an object, not null`)
+		case nameErr == nil:
 			if name == "trace" || name == "files" {
 				return notBuilt("target", "target %q isn't built in this EvalSpan yet", name)
 			}
 			if name != "last_message" {
 				return fail(`unknown target %q; use "last_message" or {"source": "file", "path": PATH}`, name)
 			}
-		case strictjson.Decode(rc.Target, &target) == nil:
+		case objectErr == nil:
 			if target.Source == nil || *target.Source != "file" {
 				return fail(`a target object needs "source": "file"`)
 			}
@@ -269,9 +273,7 @@ func readCheck(rc rawCheck, at string) (check.Check, error) {
 				return fail("target path is empty")
 			}
 		default:
-			if err := strictjson.Decode(rc.Target, &target); err != nil {
-				return fail("target: %v", err)
-			}
+			return fail("target: %v", objectErr)
 		}
 	}
 	if rc.Pattern == nil {

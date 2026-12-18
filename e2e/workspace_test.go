@@ -444,6 +444,8 @@ func TestUnsafeCheckPathsAreErrorsThatNameThem(t *testing.T) {
 		{"regex target with an unknown source", `{"name": "c", "type": "regex", "pattern": "x", "target": {"source": "disk", "path": "x.md"}}`, `"source"`},
 		{"regex target with an unknown field", `{"name": "c", "type": "regex", "pattern": "x", "target": {"source": "file", "path": "x.md", "mode": "raw"}}`, `"mode"`},
 		{"regex fields on file_exists", `{"name": "c", "type": "file_exists", "path": "x.md", "pattern": "x"}`, `"pattern"`},
+		{"target on file_exists", `{"name": "c", "type": "file_exists", "path": "x.md", "target": {"source": "file", "path": "../x.md"}}`, `"target"`},
+		{"null target", `{"name": "c", "type": "regex", "pattern": "x", "target": null}`, `target`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
