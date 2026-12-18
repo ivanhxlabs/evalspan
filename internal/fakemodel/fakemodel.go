@@ -49,6 +49,7 @@ type Service struct {
 	mu         sync.Mutex
 	generation int
 	logMu      sync.Mutex
+	logFailed  bool
 }
 
 func Start(cfg Config) (*Service, error) {
@@ -85,19 +86,24 @@ func (s *Service) RefreshToken() string {
 func accessToken(n int) string  { return fmt.Sprintf("sk-ant-oat01-fake-access-%d", n) }
 func refreshToken(n int) string { return fmt.Sprintf("sk-ant-ort01-fake-refresh-%d", n) }
 
-func (s *Service) record(entry map[string]any) {
+func (s *Service) record(entry map[string]any) bool {
 	if s.cfg.Log == nil {
-		return
+		return true
 	}
 	entry["time"] = time.Now().UTC().Format(time.RFC3339Nano)
 	line, err := json.Marshal(entry)
-	if err != nil {
-		return
-	}
 	s.logMu.Lock()
 	defer s.logMu.Unlock()
-	_, _ = s.cfg.Log.Write(append(line, '\n'))
+	if err == nil && !s.logFailed {
+		_, err = s.cfg.Log.Write(append(line, '\n'))
+	}
+	if err != nil {
+		s.logFailed = true
+	}
+	return !s.logFailed
 }
+
+var unrecorded = map[string]any{"type": "error", "error": map[string]any{"type": "api_error", "message": "the fake model service can no longer record requests, so it answers none"}}
 
 func (s *Service) serve() {
 	for {
@@ -145,7 +151,19 @@ func (s *Service) proxy(conn net.Conn) {
 		if err != nil {
 			return
 		}
-		status, contentType, out := s.handle(host, req, body)
+		reqHost := req.Host
+		if h, _, err := net.SplitHostPort(reqHost); err == nil {
+			reqHost = h
+		}
+		var status int
+		var contentType string
+		var out []byte
+		if reqHost != host {
+			s.record(map[string]any{"kind": "refused-host", "host": reqHost, "tunnel": host})
+			status, contentType, out = jsonReply(http.StatusMisdirectedRequest, map[string]any{"type": "error", "error": map[string]any{"type": "not_found_error", "message": "this tunnel answers only for " + host}})
+		} else {
+			status, contentType, out = s.handle(host, req, body)
+		}
 		resp := &http.Response{
 			StatusCode: status, ProtoMajor: 1, ProtoMinor: 1, Request: req,
 			Header:        http.Header{"Content-Type": {contentType}, "Content-Length": {strconv.Itoa(len(out))}},
@@ -188,7 +206,9 @@ func (s *Service) refresh(body []byte) (int, string, []byte) {
 	}
 	n := s.generation
 	s.mu.Unlock()
-	s.record(map[string]any{"kind": "refresh", "accepted": ok})
+	if !s.record(map[string]any{"kind": "refresh", "accepted": ok}) {
+		return jsonReply(http.StatusInternalServerError, unrecorded)
+	}
 	if !ok {
 		return jsonReply(http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "Refresh token already used or unknown"})
 	}
@@ -211,7 +231,9 @@ func (s *Service) messages(host string, r *http.Request, body []byte) (int, stri
 	if json.Valid(body) {
 		entry["body"] = json.RawMessage(body)
 	}
-	s.record(entry)
+	if !s.record(entry) {
+		return jsonReply(http.StatusInternalServerError, unrecorded)
+	}
 	if !authorized || s.cfg.RefuseModel {
 		return jsonReply(http.StatusUnauthorized, map[string]any{"type": "error", "error": map[string]any{"type": "authentication_error", "message": "invalid or expired token"}})
 	}
