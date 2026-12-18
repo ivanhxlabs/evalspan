@@ -480,6 +480,11 @@ func (f *Folder) openForWriting(name string, flag int) (*os.File, error) {
 		_ = file.Close()
 		return nil, err
 	}
+	// Another name for the same file may be outside the folder.
+	if st.Nlink != 1 {
+		_ = file.Close()
+		return nil, fmt.Errorf("%s must have exactly one hard link", path)
+	}
 	// The umask may have removed owner access; never leave group or other.
 	if err := file.Chmod(fileMode); err != nil {
 		_ = file.Close()

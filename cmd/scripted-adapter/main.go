@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
@@ -44,6 +45,10 @@ type runFixture struct {
 	// to this path, as a misbehaving adapter could.
 	ReplaceOutputWithLinkTo     string `json:"replaceOutputWithLinkTo"`
 	ReplaceOutputWithHardLinkTo string `json:"replaceOutputWithHardLinkTo"`
+	// HardLinkLaunchLogTo replaces the batch's launch log with a hard link
+	// to this path. The batch folder is three levels above the harness
+	// output, in attempts/N.
+	HardLinkLaunchLogTo string `json:"hardLinkLaunchLogTo"`
 }
 
 // runRequest is the part of EvalSpan's request the adapter uses.
@@ -156,6 +161,17 @@ func replay(fx fixture, requestsPath string, stdin io.Reader, stdout, stderr io.
 	}
 	if _, err := io.WriteString(stderr, fx.Run.Stderr); err != nil {
 		return 1
+	}
+	if fx.Run.HardLinkLaunchLogTo != "" {
+		launches := filepath.Join(filepath.Dir(filepath.Dir(filepath.Dir(req.HarnessOutput))), "launches.jsonl")
+		if err := os.Remove(launches); err != nil {
+			fmt.Fprintln(stderr, "scripted-adapter:", err)
+			return 1
+		}
+		if err := os.Link(fx.Run.HardLinkLaunchLogTo, launches); err != nil {
+			fmt.Fprintln(stderr, "scripted-adapter:", err)
+			return 1
+		}
 	}
 	if fx.Run.ReplaceOutputWithLinkTo != "" || fx.Run.ReplaceOutputWithHardLinkTo != "" {
 		// A misbehaving adapter: swap the output for a link elsewhere.

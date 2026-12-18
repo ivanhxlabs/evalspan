@@ -324,3 +324,40 @@ func TestALinkInPlaceOfHarnessOutputIsNeverFollowed(t *testing.T) {
 		})
 	}
 }
+
+func TestALinkInPlaceOfTheLaunchLogIsNeverWritten(t *testing.T) {
+	t.Parallel()
+	for _, linked := range []bool{true, false} {
+		s := newSandbox(t)
+		outsideText := "the maintainer's own file\n"
+		outside := s.writeFile("outside.txt", outsideText, 0o644)
+		replay := s.newReplayAdapter("replay", answerEvents("Port Amsel"), "", 0)
+		if linked {
+			data, err := os.ReadFile(replay.fixture)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fixture := strings.Replace(string(data), `"exit":0`, `"exit":0,"hardLinkLaunchLogTo":"`+outside+`"`, 1)
+			if err := os.WriteFile(replay.fixture, []byte(fixture), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		replay.register("replay")
+		planPath := s.writePlan("plan.json", planFor(s.writeSuite("evals/geo.json", oneCaseSuite), "replay"))
+
+		res := s.runAnswering("y\n", "--json", "1", "run", planPath)
+		info, err := os.Stat(outside)
+		data, _ := os.ReadFile(outside)
+		if err != nil || info.Mode().Perm() != 0o644 || string(data) != outsideText {
+			t.Errorf("linked %v: the outside file changed: %v %v %q", linked, info, err, data)
+		}
+		// A run that can't keep its launch log is EvalSpan's failure.
+		if linked && res.exit != 6 {
+			t.Errorf("linked: exit %d, want 6\n%s", res.exit, res.stdout)
+		}
+		// Control: without the link the same run passes.
+		if !linked && res.exit != 0 {
+			t.Errorf("not linked: exit %d\n%s", res.exit, res.stdout)
+		}
+	}
+}
