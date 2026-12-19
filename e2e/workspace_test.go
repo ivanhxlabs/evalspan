@@ -41,6 +41,18 @@ func readWorkspaceRecord(t *testing.T, path string) workspaceRecord {
 	return r
 }
 
+func expectWorkspaceFiles(t *testing.T, seen workspaceRecord, want map[string]string) {
+	t.Helper()
+	if len(seen.Files) != len(want) {
+		t.Errorf("workspace held %v, want %v", seen.Files, want)
+	}
+	for path, content := range want {
+		if seen.Files[path] != content {
+			t.Errorf("workspace %s = %q, want %q", path, seen.Files[path], content)
+		}
+	}
+}
+
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
@@ -97,19 +109,11 @@ func TestInputFilesKeepTheirRelativePathsInTheWorkspace(t *testing.T) {
 		t.Fatalf("run: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
 	}
 	seen := readWorkspaceRecord(t, record)
-	want := map[string]string{
+	expectWorkspaceFiles(t, seen, map[string]string{
 		"fixtures/notes.txt":    "Veloria's capital is Port Amsel.\n",
 		"fixtures/deep/map.txt": "north\n",
 		"other.txt":             "other\n",
-	}
-	if len(seen.Files) != len(want) {
-		t.Errorf("workspace held %v, want %v", seen.Files, want)
-	}
-	for path, content := range want {
-		if seen.Files[path] != content {
-			t.Errorf("workspace %s = %q, want %q", path, seen.Files[path], content)
-		}
-	}
+	})
 	if seen.Workspace == "" || strings.HasPrefix(seen.Workspace, s.dir) {
 		t.Errorf("workspace %q should be a fresh folder outside the suite's", seen.Workspace)
 	}
@@ -817,21 +821,21 @@ func TestAnUnreadableInitialWorkspaceNeverLaunchesTheAdapter(t *testing.T) {
 	}
 }
 
-func TestAFolderInputChangedAfterThePreviewIsNeverCopied(t *testing.T) {
+func TestAFolderInputChangedAfterThePreviewNeverReachesSetupOrTheAdapter(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, swap, missing string
-		moved               bool
+		name, swap, status, missing string
+		moved                       bool
 	}{
-		{name: "left in place", swap: "true"},
-		{name: "left in place under a moved destination", swap: "true", moved: true},
-		{name: "nested file deleted", swap: "rm fixtures/deep/map.txt", missing: "fixtures/deep/map.txt"},
-		{name: "nested files deleted", swap: "rm fixtures/notes.txt fixtures/deep/map.txt fixtures/deep/south.txt", missing: "fixtures/deep/map.txt"},
-		{name: "nested folder deleted", swap: "rm -r fixtures/deep", missing: "fixtures/deep"},
-		{name: "nested file added", swap: "echo added > fixtures/deep/added.txt"},
-		{name: "nested file renamed", swap: "mv fixtures/deep/map.txt fixtures/deep/zap.txt"},
-		{name: "nested file replaced at the same path", swap: "rm fixtures/deep/map.txt && printf 'north\\n' > fixtures/deep/map.txt"},
-		{name: "empty folder replaced by a file", swap: "rmdir fixtures/empty && echo x > fixtures/empty"},
+		{name: "left in place", swap: "true", status: "completed"},
+		{name: "left in place under a moved destination", swap: "true", status: "completed", moved: true},
+		{name: "nested file deleted", swap: "rm fixtures/deep/map.txt", status: "setup error", missing: "fixtures/deep/map.txt"},
+		{name: "nested files deleted", swap: "rm fixtures/notes.txt fixtures/deep/map.txt fixtures/deep/south.txt", status: "setup error", missing: "fixtures/deep/map.txt"},
+		{name: "nested folder deleted", swap: "rm -r fixtures/deep", status: "setup error", missing: "fixtures/deep"},
+		{name: "nested file added", swap: "echo added > fixtures/deep/added.txt", status: "setup error"},
+		{name: "nested file renamed", swap: "mv fixtures/deep/map.txt fixtures/deep/zap.txt", status: "setup error"},
+		{name: "nested file replaced at the same path", swap: "rm fixtures/deep/map.txt && printf 'north\\n' > fixtures/deep/map.txt", status: "setup error"},
+		{name: "empty folder replaced by a file", swap: "rmdir fixtures/empty && echo x > fixtures/empty", status: "setup error"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -857,41 +861,30 @@ func TestAFolderInputChangedAfterThePreviewIsNeverCopied(t *testing.T) {
 			s.writePlan("plan.json", p)
 			r, _ := runConfirmed(t, s, planPath)
 			trials := r.Evaluations[0].Trials
-			if len(trials) != 2 {
-				t.Fatalf("trials = %+v", trials)
+			if len(trials) != 2 || trials[1].Status != tc.status {
+				t.Fatalf("trials = %+v, want case 8 %s", trials, tc.status)
 			}
 			second := trials[1]
-			_, markerErr := os.Stat(marker)
-			if tc.swap == "true" {
-				if second.Status != "completed" || replay.runs() != 2 || markerErr != nil {
-					t.Fatalf("case 8 = %+v, launches %d, setup ran = %v", second, replay.runs(), markerErr == nil)
+			empty, markerErr := os.ReadFile(marker)
+			if tc.status == "completed" {
+				if replay.runs() != 2 || markerErr != nil {
+					t.Fatalf("launches %d, setup marker %v; want both trials launched after setup", replay.runs(), markerErr)
 				}
-				seen := readWorkspaceRecord(t, record)
-				want := map[string]string{
+				expectWorkspaceFiles(t, readWorkspaceRecord(t, record), map[string]string{
 					dest + "/notes.txt":      "Veloria's capital is Port Amsel.\n",
 					dest + "/deep/map.txt":   "north\n",
 					dest + "/deep/south.txt": "south\n",
-				}
-				if len(seen.Files) != len(want) {
-					t.Errorf("workspace held %v, want %v", seen.Files, want)
-				}
-				for path, content := range want {
-					if seen.Files[path] != content {
-						t.Errorf("workspace %s = %q, want %q", path, seen.Files[path], content)
-					}
-				}
-				if empty, err := os.ReadFile(marker); err != nil || string(empty) != "./"+dest+"/empty\n" {
-					t.Errorf("empty folders in the workspace = %q (%v), want ./%s/empty", empty, err, dest)
+				})
+				if string(empty) != "./"+dest+"/empty\n" {
+					t.Errorf("empty folders in the workspace = %q, want ./%s/empty", empty, dest)
 				}
 				return
 			}
-			if second.Status != "setup error" || replay.runs() != 1 || markerErr == nil {
-				t.Fatalf("case 8 = %+v, launches %d, setup ran = %v; want a setup error before setup and launch", second, replay.runs(), markerErr == nil)
+			if replay.runs() != 1 || !os.IsNotExist(markerErr) {
+				t.Fatalf("launches %d, setup marker %v; want neither setup nor a second launch", replay.runs(), markerErr)
 			}
-			for _, f := range second.Findings {
-				if f.Outcome != "inconclusive" {
-					t.Errorf("finding %+v, want inconclusive", f)
-				}
+			if len(second.Findings) != 1 || second.Findings[0].Outcome != "inconclusive" {
+				t.Errorf("findings %+v, want one inconclusive", second.Findings)
 			}
 			if tc.missing != "" && !strings.Contains(second.Problem, strconv.Quote(tc.missing)) {
 				t.Errorf("problem %q doesn't name the first missing path %q", second.Problem, tc.missing)
