@@ -202,12 +202,8 @@ func Read(path string) (*Plan, error) {
 
 	for _, c := range p.Cases {
 		for i := range c.Inputs {
-			in := &c.Inputs[i]
-			in.protected = protected
-			for rel, info := range in.previewed {
-				if err := in.Verify(rel, info); err != nil {
-					return fail("case %s: %v", c.Ref(), err)
-				}
+			if err := c.Inputs[i].protect(protected); err != nil {
+				return fail("case %s: %v", c.Ref(), err)
 			}
 		}
 	}

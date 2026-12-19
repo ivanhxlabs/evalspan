@@ -40,6 +40,18 @@ func readWorkspaceRecord(t *testing.T, path string) workspaceRecord {
 	return r
 }
 
+func expectWorkspaceFiles(t *testing.T, seen workspaceRecord, want map[string]string) {
+	t.Helper()
+	if len(seen.Files) != len(want) {
+		t.Errorf("workspace held %v, want %v", seen.Files, want)
+	}
+	for path, content := range want {
+		if seen.Files[path] != content {
+			t.Errorf("workspace %s = %q, want %q", path, seen.Files[path], content)
+		}
+	}
+}
+
 func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
@@ -96,19 +108,11 @@ func TestInputFilesKeepTheirRelativePathsInTheWorkspace(t *testing.T) {
 		t.Fatalf("run: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
 	}
 	seen := readWorkspaceRecord(t, record)
-	want := map[string]string{
+	expectWorkspaceFiles(t, seen, map[string]string{
 		"fixtures/notes.txt":    "Veloria's capital is Port Amsel.\n",
 		"fixtures/deep/map.txt": "north\n",
 		"other.txt":             "other\n",
-	}
-	if len(seen.Files) != len(want) {
-		t.Errorf("workspace held %v, want %v", seen.Files, want)
-	}
-	for path, content := range want {
-		if seen.Files[path] != content {
-			t.Errorf("workspace %s = %q, want %q", path, seen.Files[path], content)
-		}
-	}
+	})
 	if seen.Workspace == "" || strings.HasPrefix(seen.Workspace, s.dir) {
 		t.Errorf("workspace %q should be a fresh folder outside the suite's", seen.Workspace)
 	}
@@ -811,6 +815,82 @@ func TestAnUnreadableInitialWorkspaceNeverLaunchesTheAdapter(t *testing.T) {
 				if tc.runs == 1 && err != nil {
 					t.Error(err)
 				}
+			}
+		})
+	}
+}
+
+func TestAFolderInputChangedAfterThePreviewNeverReachesSetupOrTheAdapter(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, swap, status, problem string
+		moved                       bool
+	}{
+		{name: "left in place", swap: "true", status: "completed"},
+		{name: "left in place under a moved destination", swap: "true", status: "completed", moved: true},
+		{name: "nested file deleted", swap: "rm fixtures/deep/map.txt", status: "setup error", problem: `"fixtures/deep/map.txt" is missing since the preview`},
+		{name: "nested files deleted", swap: "rm fixtures/notes.txt fixtures/deep/map.txt fixtures/deep/south.txt", status: "setup error", problem: `"fixtures/deep/map.txt" is missing since the preview`},
+		{name: "nested folder deleted", swap: "rm -r fixtures/deep", status: "setup error", problem: `"fixtures/deep" is missing since the preview`},
+		{name: "nested file added", swap: "echo added > fixtures/deep/added.txt", status: "setup error", problem: `"fixtures/deep/added.txt" appeared after preview`},
+		{name: "nested file renamed", swap: "mv fixtures/deep/map.txt fixtures/deep/zap.txt", status: "setup error", problem: `"fixtures/deep/zap.txt" appeared after preview`},
+		{name: "nested file renamed and unreadable", swap: "mv fixtures/deep/map.txt fixtures/deep/zap.txt && chmod 000 fixtures/deep/zap.txt", status: "setup error", problem: `"fixtures/deep/zap.txt" appeared after preview`},
+		{name: "nested file replaced at the same path", swap: "rm fixtures/deep/map.txt && printf 'north\\n' > fixtures/deep/map.txt", status: "setup error"},
+		{name: "empty folder replaced by a file", swap: "rmdir fixtures/empty && echo x > fixtures/empty", status: "setup error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s, replay, planPath := workspaceSetup(t)
+			record := replay.recordWorkspace(answerEvents("Port Amsel"), nil)
+			s.writeFile("evals/fixtures/deep/south.txt", "south\n", 0o600)
+			if err := os.Mkdir(filepath.Join(s.dir, "evals", "fixtures", "empty"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			marker := filepath.Join(s.dir, "second-setup-ran")
+			s.writeFile("evals/second.sh", "find . -type d -empty > "+shellQuote(marker)+"\n", 0o600)
+			s.writeFile("evals/swap.sh", "cd "+shellQuote(filepath.Join(s.dir, "evals"))+"\n"+tc.swap+"\n", 0o600)
+			s.writeSuite("evals/geo.json", `{"version": 1, "evals": [
+			  {"id": 7, "prompt": "Say Port Amsel.", "setup": "swap.sh", "checks": [{"name": "c", "type": "regex", "pattern": "Port Amsel"}]},
+			  {"id": 8, "prompt": "Say Port Amsel.", "files": ["fixtures"], "setup": "second.sh", "checks": [{"name": "c", "type": "regex", "pattern": "Port Amsel"}]}
+			]}`)
+			dest := "fixtures"
+			p := planFor("evals/geo.json", "replay")
+			if tc.moved {
+				dest = "moved/inputs"
+				p = strings.Replace(p, `"file": "evals/geo.json"`, `"file": "evals/geo.json", "destinations": {"fixtures": "moved/inputs"}`, 1)
+			}
+			s.writePlan("plan.json", p)
+			r, res := runConfirmed(t, s, planPath)
+			trials := r.Evaluations[0].Trials
+			if len(trials) != 2 || trials[1].Status != tc.status {
+				t.Fatalf("trials = %+v, want case 8 %s", trials, tc.status)
+			}
+			second := trials[1]
+			empty, markerErr := os.ReadFile(marker)
+			if tc.status == "completed" {
+				if res.exit != 0 || replay.runs() != 2 || markerErr != nil {
+					t.Fatalf("exit %d, launches %d, setup marker %v; want exit 0 and both trials launched after setup", res.exit, replay.runs(), markerErr)
+				}
+				expectWorkspaceFiles(t, readWorkspaceRecord(t, record), map[string]string{
+					dest + "/notes.txt":      "Veloria's capital is Port Amsel.\n",
+					dest + "/deep/map.txt":   "north\n",
+					dest + "/deep/south.txt": "south\n",
+				})
+				if string(empty) != "./"+dest+"/empty\n" {
+					t.Errorf("empty folders in the workspace = %q, want ./%s/empty", empty, dest)
+				}
+				return
+			}
+			if res.exit != 3 || replay.runs() != 1 || !os.IsNotExist(markerErr) {
+				t.Fatalf("exit %d, launches %d, setup marker %v; want exit 3 and neither setup nor a second launch", res.exit, replay.runs(), markerErr)
+			}
+			if len(second.Findings) != 1 || second.Findings[0].Outcome != "inconclusive" {
+				t.Errorf("findings %+v, want one inconclusive", second.Findings)
+			}
+			if tc.problem != "" && !strings.Contains(second.Problem, tc.problem) {
+				t.Errorf("problem %q, want it to contain %q", second.Problem, tc.problem)
+			}
+			if strings.Contains(second.Problem, "south") || strings.Contains(second.Problem, "north") {
+				t.Errorf("problem %q lists more than the first missing path or file contents", second.Problem)
 			}
 		})
 	}

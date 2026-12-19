@@ -15,58 +15,21 @@ import (
 )
 
 func copyInput(in plan.Input, dst *os.Root) error {
-	src, entry, err := in.Open()
-	if err != nil {
-		return err
-	}
-	defer func() { _ = src.Close() }()
 	if err := dst.MkdirAll(filepath.Dir(in.To), 0o700); err != nil {
 		return err
 	}
-	count := 0
-	err = fs.WalkDir(src.FS(), entry, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		rel, err := filepath.Rel(entry, p)
-		if err != nil {
-			return err
-		}
-		count++
-		target := filepath.Join(in.To, rel)
-		if d.IsDir() {
-			info, err := d.Info()
-			if err != nil {
-				return err
-			}
-			if err := in.Verify(rel, info); err != nil {
-				return err
-			}
+	return in.Walk(func(rel string, file *os.File, mode fs.FileMode) error {
+		target := filepath.Join(in.To, filepath.FromSlash(rel))
+		if file == nil {
 			return dst.Mkdir(target, 0o700)
 		}
-		file, err := fileio.OpenRegular(src, p)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = file.Close() }()
-		info, err := file.Stat()
-		if err != nil {
-			return err
-		}
-		if err := in.Verify(rel, info); err != nil {
-			return err
-		}
-		out, err := dst.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, info.Mode().Perm()&0o700|0o600)
+		out, err := dst.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode.Perm()&0o700|0o600)
 		if err != nil {
 			return err
 		}
 		_, err = io.Copy(out, file)
 		return errors.Join(err, out.Close())
 	})
-	if err == nil && count != in.EntryCount() {
-		return fmt.Errorf("%q lost files after preview", in.Entry)
-	}
-	return err
 }
 
 type WorkspaceError struct {
