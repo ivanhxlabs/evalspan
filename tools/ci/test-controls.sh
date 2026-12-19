@@ -46,7 +46,9 @@ fixture "$setup" pass > "$tmp/events"
 reject full 'offline Claude check did not pass'
 
 export GITHUB_STEP_SUMMARY="$tmp/summary"
-printf '%s\n' '{"jobs":[{"name":"Test on macos-15","conclusion":"success"},{"name":"Race detector on macos-15","conclusion":"failure"},{"name":"Lint","conclusion":"timed_out"}]}' | ./nightly.sh
+printf '%s\n' '{"jobs":[{"name":"Test on macos-15","conclusion":"success"},{"name":"Race detector on macos-15","conclusion":"failure"},{"name":"Lint","conclusion":"timed_out"},{"name":"Cross-build","conclusion":"skipped"}]}' | ./nightly.sh
+grep -Fxq '## Nightly Go jobs without a successful result' "$tmp/summary"
+grep -Fxq -- '- Cross-build: skipped' "$tmp/summary"
 grep -Fxq -- '- Race detector on macos-15: failure' "$tmp/summary"
 grep -Fxq -- '- Lint: timed_out' "$tmp/summary"
 if grep -Fq 'Test on macos-15' "$tmp/summary"; then exit 1; fi
