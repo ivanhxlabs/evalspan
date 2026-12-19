@@ -74,6 +74,10 @@ func (in Input) Walk(visit func(rel string, file *os.File, mode fs.FileMode) err
 			return err
 		}
 		rel = filepath.ToSlash(rel)
+		before, ok := in.previewed[rel]
+		if !ok {
+			return fmt.Errorf("%q appeared after preview", in.suitePath(rel))
+		}
 		seen[rel] = true
 		var file *os.File
 		var info os.FileInfo
@@ -86,13 +90,19 @@ func (in Input) Walk(visit func(rel string, file *os.File, mode fs.FileMode) err
 		if err != nil {
 			return err
 		}
-		if err := in.verify(rel, info); err != nil {
+		if err := in.checkProtected(info); err != nil {
 			return err
+		}
+		if !unchanged(before, info) {
+			return fmt.Errorf("%q changed after preview", in.suitePath(rel))
 		}
 		return visit(rel, file, info.Mode())
 	})
 	if err != nil {
 		return err
+	}
+	if len(seen) == len(in.previewed) {
+		return nil
 	}
 	for _, rel := range slices.Sorted(maps.Keys(in.previewed)) {
 		if !seen[rel] {
@@ -104,8 +114,8 @@ func (in Input) Walk(visit func(rel string, file *os.File, mode fs.FileMode) err
 
 func (in *Input) protect(protected []os.FileInfo) error {
 	in.protected = protected
-	for rel, info := range in.previewed {
-		if err := in.verify(rel, info); err != nil {
+	for _, info := range in.previewed {
+		if err := in.checkProtected(info); err != nil {
 			return err
 		}
 	}
@@ -114,18 +124,11 @@ func (in *Input) protect(protected []os.FileInfo) error {
 
 func (in Input) suitePath(rel string) string { return path.Join(in.Entry, rel) }
 
-func (in Input) verify(rel string, info os.FileInfo) error {
+func (in Input) checkProtected(info os.FileInfo) error {
 	for _, private := range in.protected {
 		if os.SameFile(info, private) {
 			return fmt.Errorf("input %q holds %s, which a trial must never see", in.Entry, private.Name())
 		}
-	}
-	before, ok := in.previewed[rel]
-	if !ok {
-		return fmt.Errorf("%q appeared after preview", in.suitePath(rel))
-	}
-	if !unchanged(before, info) {
-		return fmt.Errorf("%q changed after preview", in.suitePath(rel))
 	}
 	return nil
 }

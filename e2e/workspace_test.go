@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -824,16 +823,17 @@ func TestAnUnreadableInitialWorkspaceNeverLaunchesTheAdapter(t *testing.T) {
 func TestAFolderInputChangedAfterThePreviewNeverReachesSetupOrTheAdapter(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, swap, status, missing string
+		name, swap, status, problem string
 		moved                       bool
 	}{
 		{name: "left in place", swap: "true", status: "completed"},
 		{name: "left in place under a moved destination", swap: "true", status: "completed", moved: true},
-		{name: "nested file deleted", swap: "rm fixtures/deep/map.txt", status: "setup error", missing: "fixtures/deep/map.txt"},
-		{name: "nested files deleted", swap: "rm fixtures/notes.txt fixtures/deep/map.txt fixtures/deep/south.txt", status: "setup error", missing: "fixtures/deep/map.txt"},
-		{name: "nested folder deleted", swap: "rm -r fixtures/deep", status: "setup error", missing: "fixtures/deep"},
-		{name: "nested file added", swap: "echo added > fixtures/deep/added.txt", status: "setup error"},
-		{name: "nested file renamed", swap: "mv fixtures/deep/map.txt fixtures/deep/zap.txt", status: "setup error"},
+		{name: "nested file deleted", swap: "rm fixtures/deep/map.txt", status: "setup error", problem: `"fixtures/deep/map.txt" is missing since the preview`},
+		{name: "nested files deleted", swap: "rm fixtures/notes.txt fixtures/deep/map.txt fixtures/deep/south.txt", status: "setup error", problem: `"fixtures/deep/map.txt" is missing since the preview`},
+		{name: "nested folder deleted", swap: "rm -r fixtures/deep", status: "setup error", problem: `"fixtures/deep" is missing since the preview`},
+		{name: "nested file added", swap: "echo added > fixtures/deep/added.txt", status: "setup error", problem: `"fixtures/deep/added.txt" appeared after preview`},
+		{name: "nested file renamed", swap: "mv fixtures/deep/map.txt fixtures/deep/zap.txt", status: "setup error", problem: `"fixtures/deep/zap.txt" appeared after preview`},
+		{name: "nested file renamed and unreadable", swap: "mv fixtures/deep/map.txt fixtures/deep/zap.txt && chmod 000 fixtures/deep/zap.txt", status: "setup error", problem: `"fixtures/deep/zap.txt" appeared after preview`},
 		{name: "nested file replaced at the same path", swap: "rm fixtures/deep/map.txt && printf 'north\\n' > fixtures/deep/map.txt", status: "setup error"},
 		{name: "empty folder replaced by a file", swap: "rmdir fixtures/empty && echo x > fixtures/empty", status: "setup error"},
 	} {
@@ -859,7 +859,7 @@ func TestAFolderInputChangedAfterThePreviewNeverReachesSetupOrTheAdapter(t *test
 				p = strings.Replace(p, `"file": "evals/geo.json"`, `"file": "evals/geo.json", "destinations": {"fixtures": "moved/inputs"}`, 1)
 			}
 			s.writePlan("plan.json", p)
-			r, _ := runConfirmed(t, s, planPath)
+			r, res := runConfirmed(t, s, planPath)
 			trials := r.Evaluations[0].Trials
 			if len(trials) != 2 || trials[1].Status != tc.status {
 				t.Fatalf("trials = %+v, want case 8 %s", trials, tc.status)
@@ -867,8 +867,8 @@ func TestAFolderInputChangedAfterThePreviewNeverReachesSetupOrTheAdapter(t *test
 			second := trials[1]
 			empty, markerErr := os.ReadFile(marker)
 			if tc.status == "completed" {
-				if replay.runs() != 2 || markerErr != nil {
-					t.Fatalf("launches %d, setup marker %v; want both trials launched after setup", replay.runs(), markerErr)
+				if res.exit != 0 || replay.runs() != 2 || markerErr != nil {
+					t.Fatalf("exit %d, launches %d, setup marker %v; want exit 0 and both trials launched after setup", res.exit, replay.runs(), markerErr)
 				}
 				expectWorkspaceFiles(t, readWorkspaceRecord(t, record), map[string]string{
 					dest + "/notes.txt":      "Veloria's capital is Port Amsel.\n",
@@ -880,14 +880,14 @@ func TestAFolderInputChangedAfterThePreviewNeverReachesSetupOrTheAdapter(t *test
 				}
 				return
 			}
-			if replay.runs() != 1 || !os.IsNotExist(markerErr) {
-				t.Fatalf("launches %d, setup marker %v; want neither setup nor a second launch", replay.runs(), markerErr)
+			if res.exit != 3 || replay.runs() != 1 || !os.IsNotExist(markerErr) {
+				t.Fatalf("exit %d, launches %d, setup marker %v; want exit 3 and neither setup nor a second launch", res.exit, replay.runs(), markerErr)
 			}
 			if len(second.Findings) != 1 || second.Findings[0].Outcome != "inconclusive" {
 				t.Errorf("findings %+v, want one inconclusive", second.Findings)
 			}
-			if tc.missing != "" && !strings.Contains(second.Problem, strconv.Quote(tc.missing)) {
-				t.Errorf("problem %q doesn't name the first missing path %q", second.Problem, tc.missing)
+			if tc.problem != "" && !strings.Contains(second.Problem, tc.problem) {
+				t.Errorf("problem %q, want it to contain %q", second.Problem, tc.problem)
 			}
 			if strings.Contains(second.Problem, "south") || strings.Contains(second.Problem, "north") {
 				t.Errorf("problem %q lists more than the first missing path or file contents", second.Problem)
