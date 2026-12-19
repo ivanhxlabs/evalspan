@@ -85,20 +85,21 @@ func TestTheTrialHomeHasAShortRandomNameInTheTemporaryFolder(t *testing.T) {
 	for _, l := range readSpy(t, spy) {
 		home := trialHomeOf(t, l)
 		homes[home] = true
-		if filepath.Dir(home) != tmp {
-			t.Errorf("trial home %s isn't directly in the temporary folder %s", home, tmp)
+		root := filepath.Dir(home)
+		if filepath.Dir(root) != tmp {
+			t.Errorf("trial folder %s isn't directly in the temporary folder %s", root, tmp)
 		}
-		if name := filepath.Base(home); len(name) > 12 {
-			t.Errorf("trial home name %q isn't short", name)
+		if name := filepath.Base(root); len(name) > 12 {
+			t.Errorf("trial folder name %q isn't short", name)
 		}
 		if lower := strings.ToLower(home); strings.Contains(lower, "eval") || strings.Contains(lower, "trial") {
 			t.Errorf("trial home %s names the evaluation", home)
 		}
-		if !strings.HasPrefix(l.cwd, home+"/") {
-			t.Errorf("claude ran in %s, outside its trial home %s", l.cwd, home)
+		if l.cwd != filepath.Join(root, "work") {
+			t.Errorf("claude ran in %s, not in the workspace beside its trial home %s", l.cwd, home)
 		}
-		if _, err := os.Stat(home); !os.IsNotExist(err) {
-			t.Errorf("trial home %s was left behind", home)
+		if _, err := os.Stat(root); !os.IsNotExist(err) {
+			t.Errorf("trial folder %s was left behind", root)
 		}
 	}
 	if len(homes) != 2 {
@@ -593,13 +594,15 @@ func TestThePreviewListsSetupScripts(t *testing.T) {
 		}
 		var data struct {
 			Cases []struct {
-				Setup *string `json:"setup"`
+				Setup *struct {
+					Path string `json:"path"`
+				} `json:"setup"`
 			} `json:"cases"`
 		}
 		decodeData(t, env, &data)
 		got := data.Cases[0].Setup
-		if (got != nil && strings.HasSuffix(*got, "/evals/setup.sh")) != tc.listed || (got == nil) == tc.listed {
-			t.Errorf("suite %s: setup = %v, want listed %v", tc.suite, got, tc.listed)
+		if (got != nil && strings.HasSuffix(got.Path, "/evals/setup.sh")) != tc.listed || (got == nil) == tc.listed {
+			t.Errorf("suite %s: setup = %+v, want listed %v", tc.suite, got, tc.listed)
 		}
 		text := w.run("preview", planPath).stdout
 		if strings.Contains(text, "runs as you, outside any sandbox") != tc.listed {
@@ -696,6 +699,10 @@ func TestALinkTheTrialReplacedIsLeftAlone(t *testing.T) {
 			if err := os.MkdirAll(elsewhere, 0o700); err != nil {
 				t.Fatal(err)
 			}
+			kept := filepath.Join(elsewhere, "kept")
+			if err := os.WriteFile(kept, []byte("kept"), 0o600); err != nil {
+				t.Fatal(err)
+			}
 			record := filepath.Join(w.dir, "trial-home")
 			swap := ""
 			if tc.replace {
@@ -706,19 +713,21 @@ func TestALinkTheTrialReplacedIsLeftAlone(t *testing.T) {
 				t.Fatal(err)
 			}
 			planPath := w.writePlan("plan.json", claudePlan(w.writeSuite("evals/geo.json", claudeSuite), ""))
-			w.runAnswering("y\n", "--json", "1", "run", planPath)
+			res, trial := w.runClaude(planPath)
 			data, err := os.ReadFile(record)
 			if err != nil {
 				t.Fatal(err)
 			}
 			link := filepath.Join(strings.TrimSpace(string(data)), ".claude")
-			target, err := os.Readlink(link)
-			if tc.replace {
-				if err != nil || target != elsewhere {
-					t.Errorf("the replaced link %s was removed or changed: %q, %v", link, target, err)
-				}
-			} else if !os.IsNotExist(err) {
-				t.Errorf("control: the link %s is still there: %q, %v", link, target, err)
+			if _, err := os.Lstat(link); !os.IsNotExist(err) {
+				t.Errorf("the link %s outlived the trial: %v", link, err)
+			}
+			if got, err := os.ReadFile(kept); err != nil || string(got) != "kept" {
+				t.Errorf("the replaced link's target was followed: %q, %v", got, err)
+			}
+			reported := strings.Contains(trial.Problem, "left alone")
+			if reported != tc.replace || (res.exit == 0) == tc.replace {
+				t.Errorf("exit %d, problem %q", res.exit, trial.Problem)
 			}
 		})
 	}
@@ -974,7 +983,7 @@ func TestATrialWritesIntoTheMaintainersOwnClaudeFolder(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(entries) < 2 {
-		t.Errorf("the trial no longer writes a backup into the maintainer's .claude; update ADR 0007 and #209: %v", entries)
+		t.Errorf("the trial no longer writes a backup into the maintainer's .claude; update ADR 0008 and #209: %v", entries)
 	}
 	if data, err := os.ReadFile(filepath.Join(backups, ".claude.json.backup.1700000000000")); err != nil || string(data) != `{"maintainer": "own"}` {
 		t.Errorf("the maintainer's own backup changed: %q, %v", data, err)

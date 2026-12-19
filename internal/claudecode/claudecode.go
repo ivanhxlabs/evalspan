@@ -4,8 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,8 +27,6 @@ const Name = "claude-code"
 const AdapterVersion = "0.1.0"
 
 const statusTimeout = 30 * time.Second
-
-const setupTimeout = 120 * time.Second
 
 const maxCommandOutput = 1 << 20
 
@@ -56,8 +52,6 @@ var Efforts = []string{"low", "medium", "high", "xhigh", "max"}
 
 var ShortModelNames = []string{"default", "best", "fable", "opus", "sonnet", "haiku", "sonnet[1m]", "opus[1m]", "opusplan", "opusplan[1m]"}
 
-var forbiddenInPath = []string{"evalspan", "trial", "eval"}
-
 var allowedEnv = []string{
 	"PATH", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "LC_COLLATE", "LC_NUMERIC", "LC_TIME", "TZ", "TERM",
 	"HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR",
@@ -75,8 +69,10 @@ type Request struct {
 	Prompt        string
 	Model         string
 	Effort        string
-	SetupScript   []byte
 	Env           map[string]string
+	Home          string
+	Workspace     string
+	Tmp           string
 	HarnessOutput io.Writer
 }
 
@@ -162,64 +158,6 @@ type homeLink struct {
 	target string
 }
 
-func newTrialHome(getenv func(string) string) (*trialHome, error) {
-	bases := []string{}
-	if tmp := getenv("TMPDIR"); tmp != "" {
-		if !filepath.IsAbs(tmp) {
-			return nil, errors.New("TMPDIR must be an absolute path")
-		}
-		bases = append(bases, tmp)
-	}
-	bases = append(bases, "/tmp")
-	for _, base := range bases {
-		real, err := realDir(base)
-		if err != nil {
-			return nil, fmt.Errorf("resolving temporary folder %q: %w", base, err)
-		}
-		if namesEvaluation(real) {
-			continue
-		}
-		var b [4]byte
-		if _, err := rand.Read(b[:]); err != nil {
-			return nil, err
-		}
-		dir := strings.TrimSuffix(real, "/") + "/" + hex.EncodeToString(b[:])
-		mask := unix.Umask(0o077)
-		err = os.Mkdir(dir, 0o700)
-		unix.Umask(mask)
-		if err != nil {
-			return nil, err
-		}
-		return &trialHome{dir: dir}, nil
-	}
-	return nil, &Problem{Code: "trial_home_unavailable", Message: fmt.Sprintf("no temporary folder without %q in its path", forbiddenInPath)}
-}
-
-func realDir(path string) (string, error) {
-	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return "", err
-	}
-	info, err := os.Stat(resolved)
-	if err != nil {
-		return "", err
-	}
-	if !info.IsDir() {
-		return "", errors.New("not a folder")
-	}
-	return resolved, nil
-}
-
-func namesEvaluation(path string) bool {
-	lower := strings.ToLower(path)
-	for _, w := range forbiddenInPath {
-		if strings.Contains(lower, w) {
-			return true
-		}
-	}
-	return false
-}
-
 func (t *trialHome) link(rel, target string) error {
 	path := t.dir + "/" + rel
 	parent := t.dir
@@ -275,18 +213,9 @@ func (t *trialHome) unlink() error {
 	return errors.Join(errs...)
 }
 
-func (t *trialHome) remove() error {
-	if err := t.unlink(); err != nil {
-		return err
-	}
-	return os.RemoveAll(t.dir)
-}
-
 type Prepared struct {
 	h         *Harness
 	home      *trialHome
-	work      string
-	tmp       string
 	claudeTmp string
 	req       Request
 	SignIn    SignIn
@@ -298,24 +227,17 @@ func (h *Harness) Prepare(ctx context.Context, req Request) (*Prepared, error) {
 	if !strings.HasPrefix(realHome, "/") {
 		return nil, &Problem{Code: "home_unset", Message: "HOME isn't an absolute path, so the maintainer's sign-in can't be found"}
 	}
-	home, err := newTrialHome(h.Getenv)
-	if err != nil {
-		return nil, err
+	for _, dir := range []string{req.Home, req.Workspace, req.Tmp} {
+		if !filepath.IsAbs(dir) {
+			return nil, fmt.Errorf("the trial's folders must be absolute paths, not %q", dir)
+		}
 	}
-	p := &Prepared{h: h, home: home, req: req, work: home.dir + "/work", tmp: home.dir + "/tmp"}
+	home := &trialHome{dir: req.Home}
+	p := &Prepared{h: h, home: home, req: req}
 	fail := func(err error) (*Prepared, error) {
 		return nil, errors.Join(err, p.Close())
 	}
-	for _, dir := range []string{p.work, p.tmp} {
-		if err := os.Mkdir(dir, 0o700); err != nil {
-			return fail(err)
-		}
-	}
-	if req.SetupScript != nil {
-		if err := p.runSetup(ctx); err != nil {
-			return fail(err)
-		}
-	}
+	var err error
 	p.claudeTmp, err = os.MkdirTemp("/tmp", "cc-")
 	if err != nil {
 		return fail(err)
@@ -336,50 +258,17 @@ func (h *Harness) Prepare(ctx context.Context, req Request) (*Prepared, error) {
 	return p, nil
 }
 
-func (h *Harness) CheckSignIn(ctx context.Context) (SignIn, error) {
-	p, err := h.Prepare(ctx, Request{})
+func (h *Harness) CheckSignIn(ctx context.Context, home, workspace, tmp string) (SignIn, error) {
+	p, err := h.Prepare(ctx, Request{Home: home, Workspace: workspace, Tmp: tmp})
 	if err != nil {
 		return SignIn{}, err
 	}
 	return p.SignIn, p.Close()
 }
 
-func (p *Prepared) runSetup(parent context.Context) error {
-	ctx, cancel := context.WithTimeout(parent, setupTimeout)
-	defer cancel()
-	script := p.home.dir + "/setup.sh"
-	if err := os.WriteFile(script, p.req.SetupScript, 0o600); err != nil {
-		return err
-	}
-	cmd := exec.CommandContext(ctx, "/bin/bash", script) //nolint:gosec // G204: the case's validated setup runs as the maintainer, as the preview says.
-	cmd.Dir = p.work
-	cmd.Env = []string{"HOME=" + p.home.dir, "TMPDIR=" + p.tmp, "TERM=dumb"}
-	for _, k := range []string{"PATH", "USER", "LOGNAME", "LANG"} {
-		if v := p.h.Getenv(k); v != "" {
-			cmd.Env = append(cmd.Env, k+"="+v)
-		}
-	}
-	cmd.SysProcAttr = &unix.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return unix.Kill(-cmd.Process.Pid, unix.SIGKILL) }
-	cmd.WaitDelay = 2 * time.Second
-	err := cmd.Run()
-	if removeErr := os.Remove(script); removeErr != nil {
-		return errors.Join(err, removeErr)
-	}
-	switch {
-	case parent.Err() != nil:
-		return parent.Err()
-	case ctx.Err() != nil:
-		return &Problem{Code: "setup_failed", Message: fmt.Sprintf("the setup script didn't finish within %s", setupTimeout)}
-	case err != nil:
-		return &Problem{Code: "setup_failed", Message: fmt.Sprintf("the setup script failed: %v", err)}
-	}
-	return nil
-}
-
 func (p *Prepared) env() []string {
 	env := baseEnv(p.h.Getenv, p.home.dir)
-	env = append(env, "TMPDIR="+p.tmp, "CLAUDE_CODE_TMPDIR="+p.claudeTmp, "SHELL="+p.h.Zsh, "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "DISABLE_AUTOUPDATER=1")
+	env = append(env, "TMPDIR="+p.req.Tmp, "CLAUDE_CODE_TMPDIR="+p.claudeTmp, "SHELL="+p.h.Zsh, "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "DISABLE_AUTOUPDATER=1")
 	for k, v := range p.req.Env {
 		env = append(env, k+"="+v)
 	}
@@ -389,7 +278,7 @@ func (p *Prepared) env() []string {
 func (p *Prepared) launch(ctx context.Context, args ...string) *exec.Cmd {
 	all := append([]string{"-c", `exec "$@"`, "launch", p.h.Program}, args...)
 	cmd := exec.CommandContext(ctx, p.h.Zsh, all...) //nolint:gosec // G204: the trial starts the maintainer's claude from the trial's shell environment.
-	cmd.Dir = p.work
+	cmd.Dir = p.req.Workspace
 	cmd.Env = p.env()
 	cmd.SysProcAttr = &unix.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return unix.Kill(-cmd.Process.Pid, unix.SIGKILL) }
@@ -441,7 +330,7 @@ func (p *Prepared) Close() error {
 		return nil
 	}
 	p.removed = true
-	err := p.home.remove()
+	err := p.home.unlink()
 	if err != nil {
 		err = fmt.Errorf("couldn't clean up trial home %s: %w", p.home.dir, err)
 	}

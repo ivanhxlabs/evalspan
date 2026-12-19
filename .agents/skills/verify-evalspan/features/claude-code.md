@@ -5,7 +5,7 @@ A maintainer names the built-in `claude-code` adapter in a plan's target. `previ
 ## Sub-features
 
 - `cc-run` a case runs through `claude-code`; the trial shows `answer`, `reportedModel`, `effort` and `usage` (`inputTokens`, `outputTokens`, `cost`, `estimated: true`), and the check is decided on the answer.
-- `cc-home` each trial gets a fresh trial home: a short random hex name directly in the real `TMPDIR` (or `/tmp` when `TMPDIR`'s path contains `evalspan`, `trial` or `eval`), with none of those words in its path. It is gone after the trial.
+- `cc-home` each trial gets the same fresh trial folder as any adapter (see case-files.md): a short random name directly in the real `TMPDIR` (or `/tmp` when `TMPDIR`'s path contains `trial` or `eval`), holding `home` (the trial home) and `work` (the workspace Claude Code starts in). It is gone after the trial.
 - `cc-links` `.claude`, and `Library/Keychains` on macOS, are symlinks to the maintainer's real folders while Claude Code runs. Afterwards the links are removed and the real folders and sign-in are unchanged.
 - `cc-taken` when the case's `setup` script already created one of those paths (a folder, file or link), the trial is a `setup error`: Claude Code isn't started, nothing reaches the model, and the check is `inconclusive` (exit 3).
 - `cc-status` the sign-in is checked with `claude auth status --json` from a trial home, without a prompt. The preview's `targets[].signIn` is `{loggedIn, method, billing}`, and `billing` is `subscription <type>` or `billing type not reported`. The plain preview prints `sign-in: <method>, <billing>`. Signed out is exit 5 `harness_signed_out`.

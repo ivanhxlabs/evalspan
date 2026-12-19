@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -13,10 +12,10 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-
-	"golang.org/x/sys/unix"
+	"time"
 
 	"github.com/ivanhxlabs/evalspan/internal/check"
+	"github.com/ivanhxlabs/evalspan/internal/fileio"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
 
@@ -36,7 +35,7 @@ type nativeCase struct {
 	Description     *string            `json:"description"`
 	ExpectedOutcome *string            `json:"expected_outcome"`
 	Tags            *[]string          `json:"tags"`
-	Files           json.RawMessage    `json:"files" built:"no"`
+	Files           *[]string          `json:"files"`
 	Setup           *string            `json:"setup"`
 	SkillName       json.RawMessage    `json:"skill_name" built:"no"`
 	AppendSystem    json.RawMessage    `json:"append_system_prompt" built:"no"`
@@ -53,10 +52,10 @@ type rawCheck struct {
 	Name       *string         `json:"name"`
 	Type       *string         `json:"type"`
 	Category   *string         `json:"category"`
-	Pattern    *string         `json:"pattern"`
-	Flags      *string         `json:"flags"`
-	Match      *string         `json:"match"`
-	Target     *string         `json:"target"`
+	Pattern    *string         `json:"pattern" only:"regex"`
+	Flags      *string         `json:"flags" only:"regex"`
+	Match      *string         `json:"match" only:"regex"`
+	Target     json.RawMessage `json:"target" only:"regex"`
 	Weight     json.RawMessage `json:"weight" built:"no"`
 	Arm        json.RawMessage `json:"arm" built:"no"`
 	Actor      json.RawMessage `json:"actor" built:"no"`
@@ -67,8 +66,8 @@ type rawCheck struct {
 	Max        json.RawMessage `json:"max" only:"tool_used"`
 	Before     json.RawMessage `json:"before" only:"tool_order"`
 	After      json.RawMessage `json:"after" only:"tool_order"`
-	Path       json.RawMessage `json:"path" only:"file_exists"`
-	Exists     json.RawMessage `json:"exists" only:"file_exists"`
+	Path       *string         `json:"path" only:"file_exists"`
+	Exists     *bool           `json:"exists" only:"file_exists"`
 	Criteria   json.RawMessage `json:"criteria" only:"llm"`
 	Focus      json.RawMessage `json:"focus" only:"llm"`
 }
@@ -78,37 +77,81 @@ var checkTypes = []string{"regex", "tool_used", "tool_order", "file_exists", "ll
 var categories = []string{"correctness", "activation", "adherence", "authorization", "efficiency"}
 
 type Case struct {
-	Suite       string            `json:"suite"`
-	ID          int64             `json:"id"`
-	Name        string            `json:"name,omitempty"`
-	Prompt      string            `json:"prompt"`
-	Runs        int               `json:"runs"`
-	Setup       string            `json:"setup"`
-	SetupScript []byte            `json:"-"`
-	Env         map[string]string `json:"-"`
-	EnvNames    []string          `json:"env"`
-	Checks      []check.Regex     `json:"checks"`
+	Suite    string            `json:"suite"`
+	ID       int64             `json:"id"`
+	Name     string            `json:"name,omitempty"`
+	Prompt   string            `json:"prompt"`
+	Runs     int               `json:"runs"`
+	Inputs   []Input           `json:"inputs"`
+	Setup    *Setup            `json:"setup"`
+	Env      map[string]string `json:"-"`
+	EnvNames []string          `json:"env"`
+	Checks   []check.Check     `json:"checks"`
 }
 
-func readSetup(dir, rel string) ([]byte, error) {
-	root, err := os.OpenRoot(dir)
+type Input struct {
+	Entry string `json:"entry"`
+	Root  string `json:"root"`
+	From  string `json:"from"`
+	To    string `json:"to"`
+	Dir   bool   `json:"dir"`
+
+	previewed map[string]os.FileInfo
+	protected []os.FileInfo
+}
+
+const SetupLimit = 120 * time.Second
+
+type Setup struct {
+	Entry string `json:"entry"`
+	Root  string `json:"root"`
+	Path  string `json:"path"`
+	info  os.FileInfo
+}
+
+func openSource(dir, entry, previewed string) (*os.Root, string, error) {
+	path, err := within(dir, entry)
+	if err != nil {
+		return nil, "", err
+	}
+	if path != previewed {
+		return nil, "", fmt.Errorf("%q now resolves to %s, not %s as previewed", entry, path, previewed)
+	}
+	base, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return nil, "", err
+	}
+	rel, err := filepath.Rel(base, path)
+	if err != nil {
+		return nil, "", err
+	}
+	root, err := os.OpenRoot(base)
+	return root, rel, err
+}
+
+func (s Setup) Open() (*os.File, error) {
+	root, rel, err := openSource(s.Root, s.Entry, s.Path)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = root.Close() }()
-	f, err := root.OpenFile(rel, os.O_RDONLY|unix.O_NONBLOCK, 0)
+	file, err := fileio.OpenRegular(root, rel)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
+	info, err := file.Stat()
+	if err == nil && !unchanged(s.info, info) {
+		err = fmt.Errorf("%q changed after preview", s.Entry)
+	}
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(err, file.Close())
 	}
-	if !info.Mode().IsRegular() {
-		return nil, errors.New("not a regular file")
-	}
-	return io.ReadAll(f)
+	return file, nil
+}
+
+func unchanged(before, now os.FileInfo) bool {
+	return before != nil && os.SameFile(before, now) && before.Mode() == now.Mode() &&
+		(before.IsDir() || before.Size() == now.Size() && before.ModTime().Equal(now.ModTime()))
 }
 
 var envName = regexp.MustCompile(`^EVAL_[A-Z0-9_]*$`)
@@ -160,32 +203,35 @@ func readSuite(alias, where, dir string, data []byte) ([]Case, error) {
 		if nc.Checks == nil || len(*nc.Checks) == 0 {
 			return fail(`%s needs at least one entry in "checks"`, at)
 		}
-		c := Case{Suite: alias, ID: *nc.ID, Prompt: *nc.Prompt, Runs: runs}
+		c := Case{Suite: alias, ID: *nc.ID, Prompt: *nc.Prompt, Runs: runs, Inputs: []Input{}}
 		if nc.Name != nil {
 			c.Name = *nc.Name
 		}
+		if nc.Files != nil {
+			for _, entry := range *nc.Files {
+				in, err := readInput(dir, entry)
+				if err != nil {
+					return fail("%s: input %v", at, err)
+				}
+				c.Inputs = append(c.Inputs, in)
+			}
+			if err := checkInputs(c); err != nil {
+				return fail("%v", err)
+			}
+		}
 		if nc.Setup != nil {
-			script := *nc.Setup
-			if script == "" || filepath.IsAbs(script) || slices.Contains(strings.Split(script, "/"), "..") {
-				return fail(`%s: "setup" must be a path inside the suite's folder, not %q`, at, script)
-			}
-			resolved, err := filepath.EvalSymlinks(filepath.Join(dir, script))
+			script, err := within(dir, *nc.Setup)
 			if err != nil {
-				return fail(`%s: can't read the setup script %q: %v`, at, script, err)
+				return fail("%s: setup script %v", at, err)
 			}
-			realDir, err := filepath.EvalSymlinks(dir)
+			info, err := os.Lstat(script)
 			if err != nil {
-				return fail(`%s: can't resolve the suite's folder: %v`, at, err)
+				return fail("%s: setup script %v", at, err)
 			}
-			rel, err := filepath.Rel(realDir, resolved)
-			if err != nil || !filepath.IsLocal(rel) {
-				return fail(`%s: the setup script %q resolves to %s, outside the suite's folder`, at, script, resolved)
+			if !info.Mode().IsRegular() {
+				return fail("%s: setup script %q isn't a file", at, *nc.Setup)
 			}
-			c.SetupScript, err = readSetup(realDir, rel)
-			if err != nil {
-				return fail(`%s: can't read the setup script %q: %v`, at, script, err)
-			}
-			c.Setup = resolved
+			c.Setup = &Setup{Entry: *nc.Setup, Root: dir, Path: script, info: info}
 		}
 		if nc.Env != nil {
 			for name, value := range *nc.Env {
@@ -210,10 +256,10 @@ func readSuite(alias, where, dir string, data []byte) ([]Case, error) {
 				}
 				return fail("%v", err)
 			}
-			if names[chk.Name] {
-				return fail("%s has two checks named %q", at, chk.Name)
+			if names[chk.Info().Name] {
+				return fail("%s has two checks named %q", at, chk.Info().Name)
 			}
-			names[chk.Name] = true
+			names[chk.Info().Name] = true
 			c.Checks = append(c.Checks, chk)
 		}
 		cases = append(cases, c)
@@ -221,9 +267,12 @@ func readSuite(alias, where, dir string, data []byte) ([]Case, error) {
 	return cases, nil
 }
 
-func readCheck(rc rawCheck, at string) (check.Regex, error) {
-	fail := func(format string, args ...any) (check.Regex, error) {
-		return check.Regex{}, &Error{Code: "case_invalid", Message: at + ": " + fmt.Sprintf(format, args...)}
+func readCheck(rc rawCheck, at string) (check.Check, error) {
+	fail := func(format string, args ...any) (check.Check, error) {
+		return nil, &Error{Code: "case_invalid", Message: at + ": " + fmt.Sprintf(format, args...)}
+	}
+	notBuilt := func(field, format string, args ...any) (check.Check, error) {
+		return nil, &Error{Code: "check_field_not_built", Message: at + ": " + fmt.Sprintf(format, args...), Field: field}
 	}
 	if rc.Name == nil || strings.TrimSpace(*rc.Name) == "" {
 		return fail(`needs a nonblank "name"`)
@@ -234,14 +283,14 @@ func readCheck(rc rawCheck, at string) (check.Regex, error) {
 	}
 	typ := *rc.Type
 	switch {
-	case typ == "regex":
+	case typ == "regex", typ == "file_exists":
 	case slices.Contains(checkTypes, typ):
-		return check.Regex{}, &Error{Code: "check_type_not_built", Message: fmt.Sprintf("%s: check type %q isn't built in this EvalSpan yet", at, typ), Field: typ}
+		return nil, &Error{Code: "check_type_not_built", Message: fmt.Sprintf("%s: check type %q isn't built in this EvalSpan yet", at, typ), Field: typ}
 	default:
 		return fail("unknown check type %q; the types are %s", typ, strings.Join(checkTypes, ", "))
 	}
 	if f := unbuilt(rc); f != "" {
-		return check.Regex{}, &Error{Code: "check_field_not_built", Message: fmt.Sprintf("%s: check field %q isn't built in this EvalSpan yet", at, f), Field: f}
+		return notBuilt(f, "check field %q isn't built in this EvalSpan yet", f)
 	}
 	if f, owner := foreignField(rc, typ); f != "" {
 		return fail("field %q belongs to %s checks, not %s", f, owner, typ)
@@ -253,8 +302,50 @@ func readCheck(rc rawCheck, at string) (check.Regex, error) {
 		}
 		category = *rc.Category
 	}
-	if rc.Target != nil && *rc.Target != "last_message" {
-		return check.Regex{}, &Error{Code: "check_field_not_built", Message: fmt.Sprintf("%s: only target \"last_message\" is built in this EvalSpan yet", at), Field: "target"}
+	if typ == "file_exists" {
+		if rc.Path == nil {
+			return fail(`needs a "path"`)
+		}
+		exists := true
+		if rc.Exists != nil {
+			exists = *rc.Exists
+		}
+		f, err := check.NewFileExists(*rc.Name, category, *rc.Path, exists)
+		if err != nil {
+			return fail("%v", err)
+		}
+		return f, nil
+	}
+	var target check.Target
+	if rc.Target != nil {
+		var name string
+		var object struct {
+			Source *string `json:"source"`
+			Path   *string `json:"path"`
+		}
+		nameErr := strictjson.Decode(rc.Target, &name)
+		objectErr := strictjson.Decode(rc.Target, &object)
+		switch {
+		case string(rc.Target) == "null":
+			return fail(`"target" must be a string or an object, not null`)
+		case nameErr == nil:
+			if name == "trace" || name == "files" {
+				return notBuilt("target", "target %q isn't built in this EvalSpan yet", name)
+			}
+			if name != "last_message" {
+				return fail(`unknown target %q; use "last_message" or {"source": "file", "path": PATH}`, name)
+			}
+		case objectErr == nil:
+			if object.Source == nil || *object.Source != "file" {
+				return fail(`a target object needs "source": "file"`)
+			}
+			if object.Path == nil || *object.Path == "" {
+				return fail(`a file target needs a nonempty "path"`)
+			}
+			target.File = *object.Path
+		default:
+			return fail("target: %v", objectErr)
+		}
 	}
 	if rc.Pattern == nil {
 		return fail(`needs a "pattern"`)
@@ -266,7 +357,7 @@ func readCheck(rc rawCheck, at string) (check.Regex, error) {
 	if rc.Match != nil {
 		match = *rc.Match
 	}
-	r, err := check.NewRegex(*rc.Name, category, *rc.Pattern, flags, match)
+	r, err := check.NewRegex(check.RegexOptions{Name: *rc.Name, Category: category, Pattern: *rc.Pattern, Flags: flags, Match: match, Target: target})
 	if err != nil {
 		return fail("%v", err)
 	}
@@ -299,3 +390,100 @@ func jsonName(f reflect.StructField) string {
 	name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
 	return name
 }
+
+func within(dir, entry string) (string, error) {
+	if err := check.CheckRelative(entry, false); err != nil {
+		return "", err
+	}
+	full := filepath.Join(dir, filepath.FromSlash(entry))
+	real, err := filepath.EvalSymlinks(full)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("%q doesn't exist", entry)
+		}
+		return "", fmt.Errorf("%q can't be read: %w", entry, err)
+	}
+	realDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", err
+	}
+	if rel, err := filepath.Rel(realDir, real); err != nil || !filepath.IsLocal(rel) {
+		return "", fmt.Errorf("%q leaves the suite's folder through a link", entry)
+	}
+	return real, nil
+}
+
+func readInput(dir, entry string) (Input, error) {
+	real, err := within(dir, entry)
+	if err != nil {
+		return Input{}, err
+	}
+	info, err := os.Lstat(real)
+	if err != nil {
+		return Input{}, fmt.Errorf("%q can't be read: %w", entry, err)
+	}
+	in := Input{Entry: entry, Root: dir, From: real, To: entry, Dir: info.IsDir(), previewed: map[string]os.FileInfo{".": info}}
+	if !in.Dir && !info.Mode().IsRegular() {
+		return Input{}, fmt.Errorf("%q is neither a file nor a folder", entry)
+	}
+	if in.Dir {
+		err := filepath.WalkDir(real, func(p string, d os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			rel, err := filepath.Rel(real, p)
+			if err != nil {
+				return err
+			}
+			if !d.IsDir() && !d.Type().IsRegular() {
+				return fmt.Errorf("%q holds %q, which is neither a file nor a folder", entry, rel)
+			}
+			in.previewed[rel], err = d.Info()
+			return err
+		})
+		if err != nil {
+			return Input{}, err
+		}
+	}
+	return in, nil
+}
+
+func overlaps(a, b string) bool {
+	return a == b || strings.HasPrefix(b, a+"/") || strings.HasPrefix(a, b+"/")
+}
+
+func checkInputs(c Case) error {
+	for i, a := range c.Inputs {
+		for _, b := range c.Inputs[i+1:] {
+			if overlaps(a.To, b.To) {
+				return fmt.Errorf("case %s: inputs %q and %q collide at %q in the workspace", c.Ref(), a.Entry, b.Entry, shorter(a.To, b.To))
+			}
+		}
+	}
+	return nil
+}
+
+func shorter(a, b string) string {
+	if len(a) <= len(b) {
+		return a
+	}
+	return b
+}
+
+func (in Input) Open() (*os.Root, string, error) {
+	return openSource(in.Root, in.Entry, in.From)
+}
+
+func (in Input) Verify(rel string, info os.FileInfo) error {
+	for _, private := range in.protected {
+		if os.SameFile(info, private) {
+			return fmt.Errorf("input %q holds %s, which a trial must never see", in.Entry, private.Name())
+		}
+	}
+	if !unchanged(in.previewed[rel], info) {
+		return fmt.Errorf("%q changed after preview", filepath.Join(in.Entry, rel))
+	}
+	return nil
+}
+
+func (in Input) EntryCount() int { return len(in.previewed) }

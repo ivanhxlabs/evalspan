@@ -64,16 +64,32 @@ echo '{"type":"result","result":"Port Amsel"`+fields+`}'`, "")
 	}
 }
 
-func TestSetupRunsTheValidatedBytesOnEveryTrial(t *testing.T) {
+func TestASetupScriptSwappedAfterThePreviewNeverRunsOnClaudeCode(t *testing.T) {
 	t.Parallel()
-	w, plan := offlineClaude(t, `ln -sf "$log/replacement" "$log/../evals/setup.sh"; `+signedIn, goodResult, `"setup":"setup.sh","runs":2,`)
-	log := filepath.Join(w.dir, "setup-log")
-	w.writeFile("evals/setup.sh", "echo original >> '"+log+"'\n", 0o600)
-	w.writeFile("bin/replacement", "echo replaced >> '"+log+"'\n", 0o600)
-	res := w.runAnswering("y\n", "run", plan)
-	data, err := os.ReadFile(log)
-	if err != nil || string(data) != "original\noriginal\n" || res.exit != 0 {
-		t.Fatalf("setup log %q (%v), exit %d: %s %s", data, err, res.exit, res.stdout, res.stderr)
+	for _, tc := range []struct {
+		name string
+		auth string
+		want string
+		exit int
+	}{
+		{"swapped for an outward link", `ln -sf "$log/replacement" "$log/../evals/setup.sh"; ` + signedIn, "", 3},
+		{"untouched (control)", signedIn, "original\noriginal\n", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, plan := offlineClaude(t, tc.auth, goodResult, `"setup":"setup.sh","runs":2,`)
+			log := filepath.Join(w.dir, "setup-log")
+			w.writeFile("evals/setup.sh", "echo original >> '"+log+"'\n", 0o600)
+			w.writeFile("bin/replacement", "echo replaced >> '"+log+"'\n", 0o600)
+			res := w.runAnswering("y\n", "run", plan)
+			data, _ := os.ReadFile(log)
+			if string(data) != tc.want || res.exit != tc.exit {
+				t.Fatalf("setup log %q, exit %d: %s %s", data, res.exit, res.stdout, res.stderr)
+			}
+			if tc.exit != 0 && (strings.Count(res.stdout, "trial: setup error") != 2 || !strings.Contains(res.stdout, "leaves the suite's folder")) {
+				t.Errorf("expected two setup errors for the swapped script:\n%s", res.stdout)
+			}
+		})
 	}
 }
 
@@ -81,7 +97,7 @@ func TestInterruptedTrialCleansUpBeforeExiting(t *testing.T) {
 	t.Parallel()
 	w, plan := offlineClaude(t, signedIn, `kill -INT "$PPID"; exec sleep 15`, `"runs":2,`)
 	res := w.runAnswering("y\n", "--json", "1", "run", plan)
-	expectError(t, parseEnvelope(t, res.commandOutput), res.commandOutput, 3, "run_interrupted")
+	expectError(t, parseEnvelope(t, res.commandOutput), res.commandOutput, 6, "batch_interrupted")
 	assertTrialRemoved(t, w)
 }
 

@@ -154,9 +154,19 @@ func (s *sandbox) runAnswering(answer string, args ...string) confirmedOutput {
 	return s.answerProgram(answer, nil, evalspanBin, args...)
 }
 
+func (s *sandbox) runAnsweringWithin(limit time.Duration, answer string, args ...string) confirmedOutput {
+	s.t.Helper()
+	return s.answerProgramWithin(limit, answer, nil, evalspanBin, args...)
+}
+
 func (s *sandbox) answerProgram(answer string, afterAnswer func(context.Context) error, program string, args ...string) confirmedOutput {
 	s.t.Helper()
-	ctx, cancel := context.WithTimeout(s.t.Context(), 60*time.Second)
+	return s.answerProgramWithin(60*time.Second, answer, afterAnswer, program, args...)
+}
+
+func (s *sandbox) answerProgramWithin(limit time.Duration, answer string, afterAnswer func(context.Context) error, program string, args ...string) confirmedOutput {
+	s.t.Helper()
+	ctx, cancel := context.WithTimeout(s.t.Context(), limit)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, program, args...) //nolint:gosec // G204: the test runs the built CLI, optionally under a resource limit.
 	cmd.Env = s.environ()

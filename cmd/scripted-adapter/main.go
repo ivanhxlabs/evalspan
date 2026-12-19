@@ -3,13 +3,16 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/ivanhxlabs/evalspan/internal/fileio"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
 
@@ -26,10 +29,14 @@ type runFixture struct {
 	ReplaceOutputWithLinkTo     string            `json:"replaceOutputWithLinkTo"`
 	ReplaceOutputWithHardLinkTo string            `json:"replaceOutputWithHardLinkTo"`
 	HardLinkLaunchLogTo         string            `json:"hardLinkLaunchLogTo"`
+	RecordWorkspaceTo           string            `json:"recordWorkspaceTo"`
+	ReplaceWorkspaceWithLinkTo  string            `json:"replaceWorkspaceWithLinkTo"`
+	WriteFiles                  map[string]string `json:"writeFiles"`
 }
 
 type runRequest struct {
 	HarnessOutput string `json:"harnessOutput"`
+	Workspace     string `json:"workspace"`
 }
 
 func main() {
@@ -113,6 +120,72 @@ func appendLine(path, line string) error {
 	return f.Close()
 }
 
+func recordAndWriteWorkspace(run *runFixture, workspace string) error {
+	if run.RecordWorkspaceTo == "" && len(run.WriteFiles) == 0 {
+		return nil
+	}
+	if workspace == "" {
+		return errors.New("the request names no workspace")
+	}
+	root, err := os.OpenRoot(workspace)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	if err := fileio.VerifyDirectory(workspace, root); err != nil {
+		return err
+	}
+	if run.RecordWorkspaceTo != "" {
+		seen := map[string]string{}
+		err := fs.WalkDir(root.FS(), ".", func(path string, d fs.DirEntry, err error) error {
+			if err != nil || !d.Type().IsRegular() {
+				return err
+			}
+			file, err := fileio.OpenRegular(root, path)
+			if err != nil {
+				return err
+			}
+			data, err := io.ReadAll(file)
+			if err := errors.Join(err, file.Close()); err != nil {
+				return err
+			}
+			seen[path] = string(data)
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		record, err := json.Marshal(map[string]any{"workspace": workspace, "home": os.Getenv("HOME"), "files": seen})
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(run.RecordWorkspaceTo, record, 0o600); err != nil {
+			return err
+		}
+	}
+	for rel, content := range run.WriteFiles {
+		kind, target, found := strings.Cut(rel, ":")
+		if !found {
+			kind, target = "file", rel
+		}
+		if err := root.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			return err
+		}
+		switch kind {
+		case "link":
+			err = root.Symlink(content, target)
+		case "unreadable":
+			err = root.Mkdir(target, 0o000)
+		default:
+			err = root.WriteFile(target, []byte(content), 0o600)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func replay(fx fixture, requestsPath string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if fx.Run == nil {
 		diagnosticln(stderr, "the fixture has no run")
@@ -140,6 +213,20 @@ func replay(fx fixture, requestsPath string, stdin io.Reader, stdout, stderr io.
 	}
 	if _, err := io.WriteString(stderr, fx.Run.Stderr); err != nil {
 		return 1
+	}
+	if err := recordAndWriteWorkspace(fx.Run, req.Workspace); err != nil {
+		diagnosticln(stderr, err)
+		return 1
+	}
+	if target := fx.Run.ReplaceWorkspaceWithLinkTo; target != "" {
+		if err := os.Rename(req.Workspace, req.Workspace+".original"); err != nil {
+			diagnosticln(stderr, err)
+			return 1
+		}
+		if err := os.Symlink(target, req.Workspace); err != nil {
+			diagnosticln(stderr, err)
+			return 1
+		}
 	}
 	if fx.Run.HardLinkLaunchLogTo != "" {
 		launches := filepath.Join(filepath.Dir(filepath.Dir(filepath.Dir(req.HarnessOutput))), "launches.jsonl")

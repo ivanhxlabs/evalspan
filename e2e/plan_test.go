@@ -211,7 +211,7 @@ func TestSettingsAndChecksNotBuiltYetAreRefusedByName(t *testing.T) {
 	t.Parallel()
 	plan := planFor("evals/geo.json", "replay")
 	check := `{"name": "names-capital", "type": "regex", "pattern": "Port Amsel"}`
-	for _, typ := range []string{"tool_used", "tool_order", "file_exists", "llm"} {
+	for _, typ := range []string{"tool_used", "tool_order", "llm"} {
 		t.Run("check type "+typ, func(t *testing.T) {
 			t.Parallel()
 			previewError(t, plan, strings.Replace(oneCaseSuite, check, `{"name": "c", "type": "`+typ+`"}`, 1), "check_type_not_built", typ)
@@ -225,7 +225,7 @@ func TestSettingsAndChecksNotBuiltYetAreRefusedByName(t *testing.T) {
 			previewError(t, plan, strings.Replace(oneCaseSuite, `"pattern": "Port Amsel"`, `"pattern": "Port Amsel", `+field, 1), code, name)
 		})
 	}
-	for _, field := range []string{`"files": ["a.txt"]`, `"history": "h.json"`, `"max_turns": 3`} {
+	for _, field := range []string{`"add_dirs": ["a"]`, `"history": "h.json"`, `"max_turns": 3`} {
 		name := strings.Split(field, `"`)[1]
 		t.Run("case field "+name, func(t *testing.T) {
 			t.Parallel()
@@ -246,9 +246,9 @@ func TestSettingsAndChecksNotBuiltYetAreRefusedByName(t *testing.T) {
 			previewError(t, strings.Replace(plan, `"version": 1,`, `"version": 1, `+field+`,`, 1), oneCaseSuite, "plan_setting_not_built", name)
 		})
 	}
-	t.Run("case field files as null", func(t *testing.T) {
+	t.Run("case field history as null", func(t *testing.T) {
 		t.Parallel()
-		previewError(t, plan, strings.Replace(oneCaseSuite, `"id": 7,`, `"id": 7, "files": null,`, 1), "case_field_not_built", "files")
+		previewError(t, plan, strings.Replace(oneCaseSuite, `"id": 7,`, `"id": 7, "history": null,`, 1), "case_field_not_built", "history")
 	})
 	t.Run("check field weight as null", func(t *testing.T) {
 		t.Parallel()
@@ -345,19 +345,13 @@ func TestTheSuggestedRegisterCommandQuotesTheName(t *testing.T) {
 	}
 }
 
-func TestSetupAndEnvAreRefusedOnARegisteredAdapter(t *testing.T) {
+func TestEnvIsRefusedOnARegisteredAdapter(t *testing.T) {
 	t.Parallel()
 	plan := planFor("evals/geo.json", "replay")
-	for _, field := range []string{`"setup": "setup.sh"`, `"env": {"EVAL_REGION": "north"}`} {
-		name := strings.Split(field, `"`)[1]
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			env, res, replay := previewIn(t, plan, strings.Replace(oneCaseSuite, `"id": 7,`, `"id": 7, `+field+`,`, 1), "evals/setup.sh")
-			expectError(t, env, res, 2, "case_field_not_built")
-			if !strings.Contains(env.Error.Message, name) || replay.runs() != 0 {
-				t.Errorf("message %q, runs %d", env.Error.Message, replay.runs())
-			}
-		})
+	env, res, replay := previewIn(t, plan, strings.Replace(oneCaseSuite, `"id": 7,`, `"id": 7, "env": {"EVAL_REGION": "north"},`, 1))
+	expectError(t, env, res, 2, "case_field_not_built")
+	if !strings.Contains(env.Error.Message, "env") || replay.runs() != 0 {
+		t.Errorf("message %q, runs %d", env.Error.Message, replay.runs())
 	}
 	previewOK(t, plan, oneCaseSuite)
 }

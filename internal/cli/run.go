@@ -20,6 +20,7 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/events"
 	"github.com/ivanhxlabs/evalspan/internal/home"
 	"github.com/ivanhxlabs/evalspan/internal/plan"
+	"github.com/ivanhxlabs/evalspan/internal/trial"
 )
 
 type previewData struct {
@@ -33,14 +34,25 @@ type previewCase struct {
 	Case   string         `json:"case"`
 	Name   string         `json:"name,omitempty"`
 	Prompt string         `json:"prompt"`
-	Setup  *string        `json:"setup"`
 	Trials int            `json:"trials"`
-	Checks []previewCheck `json:"checks"`
+	Inputs []previewInput `json:"inputs"`
+	Setup  *previewSetup  `json:"setup"`
+	Checks []check.Check  `json:"checks"`
 }
 
-type previewCheck struct {
-	check.Regex
-	Expected string `json:"expected"`
+type previewInput struct {
+	Entry       string `json:"entry"`
+	Source      string `json:"source"`
+	Destination string `json:"destination"`
+}
+
+const setupWarning = "runs as you, outside any sandbox, in the workspace before the harness starts"
+
+type previewSetup struct {
+	Script  string `json:"script"`
+	Path    string `json:"path"`
+	Runs    string `json:"runs"`
+	Seconds int    `json:"timeoutSeconds"`
 }
 
 type previewTarget struct {
@@ -87,6 +99,14 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 	if err != nil {
 		return nil, planError(err)
 	}
+	for _, cs := range p.Cases {
+		if err := trial.CheckDestinations(cs, c.env.Getenv); err != nil {
+			if _, ok := errors.AsType[*trial.TempError](err); ok {
+				return nil, internal("temporary_folder_unusable", "can't check where the inputs go: %v", err)
+			}
+			return nil, invalid("plan_invalid", "can't place the inputs: %v", err)
+		}
+	}
 	h, folder, err := home.Open(c.env.Getenv)
 	if err != nil {
 		return nil, homeError(err)
@@ -113,7 +133,7 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 				return nil, harnessError(t, err)
 			}
 			ctx, stop := trialContext()
-			signIn, err := harness.CheckSignIn(ctx)
+			signIn, err := checkSignIn(ctx, harness, c.env.Getenv)
 			stop()
 			if err != nil {
 				return nil, harnessError(t, err)
@@ -126,16 +146,9 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 			continue
 		}
 		for _, cs := range p.Cases {
-			field := ""
-			switch {
-			case cs.Setup != "":
-				field = "setup"
-			case cs.Env != nil:
-				field = "env"
-			}
-			if field != "" {
-				e := invalid("case_field_not_built", "case %s sets %q, which only the built-in claude-code adapter supports in this EvalSpan yet, and target %q uses adapter %q", cs.Ref(), field, t.Name, t.Adapter)
-				e.Details = map[string]any{"name": field, "case": cs.Ref(), "target": t.Name}
+			if cs.Env != nil {
+				e := invalid("case_field_not_built", "case %s sets \"env\", which only the built-in claude-code adapter supports in this EvalSpan yet, and target %q uses adapter %q", cs.Ref(), t.Name, t.Adapter)
+				e.Details = map[string]any{"name": "env", "case": cs.Ref(), "target": t.Name}
 				return nil, e
 			}
 		}
@@ -177,13 +190,12 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 		preview.Targets = append(preview.Targets, target)
 	}
 	for _, cs := range p.Cases {
-		previewed := previewCase{Case: cs.Ref(), Name: cs.Name, Prompt: cs.Prompt, Trials: p.TrialsFor(cs)}
-		if cs.Setup != "" {
-			setup := cs.Setup
-			previewed.Setup = &setup
+		previewed := previewCase{Case: cs.Ref(), Name: cs.Name, Prompt: cs.Prompt, Trials: p.TrialsFor(cs), Inputs: []previewInput{}, Checks: cs.Checks}
+		for _, in := range cs.Inputs {
+			previewed.Inputs = append(previewed.Inputs, previewInput{Entry: in.Entry, Source: in.From, Destination: in.To})
 		}
-		for _, ch := range cs.Checks {
-			previewed.Checks = append(previewed.Checks, previewCheck{Regex: ch, Expected: ch.Expected()})
+		if cs.Setup != nil {
+			previewed.Setup = &previewSetup{Script: cs.Setup.Entry, Path: cs.Setup.Path, Runs: setupWarning, Seconds: int(plan.SetupLimit.Seconds())}
 		}
 		preview.Cases = append(preview.Cases, previewed)
 		if previewed.Trials > (math.MaxInt-preview.Launches.Trials)/len(p.Targets) {
@@ -287,14 +299,10 @@ func runCommand(c commandContext) int {
 		ev := batch.Evaluation{Target: t.Name, Adapter: t.Adapter, Model: t.Model, Trials: []batch.Trial{}}
 		for _, cs := range pr.plan.Cases {
 			for i := range pr.plan.TrialsFor(cs) {
-				launch := batch.Launch{Target: t, Registration: pr.regs[t.Name], Case: cs, Trial: i + 1}
-				launch.BuiltIn = pr.builtIn[t.Name]
+				launch := batch.Launch{Target: t, Registration: pr.regs[t.Name], BuiltIn: pr.builtIn[t.Name], Case: cs, Trial: i + 1}
 				trial, err := owner.Run(ctx, launch)
 				if err != nil {
 					return c.fail(batchError(err))
-				}
-				if ctx.Err() != nil {
-					return c.fail(&Error{Exit: 3, Code: "run_interrupted", Message: fmt.Sprintf("Batch %s was interrupted. %s", owner.ID, terminalText(trial.Problem))})
 				}
 				ev.Trials = append(ev.Trials, trial)
 			}
@@ -312,24 +320,36 @@ func runCommand(c commandContext) int {
 }
 
 func claudeLauncher(h *claudecode.Harness, t plan.Target, confirmed claudecode.SignIn) batch.BuiltIn {
-	return func(ctx context.Context, cs plan.Case, harnessOutput, events io.Writer) (err error) {
-		trial, err := h.Prepare(ctx, claudecode.Request{Prompt: cs.Prompt, Model: t.Model, Effort: t.Effort, SetupScript: cs.SetupScript, Env: cs.Env, HarnessOutput: harnessOutput})
+	return func(ctx context.Context, cs plan.Case, folders *trial.Folders, harnessOutput, events io.Writer) (err error) {
+		session, err := h.Prepare(ctx, claudecode.Request{Prompt: cs.Prompt, Model: t.Model, Effort: t.Effort, Env: cs.Env,
+			Home: folders.Home, Workspace: folders.Workspace, Tmp: folders.Root, HarnessOutput: harnessOutput})
 		if err != nil {
-			var p *claudecode.Problem
-			if errors.As(err, &p) {
-				return &batch.SetupError{Message: err.Error()}
+			if _, ok := errors.AsType[*claudecode.Problem](err); ok {
+				return &batch.SetupFailure{Message: err.Error()}
 			}
-			return &batch.SetupError{Message: fmt.Sprintf("the trial home couldn't be prepared: %v", err)}
+			return &batch.SetupFailure{Message: fmt.Sprintf("the trial home couldn't be prepared: %v", err)}
 		}
-		defer func() { err = errors.Join(err, trial.Close()) }()
-		if trial.SignIn != confirmed {
-			return &batch.SetupError{Message: "Claude Code's sign-in method or billing type changed after confirmation. Preview again before launching"}
+		defer func() { err = errors.Join(err, session.Close()) }()
+		if session.SignIn != confirmed {
+			return &batch.SetupFailure{Message: "Claude Code's sign-in method or billing type changed after confirmation. Preview again before launching"}
 		}
-		return trial.Run(ctx, events)
+		return session.Run(ctx, events)
 	}
 }
 
+func checkSignIn(ctx context.Context, h *claudecode.Harness, getenv func(string) string) (claudecode.SignIn, error) {
+	folders, err := trial.Build(plan.Case{}, getenv)
+	if err != nil {
+		return claudecode.SignIn{}, err
+	}
+	signIn, err := h.CheckSignIn(ctx, folders.Home, folders.Workspace, folders.Root)
+	return signIn, errors.Join(err, folders.Remove())
+}
+
 func batchError(err error) *Error {
+	if errors.Is(err, context.Canceled) {
+		return internal("batch_interrupted", "batch interrupted: %v", err)
+	}
 	var unsafe *home.UnsafeError
 	if errors.As(err, &unsafe) {
 		return unsafeHome(unsafe)
@@ -393,15 +413,30 @@ func formatPreview(p previewData) string {
 		}
 		fmt.Fprintf(&b, "Case %s, %d trial(s) per target\n", terminalText(title), cs.Trials)
 		fmt.Fprintf(&b, "  prompt: %s\n", terminalText(cs.Prompt))
+		for _, in := range cs.Inputs {
+			fmt.Fprintf(&b, "  input %s: copied to %s in the workspace\n", terminalText(in.Entry), terminalText(in.Destination))
+		}
 		if cs.Setup != nil {
-			fmt.Fprintf(&b, "  setup script: %s (runs as you, outside any sandbox, before the harness starts)\n", terminalText(*cs.Setup))
+			fmt.Fprintf(&b, "  setup script %s (%s): %s, with a %d-second limit\n", terminalText(cs.Setup.Script), terminalText(cs.Setup.Path), cs.Setup.Runs, cs.Setup.Seconds)
 		}
 		for _, ch := range cs.Checks {
-			fmt.Fprintf(&b, "  check %s (%s, %s): %s\n", terminalText(ch.Name), ch.Type, ch.Category, terminalText(ch.Expected))
+			info := ch.Info()
+			fmt.Fprintf(&b, "  check %s (%s, %s): %s\n", terminalText(info.Name), info.Type, info.Category, terminalText(info.Expected))
 		}
 	}
 	fmt.Fprintf(&b, "\nLaunches: %d trial(s), %d judge vote(s), %d in total\n", p.Launches.Trials, p.Launches.Judge, p.Launches.Total)
 	b.WriteString("Tools granted: none\n")
+	scripts := 0
+	for _, cs := range p.Cases {
+		if cs.Setup != nil {
+			scripts++
+		}
+	}
+	if scripts > 0 {
+		fmt.Fprintf(&b, "Setup scripts: %d. Each %s. Only run suites you trust.\n", scripts, setupWarning)
+	} else {
+		b.WriteString("Setup scripts: none\n")
+	}
 	return b.String()
 }
 
