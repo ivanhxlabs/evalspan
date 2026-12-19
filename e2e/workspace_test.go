@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -16,7 +15,6 @@ type workspaceRecord struct {
 	Home      string            `json:"home"`
 	Workspace string            `json:"workspace"`
 	Files     map[string]string `json:"files"`
-	Dirs      []string          `json:"dirs"`
 }
 
 func (a *replayAdapter) recordWorkspace(events []string, writes map[string]string) string {
@@ -844,7 +842,7 @@ func TestAFolderInputChangedAfterThePreviewIsNeverCopied(t *testing.T) {
 				t.Fatal(err)
 			}
 			marker := filepath.Join(s.dir, "second-setup-ran")
-			s.writeFile("evals/second.sh", "touch "+shellQuote(marker)+"\n", 0o600)
+			s.writeFile("evals/second.sh", "find . -type d -empty > "+shellQuote(marker)+"\n", 0o600)
 			s.writeFile("evals/swap.sh", "cd "+shellQuote(filepath.Join(s.dir, "evals"))+"\n"+tc.swap+"\n", 0o600)
 			s.writeSuite("evals/geo.json", `{"version": 1, "evals": [
 			  {"id": 7, "prompt": "Say Port Amsel.", "setup": "swap.sh", "checks": [{"name": "c", "type": "regex", "pattern": "Port Amsel"}]},
@@ -882,8 +880,8 @@ func TestAFolderInputChangedAfterThePreviewIsNeverCopied(t *testing.T) {
 						t.Errorf("workspace %s = %q, want %q", path, seen.Files[path], content)
 					}
 				}
-				if !slices.Contains(seen.Dirs, dest+"/empty") {
-					t.Errorf("workspace folders %v lack the empty folder %s/empty", seen.Dirs, dest)
+				if empty, err := os.ReadFile(marker); err != nil || string(empty) != "./"+dest+"/empty\n" {
+					t.Errorf("empty folders in the workspace = %q (%v), want ./%s/empty", empty, err, dest)
 				}
 				return
 			}
