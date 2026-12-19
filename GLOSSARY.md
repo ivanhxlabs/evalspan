@@ -41,6 +41,9 @@ The Agent Skill shipped with EvalSpan that teaches a coding agent to prepare pla
 A prompt, the inputs it needs and the checks that define a correct outcome. The plan, not the case, chooses the harness and model.
 _Avoid_: Test, eval, scenario
 
+**Case input**:
+A file or folder a case names for copying into the trial workspace before setup. A folder includes all its files and subfolders, even empty ones.
+
 **Suite**:
 A named collection of cases.
 
@@ -134,6 +137,9 @@ _Avoid_: Orphan, descendant
 **Trial home**:
 The temporary home folder a trial gets instead of the maintainer's own.
 
+**Trial workspace**:
+The fresh folder where a case's inputs are placed, its setup script runs and the harness works. Files already there after setup and sign-in don't count as files the trial created.
+
 **Fake**:
 A harmless stand-in for a command or service that would have real consequences.
 _Avoid_: Mock, stub
@@ -156,6 +162,9 @@ _Avoid_: Integration, plugin, provider
 
 **Event**:
 One fact an adapter reports about an attempt. There are nine kinds: `start`, `settings`, `agent`, `request`, `result`, `refusal`, `message`, `usage` and `end`.
+
+**Trial usage**:
+The input tokens, output tokens and cost reported for a trial, totaled across its usage events. Each total can be unknown independently, and an estimated cost is labelled as such.
 
 **Request**:
 An agent asking to use a tool, whether or not the tool then ran.
