@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"strings"
+	"syscall"
 
 	"github.com/ivanhxlabs/evalspan/internal/fileio"
 )
@@ -63,7 +64,7 @@ type Workspace struct {
 
 func (w *Workspace) read(rel string) (text string, found bool, err error) {
 	f, err := fileio.OpenRegular(w.Root, rel)
-	if errors.Is(err, os.ErrNotExist) {
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 		return "", false, nil
 	}
 	if err != nil {

@@ -514,6 +514,8 @@ func TestRegexReadsAFileAfterTheTrial(t *testing.T) {
 		{"not_contains on the file", `"pattern": "Lindmark", "match": "not_contains", ` + target, map[string]string{"out/report.md": "Port Amsel"}, "passed"},
 		{"not_contains found in the file", `"pattern": "Lindmark", "match": "not_contains", ` + target, map[string]string{"out/report.md": "Lindmark"}, "failed"},
 		{"not_contains on a missing file", `"pattern": "Lindmark", "match": "not_contains", ` + target, nil, "inconclusive"},
+		{"not_contains under a file where a folder was expected", `"pattern": "Lindmark", "match": "not_contains", ` + target, map[string]string{"out": "a file"}, "inconclusive"},
+		{"contains under a file where a folder was expected", `"pattern": "Port Amsel", ` + target, map[string]string{"out": "a file"}, "failed"},
 		{"count on the file", `"pattern": "a", "match": "count:2", ` + target, map[string]string{"out/report.md": "a a"}, "passed"},
 		{"count one short in the file", `"pattern": "a", "match": "count:2", ` + target, map[string]string{"out/report.md": "a"}, "failed"},
 		{"count one over in the file", `"pattern": "a", "match": "count:2", ` + target, map[string]string{"out/report.md": "a a a"}, "failed"},
