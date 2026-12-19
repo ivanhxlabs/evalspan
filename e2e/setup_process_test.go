@@ -54,7 +54,7 @@ func TestSetupGroupStopsWhenBashExitsOrTheOwnerIsInterrupted(t *testing.T) {
 			if _, err := os.Stat(string(root)); !errors.Is(err, os.ErrNotExist) {
 				t.Errorf("trial folder survived: %v", err)
 			}
-			time.Sleep(600 * time.Millisecond) // Give the helper time to leave its marker if it survived.
+			time.Sleep(600 * time.Millisecond)
 			if _, err := os.Stat(late); !errors.Is(err, os.ErrNotExist) {
 				t.Errorf("setup helper survived: %v", err)
 			}

@@ -35,7 +35,6 @@ func (f *Folders) RunSetup(parent context.Context, s *plan.Setup, getenv func(st
 	}
 	ctx, cancel := context.WithTimeout(parent, plan.SetupLimit)
 	defer cancel()
-	// Bash reads the verified descriptor, never the suite pathname again.
 	cmd := exec.Command("/bin/bash", "/dev/fd/3")
 	cmd.ExtraFiles = []*os.File{script}
 	cmd.Dir = f.Workspace
@@ -54,8 +53,6 @@ func runGroup(ctx context.Context, cmd *exec.Cmd, output io.Writer) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	// Hand exec a real pipe so Wait only waits for Bash, not helpers which
-	// inherited its output. Kill the group before waiting for EOF.
 	r, w, err := os.Pipe()
 	if err != nil {
 		return err
@@ -87,10 +84,7 @@ func runGroup(ctx context.Context, cmd *exec.Cmd, output io.Writer) error {
 			waitErr = errors.Join(waitErr, err)
 		}
 	}
-	// Always sweep after Bash has exited. During cancellation it may have
-	// been forking a helper when the first signal was delivered.
 	killErr := killGroup(cmd.Process.Pid)
-	// A descendant may have left the group with the write end still open.
 	deadlineErr := r.SetReadDeadline(time.Now().Add(2 * time.Second))
 	if deadlineErr != nil {
 		deadlineErr = errors.Join(deadlineErr, r.Close())
@@ -101,7 +95,7 @@ func runGroup(ctx context.Context, cmd *exec.Cmd, output io.Writer) error {
 func killGroup(pid int) error {
 	err := syscall.Kill(-pid, syscall.SIGKILL)
 	if errors.Is(err, syscall.ESRCH) {
-		return nil // No group members remain.
+		return nil
 	}
 	if err != nil {
 		return fmt.Errorf("terminate setup process group: %w", err)

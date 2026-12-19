@@ -56,8 +56,6 @@ func (f FileExists) Decide(ev Evidence) Decision {
 
 func MatchGlob(pattern, name string) bool {
 	segments := strings.Split(name, "/")
-	// matched[i] records whether the pattern so far matches i segments.
-	// A ** can extend its own matches; other segments use the previous row.
 	matched := make([]bool, len(segments)+1)
 	matched[0] = true
 	for part := range strings.SplitSeq(pattern, "/") {

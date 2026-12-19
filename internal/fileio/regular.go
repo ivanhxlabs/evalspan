@@ -1,4 +1,3 @@
-// Package fileio verifies directory identities and opens regular files beneath them.
 package fileio
 
 import (
@@ -8,7 +7,6 @@ import (
 	"syscall"
 )
 
-// VerifyDirectory checks that the original name still identifies the pinned directory.
 func VerifyDirectory(path string, pinned *os.Root) error {
 	info, err := pinned.Stat(".")
 	if err != nil {
@@ -24,8 +22,6 @@ func VerifyDirectory(path string, pinned *os.Root) error {
 	return nil
 }
 
-// OpenRegular rejects links and special files. A FIFO substituted after Lstat
-// must not block the caller before it can verify the descriptor.
 func OpenRegular(root *os.Root, name string) (*os.File, error) {
 	info, err := root.Lstat(name)
 	if err != nil {

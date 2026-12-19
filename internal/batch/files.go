@@ -9,8 +9,6 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/home"
 )
 
-// Keep the workspace layout, but not its permissions or links. Each component
-// comes from the pinned workspace walk and is opened relative to its parent.
 func saveChangedFile(attempt *home.Folder, src *os.File, path string) (err error) {
 	defer func() { err = errors.Join(err, src.Close()) }()
 	dir, err := attempt.Sub("changed-files", home.CreateOrOpen)

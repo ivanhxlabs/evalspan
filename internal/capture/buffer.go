@@ -1,4 +1,3 @@
-// Package capture keeps bounded process output while continuing to drain it.
 package capture
 
 import "bytes"

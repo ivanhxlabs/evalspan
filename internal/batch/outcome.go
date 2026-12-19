@@ -131,8 +131,6 @@ func (t Trial) supports(f Finding) bool {
 		return f.Outcome == check.Inconclusive
 	}
 	if f.Reads == check.Files && t.Created == nil {
-		// A failed comparison is a grader error. An adapter failure can
-		// also be set aside for reporting the wrong model.
 		return f.Outcome == check.GraderError || t.Status == SetAside && f.Outcome == check.Inconclusive
 	}
 	switch f.Outcome {

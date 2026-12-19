@@ -40,9 +40,6 @@ func tempBase(getenv func(string) string) (string, error) {
 	return base, nil
 }
 
-// CheckDestinations reserves every leaf as a file, even directory inputs.
-// This catches equal and nested names using the workspace volume's actual
-// case and Unicode rules, without copying any inputs during preview.
 func CheckDestinations(c plan.Case, getenv func(string) string) (err error) {
 	if len(c.Inputs) < 2 {
 		return nil
@@ -145,8 +142,6 @@ func (f *Folders) Remove() (err error) {
 	if err := fileio.VerifyDirectory(f.Root, f.root); err != nil {
 		return err
 	}
-	// Restore access only through the original descriptor. Never recursively
-	// remove a pathname which a setup script or adapter could have replaced.
 	if err := fs.WalkDir(f.root.FS(), ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil || !d.IsDir() {
 			return err
