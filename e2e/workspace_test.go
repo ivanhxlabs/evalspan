@@ -788,6 +788,9 @@ func TestAnUnreadableInitialWorkspaceNeverLaunchesTheAdapter(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			if tc.runs == 0 && os.Geteuid() == 0 {
+				t.Skip("root can read a directory even with mode 000")
+			}
 			s, replay, planPath := workspaceSetup(t)
 			s.writeFile("evals/setup.sh", tc.script, 0o600)
 			s.writeSuite("evals/geo.json", suiteWith(`"setup": "setup.sh",`, `{"name": "made", "type": "file_exists", "path": "x", "exists": false}`))
@@ -802,8 +805,11 @@ func TestAnUnreadableInitialWorkspaceNeverLaunchesTheAdapter(t *testing.T) {
 			}
 			for _, name := range []string{"request.json", "harness-output"} {
 				_, err := os.Lstat(filepath.Join(r.Folder, "attempts/1", name))
-				if saved := err == nil; saved != (tc.runs == 1) {
-					t.Errorf("attempts/1/%s saved = %v, want %v", name, saved, tc.runs == 1)
+				if tc.runs == 0 && !os.IsNotExist(err) {
+					t.Errorf("expected attempts/1/%s to be absent, got %v", name, err)
+				}
+				if tc.runs == 1 && err != nil {
+					t.Error(err)
 				}
 			}
 		})

@@ -267,6 +267,32 @@ func TestChangedFilesSurviveWorkspaceRemoval(t *testing.T) {
 	}
 }
 
+func TestChangedFileStorageFailureStopsTheBatch(t *testing.T) {
+	t.Parallel()
+	s, replay, plan := workspaceSetup(t)
+	replay.recordWorkspace(answerEvents("Port Amsel"), map[string]string{"report.txt": "done"})
+	s.writeSuite("evals/geo.json", suiteWith(`"setup":"setup.sh",`, `{"name":"made","type":"file_exists","path":"report.txt"}`))
+	s.writePlan("plan.json", planFor("evals/geo.json", "replay"))
+	batches := filepath.Join(s.env["EVALSPAN_HOME"], "batches")
+	s.writeFile("evals/setup.sh", "cd "+shellQuote(batches)+"/*/attempts/1 && touch changed-files\n", 0o600)
+
+	res := s.runAnswering("y\n", "--json", "1", "run", plan)
+	env := parseEnvelope(t, res.commandOutput)
+	expectError(t, env, res.commandOutput, 6, "batch_unwritable")
+	if replay.runs() != 1 || env.Data != nil {
+		t.Fatalf("expected one launch and no trial result, got %d launches: %s", replay.runs(), res.stdout)
+	}
+
+	s.writeFile("evals/setup.sh", "true\n", 0o600)
+	r, res := runConfirmed(t, s, plan)
+	if res.exit != 0 || r.Counts["passed"] != 1 {
+		t.Fatalf("unobstructed destination: exit %d, %s", res.exit, res.stdout)
+	}
+	if data, err := os.ReadFile(filepath.Join(r.Folder, "attempts/1/changed-files/report.txt")); err != nil || string(data) != "done" {
+		t.Errorf("saved report = %q, %v", data, err)
+	}
+}
+
 func TestShowRejectsFileFindingsWithoutSupportingEvidence(t *testing.T) {
 	t.Parallel()
 	for _, check := range []string{`{"name":"made","type":"file_exists","path":"output","exists":false}`,

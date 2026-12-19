@@ -354,6 +354,9 @@ func TestClaudeNeverPromptsWithoutAnInitialWorkspace(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
+			if tc.prompts == 0 && os.Geteuid() == 0 {
+				t.Skip("root can read a directory even with mode 000")
+			}
 			w, plan := offlineClaude(t, tc.auth, goodResult, "")
 			res, trial := w.runClaude(plan)
 			log, err := os.ReadFile(filepath.Join(w.bin, "prompts"))
