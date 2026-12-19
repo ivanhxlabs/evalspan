@@ -96,7 +96,7 @@ func TestTheFakeServiceRejectsInvalidAndOversizedRequests(t *testing.T) {
 	}
 	post("/oauth/token", "application/json", strings.NewReader(`{"refresh_token":"MARK-secret"`), http.StatusBadRequest)
 	post("/oauth/token", "application/x-www-form-urlencoded", strings.NewReader(`refresh_token=MARK-secret%`), http.StatusBadRequest)
-	for _, body := range []string{`{`, `null`, `[]`, `{"model":123}`, `{"model":null}`, `{"stream":"yes"}`, `{"stream":null}`, `{} {}`} {
+	for _, body := range []string{`{`, `null`, `[]`, `{}`, `{"stream":false}`, `{"model":123}`, `{"model":null}`, `{"stream":"yes"}`, `{"stream":null}`, `{} {}`} {
 		post("/v1/messages", "application/json", strings.NewReader(body), http.StatusBadRequest)
 	}
 	const limit = 64 << 20

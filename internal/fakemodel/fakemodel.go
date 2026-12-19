@@ -262,7 +262,7 @@ func (s *Service) messages(host string, r *http.Request, body []byte) (int, stri
 	req := &struct {
 		Model  *string `json:"model"`
 		Stream *bool   `json:"stream"`
-	}{Model: new(string), Stream: new(bool)}
+	}{Stream: new(bool)}
 	decodeErr := json.Unmarshal(body, &req)
 	entry := map[string]any{"kind": "model", "host": host, "authorized": authorized}
 	if json.Valid(body) {
