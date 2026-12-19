@@ -386,7 +386,9 @@ stop_fake_model() {
   local run=$1 pid tmp
   if [ -e "$run/fake-model/pid" ] || [ -L "$run/fake-model/pid" ]; then
     pid=$(/usr/bin/python3 -I "$GUARD" "$run" pid) || die "refusing to stop unverified fake model"
-    kill "$pid" || die "could not stop fake model"
+    if [ -n "$pid" ]; then
+      kill "$pid" || die "could not stop fake model"
+    fi
     rm -f "$run/fake-model/pid"
   fi
   if [ -e "$run/fake-model/tmpdir" ] || [ -L "$run/fake-model/tmpdir" ]; then

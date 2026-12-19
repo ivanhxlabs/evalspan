@@ -25,7 +25,7 @@ def unique_fields(pairs):
         raise ValueError('duplicate readiness field')
     return fields
 
-def process():
+def process(allow_gone=False):
     path = os.path.join(base, 'pid')
     owned_file(path)
     pid = open(path).read().strip()
@@ -34,13 +34,16 @@ def process():
     result = subprocess.run(['/bin/ps', '-ww', '-p', pid, '-o', 'uid=', '-o', 'command='], capture_output=True, text=True)
     expected = run + '/bin/fake-model --ca ' + base + '/ca.pem --log ' + run + '/evidence/fake-model.log --ready ' + base + '/ready'
     line = result.stdout.strip()
+    if allow_gone and result.returncode and not line:
+        # No process has this number any more, so there is nothing to signal.
+        return ''
     match = re.match(r'^(\d+)\s+(.*)$', line)
     if result.returncode or not match or int(match[1]) != os.getuid() or not (match[2] == expected or match[2].startswith(expected + ' ')):
         fail('fake-model PID does not identify this run\'s service; refusing to signal or enable Claude')
     return pid
 
 if action == 'pid':
-    print(process())
+    print(process(allow_gone=True))
 elif action == 'tmp':
     path = os.path.join(base, 'tmpdir')
     owned_file(path)

@@ -23,3 +23,11 @@ done
 test -f "$marker"
 if "$verify" claude "$run" --invalid-flag; then exit 1; fi
 test ! -e "$run/fake-model/pid"
+"$verify" claude "$run"
+pid=$(<"$run/fake-model/pid")
+kill "$pid"
+while kill -0 "$pid" 2>/dev/null; do sleep 0.1; done
+"$verify" cleanup "$run"
+test ! -e "$run/sandbox"
+test ! -e "$run/fake-model/pid"
+test ! -e "$run/fake-model/tmpdir"
