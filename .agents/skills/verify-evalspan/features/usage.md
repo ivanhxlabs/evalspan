@@ -1,6 +1,6 @@
 # Usage and cost
 
-A maintainer reads each trial's `usage` (input and output tokens, cost, whether the cost is an estimate) and, when the cost isn't known, `costUnknown`: a reason why. `run` and `show` give the same values in JSON, and the plain form prints one `usage:` line per trial. A reported zero cost has no reason; an unknown cost always has one. When the usage may be incomplete because the stream broke, was cut off or wasn't captured to the end, the trial's `problem` gains a warning, and `show` refuses a saved result whose usage and reason contradict each other.
+A maintainer reads each trial's `usage` (input and output tokens, cost, whether the cost is an estimate) and, when the cost isn't known, `costUnknown`: a reason why. `run` and `show` give the same values in JSON, and the plain form prints one `usage:` line per trial, except for an older saved trial with neither `usage` nor `costUnknown`, which gets none. A reported zero cost has no reason; an unknown cost always has one. When the usage may be incomplete because the stream broke, was cut off or wasn't captured to the end, the trial's `problem` gains a warning, and `show` refuses a saved result whose usage and reason contradict each other.
 
 ## Sub-features
 
