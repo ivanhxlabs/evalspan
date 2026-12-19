@@ -16,19 +16,20 @@ reject() {
 	grep -Fq "$2" "$tmp/error"
 }
 
+fixture() {
+	jq -nc --arg test "$1" --arg action "$2" '{Package:"github.com/ivanhxlabs/evalspan/e2e", Test:$test, Action:$action, Elapsed:1}'
+}
+
 printf '%s\n' '{"Package":"github.com/ivanhxlabs/evalspan/e2e","Action":"pass","Elapsed":0.01}' > "$tmp/events"
 reject focused 'missing race tests'
-printf '%s\n' '{"Package":"github.com/ivanhxlabs/evalspan/e2e","Action":"pass","Test":"TestInterruptedTrialCleansUpBeforeExiting","Elapsed":1.25}' >> "$tmp/events"
+fixture TestInterruptedTrialCleansUpBeforeExiting pass >> "$tmp/events"
 check focused > "$tmp/output"
 grep -Fq 'TestInterruptedTrialCleansUpBeforeExiting' "$tmp/output"
 printf '%s\n' TestTerminalTimeouts >> "$tmp/focus"
 reject focused 'missing race tests'
-printf '%s\n' '{"Package":"github.com/ivanhxlabs/evalspan/e2e","Action":"skip","Test":"TestTerminalTimeouts"}' >> "$tmp/events"
+fixture TestTerminalTimeouts skip >> "$tmp/events"
 reject focused 'unexpected skips'
 
-fixture() {
-	jq -nc --arg test "$1" --arg action "$2" '{Package:"github.com/ivanhxlabs/evalspan/e2e", Test:$test, Action:$action, Elapsed:1}'
-}
 setup=TestASetupScriptThatRunsPastTwoMinutesIsASetupError
 fixture TestACaseRunsOnClaudeCode pass > "$tmp/events"
 reject short 'expected setup skip'
