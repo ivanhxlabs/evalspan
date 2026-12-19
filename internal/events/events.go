@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 
@@ -205,7 +206,10 @@ func Read(r io.Reader) (Summary, error) {
 				var details struct {
 					EffortSource string `json:"effortSource"`
 				}
-				if json.Unmarshal(st.Details, &details) == nil {
+				if st.Details != nil {
+					if err := json.Unmarshal(st.Details, &details); err != nil {
+						return fail("(settings) cannot decode details: %v", err)
+					}
 					st.EffortSource = details.EffortSource
 				}
 				summary.Settings = &st
@@ -215,7 +219,10 @@ func Read(r io.Reader) (Summary, error) {
 			if err := json.Unmarshal(raw, &u); err != nil {
 				return fail("(usage) cannot decode event: %v", err)
 			}
-			summary.Usage = addUsage(summary.Usage, u)
+			summary.Usage, err = addUsage(summary.Usage, u)
+			if err != nil {
+				return fail("(usage) %v", err)
+			}
 		}
 		switch kind {
 		case "start":
@@ -277,9 +284,14 @@ func Read(r io.Reader) (Summary, error) {
 	return summary, nil
 }
 
-func addUsage(total *Usage, u Usage) *Usage {
+func addUsage(total *Usage, u Usage) (*Usage, error) {
 	if total == nil {
-		return &u
+		return &u, nil
+	}
+	for _, pair := range [][2]*int64{{total.InputTokens, u.InputTokens}, {total.OutputTokens, u.OutputTokens}} {
+		if a, b := pair[0], pair[1]; a != nil && b != nil && *a > math.MaxInt64-*b {
+			return nil, errors.New("token total exceeds the supported range")
+		}
 	}
 	sum := func(a, b *int64) *int64 {
 		if a == nil || b == nil {
@@ -294,6 +306,9 @@ func addUsage(total *Usage, u Usage) *Usage {
 		total.Cost = nil
 	} else {
 		c := *total.Cost + *u.Cost
+		if math.IsInf(c, 0) || math.IsNaN(c) {
+			return nil, errors.New("cost total exceeds the supported range")
+		}
 		total.Cost = &c
 	}
 	if total.Estimated == nil || u.Estimated == nil {
@@ -302,7 +317,7 @@ func addUsage(total *Usage, u Usage) *Usage {
 		e := *total.Estimated || *u.Estimated
 		total.Estimated = &e
 	}
-	return total
+	return total, nil
 }
 
 func readMissing(raw json.RawMessage, schema map[string]validator) (map[string]bool, error) {

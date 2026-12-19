@@ -13,12 +13,15 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/ivanhxlabs/evalspan/internal/adapter"
 )
 
 const Name = "claude-code"
@@ -72,7 +75,7 @@ type Request struct {
 	Prompt        string
 	Model         string
 	Effort        string
-	Setup         string
+	SetupScript   []byte
 	Env           map[string]string
 	HarnessOutput io.Writer
 }
@@ -100,7 +103,7 @@ type Harness struct {
 var versionPattern = regexp.MustCompile(`^(\d+\.\d+\.\d+)`)
 
 func Find(getenv func(string) string) (*Harness, error) {
-	program, err := lookPath("claude", getenv("PATH"))
+	program, err := adapter.ResolveProgram("claude", getenv)
 	if err != nil {
 		return nil, &Problem{Code: "harness_not_found", Message: "Claude Code isn't installed: no claude on PATH"}
 	}
@@ -139,20 +142,6 @@ func Find(getenv func(string) string) (*Harness, error) {
 	return h, nil
 }
 
-func lookPath(name, path string) (string, error) {
-	for _, dir := range strings.Split(path, ":") {
-		if dir == "" || !strings.HasPrefix(dir, "/") {
-			continue
-		}
-		candidate := dir + "/" + name
-		info, err := os.Stat(candidate)
-		if err == nil && info.Mode().IsRegular() && unix.Access(candidate, unix.X_OK) == nil {
-			return candidate, nil
-		}
-	}
-	return "", fs.ErrNotExist
-}
-
 func baseEnv(getenv func(string) string, home string) []string {
 	env := []string{"HOME=" + home}
 	for _, k := range allowedEnv {
@@ -175,13 +164,19 @@ type homeLink struct {
 
 func newTrialHome(getenv func(string) string) (*trialHome, error) {
 	bases := []string{}
-	if tmp := getenv("TMPDIR"); strings.HasPrefix(tmp, "/") {
+	if tmp := getenv("TMPDIR"); tmp != "" {
+		if !filepath.IsAbs(tmp) {
+			return nil, errors.New("TMPDIR must be an absolute path")
+		}
 		bases = append(bases, tmp)
 	}
 	bases = append(bases, "/tmp")
 	for _, base := range bases {
 		real, err := realDir(base)
-		if err != nil || namesEvaluation(real) {
+		if err != nil {
+			return nil, fmt.Errorf("resolving temporary folder %q: %w", base, err)
+		}
+		if namesEvaluation(real) {
 			continue
 		}
 		var b [4]byte
@@ -201,7 +196,7 @@ func newTrialHome(getenv func(string) string) (*trialHome, error) {
 }
 
 func realDir(path string) (string, error) {
-	resolved, err := evalSymlinks(path)
+	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return "", err
 	}
@@ -288,16 +283,17 @@ func (t *trialHome) remove() error {
 }
 
 type Prepared struct {
-	h       *Harness
-	home    *trialHome
-	work    string
-	tmp     string
-	req     Request
-	SignIn  SignIn
-	removed bool
+	h         *Harness
+	home      *trialHome
+	work      string
+	tmp       string
+	claudeTmp string
+	req       Request
+	SignIn    SignIn
+	removed   bool
 }
 
-func (h *Harness) Prepare(req Request) (*Prepared, error) {
+func (h *Harness) Prepare(ctx context.Context, req Request) (*Prepared, error) {
 	realHome := h.Getenv("HOME")
 	if !strings.HasPrefix(realHome, "/") {
 		return nil, &Problem{Code: "home_unset", Message: "HOME isn't an absolute path, so the maintainer's sign-in can't be found"}
@@ -308,25 +304,30 @@ func (h *Harness) Prepare(req Request) (*Prepared, error) {
 	}
 	p := &Prepared{h: h, home: home, req: req, work: home.dir + "/work", tmp: home.dir + "/tmp"}
 	fail := func(err error) (*Prepared, error) {
-		_ = p.Close()
-		return nil, err
+		return nil, errors.Join(err, p.Close())
 	}
 	for _, dir := range []string{p.work, p.tmp} {
 		if err := os.Mkdir(dir, 0o700); err != nil {
 			return fail(err)
 		}
 	}
-	if req.Setup != "" {
-		if err := p.runSetup(); err != nil {
+	if req.SetupScript != nil {
+		if err := p.runSetup(ctx); err != nil {
 			return fail(err)
 		}
+	}
+	// Keep Claude's socket paths short even on macOS, where TMPDIR can
+	// already consume most of the Unix socket path limit.
+	p.claudeTmp, err = os.MkdirTemp("/tmp", "cc-")
+	if err != nil {
+		return fail(err)
 	}
 	for _, rel := range signInLinks() {
 		if err := home.link(rel, realHome+"/"+rel); err != nil {
 			return fail(err)
 		}
 	}
-	signIn, err := p.status()
+	signIn, err := p.status(ctx)
 	if err != nil {
 		return fail(err)
 	}
@@ -337,18 +338,22 @@ func (h *Harness) Prepare(req Request) (*Prepared, error) {
 	return p, nil
 }
 
-func (h *Harness) CheckSignIn() (SignIn, error) {
-	p, err := h.Prepare(Request{})
+func (h *Harness) CheckSignIn(ctx context.Context) (SignIn, error) {
+	p, err := h.Prepare(ctx, Request{})
 	if err != nil {
 		return SignIn{}, err
 	}
 	return p.SignIn, p.Close()
 }
 
-func (p *Prepared) runSetup() error {
-	ctx, cancel := context.WithTimeout(context.Background(), setupTimeout)
+func (p *Prepared) runSetup(parent context.Context) error {
+	ctx, cancel := context.WithTimeout(parent, setupTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/bin/bash", p.req.Setup) //nolint:gosec // G204: the case's setup script runs as the maintainer, as the preview says.
+	script := p.home.dir + "/setup.sh"
+	if err := os.WriteFile(script, p.req.SetupScript, 0o600); err != nil {
+		return err
+	}
+	cmd := exec.CommandContext(ctx, "/bin/bash", script) //nolint:gosec // G204: the case's validated setup runs as the maintainer, as the preview says.
 	cmd.Dir = p.work
 	cmd.Env = []string{"HOME=" + p.home.dir, "TMPDIR=" + p.tmp, "TERM=dumb"}
 	for _, k := range []string{"PATH", "USER", "LOGNAME", "LANG"} {
@@ -362,7 +367,12 @@ func (p *Prepared) runSetup() error {
 	cmd.Cancel = func() error { return unix.Kill(-cmd.Process.Pid, unix.SIGKILL) }
 	cmd.WaitDelay = 2 * time.Second
 	err := cmd.Run()
+	if removeErr := os.Remove(script); removeErr != nil {
+		return errors.Join(err, removeErr)
+	}
 	switch {
+	case parent.Err() != nil:
+		return parent.Err()
 	case ctx.Err() != nil:
 		return &Problem{Code: "setup_failed", Message: fmt.Sprintf("the setup script didn't finish within %s", setupTimeout)}
 	case err != nil:
@@ -373,7 +383,7 @@ func (p *Prepared) runSetup() error {
 
 func (p *Prepared) env() []string {
 	env := baseEnv(p.h.Getenv, p.home.dir)
-	env = append(env, "TMPDIR="+p.tmp, "SHELL="+p.h.Zsh, "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "DISABLE_AUTOUPDATER=1")
+	env = append(env, "TMPDIR="+p.tmp, "CLAUDE_CODE_TMPDIR="+p.claudeTmp, "SHELL="+p.h.Zsh, "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "DISABLE_AUTOUPDATER=1")
 	for k, v := range p.req.Env {
 		env = append(env, k+"="+v)
 	}
@@ -385,20 +395,25 @@ func (p *Prepared) launch(ctx context.Context, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, p.h.Zsh, all...) //nolint:gosec // G204: the trial starts the maintainer's claude from the trial's shell environment.
 	cmd.Dir = p.work
 	cmd.Env = p.env()
+	cmd.SysProcAttr = &unix.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return unix.Kill(-cmd.Process.Pid, unix.SIGKILL) }
 	cmd.WaitDelay = 2 * time.Second
 	return cmd
 }
 
-func (p *Prepared) status() (SignIn, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), statusTimeout)
+func (p *Prepared) status(parent context.Context) (SignIn, error) {
+	ctx, cancel := context.WithTimeout(parent, statusTimeout)
 	defer cancel()
 	cmd := p.launch(ctx, "auth", "status", "--json")
 	out := &cappedOutput{cancel: cancel}
 	cmd.Stdout = out
 	cmd.Stderr = io.Discard
 	err := cmd.Run()
+	if parent.Err() != nil {
+		return SignIn{}, parent.Err()
+	}
 	if out.overflow {
-		return SignIn{}, &Problem{Code: "harness_status_failed", Message: fmt.Sprintf("claude auth status printed more than %d bytes", maxCommandOutput)}
+		return SignIn{}, &Problem{Code: "harness_signed_out", Message: fmt.Sprintf("claude auth status printed more than %d bytes", maxCommandOutput)}
 	}
 	if ctx.Err() != nil {
 		return SignIn{}, &Problem{Code: "harness_status_failed", Message: "claude auth status didn't answer within " + statusTimeout.String()}
@@ -413,7 +428,7 @@ func (p *Prepared) status() (SignIn, error) {
 		if errors.As(err, &exitErr) {
 			return SignIn{}, &Problem{Code: "harness_signed_out", Message: fmt.Sprintf("claude auth status exited with status %d from the trial home. Sign in with claude, then run again", exitErr.ExitCode())}
 		}
-		return SignIn{}, &Problem{Code: "harness_status_failed", Message: "claude auth status didn't report whether it is signed in"}
+		return SignIn{}, &Problem{Code: "harness_signed_out", Message: "claude auth status didn't report whether it is signed in"}
 	}
 	s := SignIn{LoggedIn: *reported.LoggedIn && err == nil, Billing: "billing type not reported"}
 	if reported.AuthMethod != nil && *reported.AuthMethod != "none" {
@@ -430,7 +445,14 @@ func (p *Prepared) Close() error {
 		return nil
 	}
 	p.removed = true
-	return p.home.remove()
+	err := p.home.remove()
+	if err != nil {
+		err = fmt.Errorf("couldn't clean up trial home %s: %w", p.home.dir, err)
+	}
+	if p.claudeTmp != "" {
+		err = errors.Join(err, os.RemoveAll(p.claudeTmp))
+	}
+	return err
 }
 
 func (p *Prepared) Args() []string {
@@ -445,66 +467,35 @@ func (p *Prepared) Args() []string {
 func (p *Prepared) Run(ctx context.Context, events io.Writer) error {
 	cmd := p.launch(ctx, p.Args()...)
 	cmd.Stdin = strings.NewReader(p.req.Prompt)
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		return err
-	}
-	cmd.Stderr = io.Discard
+	// Let os/exec own the OS pipe so WaitDelay can close it even when a
+	// descendant inherited stdout. Save every byte before translating it.
+	reader, writer := io.Pipe()
+	cmd.Stdout = io.MultiWriter(p.req.HarnessOutput, writer)
 	if err := cmd.Start(); err != nil {
 		return err
 	}
 	tr := newTranslator(p.h.Version, p.req.Effort, events)
 	tr.start()
-	tee := io.TeeReader(stdout, p.req.HarnessOutput)
-	sc := bufio.NewScanner(tee)
-	sc.Buffer(make([]byte, 0, 64<<10), 64<<20)
-	for sc.Scan() {
-		tr.line(sc.Bytes())
-	}
-	scanErr := sc.Err()
-	_, _ = io.Copy(p.req.HarnessOutput, stdout)
+	scanned := make(chan error, 1)
+	go func() {
+		sc := bufio.NewScanner(reader)
+		sc.Buffer(make([]byte, 0, 64<<10), 64<<20)
+		for sc.Scan() {
+			tr.line(sc.Bytes())
+		}
+		// An oversized line stops translation, not raw evidence capture.
+		_, drainErr := io.Copy(io.Discard, reader)
+		scanned <- errors.Join(sc.Err(), drainErr)
+	}()
 	waitErr := cmd.Wait()
+	_ = writer.Close()
+	scanErr := <-scanned
+	if errors.Is(waitErr, exec.ErrWaitDelay) {
+		scanErr = errors.Join(scanErr, waitErr)
+		if err := cmd.Cancel(); err != nil && !errors.Is(err, unix.ESRCH) {
+			scanErr = errors.Join(scanErr, err)
+		}
+	}
 	tr.finish(ctx.Err(), scanErr, waitErr)
 	return tr.err
-}
-
-func evalSymlinks(path string) (string, error) {
-	out := "/"
-	parts := strings.Split(path, "/")
-	for hops := 0; len(parts) > 0; {
-		part := parts[0]
-		parts = parts[1:]
-		if part == "" || part == "." {
-			continue
-		}
-		if part == ".." {
-			if i := strings.LastIndex(out, "/"); i > 0 {
-				out = out[:i]
-			} else {
-				out = "/"
-			}
-			continue
-		}
-		next := strings.TrimSuffix(out, "/") + "/" + part
-		info, err := os.Lstat(next)
-		if err != nil {
-			return "", err
-		}
-		if info.Mode()&fs.ModeSymlink == 0 {
-			out = next
-			continue
-		}
-		if hops++; hops > 40 {
-			return "", errors.New("too many links")
-		}
-		target, err := os.Readlink(next)
-		if err != nil {
-			return "", err
-		}
-		if strings.HasPrefix(target, "/") {
-			out = "/"
-		}
-		parts = append(strings.Split(target, "/"), parts...)
-	}
-	return out, nil
 }

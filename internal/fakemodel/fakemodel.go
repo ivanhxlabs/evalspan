@@ -146,10 +146,10 @@ func (s *Service) proxy(conn net.Conn) {
 		if err != nil {
 			return
 		}
-		body, err := io.ReadAll(io.LimitReader(req.Body, 64<<20))
-		_ = req.Body.Close()
-		if err != nil {
-			return
+		const maxBody = 64 << 20
+		body, readErr := io.ReadAll(io.LimitReader(req.Body, maxBody+1))
+		if readErr == nil && len(body) <= maxBody {
+			_ = req.Body.Close()
 		}
 		reqHost := req.Host
 		if h, _, err := net.SplitHostPort(reqHost); err == nil {
@@ -158,7 +158,20 @@ func (s *Service) proxy(conn net.Conn) {
 		var status int
 		var contentType string
 		var out []byte
-		if reqHost != host {
+		closeConn := readErr != nil || len(body) > maxBody
+		if closeConn {
+			message := "could not read request body"
+			statusCode := http.StatusBadRequest
+			if len(body) > maxBody {
+				message = "request body exceeds 64 MiB"
+				statusCode = http.StatusRequestEntityTooLarge
+			}
+			if !s.record(map[string]any{"kind": "invalid-request", "host": reqHost, "method": req.Method, "path": req.URL.Path, "error": message}) {
+				status, contentType, out = jsonReply(http.StatusInternalServerError, unrecorded)
+			} else {
+				status, contentType, out = jsonReply(statusCode, map[string]any{"type": "error", "error": map[string]any{"type": "invalid_request_error", "message": message}})
+			}
+		} else if reqHost != host {
 			s.record(map[string]any{"kind": "refused-host", "host": reqHost, "tunnel": host})
 			status, contentType, out = jsonReply(http.StatusMisdirectedRequest, map[string]any{"type": "error", "error": map[string]any{"type": "not_found_error", "message": "this tunnel answers only for " + host}})
 		} else {
@@ -168,9 +181,9 @@ func (s *Service) proxy(conn net.Conn) {
 			StatusCode: status, ProtoMajor: 1, ProtoMinor: 1, Request: req,
 			Header:        http.Header{"Content-Type": {contentType}, "Content-Length": {strconv.Itoa(len(out))}},
 			Body:          io.NopCloser(bytes.NewReader(out)),
-			ContentLength: int64(len(out)),
+			ContentLength: int64(len(out)), Close: closeConn,
 		}
-		if err := resp.Write(tlsConn); err != nil {
+		if err := resp.Write(tlsConn); err != nil || closeConn {
 			return
 		}
 	}
@@ -179,7 +192,8 @@ func (s *Service) proxy(conn net.Conn) {
 func (s *Service) handle(host string, r *http.Request, body []byte) (int, string, []byte) {
 	switch {
 	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/oauth/token"):
-		return s.refresh(body)
+		mediaType, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";")
+		return s.refresh(body, strings.EqualFold(strings.TrimSpace(mediaType), "application/x-www-form-urlencoded"))
 	case r.Method == http.MethodPost && r.URL.Path == "/v1/messages":
 		return s.messages(host, r, body)
 	default:
@@ -188,15 +202,22 @@ func (s *Service) handle(host string, r *http.Request, body []byte) (int, string
 	}
 }
 
-func (s *Service) refresh(body []byte) (int, string, []byte) {
+func (s *Service) refresh(body []byte, formEncoded bool) (int, string, []byte) {
 	var given string
-	var asJSON struct {
-		RefreshToken string `json:"refresh_token"`
-	}
-	if json.Unmarshal(body, &asJSON) == nil {
-		given = asJSON.RefreshToken
-	} else if form, err := url.ParseQuery(string(body)); err == nil {
+	if formEncoded {
+		form, err := url.ParseQuery(string(body))
+		if err != nil {
+			return jsonReply(http.StatusBadRequest, map[string]string{"error": "invalid_request"})
+		}
 		given = form.Get("refresh_token")
+	} else {
+		var req struct {
+			RefreshToken string `json:"refresh_token"`
+		}
+		if err := json.Unmarshal(body, &req); err != nil {
+			return jsonReply(http.StatusBadRequest, map[string]string{"error": "invalid_request"})
+		}
+		given = req.RefreshToken
 	}
 	started := time.Now().UTC()
 	time.Sleep(s.cfg.RefreshDelay)
@@ -223,11 +244,12 @@ func (s *Service) messages(host string, r *http.Request, body []byte) (int, stri
 	s.mu.Lock()
 	authorized := r.Header.Get("Authorization") == "Bearer "+accessToken(s.generation)
 	s.mu.Unlock()
-	var req struct {
-		Model  string `json:"model"`
-		Stream bool   `json:"stream"`
-	}
-	_ = json.Unmarshal(body, &req)
+	// Omitted fields keep their defaults; explicit nulls are invalid.
+	req := &struct {
+		Model  *string `json:"model"`
+		Stream *bool   `json:"stream"`
+	}{Model: new(string), Stream: new(bool)}
+	decodeErr := json.Unmarshal(body, &req)
 	entry := map[string]any{"kind": "model", "host": host, "authorized": authorized}
 	if json.Valid(body) {
 		entry["body"] = json.RawMessage(body)
@@ -235,16 +257,19 @@ func (s *Service) messages(host string, r *http.Request, body []byte) (int, stri
 	if !s.record(entry) {
 		return jsonReply(http.StatusInternalServerError, unrecorded)
 	}
+	if decodeErr != nil || req == nil || req.Model == nil || req.Stream == nil {
+		return jsonReply(http.StatusBadRequest, map[string]any{"type": "error", "error": map[string]any{"type": "invalid_request_error", "message": "request body must be a valid JSON object with valid model and stream fields"}})
+	}
 	if !authorized || s.cfg.RefuseModel {
 		return jsonReply(http.StatusUnauthorized, map[string]any{"type": "error", "error": map[string]any{"type": "authentication_error", "message": "invalid or expired token"}})
 	}
 	reply := s.cfg.Reply
 	model := reply.Model
 	if model == "" {
-		model = req.Model
+		model = *req.Model
 	}
 	usage := map[string]any{"input_tokens": reply.InputTokens, "output_tokens": reply.OutputTokens}
-	if !req.Stream {
+	if !*req.Stream {
 		return jsonReply(http.StatusOK, map[string]any{
 			"id": "msg_fake", "type": "message", "role": "assistant", "model": model,
 			"content":     []any{map[string]any{"type": "text", "text": reply.Text}},

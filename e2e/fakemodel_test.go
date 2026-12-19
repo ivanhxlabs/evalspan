@@ -5,8 +5,10 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -49,6 +51,63 @@ func throughFakeService(t *testing.T, f *fakeService, connectTo, host string) in
 	}
 	_ = resp.Body.Close()
 	return resp.StatusCode
+}
+
+func TestTheFakeServiceRejectsInvalidAndOversizedRequests(t *testing.T) {
+	f := startFakeService(t, t.TempDir())
+	pem, err := os.ReadFile(f.ca)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(pem) {
+		t.Fatal("invalid fake CA")
+	}
+	proxy, err := url.Parse(f.proxy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transport := &http.Transport{Proxy: http.ProxyURL(proxy), TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}
+	defer transport.CloseIdleConnections()
+	client := &http.Client{Transport: transport}
+	post := func(path string, body io.Reader, want int) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, "https://api.anthropic.com"+path, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+f.accessToken)
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil || resp.StatusCode != want {
+			t.Fatalf("%s: status %d, body %s, read error %v; want %d", path, resp.StatusCode, data, err, want)
+		}
+		if want != http.StatusOK && !strings.Contains(string(data), "error") {
+			t.Fatalf("missing error response: %s", data)
+		}
+	}
+	for _, body := range []string{`{`, `null`, `[]`, `{"model":123}`, `{"model":null}`, `{"stream":"yes"}`, `{"stream":null}`, `{} {}`} {
+		post("/v1/messages", strings.NewReader(body), http.StatusBadRequest)
+	}
+	const limit = 64 << 20
+	prefix := `{"model":"m"}`
+	// Use chunked bodies so neither boundary depends on Content-Length.
+	post("/v1/messages", io.MultiReader(strings.NewReader(prefix), io.LimitReader(spaceReader{}, int64(limit-len(prefix)))), http.StatusOK)
+	post("/v1/messages", io.MultiReader(strings.NewReader(prefix), io.LimitReader(spaceReader{}, int64(limit+1-len(prefix)))), http.StatusRequestEntityTooLarge)
+	post("/oauth/token", strings.NewReader(`{"refresh_token":"`+f.refreshToken+`"}`), http.StatusOK)
+}
+
+type spaceReader struct{}
+
+func (spaceReader) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = ' '
+	}
+	return len(p), nil
 }
 
 func TestTheFakeServiceAnswersOnlyForTheProvidersHosts(t *testing.T) {

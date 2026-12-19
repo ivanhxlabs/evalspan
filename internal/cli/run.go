@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"os"
+	"os/signal"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/ivanhxlabs/evalspan/internal/adapter"
 	"github.com/ivanhxlabs/evalspan/internal/batch"
@@ -59,7 +62,7 @@ type previewLaunches struct {
 type prepared struct {
 	plan    *plan.Plan
 	regs    map[string]adapter.Registration
-	builtIn map[string]*claudecode.Harness
+	builtIn map[string]batch.BuiltIn
 	preview previewData
 	folder  *home.Folder
 	home    home.Home
@@ -69,6 +72,10 @@ func (p *prepared) close() {
 	if p.folder != nil {
 		_ = p.folder.Close()
 	}
+}
+
+func trialContext() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 }
 
 func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
@@ -84,7 +91,7 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 	if err != nil {
 		return nil, homeError(err)
 	}
-	prep := &prepared{plan: p, regs: map[string]adapter.Registration{}, builtIn: map[string]*claudecode.Harness{}, folder: folder, home: h}
+	prep := &prepared{plan: p, regs: map[string]adapter.Registration{}, builtIn: map[string]batch.BuiltIn{}, folder: folder, home: h}
 	defer func() {
 		if failure != nil {
 			prep.close()
@@ -105,11 +112,13 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 			if err != nil {
 				return nil, harnessError(t, err)
 			}
-			signIn, err := harness.CheckSignIn()
+			ctx, stop := trialContext()
+			signIn, err := harness.CheckSignIn(ctx)
+			stop()
 			if err != nil {
 				return nil, harnessError(t, err)
 			}
-			prep.builtIn[t.Name] = harness
+			prep.builtIn[t.Name] = claudeLauncher(harness, t, signIn)
 			target.Harness = &adapter.Version{Name: "Claude Code", Version: harness.Version}
 			target.Program = harness.Program
 			target.SignIn = &signIn
@@ -213,7 +222,7 @@ func harnessError(t plan.Target, err error) *Error {
 	if !errors.As(err, &p) {
 		return internal("harness_unavailable", "target %q: %v", t.Name, err)
 	}
-	e := invalid(p.Code, "target %q: %s", t.Name, p.Message)
+	e := invalid(p.Code, "target %q: %v", t.Name, err)
 	e.Details = map[string]any{"target": t.Name, "adapter": t.Adapter}
 	if p.Code == "harness_signed_out" {
 		e.Exit = exitRefused
@@ -271,18 +280,21 @@ func runCommand(c commandContext) int {
 		return c.fail(internal("batch_id_unwritable", "can't write the batch ID to stderr: %v", err))
 	}
 
+	ctx, stop := trialContext()
+	defer stop()
 	var evals []batch.Evaluation
 	for _, t := range pr.plan.Targets {
 		ev := batch.Evaluation{Target: t.Name, Adapter: t.Adapter, Model: t.Model, Trials: []batch.Trial{}}
 		for _, cs := range pr.plan.Cases {
 			for i := range pr.plan.TrialsFor(cs) {
 				launch := batch.Launch{Target: t, Registration: pr.regs[t.Name], Case: cs, Trial: i + 1}
-				if harness, ok := pr.builtIn[t.Name]; ok {
-					launch.BuiltIn = claudeLauncher(harness, t)
-				}
-				trial, err := owner.Run(launch)
+				launch.BuiltIn = pr.builtIn[t.Name]
+				trial, err := owner.Run(ctx, launch)
 				if err != nil {
 					return c.fail(batchError(err))
+				}
+				if ctx.Err() != nil {
+					return c.fail(&Error{Exit: 3, Code: "run_interrupted", Message: fmt.Sprintf("Batch %s was interrupted. %s", owner.ID, terminalText(trial.Problem))})
 				}
 				ev.Trials = append(ev.Trials, trial)
 			}
@@ -299,21 +311,21 @@ func runCommand(c commandContext) int {
 	return result.ExitCode
 }
 
-func claudeLauncher(h *claudecode.Harness, t plan.Target) batch.BuiltIn {
-	return func(ctx context.Context, cs plan.Case, harnessOutput, events io.Writer) error {
-		trial, err := h.Prepare(claudecode.Request{Prompt: cs.Prompt, Model: t.Model, Effort: t.Effort, Setup: cs.Setup, Env: cs.Env, HarnessOutput: harnessOutput})
+func claudeLauncher(h *claudecode.Harness, t plan.Target, confirmed claudecode.SignIn) batch.BuiltIn {
+	return func(ctx context.Context, cs plan.Case, harnessOutput, events io.Writer) (err error) {
+		trial, err := h.Prepare(ctx, claudecode.Request{Prompt: cs.Prompt, Model: t.Model, Effort: t.Effort, SetupScript: cs.SetupScript, Env: cs.Env, HarnessOutput: harnessOutput})
 		if err != nil {
 			var p *claudecode.Problem
 			if errors.As(err, &p) {
-				return &batch.SetupError{Message: p.Message}
+				return &batch.SetupError{Message: err.Error()}
 			}
 			return &batch.SetupError{Message: fmt.Sprintf("the trial home couldn't be prepared: %v", err)}
 		}
-		runErr := trial.Run(ctx, events)
-		if closeErr := trial.Close(); runErr == nil && closeErr != nil {
-			runErr = fmt.Errorf("the trial home couldn't be cleaned up: %w", closeErr)
+		defer func() { err = errors.Join(err, trial.Close()) }()
+		if trial.SignIn != confirmed {
+			return &batch.SetupError{Message: "Claude Code's sign-in method or billing type changed after confirmation. Preview again before launching"}
 		}
-		return runErr
+		return trial.Run(ctx, events)
 	}
 }
 
@@ -451,7 +463,9 @@ func cost(u *events.Usage) string {
 		return "unknown"
 	}
 	text := "$" + strconv.FormatFloat(*u.Cost, 'f', -1, 64)
-	if u.Estimated == nil || *u.Estimated {
+	if u.Estimated == nil {
+		text += " (estimate status unknown)"
+	} else if *u.Estimated {
 		text += " (estimated)"
 	}
 	return text

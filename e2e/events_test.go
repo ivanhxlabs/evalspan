@@ -101,6 +101,34 @@ func TestEventsAreReadStrictly(t *testing.T) {
 	}
 }
 
+func TestUsageTotalsCannotOverflow(t *testing.T) {
+	t.Parallel()
+	for _, usage := range []string{
+		strings.Replace(evUsage, `:12`, `:9223372036854775807`, 1),
+		strings.Replace(evUsage, `:7`, `:9223372036854775807`, 1),
+		strings.Replace(evUsage, `:0.002`, `:1e308`, 1),
+	} {
+		trial, _, res := runEvents(t, []string{evStart, evSettings, evAnswer, usage, usage, evEnd}, 0)
+		if res.exit != 3 || trial.Status != "adapter error" || trial.Findings[0].Outcome != "inconclusive" {
+			t.Errorf("overflowing %s: exit %d, trial %+v", usage, res.exit, trial)
+		}
+	}
+}
+
+func TestUnknownEstimateStatusStaysUnknown(t *testing.T) {
+	t.Parallel()
+	usage := strings.Replace(evUsage, `"estimated":true`, `"missing":["estimated"]`, 1)
+	s := newSandbox(t)
+	s.newReplayAdapter("replay", []string{evStart, evSettings, evAnswer, usage, evEnd}, "", 0).register("replay")
+	plan := s.writePlan("plan.json", planFor(s.writeSuite("evals/geo.json", oneCaseSuite), "replay"))
+	res := s.runAnswering("y\n", "--json", "1", "run", plan)
+	r := decodeResult(t, res.stdout)
+	shown := s.run("show", r.Batch)
+	if res.exit != 0 || !strings.Contains(res.stdout, `"estimated":null`) || shown.exit != 0 || !strings.Contains(shown.stdout, "$0.002 (estimate status unknown)") {
+		t.Fatalf("JSON: %s\nplain: %s", res.stdout, shown.stdout)
+	}
+}
+
 func TestAGapListedInMissingIsAccepted(t *testing.T) {
 	t.Parallel()
 	settings := `{"type":"settings","model":"replay-model-1","tools":[],"skills":[],"permissionMode":"default","invokedSkills":[],"missing":["effort"]}`

@@ -48,7 +48,7 @@ type request struct {
 	Attempt       int      `json:"attempt"`
 	Prompt        string   `json:"prompt"`
 	Model         string   `json:"model"`
-	Effort        string   `json:"effort"`
+	Effort        string   `json:"effort,omitempty"`
 	Tools         []string `json:"tools"`
 	HarnessOutput string   `json:"harnessOutput"`
 }
@@ -65,7 +65,7 @@ type launchRecord struct {
 	Problem  string `json:"problem,omitempty"`
 }
 
-func (o *Owner) Run(l Launch) (Trial, error) {
+func (o *Owner) Run(parent context.Context, l Launch) (Trial, error) {
 	o.next++
 	n := o.next
 	t := Trial{Case: l.Case.Ref(), CaseName: l.Case.Name, Trial: l.Trial, Attempt: n, Asked: l.Case.Prompt, Events: map[string]int{}}
@@ -84,39 +84,41 @@ func (o *Owner) Run(l Launch) (Trial, error) {
 	}
 	defer func() { _ = attempt.Close() }()
 
-	output, err := attempt.CreateFile("harness-output")
-	if err != nil {
-		return t, err
-	}
-	if l.BuiltIn == nil {
-		_ = output.Close()
-	} else {
-		defer func() { _ = output.Close() }()
-	}
-	req, _ := json.Marshal(request{
+	req, err := json.Marshal(request{
 		Contract: adapter.ContractVersion, Batch: o.ID, Case: l.Case.Ref(), Trial: l.Trial, Attempt: n,
 		Prompt: l.Case.Prompt, Model: l.Target.Model, Effort: l.Target.Effort, Tools: []string{}, HarnessOutput: attempt.Path("harness-output"),
 	})
+	if err != nil {
+		return t, err
+	}
 	req = append(req, '\n')
 	if err := attempt.WriteFile("request.json", req); err != nil {
 		return t, err
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), attemptTimeout)
+	output, err := attempt.CreateFile("harness-output")
+	if err != nil {
+		return t, err
+	}
+	ctx, cancel := context.WithTimeout(parent, attemptTimeout)
 	defer cancel()
 	captured := &cappedBuffer{limit: maxEvents}
 	stderr := &cappedBuffer{limit: maxAdapterStderr}
 	var problems []string
 	setupFailed := false
 	if l.BuiltIn != nil {
-		err := runBuiltIn(ctx, l, output, captured)
+		raw := &evidenceWriter{file: output, cancel: cancel}
+		err := l.BuiltIn(ctx, l.Case, raw, captured)
+		if saveErr := errors.Join(raw.err, output.Close()); saveErr != nil {
+			return t, errors.Join(err, fmt.Errorf("saving harness output: %w", saveErr))
+		}
 		var setup *SetupError
 		switch {
 		case errors.As(err, &setup):
 			setupFailed = true
-			problems = append(problems, setup.Message)
+			problems = append(problems, err.Error())
 		case ctx.Err() != nil:
-			problems = append(problems, fmt.Sprintf("adapter %q didn't finish within %s", l.Target.Adapter, attemptTimeout))
+			problems = append(problems, errors.Join(ctx.Err(), err).Error())
 		case err != nil:
 			problems = append(problems, fmt.Sprintf("adapter %q failed: %v", l.Target.Adapter, err))
 		default:
@@ -124,6 +126,9 @@ func (o *Owner) Run(l Launch) (Trial, error) {
 			record.ExitCode = &zero
 		}
 	} else {
+		if err := output.Close(); err != nil {
+			return t, err
+		}
 		launchProblems, err := o.runRegistered(ctx, l, req, captured, stderr, &record)
 		if err != nil {
 			return t, err
@@ -167,7 +172,7 @@ func (o *Owner) Run(l Launch) (Trial, error) {
 		t.CostUnknown = &reason
 	}
 	if readErr != nil {
-		problems = append(problems, fmt.Sprintf("adapter %q broke the event contract: %v", l.Registration.Name, readErr))
+		problems = append(problems, fmt.Sprintf("adapter %q broke the event contract: %v", l.Target.Adapter, readErr))
 	}
 	adapterError := len(problems) != 0
 	switch {
@@ -175,6 +180,9 @@ func (o *Owner) Run(l Launch) (Trial, error) {
 		t.Status = SetupFailed
 	case adapterError:
 		t.Status = AdapterError
+		if l.BuiltIn != nil && summary.EndStatus == "failed" && summary.EndReason != "" {
+			problems = append(problems, summary.EndReason)
+		}
 	case !summary.Ended:
 		t.Status = CutOff
 		problems = append(problems, "the adapter's output ended without an end event")
@@ -254,12 +262,21 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func runBuiltIn(ctx context.Context, l Launch, output *os.File, events *cappedBuffer) error {
-	err := l.BuiltIn(ctx, l.Case, output, events)
-	if cerr := output.Close(); err == nil && cerr != nil {
-		err = cerr
+// Keep storage errors separate from the harness exit: os/exec can report
+// only the exit status when both the child and its stdout copy fail.
+type evidenceWriter struct {
+	file   *os.File
+	cancel context.CancelFunc
+	err    error
+}
+
+func (w *evidenceWriter) Write(p []byte) (int, error) {
+	n, err := w.file.Write(p)
+	if err != nil {
+		w.err = err
+		w.cancel()
 	}
-	return err
+	return n, err
 }
 
 func (o *Owner) runRegistered(ctx context.Context, l Launch, req []byte, captured, stderr *cappedBuffer, record *launchRecord) ([]string, error) {
@@ -280,6 +297,8 @@ func (o *Owner) runRegistered(ctx context.Context, l Launch, req []byte, capture
 		waitErr := cmd.Wait()
 		var exitErr *exec.ExitError
 		switch {
+		case errors.Is(ctx.Err(), context.Canceled):
+			problems = append(problems, "adapter interrupted")
 		case ctx.Err() != nil:
 			problems = append(problems, fmt.Sprintf("adapter %q didn't finish within %s", l.Registration.Name, attemptTimeout))
 		case errors.As(waitErr, &exitErr):

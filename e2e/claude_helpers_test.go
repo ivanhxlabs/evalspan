@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"errors"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -75,6 +76,10 @@ func startFakeService(t *testing.T, dir string, args ...string) *fakeService {
 	}
 	if err := json.Unmarshal(line, &ready); err != nil {
 		t.Fatalf("the fake model service said %q: %v", line, err)
+	}
+	addr, err := netip.ParseAddrPort(strings.TrimPrefix(ready.Proxy, "http://"))
+	if err != nil || !strings.HasPrefix(ready.Proxy, "http://") || !addr.Addr().IsLoopback() || addr.Port() == 0 || ready.AccessToken == "" || ready.RefreshToken == "" {
+		t.Fatal("fake service didn't provide a loopback proxy and credentials")
 	}
 	f.proxy, f.accessToken, f.refreshToken = ready.Proxy, ready.AccessToken, ready.RefreshToken
 	return f
@@ -273,16 +278,6 @@ func ownSessionSignedIn(t *testing.T, cmd *exec.Cmd) bool {
 	return err == nil && json.Unmarshal(out, &r) == nil && r.Type == "result" && r.IsError != nil && !*r.IsError
 }
 
-func (f *fakeService) refreshEnds() []time.Time {
-	var ends []time.Time
-	for _, e := range f.entries() {
-		if e.Kind == "refresh" {
-			ends = append(ends, e.Time)
-		}
-	}
-	return ends
-}
-
 const claudeSuite = `{
   "version": 1,
   "evals": [
@@ -352,25 +347,6 @@ func (w *claudeWorld) lastModelCall() map[string]any {
 	return body
 }
 
-func waitAll(t *testing.T, timeout time.Duration, fns ...func()) {
-	t.Helper()
-	done := make(chan struct{}, len(fns))
-	for _, fn := range fns {
-		go func() {
-			fn()
-			done <- struct{}{}
-		}()
-	}
-	deadline := time.After(timeout)
-	for range fns {
-		select {
-		case <-done:
-		case <-deadline:
-			t.Fatal("timed out")
-		}
-	}
-}
-
 func asJSON(v any) string {
 	data, _ := json.Marshal(v)
 	return string(data)
@@ -382,7 +358,6 @@ func (w *claudeWorld) spyOnClaude() string {
 	script := `#!/bin/sh
 {
   echo "--- launch"
-  if [ "$1" = -p ] || [ "$1" = auth ]; then [ -e '` + spyLog + `.started' ] || touch '` + spyLog + `.started'; fi
   echo "args: $*"
   echo "cwd: $(pwd -P)"
   echo "parent: $(ps -o comm= -p $PPID 2>/dev/null)"
@@ -391,6 +366,15 @@ func (w *claudeWorld) spyOnClaude() string {
   done
   env | sort | sed 's/^/env: /'
 } >> '` + spyLog + `'
+if [ "$1" = -p ] && [ -f '` + spyLog + `.hold' ]; then
+  touch '` + spyLog + `.ready' || exit 1
+  while [ -e '` + spyLog + `.hold' ]; do sleep 0.02; done
+  touch '` + spyLog + `.started' || exit 1
+  '` + claudeBin + `' "$@"
+  status=$?
+  touch '` + spyLog + `.ended' || exit 1
+  exit "$status"
+fi
 exec '` + claudeBin + `' "$@"
 `
 	if err := os.Remove(filepath.Join(w.bin, "claude")); err != nil {

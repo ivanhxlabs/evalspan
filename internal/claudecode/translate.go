@@ -1,9 +1,12 @@
 package claudecode
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"math"
 )
 
 type translator struct {
@@ -14,14 +17,14 @@ type translator struct {
 
 	settingsSent bool
 	model        string
-	conflict     string
+	conflict     error
 	unreadable   int
-	final        *string
+	resultErr    error
 	result       *streamResult
 }
 
 type streamResult struct {
-	IsError    bool                  `json:"is_error"`
+	IsError    *bool                 `json:"is_error"`
 	Result     *string               `json:"result"`
 	TotalCost  *float64              `json:"total_cost_usd"`
 	Terminal   string                `json:"terminal_reason"`
@@ -70,7 +73,8 @@ func (t *translator) line(raw []byte) {
 		} `json:"message"`
 		ParentToolUseID *string `json:"parent_tool_use_id"`
 	}
-	if json.Unmarshal(raw, &head) != nil {
+	if err := json.Unmarshal(raw, &head); err != nil {
+		t.result = nil
 		t.unreadable++
 		return
 	}
@@ -81,18 +85,21 @@ func (t *translator) line(raw []byte) {
 			break
 		}
 		if t.model != "" && t.model != m {
-			t.conflict = fmt.Sprintf("Claude Code reported replies from both %s and %s", t.model, m)
+			t.conflict = fmt.Errorf("conflicting Claude Code replies from both %s and %s", t.model, m)
 		}
 		t.model = m
 	case head.Type == "result":
+		t.result = nil
 		var r streamResult
-		if json.Unmarshal(raw, &r) == nil {
-			t.result = &r
-			t.final = nil
-			if r.Result != nil && !r.IsError {
-				t.final = r.Result
-			}
+		if err := json.Unmarshal(raw, &r); err != nil {
+			t.resultErr = fmt.Errorf("invalid Claude Code result: %w", err)
+			return
 		}
+		if r.IsError == nil {
+			t.resultErr = errors.New("a Claude Code result needs a boolean is_error")
+			return
+		}
+		t.result = &r
 	}
 }
 
@@ -101,13 +108,9 @@ func (t *translator) sendSettings() {
 		return
 	}
 	t.settingsSent = true
-	if t.conflict != "" {
-		t.err = fmt.Errorf("%s", t.conflict)
-		return
-	}
 	s := map[string]any{"type": "settings", "tools": []string{}, "skills": []string{}, "permissionMode": "default", "invokedSkills": []string{}}
 	var missing []string
-	if t.model != "" {
+	if t.model != "" && t.conflict == nil {
 		s["model"] = t.model
 	} else {
 		missing = append(missing, "model")
@@ -126,16 +129,20 @@ func (t *translator) sendSettings() {
 
 func (t *translator) finish(ctxErr, scanErr, waitErr error) {
 	t.sendSettings()
-	if t.final != nil {
-		t.emit(map[string]any{"type": "message", "agent": "caller", "text": *t.final, "final": true})
-	}
 	if r := t.result; r != nil {
+		if t.resultErr == nil && t.conflict == nil && !*r.IsError && r.Result != nil {
+			t.emit(map[string]any{"type": "message", "agent": "caller", "text": *r.Result, "final": true})
+		}
 		u := map[string]any{"type": "usage"}
 		var missing []string
 		if r.Usage != nil && r.Usage.InputTokens != nil {
 			in := *r.Usage.InputTokens
 			for _, extra := range []*int64{r.Usage.CacheCreationTokens, r.Usage.CacheReadTokens} {
 				if extra != nil {
+					if in < 0 || *extra < 0 || in > math.MaxInt64-*extra {
+						t.err = errors.Join(t.err, errors.New("invalid or overflowing Claude Code input token counts"))
+						return
+					}
 					in += *extra
 				}
 			}
@@ -164,12 +171,21 @@ func (t *translator) finish(ctxErr, scanErr, waitErr error) {
 		}
 		t.emit(u)
 	}
+	// A model conflict invalidates the trial, not the usage already emitted.
+	if t.conflict != nil {
+		t.err = errors.Join(t.err, t.conflict)
+		return
+	}
 	end := map[string]any{"type": "end", "blindSpots": []string{}}
 	switch {
+	case errors.Is(ctxErr, context.Canceled):
+		end["status"], end["reason"], end["captured"] = "stopped", "the attempt was interrupted", false
 	case ctxErr != nil:
 		end["status"], end["reason"], end["captured"] = "stopped", "the attempt reached its time limit", false
 	case scanErr != nil:
 		end["status"], end["reason"], end["captured"] = "failed", fmt.Sprintf("the output couldn't be read: %v", scanErr), false
+	case t.resultErr != nil:
+		end["status"], end["reason"], end["captured"] = "failed", t.resultErr.Error(), false
 	case t.unreadable > 0:
 		end["status"], end["reason"], end["captured"] = "failed", fmt.Sprintf("%d line(s) of Claude Code's output weren't valid JSON", t.unreadable), false
 	case t.result == nil:
@@ -178,7 +194,7 @@ func (t *translator) finish(ctxErr, scanErr, waitErr error) {
 			reason = fmt.Sprintf("Claude Code ended without a result: %v", waitErr)
 		}
 		end["status"], end["reason"], end["captured"] = "failed", reason, false
-	case t.result.IsError:
+	case *t.result.IsError:
 		reason := "Claude Code reported an error"
 		if t.result.Result != nil {
 			reason += ": " + *t.result.Result

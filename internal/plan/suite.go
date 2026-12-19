@@ -4,13 +4,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
+	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/ivanhxlabs/evalspan/internal/check"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
@@ -74,15 +78,39 @@ var checkTypes = []string{"regex", "tool_used", "tool_order", "file_exists", "ll
 var categories = []string{"correctness", "activation", "adherence", "authorization", "efficiency"}
 
 type Case struct {
-	Suite    string            `json:"suite"`
-	ID       int64             `json:"id"`
-	Name     string            `json:"name,omitempty"`
-	Prompt   string            `json:"prompt"`
-	Runs     int               `json:"runs"`
-	Setup    string            `json:"setup"`
-	Env      map[string]string `json:"-"`
-	EnvNames []string          `json:"env"`
-	Checks   []check.Regex     `json:"checks"`
+	Suite       string            `json:"suite"`
+	ID          int64             `json:"id"`
+	Name        string            `json:"name,omitempty"`
+	Prompt      string            `json:"prompt"`
+	Runs        int               `json:"runs"`
+	Setup       string            `json:"setup"`
+	SetupScript []byte            `json:"-"`
+	Env         map[string]string `json:"-"`
+	EnvNames    []string          `json:"env"`
+	Checks      []check.Regex     `json:"checks"`
+}
+
+// Keep the checked bytes across confirmation and all repetitions. A later
+// replacement of the suite's script must not change what Bash runs.
+func readSetup(dir, rel string) ([]byte, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	f, err := root.OpenFile(rel, os.O_RDONLY|unix.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New("not a regular file")
+	}
+	return io.ReadAll(f)
 }
 
 var envName = regexp.MustCompile(`^EVAL_[A-Z0-9_]*$`)
@@ -151,18 +179,23 @@ func readSuite(alias, where, dir string, data []byte) ([]Case, error) {
 			if err != nil {
 				return fail(`%s: can't resolve the suite's folder: %v`, at, err)
 			}
-			if !strings.HasPrefix(resolved, realDir+"/") {
+			rel, err := filepath.Rel(realDir, resolved)
+			if err != nil || !filepath.IsLocal(rel) {
 				return fail(`%s: the setup script %q resolves to %s, outside the suite's folder`, at, script, resolved)
 			}
-			if _, err := readRegular(resolved); err != nil {
+			c.SetupScript, err = readSetup(realDir, rel)
+			if err != nil {
 				return fail(`%s: can't read the setup script %q: %v`, at, script, err)
 			}
 			c.Setup = resolved
 		}
 		if nc.Env != nil {
-			for name := range *nc.Env {
+			for name, value := range *nc.Env {
 				if !envName.MatchString(name) {
 					return fail(`%s: "env" can only name EVAL_ variables in capitals, digits and underscores, not %q`, at, name)
+				}
+				if strings.ContainsRune(value, 0) {
+					return fail(`%s: "env" variable %q contains a NUL byte`, at, name)
 				}
 			}
 			c.Env = *nc.Env

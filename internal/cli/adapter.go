@@ -273,10 +273,10 @@ func formatEntry(e adapterEntry) string {
 	if e.BuiltIn {
 		fmt.Fprintf(&b, "%s (built-in)\n", e.Name)
 		if e.Error != nil {
-			fmt.Fprintf(&b, "  unavailable: %s\n", e.Error.Message)
+			fmt.Fprintf(&b, "  unavailable: %s\n", terminalText(e.Error.Message))
 			return b.String()
 		}
-		fmt.Fprintf(&b, "  harness program: %s\n", e.Program)
+		fmt.Fprintf(&b, "  harness program: %s\n", terminalText(e.Program))
 	} else {
 		fmt.Fprintf(&b, "%s\n", e.Name)
 		fmt.Fprintf(&b, "  program: %s\n", strings.Join(append([]string{e.Program}, quoteAll(e.Args)...), " "))

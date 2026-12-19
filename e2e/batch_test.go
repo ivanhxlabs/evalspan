@@ -382,7 +382,9 @@ func TestShowOpensABatchSavedBeforeEffortAndUsageWereRecorded(t *testing.T) {
 	for _, e := range result["evaluations"].([]any) {
 		for _, tr := range e.(map[string]any)["trials"].([]any) {
 			delete(tr.(map[string]any), "effort")
+			delete(tr.(map[string]any), "effortSource")
 			delete(tr.(map[string]any), "usage")
+			delete(tr.(map[string]any), "costUnknown")
 		}
 	}
 	older, _ := json.MarshalIndent(result, "", "  ")

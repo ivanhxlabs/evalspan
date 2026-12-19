@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"context"
 	"io/fs"
 	"os"
 	"path"
@@ -378,7 +379,7 @@ func TestOnlyAllowlistedVariablesAndTheCasesEvalValuesArrive(t *testing.T) {
 	}
 	allowed := map[string]bool{}
 	for _, k := range []string{"HOME", "PATH", "USER", "LC_ALL", "LANG", "TMPDIR", "SHELL", "HTTPS_PROXY", "NODE_EXTRA_CA_CERTS", "EVAL_REGION", "EVAL_EMPTY",
-		"CLAUDE_CODE_DISABLE_AUTO_MEMORY", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_AUTOUPDATER", "PWD", "OLDPWD", "SHLVL", "_", "LOGNAME"} {
+		"CLAUDE_CODE_TMPDIR", "CLAUDE_CODE_DISABLE_AUTO_MEMORY", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "DISABLE_AUTOUPDATER", "PWD", "OLDPWD", "SHLVL", "_", "LOGNAME"} {
 		allowed[k] = true
 	}
 	for k := range env {
@@ -444,26 +445,38 @@ func TestClaudeCodeStartsFromTheTrialsZshEnvironment(t *testing.T) {
 
 func TestASimultaneousRefreshLeavesBothSignedIn(t *testing.T) {
 	t.Parallel()
-	w := newClaudeWorld(t, true, "--reply", "Port Amsel", "--refresh-delay", "4s")
+	// Linux can refresh during auth status. Expire the fake token only once
+	// the confirmed trial has reached -p, then release both real processes.
+	w := newClaudeWorld(t, false, "--reply", "Port Amsel", "--refresh-delay", "4s")
 	spy := w.spyOnClaude()
+	w.writeFile("spy.log.hold", "", 0o600)
 	planPath := w.writePlan("plan.json", claudePlan(w.writeSuite("evals/geo.json", claudeSuite), ""))
-	var trial claudeTrial
-	var res confirmedOutput
 	own := w.ownSession()
 	var ownOK bool
-	var ownStarted time.Time
-	waitAll(t, 2*time.Minute,
-		func() { res, trial = w.runClaude(planPath) },
-		func() {
-			for deadline := time.Now().Add(time.Minute); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
-				if _, err := os.Stat(spy + ".started"); err == nil {
-					break
-				}
+	var released, ownEnded time.Time
+	res := w.answerProgram("y\n", func(ctx context.Context) error {
+		for {
+			if _, err := os.Stat(spy + ".ready"); err == nil {
+				break
+			} else if !os.IsNotExist(err) {
+				return err
 			}
-			ownStarted = time.Now()
-			ownOK = ownSessionSignedIn(t, own)
-		},
-	)
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(20 * time.Millisecond):
+			}
+		}
+		w.signIn(true)
+		released = time.Now()
+		if err := os.Remove(spy + ".hold"); err != nil {
+			return err
+		}
+		ownOK = ownSessionSignedIn(t, own)
+		ownEnded = time.Now()
+		return nil
+	}, evalspanBin, "--json", "1", "run", planPath)
+	trial := decodeResult(t, res.stdout).onlyTrial(t)
 	if res.exit != 0 || trial.Status != "completed" {
 		t.Errorf("the trial: exit %d, %+v", res.exit, trial)
 	}
@@ -476,18 +489,21 @@ func TestASimultaneousRefreshLeavesBothSignedIn(t *testing.T) {
 	if refused := w.service.count("refresh", false); refused != 0 {
 		t.Errorf("the fake provider refused %d reused refresh tokens", refused)
 	}
-	ends := w.service.refreshEnds()
-	if len(ends) == 0 {
-		t.Fatal("no refresh happened; the test didn't start from an expired sign-in")
-	}
 	started, err := os.Stat(spy + ".started")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first := ends[0]; !started.ModTime().Before(first) || !ownStarted.Before(first) {
-		t.Errorf("the two sessions didn't overlap the first refresh: the trial's first claude started %s, own session %s, refresh ended %s",
-			started.ModTime().Format(time.RFC3339Nano), ownStarted.Format(time.RFC3339Nano), first.Format(time.RFC3339Nano))
+	ended, err := os.Stat(spy + ".ended")
+	if err != nil {
+		t.Fatal(err)
 	}
+	for _, entry := range w.service.entries() {
+		if entry.Kind == "refresh" && entry.Accepted && !entry.Started.Before(released) && entry.Started.Before(entry.Time) &&
+			started.ModTime().Before(entry.Time) && ended.ModTime().After(entry.Started) && ownEnded.After(entry.Started) && started.ModTime().Before(ownEnded) {
+			return
+		}
+	}
+	t.Fatalf("no accepted refresh overlapped the confirmed trial and own session (%s to %s)", released, ownEnded)
 }
 
 func TestAReportedModelThatDiffersFromThePlanIsShown(t *testing.T) {

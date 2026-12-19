@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""Validate fake-model metadata before enabling Claude or touching its resources."""
+import json
+import os
+import re
+import subprocess
+import sys
+
+run, action = sys.argv[1:]
+base = os.path.join(run, 'fake-model')
+
+def fail(message):
+    sys.exit('verify: ' + message)
+
+if os.path.islink(base) or not os.path.isdir(base) or os.stat(base).st_uid != os.getuid():
+    fail('unsafe fake-model directory')
+
+def owned_file(path):
+    if os.path.islink(path) or not os.path.isfile(path) or os.stat(path).st_uid != os.getuid():
+        fail('unsafe or missing fake-model file: ' + path)
+
+def unique_fields(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError('duplicate readiness field')
+    return fields
+
+def process():
+    path = os.path.join(base, 'pid')
+    owned_file(path)
+    pid = open(path).read().strip()
+    if not re.fullmatch(r'[1-9][0-9]*', pid):
+        fail('invalid fake-model PID')
+    result = subprocess.run(['/bin/ps', '-ww', '-p', pid, '-o', 'uid=', '-o', 'command='], capture_output=True, text=True)
+    expected = run + '/bin/fake-model --ca ' + base + '/ca.pem --log ' + run + '/evidence/fake-model.log --ready ' + base + '/ready'
+    line = result.stdout.strip()
+    match = re.match(r'^(\d+)\s+(.*)$', line)
+    if result.returncode or not match or int(match[1]) != os.getuid() or not (match[2] == expected or match[2].startswith(expected + ' ')):
+        fail('fake-model PID does not identify this run\'s service; refusing to signal or enable Claude')
+    return pid
+
+if action == 'pid':
+    print(process())
+elif action == 'tmp':
+    path = os.path.join(base, 'tmpdir')
+    owned_file(path)
+    tmp = open(path).read().strip()
+    if not re.fullmatch(r'/tmp/t\.[A-Za-z0-9]{6}', tmp) or os.path.islink(tmp) or not os.path.isdir(tmp) or os.stat(tmp).st_uid != os.getuid():
+        fail('unsafe fake-model temporary directory; refusing cleanup')
+    marker = tmp + '/.verify-run'
+    owned_file(marker)
+    if open(marker).read() != run + '\n':
+        fail('temporary directory does not belong to this run; refusing cleanup')
+    print(tmp)
+elif action == 'ready':
+    process()
+    ready = base + '/ready'
+    owned_file(ready)
+    try:
+        with open(ready) as f:
+            data = json.load(f, object_pairs_hook=unique_fields)
+        if not isinstance(data, dict):
+            raise ValueError()
+        for key in ('proxy', 'ca', 'accessToken', 'refreshToken'):
+            if not isinstance(data.get(key), str) or not data[key].strip() or any(ord(c) < 32 for c in data[key]):
+                raise ValueError()
+        if not isinstance(data.get('hosts'), list) or not data['hosts'] or not all(isinstance(x, str) and x for x in data['hosts']):
+            raise ValueError()
+        if not re.fullmatch(r'sk-ant-oat01-fake-access-[0-9]+', data['accessToken']) or not re.fullmatch(r'sk-ant-ort01-fake-refresh-[0-9]+', data['refreshToken']):
+            raise ValueError()
+        proxy = re.fullmatch(r'http://127\.0\.0\.1:([1-9][0-9]{0,4})', data['proxy'])
+        if not proxy or int(proxy[1]) > 65535:
+            raise ValueError()
+        if data['ca'] != base + '/ca.pem':
+            raise ValueError()
+    except (ValueError, OSError):
+        # Unreadable or malformed readiness must stop the shell without
+        # printing any credential fields or exporting a partial environment.
+        fail('invalid fake-model ready JSON, credentials, CA path or loopback HTTP proxy')
+    owned_file(data['ca'])
+    if subprocess.run(['/usr/bin/openssl', 'x509', '-in', data['ca'], '-noout'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+        fail('invalid fake-model CA certificate')
+    print(data['proxy'])
+    print(data['accessToken'])
+    print(data['refreshToken'])
+else:
+    fail('unknown guard action')
