@@ -139,7 +139,7 @@ func (o *Observed) Changes(keep func(path string, contents io.Reader) error) (cr
 			return nil, &WorkspaceError{Err: err}
 		}
 		if err := errors.Join(keep(p, file), file.Close()); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("changed file %q: %w", p, err)
 		}
 	}
 	return created, nil

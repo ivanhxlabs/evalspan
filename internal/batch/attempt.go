@@ -265,18 +265,15 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	evidence := check.Evidence{Answer: t.Answer}
 	var listErr error
 	if observed == nil {
-		listErr = errors.New("the workspace couldn't be compared after the trial: it was never recorded before the trial")
+		listErr = &trial.WorkspaceError{Err: errors.New("it was never recorded before the trial")}
 	} else {
 		created, err := observed.Changes(func(path string, contents io.Reader) error {
-			if err := saveChangedFile(attempt, contents, path); err != nil {
-				return fmt.Errorf("can't save changed file %q: %w", path, err)
-			}
-			return nil
+			return saveChangedFile(attempt, contents, path)
 		})
 		if _, unreadable := errors.AsType[*trial.WorkspaceError](err); unreadable {
 			listErr = err
 		} else if err != nil {
-			return t, err
+			return t, fmt.Errorf("can't save %w", err)
 		} else {
 			t.Created = &created
 			evidence.Workspace = &check.Workspace{Root: folders.Work(), Created: created}
