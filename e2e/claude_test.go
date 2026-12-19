@@ -452,7 +452,7 @@ func TestASimultaneousRefreshLeavesBothSignedIn(t *testing.T) {
 	planPath := w.writePlan("plan.json", claudePlan(w.writeSuite("evals/geo.json", claudeSuite), ""))
 	own := w.ownSession()
 	var ownOK bool
-	var released, ownEnded time.Time
+	var released, ownStarted, ownEnded time.Time
 	res := w.answerProgram("y\n", func(ctx context.Context) error {
 		for {
 			if _, err := os.Stat(spy + ".ready"); err == nil {
@@ -471,6 +471,7 @@ func TestASimultaneousRefreshLeavesBothSignedIn(t *testing.T) {
 		if err := os.Remove(spy + ".hold"); err != nil {
 			return err
 		}
+		ownStarted = time.Now()
 		ownOK = ownSessionSignedIn(t, own)
 		ownEnded = time.Now()
 		return nil
@@ -498,7 +499,7 @@ func TestASimultaneousRefreshLeavesBothSignedIn(t *testing.T) {
 	}
 	for _, entry := range w.service.entries() {
 		if entry.Kind == "refresh" && entry.Accepted && !entry.Started.Before(released) && entry.Started.Before(entry.Time) &&
-			started.ModTime().Before(entry.Time) && ended.ModTime().After(entry.Started) && ownEnded.After(entry.Started) && started.ModTime().Before(ownEnded) {
+			started.ModTime().Before(entry.Time) && ended.ModTime().After(entry.Started) && ownEnded.After(entry.Started) && ownStarted.Before(entry.Time) && started.ModTime().Before(ownEnded) {
 			return
 		}
 	}
