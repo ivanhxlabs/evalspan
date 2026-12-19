@@ -776,3 +776,30 @@ func TestSetupOutputCutAtItsCapIsReported(t *testing.T) {
 		})
 	}
 }
+
+func TestAnUnreadableInitialWorkspaceNeverLaunchesTheAdapter(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, script, status string
+		exit, runs           int
+	}{
+		{"unreadable", "mkdir locked && chmod 000 locked\n", "setup error", 3, 0},
+		{"readable (control)", "mkdir open\n", "completed", 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s, replay, planPath := workspaceSetup(t)
+			s.writeFile("evals/setup.sh", tc.script, 0o600)
+			s.writeSuite("evals/geo.json", suiteWith(`"setup": "setup.sh",`, `{"name": "made", "type": "file_exists", "path": "x", "exists": false}`))
+			s.writePlan("plan.json", planFor("evals/geo.json", "replay"))
+			r, res := runConfirmed(t, s, planPath)
+			trial := r.onlyTrial(t)
+			if res.exit != tc.exit || trial.Status != tc.status || replay.runs() != tc.runs {
+				t.Fatalf("exit %d, runs %d, trial %+v", res.exit, replay.runs(), trial)
+			}
+			if tc.runs == 0 && (trial.Findings[0].Outcome != "inconclusive" || !strings.Contains(trial.Problem, "listed before the trial")) {
+				t.Errorf("findings %+v, problem %q", trial.Findings, trial.Problem)
+			}
+		})
+	}
+}

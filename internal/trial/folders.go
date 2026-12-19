@@ -1,7 +1,6 @@
 package trial
 
 import (
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -16,7 +15,6 @@ import (
 type Folders struct {
 	Root, Home, Workspace string
 	root, work, home      *os.Root
-	before                map[string][sha256.Size]byte
 }
 
 func tempBase(getenv func(string) string) (string, error) {

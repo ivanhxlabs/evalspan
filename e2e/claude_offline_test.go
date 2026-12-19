@@ -341,3 +341,53 @@ func TestClaudeDescendantCannotKeepTheTrialOpen(t *testing.T) {
 		})
 	}
 }
+
+func TestClaudeNeverPromptsWithoutAnInitialWorkspace(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, auth, status string
+		exit               int
+		prompted           bool
+	}{
+		{"unreadable after sign-in", `mkdir -p locked && chmod 000 locked; ` + signedIn, "setup error", 3, false},
+		{"readable (control)", `mkdir -p open; ` + signedIn, "completed", 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, plan := offlineClaude(t, tc.auth, goodResult, "")
+			res, trial := w.runClaude(plan)
+			_, err := os.Stat(filepath.Join(w.bin, "prompts"))
+			if res.exit != tc.exit || trial.Status != tc.status || (err == nil) != tc.prompted {
+				t.Fatalf("exit %d, prompted %v, trial %+v", res.exit, err == nil, trial)
+			}
+			if !tc.prompted && (trial.Findings[0].Outcome != "inconclusive" || !strings.Contains(trial.Problem, "listed before the trial")) {
+				t.Errorf("findings %+v, problem %q", trial.Findings, trial.Problem)
+			}
+		})
+	}
+}
+
+func TestClaudeSavesNewAndRewrittenFilesButNotLinks(t *testing.T) {
+	t.Parallel()
+	w, plan := offlineClaude(t, `echo before > kept; echo old > notes; `+signedIn,
+		`echo rewritten > notes; mkdir out; printf 'new\0bytes' > out/report.bin; ln -s kept alias; mkfifo pipe; `+goodResult, "")
+	w.writeSuite("evals/geo.json", suiteWith("", `{"name":"new","type":"file_exists","path":"out/report.bin"},
+		{"name":"rewritten","type":"file_exists","path":"notes","exists":false},
+		{"name":"link","type":"file_exists","path":"alias","exists":false}`))
+	res := w.runAnswering("y\n", "--json", "1", "run", plan)
+	r := decodeResult(t, res.stdout)
+	if res.exit != 0 || r.Counts["passed"] != 3 {
+		t.Fatalf("exit %d: %s", res.exit, res.stdout)
+	}
+	base := filepath.Join(r.Folder, "attempts/1/changed-files")
+	for name, want := range map[string]string{"out/report.bin": "new\x00bytes", "notes": "rewritten\n"} {
+		if data, err := os.ReadFile(filepath.Join(base, name)); err != nil || string(data) != want {
+			t.Errorf("saved %s = %q, %v", name, data, err)
+		}
+	}
+	for _, name := range []string{"kept", "alias", "pipe"} {
+		if _, err := os.Lstat(filepath.Join(base, name)); !os.IsNotExist(err) {
+			t.Errorf("unexpected saved %s: %v", name, err)
+		}
+	}
+}
