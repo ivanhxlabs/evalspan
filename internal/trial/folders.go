@@ -40,24 +40,38 @@ func tempBase(getenv func(string) string) (string, error) {
 	return base, nil
 }
 
+type TempError struct{ Err error }
+
+func (e *TempError) Error() string { return "the temporary folder can't be used: " + e.Err.Error() }
+
+func (e *TempError) Unwrap() error { return e.Err }
+
 func CheckDestinations(c plan.Case, getenv func(string) string) (err error) {
 	if len(c.Inputs) < 2 {
 		return nil
 	}
 	base, err := tempBase(getenv)
 	if err != nil {
-		return err
+		return &TempError{Err: err}
 	}
 	path, err := os.MkdirTemp(base, "")
 	if err != nil {
-		return err
+		return &TempError{Err: err}
 	}
-	defer func() { err = errors.Join(err, os.RemoveAll(path)) }()
+	defer func() {
+		if cleanupErr := os.RemoveAll(path); cleanupErr != nil {
+			err = errors.Join(err, &TempError{Err: cleanupErr})
+		}
+	}()
 	root, err := os.OpenRoot(path)
 	if err != nil {
-		return err
+		return &TempError{Err: err}
 	}
-	defer func() { err = errors.Join(err, root.Close()) }()
+	defer func() {
+		if closeErr := root.Close(); closeErr != nil {
+			err = errors.Join(err, &TempError{Err: closeErr})
+		}
+	}()
 	for _, in := range c.Inputs {
 		if err := root.MkdirAll(filepath.Dir(in.To), 0o700); err != nil {
 			return fmt.Errorf("case %s: destination %q: %w", c.Ref(), in.To, err)
@@ -67,7 +81,7 @@ func CheckDestinations(c plan.Case, getenv func(string) string) (err error) {
 			return fmt.Errorf("case %s: destination %q: %w", c.Ref(), in.To, err)
 		}
 		if err := file.Close(); err != nil {
-			return err
+			return &TempError{Err: err}
 		}
 	}
 	return nil

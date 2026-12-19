@@ -89,6 +89,9 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 	}
 	for _, cs := range p.Cases {
 		if err := trial.CheckDestinations(cs, c.env.Getenv); err != nil {
+			if _, ok := errors.AsType[*trial.TempError](err); ok {
+				return nil, internal("temporary_folder_unusable", "can't check where the inputs go: %v", err)
+			}
 			return nil, invalid("plan_invalid", "can't place the inputs: %v", err)
 		}
 	}
