@@ -36,6 +36,7 @@ Each feature file starts with an H1 and one paragraph on what the maintainer see
 - [EvalSpan's folder](./evalspan-home.md): `EVALSPAN_HOME`, `~/.evalspan`, repository and permission rules.
 - [Output and exit codes](./output-and-exit-codes.md): `--json 1`, `--help`, usage errors, exit codes 0, 2, 5 and 6.
 - [Preview, run and show](./run.md): native suites and plans, the terminal confirmation, strict events, the batch folder, `run` exit codes 0 to 6.
+- [Usage and cost](./usage.md): zero, missing and unknown cost, totals and estimate labels across events, overflow, the incomplete-usage warning and saved usage that `show` refuses or still opens.
 - [Run a case on Claude Code](./claude-code.md): the built-in `claude-code` adapter, trial homes, sign-in links and status, personal settings off, the environment allowlist, a simultaneous refresh and a different reported model. Uses `verify.sh claude` and the fake model service.
 - [Case files, setup scripts and file checks](./case-files.md): `files`, `destinations`, `setup`, the setup scripts in the preview, `file_exists`, `regex` on a file and the strict case rules.
 
