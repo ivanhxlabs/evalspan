@@ -800,6 +800,12 @@ func TestAnUnreadableInitialWorkspaceNeverLaunchesTheAdapter(t *testing.T) {
 			if tc.runs == 0 && (trial.Findings[0].Outcome != "inconclusive" || !strings.Contains(trial.Problem, "listed before the trial")) {
 				t.Errorf("findings %+v, problem %q", trial.Findings, trial.Problem)
 			}
+			for _, name := range []string{"request.json", "harness-output"} {
+				_, err := os.Lstat(filepath.Join(r.Folder, "attempts/1", name))
+				if saved := err == nil; saved != (tc.runs == 1) {
+					t.Errorf("attempts/1/%s saved = %v, want %v", name, saved, tc.runs == 1)
+				}
+			}
 		})
 	}
 }

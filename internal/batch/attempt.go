@@ -164,15 +164,15 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 			record.ExitCode = &zero
 		}
 	} else {
-		output, req, err := o.startEvidence(attempt, l, folders, n)
-		if err != nil {
-			return t, err
-		}
-		if err := output.Close(); err != nil {
-			return t, err
-		}
 		var launchProblems []string
-		err = observe(func() error {
+		err := observe(func() error {
+			output, req, err := o.startEvidence(attempt, l, folders, n)
+			if err != nil {
+				return err
+			}
+			if err := output.Close(); err != nil {
+				return err
+			}
 			ctx, cancel := context.WithTimeout(parent, attemptTimeout)
 			defer cancel()
 			launchProblems, err = o.runRegistered(ctx, l, folders, req, captured, stderr, &record)
