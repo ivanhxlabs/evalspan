@@ -83,17 +83,17 @@ func (e *WorkspaceError) Error() string {
 
 func (e *WorkspaceError) Unwrap() error { return e.Err }
 
-type Observed struct {
+type Snapshot struct {
 	f      *Folders
 	before map[string][sha256.Size]byte
 }
 
-func (f *Folders) Observe(harness func() error) (*Observed, error) {
+func (f *Folders) RunWithSnapshot(harness func() error) (*Snapshot, error) {
 	files, err := f.list()
 	if err != nil {
 		return nil, &WorkspaceError{Before: true, Err: err}
 	}
-	o := &Observed{f: f, before: make(map[string][sha256.Size]byte, len(files))}
+	o := &Snapshot{f: f, before: make(map[string][sha256.Size]byte, len(files))}
 	for _, p := range files {
 		if o.before[p], err = f.digest(p); err != nil {
 			return nil, &WorkspaceError{Before: true, Err: err}
@@ -112,7 +112,7 @@ func (f *Folders) digest(path string) ([sha256.Size]byte, error) {
 	return [sha256.Size]byte(h.Sum(nil)), errors.Join(err, file.Close())
 }
 
-func (o *Observed) Changes(keep func(path string, contents io.Reader) error) (created []string, err error) {
+func (o *Snapshot) Changes(keep func(path string, contents io.Reader) error) (created []string, err error) {
 	files, err := o.f.list()
 	if err != nil {
 		return nil, &WorkspaceError{Err: err}

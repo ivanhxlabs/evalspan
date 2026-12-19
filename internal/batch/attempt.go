@@ -37,9 +37,9 @@ type Launch struct {
 	Trial        int
 }
 
-type BuiltIn func(ctx context.Context, c plan.Case, folders *trial.Folders, harnessOutput, events io.Writer, observe Observe) error
+type BuiltIn func(ctx context.Context, c plan.Case, folders *trial.Folders, harnessOutput, events io.Writer, runWithSnapshot RunWithSnapshot) error
 
-type Observe func(harness func() error) error
+type RunWithSnapshot func(harness func() error) error
 
 type SetupFailure struct{ Message string }
 
@@ -130,11 +130,11 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	stderr := &capture.Buffer{Limit: maxAdapterStderr}
 	var problems []string
 	var builtInErr error
-	var observed *trial.Observed
-	observe := func(harness func() error) error {
+	var snapshot *trial.Snapshot
+	runWithSnapshot := func(harness func() error) error {
 		var err error
-		observed, err = folders.Observe(harness)
-		if observed == nil {
+		snapshot, err = folders.RunWithSnapshot(harness)
+		if snapshot == nil {
 			return &SetupFailure{Message: err.Error()}
 		}
 		return err
@@ -147,7 +147,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		ctx, cancel := context.WithTimeout(parent, attemptTimeout)
 		defer cancel()
 		raw := &evidenceWriter{file: output, cancel: cancel}
-		builtInErr = l.BuiltIn(ctx, l.Case, folders, raw, captured, observe)
+		builtInErr = l.BuiltIn(ctx, l.Case, folders, raw, captured, runWithSnapshot)
 		if saveErr := errors.Join(raw.err, output.Close()); saveErr != nil {
 			return t, errors.Join(parent.Err(), builtInErr, fmt.Errorf("saving harness output: %w", saveErr))
 		}
@@ -165,7 +165,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		}
 	} else {
 		var launchProblems []string
-		err := observe(func() error {
+		err := runWithSnapshot(func() error {
 			output, req, err := o.startEvidence(attempt, l, folders, n)
 			if err != nil {
 				return err
@@ -264,10 +264,10 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	}
 	evidence := check.Evidence{Answer: t.Answer}
 	var listErr error
-	if observed == nil {
+	if snapshot == nil {
 		listErr = &trial.WorkspaceError{Err: errors.New("it was never recorded before the trial")}
 	} else {
-		created, err := observed.Changes(func(path string, contents io.Reader) error {
+		created, err := snapshot.Changes(func(path string, contents io.Reader) error {
 			return saveChangedFile(attempt, contents, path)
 		})
 		if _, unreadable := errors.AsType[*trial.WorkspaceError](err); unreadable {

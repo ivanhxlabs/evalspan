@@ -320,7 +320,7 @@ func runCommand(c commandContext) int {
 }
 
 func claudeLauncher(h *claudecode.Harness, t plan.Target, confirmed claudecode.SignIn) batch.BuiltIn {
-	return func(ctx context.Context, cs plan.Case, folders *trial.Folders, harnessOutput, events io.Writer, observe batch.Observe) (err error) {
+	return func(ctx context.Context, cs plan.Case, folders *trial.Folders, harnessOutput, events io.Writer, runWithSnapshot batch.RunWithSnapshot) (err error) {
 		session, err := h.Prepare(ctx, claudecode.Request{Prompt: cs.Prompt, Model: t.Model, Effort: t.Effort, Env: cs.Env,
 			Folders: folders, HarnessOutput: harnessOutput})
 		if err != nil {
@@ -333,7 +333,7 @@ func claudeLauncher(h *claudecode.Harness, t plan.Target, confirmed claudecode.S
 		if session.SignIn != confirmed {
 			return &batch.SetupFailure{Message: "Claude Code's sign-in method, billing type or provider changed after confirmation. Preview again before launching"}
 		}
-		return observe(func() error { return session.Run(ctx, events) })
+		return runWithSnapshot(func() error { return session.Run(ctx, events) })
 	}
 }
 
