@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 type workspaceRecord struct {
@@ -534,6 +535,31 @@ func TestRegexReadsAFileAfterTheTrial(t *testing.T) {
 		trial := runWithWrites(t, inputs, `{"name": "reads-file", "type": "regex", "pattern": "Amsel", `+target+`}`, map[string]string{"out/report.md": "Port Amsel"})
 		if f := trial.Findings[0]; !strings.Contains(f.Expected, "out/report.md") || !strings.Contains(f.Seen, "Port Amsel") {
 			t.Errorf("finding = %+v", f)
+		}
+	})
+	t.Run("seen keeps only an excerpt of a large file", func(t *testing.T) {
+		t.Parallel()
+		check := `{"name": "reads-file", "type": "regex", "pattern": "Amsel", ` + target + `}`
+		large := runWithWrites(t, inputs, check, map[string]string{"out/report.md": "Port Amsel " + strings.Repeat("x", 100_000)})
+		f := large.Findings[0]
+		if f.Outcome != "passed" || len(f.Seen) > 5000 || !strings.Contains(f.Seen, "Port Amsel") || !strings.Contains(f.Seen, "more bytes") {
+			t.Errorf("large file: outcome %s, seen %d bytes ending %q", f.Outcome, len(f.Seen), f.Seen[max(0, len(f.Seen)-60):])
+		}
+		small := runWithWrites(t, inputs, check, map[string]string{"out/report.md": "Port Amsel " + strings.Repeat("x", 1000)})
+		if f := small.Findings[0]; strings.Contains(f.Seen, "more bytes") || !strings.HasSuffix(f.Seen, strings.Repeat("x", 1000)) {
+			t.Errorf("small file was cut: %q", f.Seen)
+		}
+	})
+	t.Run("seen keeps only an excerpt of a long answer", func(t *testing.T) {
+		t.Parallel()
+		s, replay, planPath := workspaceSetup(t)
+		replay.setRun(answerEvents("Port Amsel "+strings.Repeat("é", 50_000)), "", 0)
+		s.writeSuite("evals/geo.json", suiteWith("", ""))
+		s.writePlan("plan.json", planFor("evals/geo.json", "replay"))
+		r, res := runConfirmed(t, s, planPath)
+		f := r.onlyTrial(t).Findings[0]
+		if res.exit != 0 || len(f.Seen) > 5000 || !utf8.ValidString(f.Seen) || !strings.Contains(f.Seen, "more bytes") {
+			t.Errorf("long answer: exit %d, seen %d bytes ending %q", res.exit, len(f.Seen), f.Seen[max(0, len(f.Seen)-60):])
 		}
 	})
 }

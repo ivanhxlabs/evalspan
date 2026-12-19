@@ -8,6 +8,7 @@ import (
 	"path"
 	"strings"
 	"syscall"
+	"unicode/utf8"
 
 	"github.com/ivanhxlabs/evalspan/internal/fileio"
 )
@@ -111,4 +112,17 @@ func CheckRelative(p string, glob bool) error {
 		}
 	}
 	return nil
+}
+
+const maxSeen = 4 << 10
+
+func excerpt(text string) string {
+	if len(text) <= maxSeen {
+		return text
+	}
+	cut := maxSeen
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return fmt.Sprintf("%s… (%d more bytes)", text[:cut], len(text)-cut)
 }

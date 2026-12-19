@@ -137,7 +137,7 @@ func (r Regex) Decide(ev Evidence) Decision {
 		return Decision{Outcome: Inconclusive, Seen: "no final answer", Reason: "no final answer was reported, so the pattern couldn't be looked for"}
 	}
 	d := r.decideText(*ev.Answer)
-	d.Seen = "the final answer: " + *ev.Answer
+	d.Seen = "the final answer: " + excerpt(*ev.Answer)
 	return d
 }
 
@@ -156,7 +156,7 @@ func (r Regex) decideFile(ws *Workspace) Decision {
 		return Decision{Outcome: Inconclusive, Seen: "no file " + file, Reason: "the file " + file + " doesn't exist after the trial, so its absence of the pattern can't be shown"}
 	}
 	d := r.decideText(text)
-	d.Seen = "the file " + file + ": " + text
+	d.Seen = "the file " + file + ": " + excerpt(text)
 	return d
 }
 
