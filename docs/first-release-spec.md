@@ -316,7 +316,7 @@ A plan is a JSON file. This invented example shows the main settings.
 - **`show` opens any ID** and accepts `--case`, `--target`, `--model`, `--agent`, `--check`, `--outcome`, `--change` and `--status`. `--limit` is 50 by default, from 1 to 200, with `--cursor` for the next page. If results changed between pages, the next page is an error that asks to start again.
 - **`run` prints the batch ID to stderr at the start,** so that a script can follow with `show`.
 - **After a run with `comparisons`,** the summary counts regressions, gains and excluded pairs for each one, then lists both evaluation IDs and the `compare` command.
-- **`compare` saves nothing.** `compare`, `show`, `history`, `preview` and `convert` never call a harness or a judge.
+- **`compare` saves nothing.** `compare`, `show`, `history`, `preview` and `convert` never send a prompt, launch a trial or call a judge. `preview` may run a harness's own version and sign-in status commands. On Linux, Claude Code's status command can refresh an expired sign-in.
 
 **Versioned JSON.** `--json 1` writes one object to stdout: `version`, `action`, `ok`, then `data` or `error`, with optional `page` and `warnings`. `ok` means the command worked, not that checks passed. Errors have a stable `code`, a safe `message` and optionally `details` and `nextAction`. Unknown cost is null with a reason. An unsupported version is refused before anything happens.
 
@@ -347,7 +347,7 @@ A plan is a JSON file. This invented example shows the main settings.
 
 ### Preview
 
-It runs offline and shows the resolved plan with the source of each setting, trial and judge launches, limits, every tool that can write, run commands or use the network, every setup script, the sign-in the harness reports or "billing type not reported", who receives data, denied paths, skills and files included and left out, mappings, exceptions, missing protections and blockers. Confirming grants the listed tools and allows the listed setup scripts.
+It sends no prompt and shows the resolved plan with the source of each setting, trial and judge launches, limits, every tool that can write, run commands or use the network, every setup script, the sign-in the harness reports or "billing type not reported", who receives data, denied paths, skills and files included and left out, mappings, exceptions, missing protections and blockers. Confirming grants the listed tools and allows the listed setup scripts.
 
 Each check on each harness gets one label: **can be decided**, **can pass, can't fail**, **can fail, can't pass**, **can't be decided** or **unsupported**, with the missing capability and a one-sentence reason. If any check can't pass, the preview says that the case can't pass on that harness and prints an exception ready to paste. This is a warning, not a block.
 
