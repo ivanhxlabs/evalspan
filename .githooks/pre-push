@@ -1,0 +1,2 @@
+#!/bin/sh
+exec tools/ci/lint.sh

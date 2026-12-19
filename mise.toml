@@ -1,3 +1,16 @@
 [tools]
 go = "1.27.5"
 "go:github.com/golangci/golangci-lint/v2/cmd/golangci-lint" = "2.16.0"
+
+[tasks.setup]
+description = "Enable EvalSpan's Git hooks in this clone"
+run = '''
+set -eu
+if hooks=$(git config --get core.hooksPath); then
+  if [ "$hooks" != .githooks ]; then
+    echo "Git already uses hooks from $hooks. Review that configuration before switching to .githooks." >&2
+    exit 1
+  fi
+fi
+git config --local core.hooksPath .githooks
+'''
