@@ -8,6 +8,7 @@ import (
 
 	"github.com/ivanhxlabs/evalspan/internal/check"
 	"github.com/ivanhxlabs/evalspan/internal/events"
+	"github.com/ivanhxlabs/evalspan/internal/usage"
 )
 
 type Result struct {
@@ -173,8 +174,11 @@ func (r Result) validate(id string) error {
 					return fmt.Errorf("invalid event count at attempt %d", attempt)
 				}
 			}
-			if t.EffortSource != nil && t.Effort == nil || t.Usage != nil && (t.Usage.Cost != nil) == (t.CostUnknown != nil) || t.Answer != nil && t.Events["message"] == 0 || (t.ReportedModel != nil || t.Effort != nil) && t.Events["settings"] == 0 || t.Usage != nil && t.Events["usage"] == 0 {
+			if t.EffortSource != nil && t.Effort == nil || t.Answer != nil && t.Events["message"] == 0 || (t.ReportedModel != nil || t.Effort != nil) && t.Events["settings"] == 0 || t.Usage != nil && t.Events["usage"] == 0 {
 				return fmt.Errorf("missing evidence at attempt %d", attempt)
+			}
+			if err := usage.Check(t.Usage, t.CostUnknown); err != nil {
+				return fmt.Errorf("invalid usage at attempt %d: %w", attempt, err)
 			}
 			switch t.Status {
 			case Completed, Incomplete:

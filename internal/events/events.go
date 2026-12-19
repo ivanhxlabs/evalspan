@@ -105,7 +105,12 @@ type Usage struct {
 type Error struct {
 	Line    int
 	Message string
+	Err     error
 }
+
+func (e *Error) Unwrap() error { return e.Err }
+
+var ErrUsageRange = errors.New("total exceeds the supported range")
 
 func (e *Error) Error() string {
 	if e.Line == 0 {
@@ -211,10 +216,12 @@ func Read(r io.Reader) (Summary, error) {
 			if err := json.Unmarshal(raw, &u); err != nil {
 				return fail("(usage) cannot decode event: %v", err)
 			}
-			summary.Usage, err = addUsage(summary.Usage, u)
+			total, err := addUsage(summary.Usage, u)
 			if err != nil {
-				return fail("(usage) %v", err)
+				summary.Usage = nil
+				return summary, &Error{Line: line, Message: fmt.Sprintf("(usage) %v", err), Err: err}
 			}
+			summary.Usage = total
 		}
 		switch kind {
 		case "start":
@@ -315,37 +322,37 @@ func addUsage(total *Usage, u Usage) (*Usage, error) {
 	if total == nil {
 		return &u, nil
 	}
-	for _, pair := range [][2]*int64{{total.InputTokens, u.InputTokens}, {total.OutputTokens, u.OutputTokens}} {
-		if a, b := pair[0], pair[1]; a != nil && b != nil && *a > math.MaxInt64-*b {
-			return nil, errors.New("token total exceeds the supported range")
-		}
-	}
-	sum := func(a, b *int64) *int64 {
+	sum := Usage{}
+	for _, f := range []struct {
+		name      string
+		a, b, out **int64
+	}{{"token", &total.InputTokens, &u.InputTokens, &sum.InputTokens}, {"token", &total.OutputTokens, &u.OutputTokens, &sum.OutputTokens}} {
+		a, b := *f.a, *f.b
 		if a == nil || b == nil {
-			return nil
+			continue
+		}
+		if *a > math.MaxInt64-*b {
+			return nil, fmt.Errorf("%s %w", f.name, ErrUsageRange)
 		}
 		n := *a + *b
-		return &n
+		*f.out = &n
 	}
-	total.InputTokens = sum(total.InputTokens, u.InputTokens)
-	total.OutputTokens = sum(total.OutputTokens, u.OutputTokens)
-	if total.Cost == nil || u.Cost == nil {
-		total.Cost = nil
-	} else {
+	if total.Cost != nil && u.Cost != nil {
 		c := *total.Cost + *u.Cost
 		if math.IsInf(c, 0) || math.IsNaN(c) {
-			return nil, errors.New("cost total exceeds the supported range")
+			return nil, fmt.Errorf("cost %w", ErrUsageRange)
 		}
-		total.Cost = &c
+		sum.Cost = &c
 	}
 	switch {
 	case total.Estimated != nil && *total.Estimated:
+		sum.Estimated = total.Estimated
 	case u.Estimated != nil && *u.Estimated:
-		total.Estimated = u.Estimated
-	case total.Estimated == nil || u.Estimated == nil:
-		total.Estimated = nil
+		sum.Estimated = u.Estimated
+	case total.Estimated != nil && u.Estimated != nil:
+		sum.Estimated = total.Estimated
 	}
-	return total, nil
+	return &sum, nil
 }
 
 func readMissing(raw json.RawMessage, schema map[string]validator) (map[string]bool, error) {

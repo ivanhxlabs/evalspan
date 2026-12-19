@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -292,6 +293,167 @@ func TestALaterFinalAnswerFromAnUnreportedAgentLeavesTheAnswerUnknown(t *testing
 		trial, _, res := runEvents(t, []string{evStart, evAnswer, ev, evEnd}, 0)
 		if res.exit != 0 || trial.Findings[0].Outcome != "passed" {
 			t.Errorf("%s: exit %d, finding %+v", name, res.exit, trial.Findings[0])
+		}
+	}
+}
+
+const incompleteUsage = "the reported usage may be incomplete"
+
+type usageTrial struct {
+	Status      string          `json:"status"`
+	Problem     string          `json:"problem"`
+	Usage       json.RawMessage `json:"usage"`
+	CostUnknown *string         `json:"costUnknown"`
+	Findings    []resultFinding `json:"findings"`
+}
+
+type usageRun struct {
+	exit  int
+	trial usageTrial
+	plain string
+}
+
+func runAndShowUsage(t *testing.T, events []string) usageRun {
+	t.Helper()
+	s := newSandbox(t)
+	s.newReplayAdapter("replay", events, "", 0).register("replay")
+	plan := s.writePlan("plan.json", planFor(s.writeSuite("evals/geo.json", oneCaseSuite), "replay"))
+	res := s.runAnswering("y\n", "--json", "1", "run", plan)
+	env := parseEnvelope(t, res.commandOutput)
+	var data struct {
+		Batch       string `json:"batch"`
+		Evaluations []struct {
+			Trials []usageTrial `json:"trials"`
+		} `json:"evaluations"`
+	}
+	decodeData(t, env, &data)
+	if len(data.Evaluations) != 1 || len(data.Evaluations[0].Trials) != 1 {
+		t.Fatalf("want one trial: %s", env.Data)
+	}
+	shownEnv, shown := s.runJSON("show", data.Batch)
+	if shown.exit != 0 || string(shownEnv.Data) != string(env.Data) {
+		t.Fatalf("show changed the result: exit %d\nrun:  %s\nshow: %s", shown.exit, env.Data, shownEnv.Data)
+	}
+	plain := s.run("show", data.Batch)
+	if plain.exit != 0 {
+		t.Fatalf("plain show: exit %d\n%s", plain.exit, plain.stderr)
+	}
+	return usageRun{exit: res.exit, trial: data.Evaluations[0].Trials[0], plain: plain.stdout}
+}
+
+func usageEvent(fields string) string { return `{"type":"usage",` + fields + `}` }
+
+func TestZeroCostMissingCostAndNoUsageStayApart(t *testing.T) {
+	t.Parallel()
+	missingCost := usageEvent(`"inputTokens":12,"outputTokens":7,"estimated":false,"missing":["cost"]`)
+	noInput := usageEvent(`"outputTokens":3,"cost":0.002,"estimated":false,"missing":["inputTokens"]`)
+	notEstimated := usageEvent(`"inputTokens":5,"outputTokens":3,"cost":0.002,"estimated":false`)
+	reasons := map[string]string{}
+	for _, tc := range []struct {
+		name   string
+		usage  []string
+		json   string
+		reason bool
+		plain  string
+	}{
+		{"zero cost", []string{usageEvent(`"inputTokens":12,"outputTokens":7,"cost":0,"estimated":false`)},
+			`{"inputTokens":12,"outputTokens":7,"cost":0,"estimated":false}`, false, "  usage: 12 input and 7 output tokens, cost $0\n"},
+		{"missing cost", []string{missingCost},
+			`{"inputTokens":12,"outputTokens":7,"cost":null,"estimated":false}`, true, "  usage: 12 input and 7 output tokens, cost unknown: "},
+		{"no usage", nil, `null`, true, "  usage: unknown: "},
+		{"unknown input beside known", []string{evUsage, noInput},
+			`{"inputTokens":null,"outputTokens":10,"cost":0.004,"estimated":true}`, false, "  usage: unknown input and 10 output tokens, cost $0.004 (estimated)\n"},
+		{"missing cost beside known", []string{evUsage, missingCost},
+			`{"inputTokens":24,"outputTokens":14,"cost":null,"estimated":true}`, true, "  usage: 24 input and 14 output tokens, cost unknown: "},
+		{"neither estimated", []string{notEstimated, notEstimated},
+			`{"inputTokens":10,"outputTokens":6,"cost":0.004,"estimated":false}`, false, "  usage: 10 input and 6 output tokens, cost $0.004\n"},
+	} {
+		got := runAndShowUsage(t, append(append([]string{evStart, evSettings, evAnswer}, tc.usage...), evEnd))
+		if got.exit != 0 || got.trial.Status != "completed" || got.trial.Problem != "" {
+			t.Errorf("%s: exit %d, trial %+v", tc.name, got.exit, got.trial)
+		}
+		if string(got.trial.Usage) != tc.json {
+			t.Errorf("%s: usage %s, want %s", tc.name, got.trial.Usage, tc.json)
+		}
+		if tc.reason != (got.trial.CostUnknown != nil) || got.trial.CostUnknown != nil && strings.TrimSpace(*got.trial.CostUnknown) == "" {
+			t.Errorf("%s: cost unknown %v", tc.name, got.trial.CostUnknown)
+		}
+		if !strings.Contains(got.plain, tc.plain) {
+			t.Errorf("%s: plain result lacks %q:\n%s", tc.name, tc.plain, got.plain)
+		}
+		if got.trial.CostUnknown != nil {
+			reasons[tc.name] = *got.trial.CostUnknown
+		}
+	}
+	if reasons["no usage"] == reasons["missing cost"] {
+		t.Errorf("no usage and a missing cost give the same reason %q", reasons["no usage"])
+	}
+}
+
+func TestOverflowingUsageIsNotCalledMissing(t *testing.T) {
+	t.Parallel()
+	none := runAndShowUsage(t, []string{evStart, evSettings, evAnswer, evEnd})
+	if none.trial.CostUnknown == nil {
+		t.Fatalf("control: no usage gave no reason: %+v", none.trial)
+	}
+	for _, usage := range []string{
+		strings.Replace(evUsage, `:12`, `:9223372036854775807`, 1),
+		strings.Replace(evUsage, `:7`, `:9223372036854775807`, 1),
+		strings.Replace(evUsage, `:0.002`, `:1e308`, 1),
+	} {
+		got := runAndShowUsage(t, []string{evStart, evSettings, evAnswer, evUsage, usage, usage, evEnd})
+		tr := got.trial
+		if got.exit != 3 || tr.Status != "adapter error" || len(tr.Findings) != 1 || tr.Findings[0].Outcome != "inconclusive" {
+			t.Errorf("overflowing %s: exit %d, trial %+v", usage, got.exit, tr)
+		}
+		if string(tr.Usage) != "null" || tr.CostUnknown == nil || strings.TrimSpace(*tr.CostUnknown) == "" || *tr.CostUnknown == *none.trial.CostUnknown {
+			t.Errorf("overflowing %s: usage %s, cost unknown %v; want no total and a reason other than %q", usage, tr.Usage, tr.CostUnknown, *none.trial.CostUnknown)
+		} else if !strings.Contains(got.plain, "  usage: unknown: "+*tr.CostUnknown+"\n") {
+			t.Errorf("overflowing %s: plain result:\n%s", usage, got.plain)
+		}
+	}
+	got := runAndShowUsage(t, []string{evStart, evSettings, evAnswer, evUsage, evUsage, evEnd})
+	if got.exit != 0 || string(got.trial.Usage) != `{"inputTokens":24,"outputTokens":14,"cost":0.004,"estimated":true}` || got.trial.CostUnknown != nil {
+		t.Errorf("control: two valid usage events: exit %d, trial %+v", got.exit, got.trial)
+	}
+}
+
+func TestUsageBeforeIncompleteEvidenceIsKeptWithAWarning(t *testing.T) {
+	t.Parallel()
+	other := strings.Replace(evSettings, "replay-model-1", "replay-model-2", 1)
+	notCaptured := strings.Replace(evEnd, `"captured":true`, `"captured":false`, 1)
+	captureUnknown := strings.Replace(evEnd, `"captured":true`, `"missing":["captured"]`, 1)
+	failedHarness := strings.Replace(evEnd, `"status":"completed","reason":"finished"`, `"status":"failed","reason":"the harness crashed"`, 1)
+	badUsage := strings.Replace(evUsage, `"cost":0.002`, `"cost":-1`, 1)
+	const kept = `{"inputTokens":12,"outputTokens":7,"cost":0.002,"estimated":true}`
+	for _, tc := range []struct {
+		name    string
+		events  []string
+		status  string
+		warned  bool
+		problem string
+	}{
+		{"malformed event", []string{evStart, evSettings, evAnswer, evUsage, `{"type":"message",`, evEnd}, "adapter error", true, "line 5"},
+		{"malformed usage", []string{evStart, evSettings, evAnswer, evUsage, badUsage, evEnd}, "adapter error", true, `"cost"`},
+		{"no end", []string{evStart, evSettings, evAnswer, evUsage}, "cut off", true, "without an end event"},
+		{"not captured", []string{evStart, evSettings, evAnswer, evUsage, notCaptured}, "incomplete", true, "wasn't captured"},
+		{"capture unknown", []string{evStart, evSettings, evAnswer, evUsage, captureUnknown}, "incomplete", true, "didn't report whether"},
+		{"other model, no end", []string{evStart, other, evAnswer, evUsage}, "set aside", true, "replay-model-2"},
+		{"other model, malformed", []string{evStart, other, evAnswer, evUsage, `{"type":"message",`, evEnd}, "set aside", true, "line 5"},
+		{"complete (control)", []string{evStart, evSettings, evAnswer, evUsage, evEnd}, "completed", false, ""},
+		{"other model, complete (control)", []string{evStart, other, evAnswer, evUsage, evEnd}, "set aside", false, "replay-model-2"},
+		{"failed harness, captured (control)", []string{evStart, evSettings, evAnswer, evUsage, failedHarness}, "incomplete", false, "the harness crashed"},
+	} {
+		got := runAndShowUsage(t, tc.events)
+		tr := got.trial
+		if tr.Status != tc.status || string(tr.Usage) != kept || tr.CostUnknown != nil {
+			t.Errorf("%s: status %q, usage %s, cost unknown %v", tc.name, tr.Status, tr.Usage, tr.CostUnknown)
+		}
+		if strings.Contains(tr.Problem, incompleteUsage) != tc.warned || !strings.Contains(tr.Problem, tc.problem) {
+			t.Errorf("%s: problem %q; warned %v, want %v, and want it to keep %q", tc.name, tr.Problem, !tc.warned, tc.warned, tc.problem)
+		}
+		if tc.warned && !strings.Contains(got.plain, incompleteUsage) {
+			t.Errorf("%s: plain show lost the warning:\n%s", tc.name, got.plain)
 		}
 	}
 }
