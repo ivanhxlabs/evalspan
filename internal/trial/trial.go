@@ -147,14 +147,19 @@ func copyFile(src *os.Root, from string, dst *os.Root, to string) error {
 	return out.Close()
 }
 
-const maxSetupOutput = 1 << 20
+const MaxSetupOutput = 1 << 20
 
-func (f *Folders) RunSetup(s *plan.Setup, getenv func(string) string) ([]byte, error) {
+type SetupOutput struct {
+	Bytes     []byte
+	Truncated bool
+}
+
+func (f *Folders) RunSetup(s *plan.Setup, getenv func(string) string) (SetupOutput, error) {
 	if s == nil {
-		return nil, nil
+		return SetupOutput{}, nil
 	}
 	if err := s.Recheck(); err != nil {
-		return nil, fmt.Errorf("setup script %w", err)
+		return SetupOutput{}, fmt.Errorf("setup script %w", err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), plan.SetupLimit)
 	defer cancel()
@@ -162,12 +167,12 @@ func (f *Folders) RunSetup(s *plan.Setup, getenv func(string) string) ([]byte, e
 	cmd.Dir = f.Workspace
 	cmd.Env = []string{"HOME=" + f.Home, "TMPDIR=" + f.Root, "TERM=dumb", "PATH=" + getenv("PATH")}
 	cmd.Stdin = nil
-	out := &capped{limit: maxSetupOutput}
+	out := &capped{limit: MaxSetupOutput}
 	cmd.Stdout, cmd.Stderr = out, out
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = 2 * time.Second
 	if err := cmd.Start(); err != nil {
-		return nil, fmt.Errorf("setup script %s couldn't start: %w", s.Entry, err)
+		return SetupOutput{}, fmt.Errorf("setup script %s couldn't start: %w", s.Entry, err)
 	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
@@ -181,16 +186,17 @@ func (f *Folders) RunSetup(s *plan.Setup, getenv func(string) string) ([]byte, e
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		waitErr = <-done
 	}
+	result := SetupOutput{Bytes: out.buf.Bytes(), Truncated: out.overflow}
 	var exitErr *exec.ExitError
 	switch {
 	case timedOut:
-		return out.buf.Bytes(), fmt.Errorf("setup script %s didn't finish within %d seconds", s.Entry, int(plan.SetupLimit.Seconds()))
+		return result, fmt.Errorf("setup script %s didn't finish within %d seconds", s.Entry, int(plan.SetupLimit.Seconds()))
 	case errors.As(waitErr, &exitErr):
-		return out.buf.Bytes(), fmt.Errorf("setup script %s exited with status %d", s.Entry, exitErr.ExitCode())
+		return result, fmt.Errorf("setup script %s exited with status %d", s.Entry, exitErr.ExitCode())
 	case waitErr != nil && !errors.Is(waitErr, exec.ErrWaitDelay):
-		return out.buf.Bytes(), fmt.Errorf("setup script %s failed: %w", s.Entry, waitErr)
+		return result, fmt.Errorf("setup script %s failed: %w", s.Entry, waitErr)
 	}
-	return out.buf.Bytes(), nil
+	return result, nil
 }
 
 func (f *Folders) Before() error {
@@ -240,12 +246,17 @@ func (f *Folders) list() ([]string, error) {
 }
 
 type capped struct {
-	buf   bytes.Buffer
-	limit int
+	buf      bytes.Buffer
+	limit    int
+	overflow bool
 }
 
 func (c *capped) Write(p []byte) (int, error) {
-	if room := c.limit - c.buf.Len(); room > 0 {
+	room := c.limit - c.buf.Len()
+	if len(p) > room {
+		c.overflow = true
+	}
+	if room > 0 {
 		c.buf.Write(p[:min(len(p), room)])
 	}
 	return len(p), nil

@@ -82,13 +82,17 @@ func (o *Owner) Run(l Launch) (Trial, error) {
 	}
 	defer folders.Remove()
 	setupOutput, setupErr := folders.RunSetup(l.Case.Setup, o.getenv)
+	var notes []string
 	if l.Case.Setup != nil {
-		if err := attempt.WriteFile("setup-output", setupOutput); err != nil {
+		if err := attempt.WriteFile("setup-output", setupOutput.Bytes); err != nil {
 			return t, err
 		}
 	}
+	if setupOutput.Truncated {
+		notes = append(notes, fmt.Sprintf("setup output truncated at %d bytes", trial.MaxSetupOutput))
+	}
 	if setupErr != nil {
-		return o.setupFailed(t, record, l, setupErr.Error())
+		return o.setupFailed(t, record, l, strings.Join(append([]string{setupErr.Error()}, notes...), "; "))
 	}
 	if err := folders.Before(); err != nil {
 		return o.setupFailed(t, record, l, fmt.Sprintf("the workspace couldn't be listed before the trial: %v", err))
@@ -192,7 +196,7 @@ func (o *Owner) Run(l Launch) (Trial, error) {
 	if stderr.overflow {
 		problems = append(problems, fmt.Sprintf("adapter stderr truncated at %d bytes", maxAdapterStderr))
 	}
-	t.Problem = strings.Join(problems, "; ")
+	t.Problem = strings.Join(append(problems, notes...), "; ")
 	record.Phase = "finished"
 	record.Problem = t.Problem
 	if err := o.log(record); err != nil {

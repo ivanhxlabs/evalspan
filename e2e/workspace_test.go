@@ -692,3 +692,30 @@ func TestAnInputSwappedForALinkAfterThePreviewIsNeverCopied(t *testing.T) {
 		})
 	}
 }
+
+func TestSetupOutputCutAtItsCapIsReported(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, script string
+		cut          bool
+	}{
+		{"over the cap", "head -c 1048577 /dev/zero | tr '\\0' x\n", true},
+		{"at the cap", "head -c 1048576 /dev/zero | tr '\\0' x\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s, _, planPath := workspaceSetup(t)
+			s.writeFile("evals/setup.sh", tc.script, 0o600)
+			s.writeSuite("evals/geo.json", suiteWith(`"setup": "setup.sh",`, ""))
+			s.writePlan("plan.json", planFor("evals/geo.json", "replay"))
+			r, res := runConfirmed(t, s, planPath)
+			trial := r.onlyTrial(t)
+			if res.exit != 0 || trial.Status != "completed" {
+				t.Fatalf("run: exit %d, trial %+v", res.exit, trial)
+			}
+			if got := strings.Contains(trial.Problem, "setup output truncated at 1048576 bytes"); got != tc.cut {
+				t.Errorf("problem %q, want truncation reported = %v", trial.Problem, tc.cut)
+			}
+		})
+	}
+}
