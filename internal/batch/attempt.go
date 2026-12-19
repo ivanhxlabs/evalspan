@@ -170,11 +170,11 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 			if err != nil {
 				return err
 			}
+			ctx, cancel := context.WithTimeout(parent, attemptTimeout)
+			defer cancel()
 			if err := output.Close(); err != nil {
 				return err
 			}
-			ctx, cancel := context.WithTimeout(parent, attemptTimeout)
-			defer cancel()
 			launchProblems, err = o.runRegistered(ctx, l, folders, req, captured, stderr, &record)
 			return err
 		})
