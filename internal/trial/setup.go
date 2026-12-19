@@ -84,12 +84,25 @@ func runGroup(ctx context.Context, cmd *exec.Cmd, output io.Writer) error {
 			waitErr = errors.Join(waitErr, err)
 		}
 	}
-	killErr := killGroup(cmd.Process.Pid)
+	killErr := killGroupUntilGone(cmd.Process.Pid, 5*time.Second)
 	deadlineErr := r.SetReadDeadline(time.Now().Add(2 * time.Second))
 	if deadlineErr != nil {
 		deadlineErr = errors.Join(deadlineErr, r.Close())
 	}
 	return errors.Join(waitErr, killErr, closeErr, deadlineErr, <-drained)
+}
+
+func killGroupUntilGone(pid int, limit time.Duration) error {
+	for deadline := time.Now().Add(limit); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		err := syscall.Kill(-pid, syscall.SIGKILL)
+		if errors.Is(err, syscall.ESRCH) {
+			return nil
+		}
+		if err != nil && !errors.Is(err, syscall.EPERM) {
+			return fmt.Errorf("terminate setup process group: %w", err)
+		}
+	}
+	return fmt.Errorf("setup process group still had members %s after it was killed", limit)
 }
 
 func killGroup(pid int) error {
