@@ -25,17 +25,20 @@ def seconds(start, end):
 
 
 def expected_jobs(profile):
-    jobs = {"Lint", "Dependency audit", "Test on ubuntu-24.04", "Race detector on ubuntu-24.04"}
+    checks = {"Lint", "Dependency audit"}
+    tests = {"Test on ubuntu-24.04", "Race detector on ubuntu-24.04"}
     if profile.startswith("before-"):
-        jobs.update(["Cross-build", "Test on macos-15"])
+        checks.add("Cross-build")
+        tests.add("Test on macos-15")
     if profile == "before-main":
-        jobs.update(["Test on ubuntu-24.04-arm", "Test on macos-15-intel", "Race detector on macos-15"])
-    return jobs
+        tests.update(["Test on ubuntu-24.04-arm", "Test on macos-15-intel", "Race detector on macos-15"])
+    return checks | tests, tests
 
 
 def measure(run, info, profile):
     jobs = {j["name"]: j for j in info["jobs"] if j["conclusion"] == "success"}
-    require(jobs.keys() == expected_jobs(profile), f"{run}: unexpected job set {list(jobs)}")
+    expected_jobs_set, test_jobs = expected_jobs(profile)
+    require(jobs.keys() == expected_jobs_set, f"{run}: unexpected job set {list(jobs)}")
     values = {"Workflow": seconds(info["createdAt"], info["updatedAt"])}
     for name, job in jobs.items():
         values[name] = seconds(job["startedAt"], job["completedAt"])
@@ -65,7 +68,7 @@ def measure(run, info, profile):
             require(key not in values and action in ("pass", "skip"), f"{run}: ambiguous {key}")
             values[key] = elapsed if action == "pass" else None
             observed[job] += 1
-    require(observed == expected and observed.keys() == {j for j in jobs if " on " in j},
+    require(observed == expected and observed.keys() == test_jobs,
             f"{run}: incomplete test logs")
     return values, ", ".join(f"{j}: {c}" for j, c in sorted(caches.items()))
 
