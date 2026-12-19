@@ -356,9 +356,11 @@ func (p *Prepared) runSetup() error {
 			cmd.Env = append(cmd.Env, k+"="+v)
 		}
 	}
+	// Output goes to the null device, never a pipe: a process the script leaves
+	// running would hold a pipe open and turn a finished setup into a failure.
+	cmd.SysProcAttr = &unix.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return unix.Kill(-cmd.Process.Pid, unix.SIGKILL) }
 	cmd.WaitDelay = 2 * time.Second
-	out := &cappedOutput{}
-	cmd.Stdout, cmd.Stderr = out, out
 	err := cmd.Run()
 	switch {
 	case ctx.Err() != nil:

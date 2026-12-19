@@ -917,3 +917,31 @@ func TestCaseEnvironmentValuesAreNeverSaved(t *testing.T) {
 		t.Errorf("EvalSpan saved the case's environment value outside the exact copy of the suite: %v", saved)
 	}
 }
+
+func TestASetupScriptThatLeavesAProcessRunningStillLaunches(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		script string
+	}{
+		{name: "background process holds the output", script: "sleep 30 &\necho started\n"},
+		{name: "background process with its output redirected (control)", script: "sleep 30 >/dev/null 2>&1 &\necho started\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := newClaudeWorld(t, false, "--reply", "Port Amsel")
+			marker := filepath.Join(w.dir, "still-running")
+			w.writeFile("evals/setup.sh", strings.Replace(tc.script, "sleep 30", "(sleep 30; touch '"+marker+"')", 1), 0o600)
+			suite := strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "setup": "setup.sh",`, 1)
+			planPath := w.writePlan("plan.json", claudePlan(w.writeSuite("evals/geo.json", suite), ""))
+			start := time.Now()
+			res, trial := w.runClaude(planPath)
+			if res.exit != 0 || trial.Status != "completed" {
+				t.Fatalf("exit %d, trial %+v", res.exit, trial)
+			}
+			if took := time.Since(start); took > 20*time.Second {
+				t.Errorf("the run waited %s for the setup script's background process", took)
+			}
+		})
+	}
+}
