@@ -465,9 +465,6 @@ func TestShowOpensABatchSavedBeforeEffortAndUsageWereRecorded(t *testing.T) {
 	if err := json.Unmarshal(data, &result); err != nil {
 		t.Fatal(err)
 	}
-	trialOf := func(r map[string]any) map[string]any {
-		return r["evaluations"].([]any)[0].(map[string]any)["trials"].([]any)[0].(map[string]any)
-	}
 	var broken map[string]any
 	if err := json.Unmarshal(data, &broken); err != nil {
 		t.Fatal(err)
@@ -527,17 +524,22 @@ func TestShowChecksSavedUsageAgainstItsReason(t *testing.T) {
 		if err := json.Unmarshal(original, &result); err != nil {
 			t.Fatal(err)
 		}
-		trial := result["evaluations"].([]any)[0].(map[string]any)["trials"].([]any)[0].(map[string]any)
+		trial := trialOf(result)
 		change(trial, trial["usage"].(map[string]any))
 		data, _ := json.MarshalIndent(result, "", "  ")
 		if err := os.WriteFile(saved, data, 0o600); err != nil {
 			t.Fatal(err)
 		}
 		env, shown := s.runJSON("show", r.Batch)
-		if shown.exit != 0 {
+		plain := s.run("show", r.Batch)
+		if shown.exit != 0 || !env.OK {
 			expectError(t, env, shown, 6, "batch_unreadable")
+			return false, ""
 		}
-		return shown.exit == 0 && env.OK, s.run("show", r.Batch).stdout
+		if plain.exit != 0 {
+			t.Errorf("JSON show opened the batch and plain show exited %d: %s", plain.exit, plain.stderr)
+		}
+		return true, plain.stdout
 	}
 	for _, tc := range []struct {
 		name   string
@@ -555,7 +557,7 @@ func TestShowChecksSavedUsageAgainstItsReason(t *testing.T) {
 			u["cost"], tr["costUnknown"] = nil, "the adapter listed the cost as missing"
 		}, true,
 			"  usage: 12 input and 7 output tokens, cost unknown: the adapter listed the cost as missing\n"},
-		{"missing cost, reason left out", func(_, u map[string]any) { u["cost"] = nil }, false, ""},
+		{"missing cost, reason left out", func(tr, u map[string]any) { u["cost"] = nil; delete(tr, "costUnknown") }, false, ""},
 		{"missing cost, null reason", func(tr, u map[string]any) { u["cost"], tr["costUnknown"] = nil, nil }, false, ""},
 		{"missing cost, empty reason", func(tr, u map[string]any) { u["cost"], tr["costUnknown"] = nil, "" }, false, ""},
 		{"missing cost, blank reason", func(tr, u map[string]any) { u["cost"], tr["costUnknown"] = nil, " \t\n" }, false, ""},
@@ -577,4 +579,8 @@ func TestShowChecksSavedUsageAgainstItsReason(t *testing.T) {
 			t.Errorf("%s: plain show invents usage:\n%s", tc.name, plain)
 		}
 	}
+}
+
+func trialOf(result map[string]any) map[string]any {
+	return result["evaluations"].([]any)[0].(map[string]any)["trials"].([]any)[0].(map[string]any)
 }

@@ -133,24 +133,6 @@ func TestALaterSettingsEventFillsAFieldTheFirstLeftOut(t *testing.T) {
 	}
 }
 
-func TestUsageTotalsCannotOverflow(t *testing.T) {
-	t.Parallel()
-	for _, usage := range []string{
-		strings.Replace(evUsage, `:12`, `:9223372036854775807`, 1),
-		strings.Replace(evUsage, `:7`, `:9223372036854775807`, 1),
-		strings.Replace(evUsage, `:0.002`, `:1e308`, 1),
-	} {
-		trial, _, res := runEvents(t, []string{evStart, evSettings, evAnswer, usage, usage, evEnd}, 0)
-		if res.exit != 3 || trial.Status != "adapter error" || trial.Findings[0].Outcome != "inconclusive" {
-			t.Errorf("overflowing %s: exit %d, trial %+v", usage, res.exit, trial)
-		}
-	}
-	trial, _, res := runEvents(t, []string{evStart, evSettings, evAnswer, evUsage, evUsage, evEnd}, 0)
-	if res.exit != 0 || trial.Status != "completed" || !strings.Contains(res.stdout, `"usage":{"inputTokens":24,"outputTokens":14,"cost":0.004,"estimated":true}`) {
-		t.Errorf("control: two valid usage events: exit %d, trial %+v\n%s", res.exit, trial, res.stdout)
-	}
-}
-
 func TestUnknownEstimateStatusStaysUnknown(t *testing.T) {
 	t.Parallel()
 	unknown := strings.Replace(evUsage, `"estimated":true`, `"missing":["estimated"]`, 1)
@@ -300,11 +282,9 @@ func TestALaterFinalAnswerFromAnUnreportedAgentLeavesTheAnswerUnknown(t *testing
 const incompleteUsage = "the reported usage may be incomplete"
 
 type usageTrial struct {
-	Status      string          `json:"status"`
-	Problem     string          `json:"problem"`
+	resultTrial
 	Usage       json.RawMessage `json:"usage"`
 	CostUnknown *string         `json:"costUnknown"`
-	Findings    []resultFinding `json:"findings"`
 }
 
 type usageRun struct {
@@ -338,7 +318,21 @@ func runAndShowUsage(t *testing.T, events []string) usageRun {
 	if plain.exit != 0 {
 		t.Fatalf("plain show: exit %d\n%s", plain.exit, plain.stderr)
 	}
+	ran := s.runAnswering("y\n", "run", plan)
+	if ran.exit != res.exit || trialLines(ran.stdout) != trialLines(plain.stdout) {
+		t.Fatalf("plain run and show differ: exit %d and %d\nrun:\n%s\nshow:\n%s", ran.exit, res.exit, ran.stdout, plain.stdout)
+	}
 	return usageRun{exit: res.exit, trial: data.Evaluations[0].Trials[0], plain: plain.stdout}
+}
+
+func trialLines(plain string) string {
+	var kept []string
+	for line := range strings.Lines(plain) {
+		if strings.HasPrefix(line, "  usage:") || strings.HasPrefix(line, "  problem:") || strings.HasPrefix(line, "  trial:") {
+			kept = append(kept, line)
+		}
+	}
+	return strings.Join(kept, "")
 }
 
 func usageEvent(fields string) string { return `{"type":"usage",` + fields + `}` }
@@ -395,8 +389,9 @@ func TestZeroCostMissingCostAndNoUsageStayApart(t *testing.T) {
 func TestOverflowingUsageIsNotCalledMissing(t *testing.T) {
 	t.Parallel()
 	none := runAndShowUsage(t, []string{evStart, evSettings, evAnswer, evEnd})
-	if none.trial.CostUnknown == nil {
-		t.Fatalf("control: no usage gave no reason: %+v", none.trial)
+	noCost := runAndShowUsage(t, []string{evStart, evSettings, evAnswer, usageEvent(`"inputTokens":12,"outputTokens":7,"estimated":false,"missing":["cost"]`), evEnd})
+	if none.trial.CostUnknown == nil || noCost.trial.CostUnknown == nil {
+		t.Fatalf("controls: no usage %+v, missing cost %+v", none.trial, noCost.trial)
 	}
 	for _, usage := range []string{
 		strings.Replace(evUsage, `:12`, `:9223372036854775807`, 1),
@@ -408,8 +403,8 @@ func TestOverflowingUsageIsNotCalledMissing(t *testing.T) {
 		if got.exit != 3 || tr.Status != "adapter error" || len(tr.Findings) != 1 || tr.Findings[0].Outcome != "inconclusive" {
 			t.Errorf("overflowing %s: exit %d, trial %+v", usage, got.exit, tr)
 		}
-		if string(tr.Usage) != "null" || tr.CostUnknown == nil || strings.TrimSpace(*tr.CostUnknown) == "" || *tr.CostUnknown == *none.trial.CostUnknown {
-			t.Errorf("overflowing %s: usage %s, cost unknown %v; want no total and a reason other than %q", usage, tr.Usage, tr.CostUnknown, *none.trial.CostUnknown)
+		if string(tr.Usage) != "null" || tr.CostUnknown == nil || strings.TrimSpace(*tr.CostUnknown) == "" || *tr.CostUnknown == *none.trial.CostUnknown || *tr.CostUnknown == *noCost.trial.CostUnknown {
+			t.Errorf("overflowing %s: usage %s, cost unknown %v; want no total and a reason of its own", usage, tr.Usage, tr.CostUnknown)
 		} else if !strings.Contains(got.plain, "  usage: unknown: "+*tr.CostUnknown+"\n") {
 			t.Errorf("overflowing %s: plain result:\n%s", usage, got.plain)
 		}
