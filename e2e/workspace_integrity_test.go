@@ -49,6 +49,19 @@ exit 9
 			t.Errorf("cleanup touched %q: %v, %v", dir, info, err)
 		}
 	}
+
+	s.writeFile("evals/setup.sh", fmt.Sprintf("printf '%%s' \"$TMPDIR\" > %s\n", shellQuote(marker)), 0o600)
+	r, res2 := runConfirmed(t, s, planPath)
+	path, err = os.ReadFile(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res2.exit != 0 || r.onlyTrial(t).Status != "completed" {
+		t.Fatalf("intact root: exit %d, %s", res2.exit, res2.stdout)
+	}
+	if _, err := os.Lstat(string(path)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("intact trial root %q wasn't cleaned up: %v", path, err)
+	}
 }
 
 func TestWorkspaceReplacementCannotDecideFileChecks(t *testing.T) {
@@ -91,6 +104,22 @@ func TestInSuiteLinksStageAtTheirOriginalNames(t *testing.T) {
 	files := readWorkspaceRecord(t, record).Files
 	if files["relative"] != "other\n" || files["absolute"] != "other\n" || files["directory/map.txt"] != "north\n" {
 		t.Errorf("unexpected staging: %v", files)
+	}
+
+	outside := s.writeFile("outside.txt", "invented outside\n", 0o600)
+	if err := os.Symlink(outside, filepath.Join(s.dir, "evals", "outward")); err != nil {
+		t.Fatal(err)
+	}
+	s.writeSuite("evals/geo.json", suiteWith(`"files":["relative","outward"],`, ""))
+	runs := replay.runs()
+	env, out := s.runJSON("preview", planPath)
+	expectError(t, env, out, 2, "case_invalid")
+	if !strings.Contains(env.Error.Message, "outward") {
+		t.Errorf("message doesn't name the outward link: %q", env.Error.Message)
+	}
+	confirmed := s.runAnswering("y\n", "--json", "1", "run", planPath)
+	if confirmed.exit != 2 || replay.runs() != runs {
+		t.Errorf("outward link: exit %d, runs %d -> %d", confirmed.exit, runs, replay.runs())
 	}
 }
 
