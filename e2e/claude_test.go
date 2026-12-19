@@ -945,3 +945,26 @@ func TestASetupScriptThatLeavesAProcessRunningStillLaunches(t *testing.T) {
 		})
 	}
 }
+
+func TestATrialWritesIntoTheMaintainersOwnClaudeFolder(t *testing.T) {
+	t.Parallel()
+	w := newClaudeWorld(t, false, "--reply", "Port Amsel")
+	backups := filepath.Join(w.home(), ".claude", "backups")
+	w.writeHome(".claude/backups/.claude.json.backup.1700000000000", `{"maintainer": "own"}`)
+	planPath := w.writePlan("plan.json", claudePlan(w.writeSuite("evals/geo.json", claudeSuite), ""))
+	if res, trial := w.runClaude(planPath); res.exit != 0 {
+		t.Fatalf("exit %d, trial %+v", res.exit, trial)
+	}
+	entries, err := os.ReadDir(backups)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Known side effect recorded in ADR 0007 and tracked in #209: the trial's
+	// Claude Code backs up its own .claude.json into the maintainer's folder.
+	if len(entries) < 2 {
+		t.Errorf("the trial no longer writes a backup into the maintainer's .claude; update ADR 0007 and #209: %v", entries)
+	}
+	if data, err := os.ReadFile(filepath.Join(backups, ".claude.json.backup.1700000000000")); err != nil || string(data) != `{"maintainer": "own"}` {
+		t.Errorf("the maintainer's own backup changed: %q, %v", data, err)
+	}
+}
