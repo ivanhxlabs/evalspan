@@ -356,6 +356,8 @@ func TestZeroCostMissingCostAndNoUsageStayApart(t *testing.T) {
 		reason bool
 		plain  string
 	}{
+		{"negative zero cost", []string{usageEvent(`"inputTokens":12,"outputTokens":7,"cost":-0,"estimated":false`)},
+			`{"inputTokens":12,"outputTokens":7,"cost":0,"estimated":false}`, false, "  usage: 12 input and 7 output tokens, cost $0\n"},
 		{"zero cost", []string{usageEvent(`"inputTokens":12,"outputTokens":7,"cost":0,"estimated":false`)},
 			`{"inputTokens":12,"outputTokens":7,"cost":0,"estimated":false}`, false, "  usage: 12 input and 7 output tokens, cost $0\n"},
 		{"missing cost", []string{missingCost},

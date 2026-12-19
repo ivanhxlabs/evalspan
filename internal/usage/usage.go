@@ -2,6 +2,7 @@ package usage
 
 import (
 	"errors"
+	"math"
 	"strings"
 
 	"github.com/ivanhxlabs/evalspan/internal/events"
@@ -59,7 +60,7 @@ func Check(u *events.Usage, costUnknown *string) error {
 			return errors.New("negative token count")
 		}
 	}
-	if u.Cost != nil && *u.Cost < 0 {
+	if u.Cost != nil && math.Signbit(*u.Cost) {
 		return errors.New("negative cost")
 	}
 	if (u.Cost == nil) != (costUnknown != nil) {

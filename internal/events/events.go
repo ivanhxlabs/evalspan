@@ -216,6 +216,10 @@ func Read(r io.Reader) (Summary, error) {
 			if err := json.Unmarshal(raw, &u); err != nil {
 				return fail("(usage) cannot decode event: %v", err)
 			}
+			if u.Cost != nil && *u.Cost == 0 {
+				zero := 0.0
+				u.Cost = &zero
+			}
 			total, err := addUsage(summary.Usage, u)
 			if err != nil {
 				summary.Usage = nil
