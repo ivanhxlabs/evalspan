@@ -208,7 +208,7 @@ func TestSettingsAndChecksNotBuiltYetAreRefusedByName(t *testing.T) {
 	t.Parallel()
 	plan := planFor("evals/geo.json", "replay")
 	check := `{"name": "names-capital", "type": "regex", "pattern": "Port Amsel"}`
-	for _, typ := range []string{"tool_used", "tool_order", "file_exists", "llm"} {
+	for _, typ := range []string{"tool_used", "tool_order", "llm"} {
 		t.Run("check type "+typ, func(t *testing.T) {
 			t.Parallel()
 			previewError(t, plan, strings.Replace(oneCaseSuite, check, `{"name": "c", "type": "`+typ+`"}`, 1), "check_type_not_built", typ)
@@ -222,7 +222,7 @@ func TestSettingsAndChecksNotBuiltYetAreRefusedByName(t *testing.T) {
 			previewError(t, plan, strings.Replace(oneCaseSuite, `"pattern": "Port Amsel"`, `"pattern": "Port Amsel", `+field, 1), code, name)
 		})
 	}
-	for _, field := range []string{`"setup": "setup.sh"`, `"files": ["a.txt"]`, `"history": "h.json"`, `"max_turns": 3`} {
+	for _, field := range []string{`"add_dirs": ["a"]`, `"history": "h.json"`, `"max_turns": 3`} {
 		name := strings.Split(field, `"`)[1]
 		t.Run("case field "+name, func(t *testing.T) {
 			t.Parallel()
@@ -243,9 +243,9 @@ func TestSettingsAndChecksNotBuiltYetAreRefusedByName(t *testing.T) {
 			previewError(t, strings.Replace(plan, `"version": 1,`, `"version": 1, `+field+`,`, 1), oneCaseSuite, "plan_setting_not_built", name)
 		})
 	}
-	t.Run("case field setup as null", func(t *testing.T) {
+	t.Run("case field history as null", func(t *testing.T) {
 		t.Parallel()
-		previewError(t, plan, strings.Replace(oneCaseSuite, `"id": 7,`, `"id": 7, "setup": null,`, 1), "case_field_not_built", "setup")
+		previewError(t, plan, strings.Replace(oneCaseSuite, `"id": 7,`, `"id": 7, "history": null,`, 1), "case_field_not_built", "history")
 	})
 	t.Run("check field weight as null", func(t *testing.T) {
 		t.Parallel()

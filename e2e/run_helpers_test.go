@@ -24,6 +24,11 @@ func (s *sandbox) newReplayAdapter(name string, events []string, harnessOutput s
 
 func (a *replayAdapter) setRun(events []string, harnessOutput string, exit int) {
 	a.s.t.Helper()
+	a.setRunWith(events, map[string]any{"harnessOutput": harnessOutput, "exit": exit})
+}
+
+func (a *replayAdapter) setRunWith(events []string, run map[string]any) {
+	a.s.t.Helper()
 	var raw []json.RawMessage
 	for _, e := range events {
 		if json.Valid([]byte(e)) {
@@ -33,12 +38,13 @@ func (a *replayAdapter) setRun(events []string, harnessOutput string, exit int) 
 			raw = append(raw, quoted)
 		}
 	}
-	run, err := json.Marshal(map[string]any{"harnessOutput": harnessOutput, "events": raw, "exit": exit})
+	run["events"] = raw
+	encoded, err := json.Marshal(run)
 	if err != nil {
 		a.s.t.Fatal(err)
 	}
 	rel, _ := filepath.Rel(a.s.dir, a.fixture)
-	a.s.writeFile(rel, `{"describe": `+validDescribe+`, "run": `+string(run)+`}`, 0o600)
+	a.s.writeFile(rel, `{"describe": `+validDescribe+`, "run": `+string(encoded)+`}`, 0o600)
 }
 
 func (a *replayAdapter) command() []string {

@@ -3,6 +3,7 @@ package batch
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"path/filepath"
 
 	"github.com/ivanhxlabs/evalspan/internal/check"
@@ -49,6 +50,7 @@ type Trial struct {
 	Answer        *string        `json:"answer"`
 	ReportedModel *string        `json:"reportedModel"`
 	Events        map[string]int `json:"events"`
+	Created       *[]string      `json:"created"`
 	Findings      []Finding      `json:"findings"`
 }
 
@@ -60,17 +62,19 @@ const (
 	CutOff       TrialStatus = "cut off"
 	Incomplete   TrialStatus = "incomplete"
 	SetAside     TrialStatus = "set aside"
+	SetupError   TrialStatus = "setup error"
 )
 
 type Finding struct {
-	Expected string        `json:"expected"`
-	Seen     string        `json:"seen"`
-	Check    string        `json:"check"`
-	Type     string        `json:"type"`
-	Category string        `json:"category"`
-	Outcome  check.Outcome `json:"outcome"`
-	Reason   string        `json:"reason"`
-	Matches  *int          `json:"matches,omitempty"`
+	Expected string           `json:"expected"`
+	Seen     string           `json:"seen"`
+	Check    string           `json:"check"`
+	Type     string           `json:"type"`
+	Category string           `json:"category"`
+	Reads    check.Capability `json:"reads"`
+	Outcome  check.Outcome    `json:"outcome"`
+	Reason   string           `json:"reason"`
+	Matches  *int             `json:"matches,omitempty"`
 }
 
 func (r *Result) summarize(planned int) {
@@ -116,6 +120,31 @@ func (r *Result) summarize(planned int) {
 	}
 }
 
+func (t Trial) supports(f Finding) bool {
+	if f.Type == "file_exists" && (f.Reads != check.Files || f.Matches != nil) {
+		return false
+	}
+	if f.Matches != nil && f.Outcome != check.Passed && f.Outcome != check.Failed {
+		return false
+	}
+	if t.Status == AdapterError || t.Status == SetupError || f.Reads == check.Answer && t.Answer == nil {
+		return f.Outcome == check.Inconclusive
+	}
+	if f.Reads == check.Files && t.Created == nil {
+		return f.Outcome == check.GraderError || t.Status == SetAside && f.Outcome == check.Inconclusive
+	}
+	switch f.Outcome {
+	case check.Passed, check.Failed:
+		return true
+	case check.GraderError:
+		return f.Type == "regex"
+	case check.Inconclusive:
+		return t.Status == SetAside || f.Type == "regex" && f.Reads == check.Files
+	default:
+		return false
+	}
+}
+
 func (r Result) validate(id string) error {
 	if r.Batch != id || !filepath.IsAbs(r.Folder) || filepath.Base(r.Folder) != id || r.Status != "finished" || len(r.Evaluations) == 0 {
 		return errors.New("expected a finished batch with the requested ID and evaluations")
@@ -151,6 +180,10 @@ func (r Result) validate(id string) error {
 				if t.Events["end"] != 0 {
 					return fmt.Errorf("unexpected end at attempt %d", attempt)
 				}
+			case SetupError:
+				if t.Created != nil || len(t.Events) != 0 {
+					return fmt.Errorf("unexpected trial evidence after setup failure at attempt %d", attempt)
+				}
 			case AdapterError, SetAside:
 			default:
 				return fmt.Errorf("invalid status at attempt %d", attempt)
@@ -159,21 +192,24 @@ func (r Result) validate(id string) error {
 			if wrongModel != (t.Status == SetAside) || (t.Status != Completed && t.Problem == "") {
 				return fmt.Errorf("inconsistent status at attempt %d", attempt)
 			}
+			if t.Created != nil {
+				previous := ""
+				for _, name := range *t.Created {
+					if !fs.ValidPath(name) || name == "." || name <= previous {
+						return fmt.Errorf("invalid created file list at attempt %d", attempt)
+					}
+					previous = name
+				}
+			}
 			checks := map[string]bool{}
 			for _, f := range t.Findings {
 				if f.Check == "" || checks[f.Check] || f.Expected == "" || f.Seen == "" || f.Reason == "" ||
-					f.Type != "regex" || f.Category == "" || f.Matches != nil && *f.Matches < 0 {
+					f.Type != "regex" && f.Type != "file_exists" || f.Category == "" || f.Reads != check.Answer && f.Reads != check.Files || f.Matches != nil && *f.Matches < 0 {
 					return fmt.Errorf("invalid finding at attempt %d", attempt)
 				}
 				checks[f.Check] = true
-				switch f.Outcome {
-				case check.Passed, check.Failed, check.GraderError:
-					if t.Answer == nil || t.Status == AdapterError {
-						return fmt.Errorf("unsupported finding at attempt %d", attempt)
-					}
-				case check.Inconclusive:
-				default:
-					return fmt.Errorf("invalid finding outcome at attempt %d", attempt)
+				if !t.supports(f) {
+					return fmt.Errorf("unsupported finding at attempt %d", attempt)
 				}
 			}
 		}
