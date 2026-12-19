@@ -96,7 +96,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 
 	folders, err := trial.Build(l.Case, o.getenv)
 	if err != nil {
-		return o.setupFailed(t, record, l, err.Error())
+		return o.setupFailed(t, record, l, err, nil)
 	}
 	defer func() {
 		if cleanupErr := folders.Remove(); cleanupErr != nil {
@@ -123,7 +123,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		return t, errors.Join(err, setupErr)
 	}
 	if setupErr != nil {
-		return o.setupFailed(t, record, l, strings.Join(append([]string{setupErr.Error()}, notes...), "; "))
+		return o.setupFailed(t, record, l, setupErr, notes)
 	}
 
 	captured := &capture.Buffer{Limit: maxEvents}
@@ -154,7 +154,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		var setup *SetupFailure
 		switch {
 		case parent.Err() == nil && errors.As(builtInErr, &setup):
-			return o.setupFailed(t, record, l, strings.Join(append([]string{builtInErr.Error()}, notes...), "; "))
+			return o.setupFailed(t, record, l, builtInErr, notes)
 		case ctx.Err() != nil:
 			problems = append(problems, fmt.Sprintf("adapter %q didn't finish within %s: %v", l.Target.Adapter, attemptTimeout, builtInErr))
 		case builtInErr != nil:
@@ -179,7 +179,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 			return err
 		})
 		if _, failed := errors.AsType[*SetupFailure](err); failed {
-			return o.setupFailed(t, record, l, strings.Join(append([]string{err.Error()}, notes...), "; "))
+			return o.setupFailed(t, record, l, err, notes)
 		}
 		if err != nil {
 			return t, err
@@ -345,7 +345,8 @@ func (o *Owner) grade(attempt int, l Launch, f Finding) error {
 	return o.folder.AppendFile("grades.jsonl", append(grade, '\n'))
 }
 
-func (o *Owner) setupFailed(t Trial, record launchRecord, l Launch, problem string) (Trial, error) {
+func (o *Owner) setupFailed(t Trial, record launchRecord, l Launch, cause error, notes []string) (Trial, error) {
+	problem := strings.Join(append([]string{cause.Error()}, notes...), "; ")
 	t.Status = SetupError
 	t.Problem = problem
 	record.Phase = "finished"
