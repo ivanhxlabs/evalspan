@@ -551,7 +551,7 @@ func TestShowChecksSavedUsageAgainstItsReason(t *testing.T) {
 		{"negative input tokens", func(_, u map[string]any) { u["inputTokens"] = -1 }, false, ""},
 		{"negative output tokens", func(_, u map[string]any) { u["outputTokens"] = -1 }, false, ""},
 		{"negative cost", func(_, u map[string]any) { u["cost"] = -0.5 }, false, ""},
-		{"negative cost below the smallest float", func(_, u map[string]any) { u["cost"] = json.Number("-1e-400") }, false, ""},
+		{"negative zero cost from an older batch (control)", func(_, u map[string]any) { u["cost"] = json.Number("-0") }, true, "  usage: 12 input and 7 output tokens, cost $0\n"},
 		{"unknown counts (control)", func(_, u map[string]any) { u["inputTokens"], u["outputTokens"] = nil, nil }, true, "  usage: unknown input and unknown output tokens, cost $0\n"},
 		{"missing cost with a reason (control)", func(tr, u map[string]any) {
 			u["cost"], tr["costUnknown"] = nil, "the adapter listed the cost as missing"

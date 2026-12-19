@@ -2,7 +2,6 @@ package usage
 
 import (
 	"errors"
-	"math"
 	"strings"
 
 	"github.com/ivanhxlabs/evalspan/internal/events"
@@ -64,7 +63,7 @@ func Check(u *events.Usage, costUnknown *string) error {
 			return errors.New("negative token count")
 		}
 	}
-	if u.Cost != nil && math.Signbit(*u.Cost) {
+	if u.Cost != nil && *u.Cost < 0 {
 		return errors.New("negative cost")
 	}
 	if (u.Cost == nil) != (costUnknown != nil) {
@@ -84,6 +83,10 @@ func Read(u *events.Usage, costUnknown *string) Reading {
 	r := Reading{Recorded: u != nil || costUnknown != nil, Reported: u != nil}
 	if u != nil {
 		r.Totals = *u
+		if u.Cost != nil && *u.Cost == 0 {
+			zero := 0.0
+			r.Totals.Cost = &zero
+		}
 	}
 	if costUnknown != nil {
 		r.CostUnknown = *costUnknown
