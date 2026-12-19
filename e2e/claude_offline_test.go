@@ -341,3 +341,59 @@ func TestClaudeDescendantCannotKeepTheTrialOpen(t *testing.T) {
 		})
 	}
 }
+
+func TestClaudeNeverPromptsWithoutAnInitialWorkspace(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, auth, status string
+		exit               int
+		prompts            int
+	}{
+		{"unreadable after sign-in", `mkdir -p locked && chmod 000 locked; ` + signedIn, "setup error", 3, 0},
+		{"readable (control)", `mkdir -p open; ` + signedIn, "completed", 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if tc.prompts == 0 && os.Geteuid() == 0 {
+				t.Skip("root can read a directory even with mode 000")
+			}
+			w, plan := offlineClaude(t, tc.auth, goodResult, "")
+			res, trial := w.runClaude(plan)
+			log, err := os.ReadFile(filepath.Join(w.bin, "prompts"))
+			if err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			if prompts := strings.Count(string(log), "\n"); res.exit != tc.exit || trial.Status != tc.status || prompts != tc.prompts {
+				t.Fatalf("exit %d, %d prompts, trial %+v", res.exit, prompts, trial)
+			}
+			if tc.prompts == 0 && (trial.Findings[0].Outcome != "inconclusive" || !strings.Contains(trial.Problem, "listed before the trial")) {
+				t.Errorf("findings %+v, problem %q", trial.Findings, trial.Problem)
+			}
+		})
+	}
+}
+
+func TestClaudeSavesNewAndRewrittenFilesButNotLinks(t *testing.T) {
+	t.Parallel()
+	w, plan := offlineClaude(t, `echo before > kept; echo old > notes; `+signedIn,
+		`echo rewritten > notes; mkdir out; printf 'new\0bytes' > out/report.bin; ln -s kept alias; mkfifo pipe; `+goodResult, "")
+	w.writeSuite("evals/geo.json", suiteWith("", `{"name":"new","type":"file_exists","path":"out/report.bin"},
+		{"name":"rewritten","type":"file_exists","path":"notes","exists":false},
+		{"name":"link","type":"file_exists","path":"alias","exists":false}`))
+	res := w.runAnswering("y\n", "--json", "1", "run", plan)
+	r := decodeResult(t, res.stdout)
+	if res.exit != 0 || r.Counts["passed"] != 3 {
+		t.Fatalf("exit %d: %s", res.exit, res.stdout)
+	}
+	base := filepath.Join(r.Folder, "attempts/1/changed-files")
+	for name, want := range map[string]string{"out/report.bin": "new\x00bytes", "notes": "rewritten\n"} {
+		if data, err := os.ReadFile(filepath.Join(base, name)); err != nil || string(data) != want {
+			t.Errorf("saved %s = %q, %v", name, data, err)
+		}
+	}
+	for _, name := range []string{"kept", "alias", "pipe"} {
+		if _, err := os.Lstat(filepath.Join(base, name)); !os.IsNotExist(err) {
+			t.Errorf("unexpected saved %s: %v", name, err)
+		}
+	}
+}

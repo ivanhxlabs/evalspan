@@ -69,19 +69,37 @@ func copyInput(in plan.Input, dst *os.Root) error {
 	return err
 }
 
-func (f *Folders) Before() error {
+type WorkspaceError struct {
+	Before bool
+	Err    error
+}
+
+func (e *WorkspaceError) Error() string {
+	if e.Before {
+		return "the workspace couldn't be listed before the trial: " + e.Err.Error()
+	}
+	return "the workspace couldn't be compared after the trial: " + e.Err.Error()
+}
+
+func (e *WorkspaceError) Unwrap() error { return e.Err }
+
+type Snapshot struct {
+	f      *Folders
+	before map[string][sha256.Size]byte
+}
+
+func (f *Folders) RunWithSnapshot(harness func() error) (*Snapshot, error) {
 	files, err := f.list()
 	if err != nil {
-		return err
+		return nil, &WorkspaceError{Before: true, Err: err}
 	}
-	f.before = make(map[string][sha256.Size]byte, len(files))
+	o := &Snapshot{f: f, before: make(map[string][sha256.Size]byte, len(files))}
 	for _, p := range files {
-		f.before[p], err = f.digest(p)
-		if err != nil {
-			return err
+		if o.before[p], err = f.digest(p); err != nil {
+			return nil, &WorkspaceError{Before: true, Err: err}
 		}
 	}
-	return nil
+	return o, harness()
 }
 
 func (f *Folders) digest(path string) ([sha256.Size]byte, error) {
@@ -94,17 +112,18 @@ func (f *Folders) digest(path string) ([sha256.Size]byte, error) {
 	return [sha256.Size]byte(h.Sum(nil)), errors.Join(err, file.Close())
 }
 
-func (f *Folders) Changes() (created, changed []string, err error) {
-	files, err := f.list()
+func (o *Snapshot) Changes(keep func(path string, contents io.Reader) error) (created []string, err error) {
+	files, err := o.f.list()
 	if err != nil {
-		return nil, nil, err
+		return nil, &WorkspaceError{Err: err}
 	}
 	created = []string{}
+	var changed []string
 	for _, p := range files {
-		if before, exists := f.before[p]; exists {
-			after, err := f.digest(p)
+		if before, exists := o.before[p]; exists {
+			after, err := o.f.digest(p)
 			if err != nil {
-				return nil, nil, err
+				return nil, &WorkspaceError{Err: err}
 			}
 			if before == after {
 				continue
@@ -114,7 +133,16 @@ func (f *Folders) Changes() (created, changed []string, err error) {
 		}
 		changed = append(changed, p)
 	}
-	return created, changed, nil
+	for _, p := range changed {
+		file, err := fileio.OpenRegular(o.f.work, p)
+		if err != nil {
+			return nil, &WorkspaceError{Err: err}
+		}
+		if err := errors.Join(keep(p, file), file.Close()); err != nil {
+			return nil, fmt.Errorf("changed file %q: %w", p, err)
+		}
+	}
+	return created, nil
 }
 
 func (f *Folders) list() ([]string, error) {

@@ -18,7 +18,6 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/check"
 	"github.com/ivanhxlabs/evalspan/internal/claudecode"
 	"github.com/ivanhxlabs/evalspan/internal/events"
-	"github.com/ivanhxlabs/evalspan/internal/fileio"
 	"github.com/ivanhxlabs/evalspan/internal/home"
 	"github.com/ivanhxlabs/evalspan/internal/plan"
 	"github.com/ivanhxlabs/evalspan/internal/trial"
@@ -38,7 +37,9 @@ type Launch struct {
 	Trial        int
 }
 
-type BuiltIn func(ctx context.Context, c plan.Case, folders *trial.Folders, harnessOutput, events io.Writer) error
+type BuiltIn func(ctx context.Context, c plan.Case, folders *trial.Folders, harnessOutput, events io.Writer, runWithSnapshot RunWithSnapshot) error
+
+type RunWithSnapshot func(harness func() error) error
 
 type SetupFailure struct{ Message string }
 
@@ -95,7 +96,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 
 	folders, err := trial.Build(l.Case, o.getenv)
 	if err != nil {
-		return o.setupFailed(t, record, l, err.Error())
+		return o.setupFailed(t, record, l, err, nil)
 	}
 	defer func() {
 		if cleanupErr := folders.Remove(); cleanupErr != nil {
@@ -121,48 +122,39 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		}
 		return t, errors.Join(err, setupErr)
 	}
-	if setupErr == nil && l.BuiltIn == nil {
-		if err := folders.Before(); err != nil {
-			setupErr = fmt.Errorf("the workspace couldn't be listed before the trial: %w", err)
-		}
-	}
 	if setupErr != nil {
-		return o.setupFailed(t, record, l, strings.Join(append([]string{setupErr.Error()}, notes...), "; "))
+		return o.setupFailed(t, record, l, setupErr, notes)
 	}
 
-	output, err := attempt.CreateFile("harness-output")
-	if err != nil {
-		return t, err
-	}
-	req, err := json.Marshal(request{
-		Contract: adapter.ContractVersion, Batch: o.ID, Case: l.Case.Ref(), Trial: l.Trial, Attempt: n,
-		Prompt: l.Case.Prompt, Model: l.Target.Model, Effort: l.Target.Effort, Tools: []string{}, Workspace: folders.Workspace,
-		Home: folders.Home, HarnessOutput: attempt.Path("harness-output"),
-	})
-	if err == nil {
-		req = append(req, '\n')
-		err = attempt.WriteFile("request.json", req)
-	}
-	if err != nil {
-		return t, errors.Join(err, output.Close())
-	}
-
-	ctx, cancel := context.WithTimeout(parent, attemptTimeout)
-	defer cancel()
 	captured := &capture.Buffer{Limit: maxEvents}
 	stderr := &capture.Buffer{Limit: maxAdapterStderr}
 	var problems []string
 	var builtInErr error
+	var snapshot *trial.Snapshot
+	runWithSnapshot := func(harness func() error) error {
+		var err error
+		snapshot, err = folders.RunWithSnapshot(harness)
+		if snapshot == nil {
+			return &SetupFailure{Message: err.Error()}
+		}
+		return err
+	}
 	if l.BuiltIn != nil {
+		output, _, err := o.startEvidence(attempt, l, folders, n)
+		if err != nil {
+			return t, err
+		}
+		ctx, cancel := context.WithTimeout(parent, attemptTimeout)
+		defer cancel()
 		raw := &evidenceWriter{file: output, cancel: cancel}
-		builtInErr = l.BuiltIn(ctx, l.Case, folders, raw, captured)
+		builtInErr = l.BuiltIn(ctx, l.Case, folders, raw, captured, runWithSnapshot)
 		if saveErr := errors.Join(raw.err, output.Close()); saveErr != nil {
 			return t, errors.Join(parent.Err(), builtInErr, fmt.Errorf("saving harness output: %w", saveErr))
 		}
 		var setup *SetupFailure
 		switch {
 		case parent.Err() == nil && errors.As(builtInErr, &setup):
-			return o.setupFailed(t, record, l, strings.Join(append([]string{builtInErr.Error()}, notes...), "; "))
+			return o.setupFailed(t, record, l, builtInErr, notes)
 		case ctx.Err() != nil:
 			problems = append(problems, fmt.Sprintf("adapter %q didn't finish within %s: %v", l.Target.Adapter, attemptTimeout, builtInErr))
 		case builtInErr != nil:
@@ -172,10 +164,23 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 			record.ExitCode = &zero
 		}
 	} else {
-		if err := output.Close(); err != nil {
-			return t, err
+		var launchProblems []string
+		err := runWithSnapshot(func() error {
+			output, req, err := o.startEvidence(attempt, l, folders, n)
+			if err != nil {
+				return err
+			}
+			ctx, cancel := context.WithTimeout(parent, attemptTimeout)
+			defer cancel()
+			if err := output.Close(); err != nil {
+				return err
+			}
+			launchProblems, err = o.runRegistered(ctx, l, folders, req, captured, stderr, &record)
+			return err
+		})
+		if _, failed := errors.AsType[*SetupFailure](err); failed {
+			return o.setupFailed(t, record, l, err, notes)
 		}
-		launchProblems, err := o.runRegistered(ctx, l, folders, req, captured, stderr, &record)
 		if err != nil {
 			return t, err
 		}
@@ -258,22 +263,24 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		problems = append(problems, fmt.Sprintf("adapter stderr truncated at %d bytes", maxAdapterStderr))
 	}
 	evidence := check.Evidence{Answer: t.Answer}
-	created, changed, listErr := folders.Changes()
-	for _, path := range changed {
-		file, err := fileio.OpenRegular(folders.Work(), path)
-		if err != nil {
+	var listErr error
+	if snapshot == nil {
+		listErr = &trial.WorkspaceError{Err: errors.New("it was never recorded before the trial")}
+	} else {
+		created, err := snapshot.Changes(func(path string, contents io.Reader) error {
+			return saveChangedFile(attempt, contents, path)
+		})
+		if _, unreadable := errors.AsType[*trial.WorkspaceError](err); unreadable {
 			listErr = err
-			break
-		}
-		if err := saveChangedFile(attempt, file, path); err != nil {
-			return t, fmt.Errorf("can't save changed file %q: %w", path, err)
+		} else if err != nil {
+			return t, fmt.Errorf("can't save %w", err)
+		} else {
+			t.Created = &created
+			evidence.Workspace = &check.Workspace{Root: folders.Work(), Created: created}
 		}
 	}
-	if listErr == nil {
-		t.Created = &created
-		evidence.Workspace = &check.Workspace{Root: folders.Work(), Created: created}
-	} else {
-		problems = append(problems, fmt.Sprintf("the workspace couldn't be compared after the trial: %v", listErr))
+	if listErr != nil {
+		problems = append(problems, listErr.Error())
 	}
 	t.Problem = strings.Join(append(problems, notes...), "; ")
 	record.Phase = "finished"
@@ -288,11 +295,31 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 				Reason: "the adapter broke its contract, so its evidence can't decide this check"}
 		case c.Reads() == check.Files && listErr != nil:
 			return check.Decision{Outcome: check.GraderError, Seen: "no workspace",
-				Reason: fmt.Sprintf("the workspace couldn't be compared after the trial: %v", listErr)}
+				Reason: listErr.Error()}
 		default:
 			return c.Decide(evidence)
 		}
 	})
+}
+
+func (o *Owner) startEvidence(attempt *home.Folder, l Launch, folders *trial.Folders, n int) (*os.File, []byte, error) {
+	output, err := attempt.CreateFile("harness-output")
+	if err != nil {
+		return nil, nil, err
+	}
+	req, err := json.Marshal(request{
+		Contract: adapter.ContractVersion, Batch: o.ID, Case: l.Case.Ref(), Trial: l.Trial, Attempt: n,
+		Prompt: l.Case.Prompt, Model: l.Target.Model, Effort: l.Target.Effort, Tools: []string{}, Workspace: folders.Workspace,
+		Home: folders.Home, HarnessOutput: attempt.Path("harness-output"),
+	})
+	if err == nil {
+		req = append(req, '\n')
+		err = attempt.WriteFile("request.json", req)
+	}
+	if err != nil {
+		return nil, nil, errors.Join(err, output.Close())
+	}
+	return output, req, nil
 }
 
 func (o *Owner) decideAll(t Trial, l Launch, decide func(check.Check) check.Decision) (Trial, error) {
@@ -318,7 +345,8 @@ func (o *Owner) grade(attempt int, l Launch, f Finding) error {
 	return o.folder.AppendFile("grades.jsonl", append(grade, '\n'))
 }
 
-func (o *Owner) setupFailed(t Trial, record launchRecord, l Launch, problem string) (Trial, error) {
+func (o *Owner) setupFailed(t Trial, record launchRecord, l Launch, cause error, notes []string) (Trial, error) {
+	problem := strings.Join(append([]string{cause.Error()}, notes...), "; ")
 	t.Status = SetupError
 	t.Problem = problem
 	record.Phase = "finished"
