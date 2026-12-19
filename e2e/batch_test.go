@@ -439,6 +439,22 @@ func TestShowOpensABatchSavedBeforeEffortAndUsageWereRecorded(t *testing.T) {
 	if err := json.Unmarshal(data, &result); err != nil {
 		t.Fatal(err)
 	}
+	trialOf := func(r map[string]any) map[string]any {
+		return r["evaluations"].([]any)[0].(map[string]any)["trials"].([]any)[0].(map[string]any)
+	}
+	var broken map[string]any
+	if err := json.Unmarshal(data, &broken); err != nil {
+		t.Fatal(err)
+	}
+	trialOf(broken)["usage"].(map[string]any)["cost"] = nil
+	delete(trialOf(broken), "costUnknown")
+	brokenData, _ := json.MarshalIndent(broken, "", "  ")
+	if err := os.WriteFile(saved, brokenData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if env, shown := s.runJSON("show", r.Batch); shown.exit == 0 || env.OK {
+		t.Errorf("control: a usage with no cost and no reason opened: exit %d\n%s", shown.exit, shown.stdout)
+	}
 	for _, e := range result["evaluations"].([]any) {
 		for _, tr := range e.(map[string]any)["trials"].([]any) {
 			delete(tr.(map[string]any), "effort")
