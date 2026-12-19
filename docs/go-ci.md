@@ -1,0 +1,56 @@
+# Go checks and timing evidence for [#220](https://github.com/ivanhxlabs/evalspan/issues/220#issuecomment-7871802104)
+
+## What runs
+
+The [Go workflow](../.github/workflows/go.yml) keeps its path filters. Lint (including vet, golangci-lint and govulncheck) and the dependency audit run on every trigger. Times below are observations, not required-check budgets.
+
+| Event | Plain tests | Race detector | Cross-build |
+|---|---|---|---|
+| PR before | Ubuntu x86-64, macOS ARM64 | Ubuntu x86-64 | All four |
+| `main` before, former weekly and manual | All four | Ubuntu x86-64, macOS ARM64 | All four |
+| PR and `main` now | Ubuntu x86-64 `-short` | Ubuntu x86-64 focused | Deferred |
+| Nightly (06:41 UTC) and manual `full` | All four | Ubuntu x86-64, macOS ARM64 | All four |
+
+All four means Ubuntu 24.04 x86-64 and ARM64, macOS 15 ARM64 and Intel; builds target Linux and Darwin on both architectures. Nightly tests the latest `main`, not each merge. Use **Actions → Go → Run workflow → full** for a particular ref. Scheduled failures leave the original jobs red and list unsuccessful jobs by platform in the summary. Subscribe to Actions notifications for the repository.
+
+- Every test job installs zsh where needed and the same [pinned harnesses](../tools/ci/harness-versions.env). Only the offline fake service receives model calls. The [test driver](../tools/ci/test.sh) requires all three executables and Claude Code, and checks race build metadata as well as passing `-race` to Go. The 15-minute race package and 20-minute job limits are unchanged.
+- `-short` skips only `TestASetupScriptThatRunsPastTwoMinutesIsASetupError` beyond the existing non-root runner skip (`TestHomeOwnedByAnotherUserIsRefused`). Full jobs require the real timeout to pass. No plan, production limit, assertion or CLI boundary changed.
+- [The exact race list](../tools/ci/race-tests.txt) covers simultaneous sign-in refresh, setup process groups on normal exit and interruption, interrupted trial cleanup and cleanup failure, descendant pipes, terminal timeout and drain, and stopping on raw-output or changed-file storage failure. Every listed test must pass, not just match. All other race cases move to full runs. Add new recovery and concurrency tests here, including batch locks and crash/resume when built. `t.Parallel()` alone doesn't make a test a concurrency check.
+
+## Actual events, separate from the experiment
+
+Successful observations with the [#219](https://github.com/ivanhxlabs/evalspan/issues/219) timeout fix, one each, not medians. `createdAt` to `updatedAt` of the completed workflow includes queueing and setup. The PR and merge revisions have identical trees. The earlier failed 655-second job isn't a green baseline.
+
+| Event | Revision / run | Workflow | Longest job | Other jobs (seconds) |
+|---|---|---:|---|---|
+| PR | [ee93fbb](https://github.com/ivanhxlabs/evalspan/actions/runs/50522932790) | 558 s | Ubuntu race 554 s | Ubuntu 202, macOS 196, build 65, lint 49, audit 10 |
+| `main` | [6430a75](https://github.com/ivanhxlabs/evalspan/actions/runs/50524047695) | 799 s | macOS race 795 s | Ubuntu race 577, Ubuntu 192, Ubuntu ARM 169, macOS 210, Intel 235, build 54, lint 48, audit 12 |
+
+In that merge's [macOS race job](https://github.com/ivanhxlabs/evalspan/actions/runs/50524047695/job/155895529151), setup-go restored its cache, harness installation took 25 s, the build 19 s, the test step 735 s and `e2e` 731.203 s. Even the Ubuntu plain job spent 12 s installing harnesses and 10 s building. These individual observations motivate changing the job sets; they don't establish a speedup or a measured post-change blocker.
+
+## Local diagnosis, not a workflow comparison
+
+One diagnostic run on macOS ARM64, Go 1.27.5, Claude Code 2.1.352, `6430a75` binaries, `-count=1 -json` selecting the nine tests below together. All passed. A separate probe counted launches by putting a logging `exec` wrapper in front of each binary for one test at a time. Counts exclude grandchildren other than the scripted adapter. Parallel test times overlap; don't sum them.
+
+| Test | Seconds | Observation |
+|---|---:|---|
+| `TestUsageBeforeIncompleteEvidenceIsKeptWithAWarning` | 5.43 | 50 CLI + 50 scripted-adapter launches |
+| `TestZeroCostMissingCostAndNoUsageStayApart` | 4.90 | 35 + 35 |
+| `TestOverflowingUsageIsNotCalledMissing` | 4.92 | 35 + 35 |
+| `TestNoUsageBeforeIncompleteEvidenceSaysSo` | 4.41 | 25 + 25 |
+| `TestUnknownEstimateStatusStaysUnknown` | 4.10 | 20 + 20 |
+| `TestRegexOnTheFinalAnswerMatchesAsJavaScriptDoes/runaway_search_is_a_grader_error` | 11.24 | A CLI process reached about one CPU core in process samples; the regex budget is 10 s. Not evidence of an idle drain. |
+| `TestASimultaneousRefreshLeavesBothSignedIn` | 8.23 | The fake holds refresh for 4 s to force overlap. |
+| `TestAModelThatNeverAnsweredIsNotReported` | 10.90 | Two refused-model trials, JSON and plain text. |
+| `TestClaudeOversizedFinalResultInvalidatesEarlierAnswer` | 5.55 | Oversized offline output. |
+
+The usage controls compare fresh runs with saved results in both formats. Neither process counts nor elapsed times isolate spawn cost, retries or waits. Keep the controls and budgets; investigate again on the hosted critical path before changing fixtures.
+
+## Controlled manual comparison
+
+No controlled results yet. With approval for runner minutes, use one fixed branch SHA containing the workflow. The `before` profiles reproduce the post-#219 job sets on the same tree as `after`, not a checkout of an older product. Both sides include identical timing output, skip guards and lint controls. The `after` profiles reproduce the same quick path but get separate samples. Use the same ref, runners, fixtures, Go and harness pins, Node 24, `-count=1` and cache policy throughout. No test-result caching. Record runner image and Node patch changes, Go cache hits/misses and any other drift from the setup logs; don't silently pool incompatible runs.
+
+1. For `pr`, alternate `before-pr`, `after-pr` at least five times. Repeat separately with `before-main`, `after-main`. Dispatch **one at a time** using `gh workflow run go.yml --ref BRANCH -f profile=PROFILE`. Wait for completion before the next dispatch; record every run ID in order, even failures. Continue alternating until each side has five green observations. Don't rerun an attempt or mix revisions.
+2. From the repository with authenticated `gh` and Python 3.9+, run `python3 tools/ci/timings.py RUN_ID ... > pr.md` with the PR series, then separately for `main`. Check exit status. Publish both tables with the run links, cache notes and exclusions. Failures, timeouts and cancellations aren't green samples. The script reads Actions metadata and `CI_TEST` lines from the logs, so run before logs expire. A missing log isn't a zero.
+3. Compare whole workflows first, then unchanged jobs, install/build/test steps and matching passed tests by runner and race mode. `not run` and `skipped` are coverage changes, not speedups. Go reports active test time, excluding parallel pauses; a parent may round to zero while children run. Don't claim a reduction within the noise. For each missed 100× target, report the ratio and seconds above target, name measured blockers on the critical path and link a follow-up issue per blocker.
+4. Separately link the actual PR, first successful merge push and successful scheduled nightly to #220 with their timings and coverage. Confirm failure reporting against a failed attempt as well. Reference #220 without auto-closing it; keep it open until the evidence is attached.
