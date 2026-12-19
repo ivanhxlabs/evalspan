@@ -1,7 +1,6 @@
 package e2e
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -18,7 +17,13 @@ const (
 	evEnd      = `{"type":"end","status":"completed","reason":"finished","captured":true,"blindSpots":[]}`
 )
 
-func runEvents(t *testing.T, events []string, adapterExit int) (resultTrial, runResult, confirmedOutput) {
+type eventOutput struct {
+	confirmedOutput
+	sandbox *sandbox
+	plan    string
+}
+
+func runEvents(t *testing.T, events []string, adapterExit int) (resultTrial, runResult, eventOutput) {
 	t.Helper()
 	s := newSandbox(t)
 	replay := s.newReplayAdapter("replay", events, "", adapterExit)
@@ -26,7 +31,7 @@ func runEvents(t *testing.T, events []string, adapterExit int) (resultTrial, run
 	planPath := s.writePlan("plan.json", planFor(s.writeSuite("evals/geo.json", oneCaseSuite), "replay"))
 	res := s.runAnswering("y\n", "--json", "1", "run", planPath)
 	r := decodeResult(t, res.stdout)
-	return r.onlyTrial(t), r, res
+	return r.onlyTrial(t), r, eventOutput{confirmedOutput: res, sandbox: s, plan: planPath}
 }
 
 var allNineEvents = []string{evStart, evSettings, evAgent, evRequest, evResult, evRefusal, evAnswer, evUsage, evEnd}
@@ -147,15 +152,10 @@ func TestUnknownEstimateStatusStaysUnknown(t *testing.T) {
 		{"estimated beside unknown", []string{evUsage, unknown}, `"estimated":true`, "$0.004 (estimated)"},
 		{"not estimated beside unknown", []string{notEstimated, unknown}, `"estimated":null`, "$0.004 (estimate status unknown)"},
 	} {
-		s := newSandbox(t)
 		events := append(append([]string{evStart, evSettings, evAnswer}, tc.usage...), evEnd)
-		s.newReplayAdapter("replay", events, "", 0).register("replay")
-		plan := s.writePlan("plan.json", planFor(s.writeSuite("evals/geo.json", oneCaseSuite), "replay"))
-		res := s.runAnswering("y\n", "--json", "1", "run", plan)
-		r := decodeResult(t, res.stdout)
-		shown := s.run("show", r.Batch)
-		if res.exit != 0 || !strings.Contains(res.stdout, tc.json) || shown.exit != 0 || !strings.Contains(shown.stdout, tc.plain) {
-			t.Errorf("%s: JSON: %s\nplain: %s", tc.name, res.stdout, shown.stdout)
+		got := runAndShowUsage(t, events)
+		if got.exit != 0 || !strings.Contains(string(got.trial.Usage), tc.json) || !strings.Contains(got.plain, tc.plain) {
+			t.Errorf("%s: exit %d, usage: %s\nplain: %s", tc.name, got.exit, got.trial.Usage, got.plain)
 		}
 	}
 }
@@ -281,48 +281,28 @@ func TestALaterFinalAnswerFromAnUnreportedAgentLeavesTheAnswerUnknown(t *testing
 
 const incompleteUsage = "the reported usage may be incomplete"
 
-type usageTrial struct {
-	resultTrial
-	Usage       json.RawMessage `json:"usage"`
-	CostUnknown *string         `json:"costUnknown"`
-}
-
 type usageRun struct {
 	exit  int
-	trial usageTrial
+	trial resultTrial
 	plain string
 }
 
 func runAndShowUsage(t *testing.T, events []string) usageRun {
 	t.Helper()
-	s := newSandbox(t)
-	s.newReplayAdapter("replay", events, "", 0).register("replay")
-	plan := s.writePlan("plan.json", planFor(s.writeSuite("evals/geo.json", oneCaseSuite), "replay"))
-	res := s.runAnswering("y\n", "--json", "1", "run", plan)
-	env := parseEnvelope(t, res.commandOutput)
-	var data struct {
-		Batch       string `json:"batch"`
-		Evaluations []struct {
-			Trials []usageTrial `json:"trials"`
-		} `json:"evaluations"`
+	trial, r, res := runEvents(t, events, 0)
+	shownEnv, shown := res.sandbox.runJSON("show", r.Batch)
+	if shown.exit != 0 || !shownEnv.OK || string(shownEnv.Data) != string(r.rawData) {
+		t.Fatalf("show changed the result: exit %d\nrun:  %s\nshow: %s", shown.exit, r.rawData, shownEnv.Data)
 	}
-	decodeData(t, env, &data)
-	if len(data.Evaluations) != 1 || len(data.Evaluations[0].Trials) != 1 {
-		t.Fatalf("want one trial: %s", env.Data)
-	}
-	shownEnv, shown := s.runJSON("show", data.Batch)
-	if shown.exit != 0 || string(shownEnv.Data) != string(env.Data) {
-		t.Fatalf("show changed the result: exit %d\nrun:  %s\nshow: %s", shown.exit, env.Data, shownEnv.Data)
-	}
-	plain := s.run("show", data.Batch)
+	plain := res.sandbox.run("show", r.Batch)
 	if plain.exit != 0 {
 		t.Fatalf("plain show: exit %d\n%s", plain.exit, plain.stderr)
 	}
-	ran := s.runAnswering("y\n", "run", plan)
+	ran := res.sandbox.runAnswering("y\n", "run", res.plan)
 	if ran.exit != res.exit || trialLines(ran.stdout) != trialLines(plain.stdout) {
 		t.Fatalf("plain run and show differ: exit %d and %d\nrun:\n%s\nshow:\n%s", ran.exit, res.exit, ran.stdout, plain.stdout)
 	}
-	return usageRun{exit: res.exit, trial: data.Evaluations[0].Trials[0], plain: plain.stdout}
+	return usageRun{exit: res.exit, trial: trial, plain: plain.stdout}
 }
 
 func trialLines(plain string) string {
@@ -393,6 +373,10 @@ func TestOverflowingUsageIsNotCalledMissing(t *testing.T) {
 	if none.trial.CostUnknown == nil || noCost.trial.CostUnknown == nil {
 		t.Fatalf("controls: no usage %+v, missing cost %+v", none.trial, noCost.trial)
 	}
+	broken := runAndShowUsage(t, []string{evStart, evSettings, evAnswer, `{"type":"message",`, evEnd})
+	if broken.exit != 3 || broken.trial.Status != "adapter error" || string(broken.trial.Usage) != "null" || broken.trial.CostUnknown == nil || strings.TrimSpace(*broken.trial.CostUnknown) == "" {
+		t.Fatalf("control: broken stream without usage: exit %d, trial %+v", broken.exit, broken.trial)
+	}
 	for _, usage := range []string{
 		strings.Replace(evUsage, `:12`, `:9223372036854775807`, 1),
 		strings.Replace(evUsage, `:7`, `:9223372036854775807`, 1),
@@ -405,6 +389,8 @@ func TestOverflowingUsageIsNotCalledMissing(t *testing.T) {
 		}
 		if string(tr.Usage) != "null" || tr.CostUnknown == nil || strings.TrimSpace(*tr.CostUnknown) == "" || *tr.CostUnknown == *none.trial.CostUnknown || *tr.CostUnknown == *noCost.trial.CostUnknown {
 			t.Errorf("overflowing %s: usage %s, cost unknown %v; want no total and a reason of its own", usage, tr.Usage, tr.CostUnknown)
+		} else if *tr.CostUnknown == *broken.trial.CostUnknown {
+			t.Errorf("overflowing %s: same reason as a broken stream without usage: %q", usage, *tr.CostUnknown)
 		} else if !strings.Contains(got.plain, "  usage: unknown: "+*tr.CostUnknown+"\n") {
 			t.Errorf("overflowing %s: plain result:\n%s", usage, got.plain)
 		}

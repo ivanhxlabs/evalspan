@@ -82,11 +82,7 @@ type Reading struct {
 func Read(u *events.Usage, costUnknown *string) Reading {
 	r := Reading{Recorded: u != nil || costUnknown != nil, Reported: u != nil}
 	if u != nil {
-		r.Totals = *u
-		if u.Cost != nil && *u.Cost == 0 {
-			zero := 0.0
-			r.Totals.Cost = &zero
-		}
+		r.Totals = u.WithNormalizedCost()
 	}
 	if costUnknown != nil {
 		r.CostUnknown = *costUnknown

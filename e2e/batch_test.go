@@ -526,7 +526,10 @@ func TestShowChecksSavedUsageAgainstItsReason(t *testing.T) {
 		}
 		trial := trialOf(result)
 		change(trial, trial["usage"].(map[string]any))
-		data, _ := json.MarshalIndent(result, "", "  ")
+		data, err := json.MarshalIndent(result, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
 		if err := os.WriteFile(saved, data, 0o600); err != nil {
 			t.Fatal(err)
 		}

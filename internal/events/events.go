@@ -102,6 +102,14 @@ type Usage struct {
 	Estimated    *bool    `json:"estimated"`
 }
 
+func (u Usage) WithNormalizedCost() Usage {
+	if u.Cost != nil && *u.Cost == 0 {
+		zero := 0.0
+		u.Cost = &zero
+	}
+	return u
+}
+
 type Error struct {
 	Line    int
 	Message string
@@ -216,11 +224,7 @@ func Read(r io.Reader) (Summary, error) {
 			if err := json.Unmarshal(raw, &u); err != nil {
 				return fail("(usage) cannot decode event: %v", err)
 			}
-			if u.Cost != nil && *u.Cost == 0 {
-				zero := 0.0
-				u.Cost = &zero
-			}
-			total, err := addUsage(summary.Usage, u)
+			total, err := addUsage(summary.Usage, u.WithNormalizedCost())
 			if err != nil {
 				summary.Usage = nil
 				return summary, &Error{Line: line, Message: fmt.Sprintf("(usage) %v", err), Err: err}
