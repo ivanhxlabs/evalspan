@@ -9,9 +9,10 @@ import (
 )
 
 const (
-	notReported = "the adapter reported no usage"
-	costMissing = "the adapter listed the cost as missing"
-	outOfRange  = "the adapter's usage added up to more than EvalSpan can total"
+	notReported            = "the adapter reported no usage"
+	notReportedBeforeBreak = "the adapter reported no usage before its events broke off"
+	costMissing            = "the adapter listed the cost as missing"
+	outOfRange             = "the adapter's usage added up to more than EvalSpan can total"
 
 	Incomplete = "the reported usage may be incomplete"
 )
@@ -32,11 +33,14 @@ type Live struct {
 
 func FromStream(s Stream) Live {
 	live := Live{Usage: s.Total}
-	live.MayBeIncomplete = s.Total != nil && (s.ReadErr != nil || s.Truncated || !s.Ended || s.Captured == nil || !*s.Captured)
+	incomplete := s.ReadErr != nil || s.Truncated || !s.Ended || s.Captured == nil || !*s.Captured
+	live.MayBeIncomplete = s.Total != nil && incomplete
 	var reason string
 	switch {
 	case s.Total == nil && errors.Is(s.ReadErr, events.ErrUsageRange):
 		reason = outOfRange
+	case s.Total == nil && incomplete:
+		reason = notReportedBeforeBreak
 	case s.Total == nil:
 		reason = notReported
 	case s.Total.Cost == nil:

@@ -454,3 +454,30 @@ func TestUsageBeforeIncompleteEvidenceIsKeptWithAWarning(t *testing.T) {
 		}
 	}
 }
+
+func TestNoUsageBeforeIncompleteEvidenceSaysSo(t *testing.T) {
+	t.Parallel()
+	complete := runAndShowUsage(t, []string{evStart, evSettings, evAnswer, evEnd})
+	if complete.trial.CostUnknown == nil || strings.Contains(complete.trial.Problem, incompleteUsage) {
+		t.Fatalf("control: complete stream without usage: %+v", complete.trial)
+	}
+	notCaptured := strings.Replace(evEnd, `"captured":true`, `"captured":false`, 1)
+	captureUnknown := strings.Replace(evEnd, `"captured":true`, `"missing":["captured"]`, 1)
+	for name, events := range map[string][]string{
+		"malformed event": {evStart, evSettings, evAnswer, `{"type":"message",`, evEnd},
+		"no end":          {evStart, evSettings, evAnswer},
+		"not captured":    {evStart, evSettings, evAnswer, notCaptured},
+		"capture unknown": {evStart, evSettings, evAnswer, captureUnknown},
+	} {
+		got := runAndShowUsage(t, events)
+		tr := got.trial
+		if string(tr.Usage) != "null" || tr.CostUnknown == nil || strings.TrimSpace(*tr.CostUnknown) == "" || *tr.CostUnknown == *complete.trial.CostUnknown {
+			t.Errorf("%s: usage %s, cost unknown %v; want a reason other than %q", name, tr.Usage, tr.CostUnknown, *complete.trial.CostUnknown)
+		} else if !strings.Contains(got.plain, "  usage: unknown: "+*tr.CostUnknown+"\n") {
+			t.Errorf("%s: plain show:\n%s", name, got.plain)
+		}
+		if strings.Contains(tr.Problem, incompleteUsage) {
+			t.Errorf("%s: warns about usage it doesn't show: %q", name, tr.Problem)
+		}
+	}
+}
