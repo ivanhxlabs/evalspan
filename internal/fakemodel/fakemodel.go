@@ -11,6 +11,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -22,6 +23,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
 
 var Hosts = []string{"api.anthropic.com", "platform.claude.com", "console.anthropic.com", "claude.ai", "claude.com"}
@@ -43,6 +46,7 @@ type Config struct {
 type Service struct {
 	cfg      Config
 	listener net.Listener
+	done     chan error
 	tls      *tls.Config
 	CAPEM    []byte
 
@@ -61,15 +65,17 @@ func Start(cfg Config) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Service{cfg: cfg, listener: l, CAPEM: caPEM, generation: 1,
+	s := &Service{cfg: cfg, listener: l, done: make(chan error, 1), CAPEM: caPEM, generation: 1,
 		tls: &tls.Config{Certificates: []tls.Certificate{leaf}, MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"}}}
-	go s.serve()
+	go func() { s.done <- s.serve() }()
 	return s, nil
 }
 
 func (s *Service) ProxyURL() string { return "http://" + s.listener.Addr().String() }
 
 func (s *Service) Close() error { return s.listener.Close() }
+
+func (s *Service) Done() <-chan error { return s.done }
 
 func (s *Service) AccessToken() string {
 	s.mu.Lock()
@@ -105,11 +111,14 @@ func (s *Service) record(entry map[string]any) bool {
 
 var unrecorded = map[string]any{"type": "error", "error": map[string]any{"type": "api_error", "message": "the fake model service can no longer record requests, so it answers none"}}
 
-func (s *Service) serve() {
+func (s *Service) serve() error {
 	for {
 		conn, err := s.listener.Accept()
+		if errors.Is(err, net.ErrClosed) {
+			return nil
+		}
 		if err != nil {
-			return
+			return fmt.Errorf("accept fake model connection: %w", err)
 		}
 		go s.proxy(conn)
 	}
@@ -203,23 +212,29 @@ func (s *Service) handle(host string, r *http.Request, body []byte) (int, string
 }
 
 func (s *Service) refresh(body []byte, formEncoded bool) (int, string, []byte) {
+	started := time.Now().UTC()
+	invalid := func() (int, string, []byte) {
+		if !s.record(map[string]any{"kind": "refresh", "accepted": false, "started": started.Format(time.RFC3339Nano), "error": "invalid_request"}) {
+			return jsonReply(http.StatusInternalServerError, unrecorded)
+		}
+		return jsonReply(http.StatusBadRequest, map[string]string{"error": "invalid_request"})
+	}
 	var given string
 	if formEncoded {
 		form, err := url.ParseQuery(string(body))
-		if err != nil {
-			return jsonReply(http.StatusBadRequest, map[string]string{"error": "invalid_request"})
+		if err != nil || len(form["refresh_token"]) != 1 {
+			return invalid()
 		}
 		given = form.Get("refresh_token")
 	} else {
 		var req struct {
 			RefreshToken string `json:"refresh_token"`
 		}
-		if err := json.Unmarshal(body, &req); err != nil {
-			return jsonReply(http.StatusBadRequest, map[string]string{"error": "invalid_request"})
+		if err := strictjson.DecodeOpen(body, &req); err != nil || req.RefreshToken == "" {
+			return invalid()
 		}
 		given = req.RefreshToken
 	}
-	started := time.Now().UTC()
 	time.Sleep(s.cfg.RefreshDelay)
 	s.mu.Lock()
 	ok := given == refreshToken(s.generation)

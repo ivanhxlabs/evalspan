@@ -52,7 +52,7 @@ elif action == 'tmp':
     if open(marker).read() != run + '\n':
         fail('temporary directory does not belong to this run; refusing cleanup')
     print(tmp)
-elif action == 'ready':
+elif action in ('ready', 'spy'):
     process()
     ready = base + '/ready'
     owned_file(ready)
@@ -80,8 +80,18 @@ elif action == 'ready':
     owned_file(data['ca'])
     if subprocess.run(['/usr/bin/openssl', 'x509', '-in', data['ca'], '-noout'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
         fail('invalid fake-model CA certificate')
-    print(data['proxy'])
-    print(data['accessToken'])
-    print(data['refreshToken'])
+    if action == 'spy':
+        if os.getenv('HTTPS_PROXY') != data['proxy'] or os.getenv('NODE_EXTRA_CA_CERTS') != data['ca']:
+            fail('unsafe Claude environment')
+        for name, value in os.environ.items():
+            key = name.upper()
+            if value and key in ('NO_PROXY', 'ANTHROPIC_BASE_URL', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'):
+                fail('unsafe Claude routing variable: ' + name)
+            if key in ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY') and value != data['proxy']:
+                fail('conflicting Claude proxy: ' + name)
+    else:
+        print(data['proxy'])
+        print(data['accessToken'])
+        print(data['refreshToken'])
 else:
     fail('unknown guard action')

@@ -3,7 +3,6 @@ package e2e
 import (
 	"bufio"
 	"encoding/json"
-	"errors"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -99,9 +98,6 @@ type serviceEntry struct {
 func (f *fakeService) entries() []serviceEntry {
 	f.t.Helper()
 	data, err := os.ReadFile(f.log)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
-	}
 	if err != nil {
 		f.t.Fatal(err)
 	}

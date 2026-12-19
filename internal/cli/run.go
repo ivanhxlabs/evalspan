@@ -322,7 +322,7 @@ func runCommand(c commandContext) int {
 func claudeLauncher(h *claudecode.Harness, t plan.Target, confirmed claudecode.SignIn) batch.BuiltIn {
 	return func(ctx context.Context, cs plan.Case, folders *trial.Folders, harnessOutput, events io.Writer) (err error) {
 		session, err := h.Prepare(ctx, claudecode.Request{Prompt: cs.Prompt, Model: t.Model, Effort: t.Effort, Env: cs.Env,
-			Home: folders.Home, Workspace: folders.Workspace, Tmp: folders.Root, HarnessOutput: harnessOutput})
+			Folders: folders, HarnessOutput: harnessOutput})
 		if err != nil {
 			if _, ok := errors.AsType[*claudecode.Problem](err); ok {
 				return &batch.SetupFailure{Message: err.Error()}
@@ -331,7 +331,10 @@ func claudeLauncher(h *claudecode.Harness, t plan.Target, confirmed claudecode.S
 		}
 		defer func() { err = errors.Join(err, session.Close()) }()
 		if session.SignIn != confirmed {
-			return &batch.SetupFailure{Message: "Claude Code's sign-in method or billing type changed after confirmation. Preview again before launching"}
+			return &batch.SetupFailure{Message: "Claude Code's sign-in method, billing type or provider changed after confirmation. Preview again before launching"}
+		}
+		if err := folders.Before(); err != nil {
+			return &batch.SetupFailure{Message: fmt.Sprintf("the workspace couldn't be listed before the trial: %v", err)}
 		}
 		return session.Run(ctx, events)
 	}
@@ -342,7 +345,7 @@ func checkSignIn(ctx context.Context, h *claudecode.Harness, getenv func(string)
 	if err != nil {
 		return claudecode.SignIn{}, err
 	}
-	signIn, err := h.CheckSignIn(ctx, folders.Home, folders.Workspace, folders.Root)
+	signIn, err := h.CheckSignIn(ctx, folders)
 	return signIn, errors.Join(err, folders.Remove())
 }
 
@@ -403,6 +406,9 @@ func formatPreview(p previewData) string {
 				method = "method not reported"
 			}
 			fmt.Fprintf(&b, "  sign-in: %s, %s\n", terminalText(method), terminalText(t.SignIn.Billing))
+			if t.SignIn.APIProvider != "" {
+				fmt.Fprintf(&b, "  provider: %s\n", terminalText(t.SignIn.APIProvider))
+			}
 		}
 	}
 	b.WriteString("\n")

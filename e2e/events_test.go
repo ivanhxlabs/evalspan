@@ -51,6 +51,15 @@ func TestAllNineEventKindsAreAcceptedAndSaved(t *testing.T) {
 	}
 }
 
+func TestExternalSettingsDetailsBelongToTheAdapter(t *testing.T) {
+	t.Parallel()
+	settings := strings.TrimSuffix(evSettings, "}") + `,"details":{"effortSource":{"source":"explicit"}}}`
+	trial, _, res := runEvents(t, []string{evStart, settings, evAnswer, evEnd}, 0)
+	if res.exit != 0 || trial.Status != "completed" {
+		t.Fatalf("exit %d, trial %+v", res.exit, trial)
+	}
+}
+
 func TestEventsAreReadStrictly(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

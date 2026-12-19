@@ -74,6 +74,13 @@ func run(args []string, stop <-chan os.Signal, stdout, stderr io.Writer) int {
 	if _, err := fmt.Fprintf(stdout, "%s\n", ready); err != nil {
 		return 1
 	}
-	<-stop
+	select {
+	case <-stop:
+	case err := <-svc.Done():
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, "fake-model:", err)
+			return 1
+		}
+	}
 	return 0
 }

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"math"
+
+	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
 
 type translator struct {
@@ -15,12 +17,13 @@ type translator struct {
 	effort         string
 	err            error
 
-	settingsSent bool
-	model        string
-	conflict     error
-	unreadable   int
-	resultErr    error
-	result       *streamResult
+	init           map[string]json.RawMessage
+	model          string
+	modelConflict  error
+	answerConflict error
+	answer         *string
+	streamErr      error
+	result         *streamResult
 }
 
 type streamResult struct {
@@ -39,6 +42,21 @@ type streamResult struct {
 
 type modelUsage struct {
 	CostBasis string `json:"costBasis"`
+}
+
+func (r *streamResult) costBasis() string {
+	var basis string
+	seen := false
+	for _, usage := range r.ModelUsage {
+		if seen && basis != usage.CostBasis {
+			return "mixed"
+		}
+		basis, seen = usage.CostBasis, true
+	}
+	if basis == "" {
+		return "unknown"
+	}
+	return basis
 }
 
 func newTranslator(harnessVersion, effort string, out io.Writer) *translator {
@@ -66,51 +84,72 @@ func (t *translator) start() {
 }
 
 func (t *translator) line(raw []byte) {
+	if t.streamErr != nil {
+		return
+	}
 	var head struct {
 		Type    string `json:"type"`
+		Subtype string `json:"subtype"`
 		Message *struct {
 			Model string `json:"model"`
 		} `json:"message"`
 		ParentToolUseID *string `json:"parent_tool_use_id"`
 	}
-	if err := json.Unmarshal(raw, &head); err != nil {
-		t.result = nil
-		t.unreadable++
+	if err := strictjson.DecodeOpen(raw, &head); err != nil {
+		t.streamErr = fmt.Errorf("invalid Claude Code stream record: %w", err)
 		return
 	}
 	switch {
+	case head.Type == "":
+		t.streamErr = errors.New("a Claude Code stream record has no type")
+	case head.Type == "system" && head.Subtype == "init":
+		var init map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &init); err != nil {
+			t.streamErr = fmt.Errorf("invalid Claude Code settings: %w", err)
+			return
+		}
+		t.init = init
 	case head.Type == "assistant" && head.Message != nil && head.ParentToolUseID == nil:
 		m := head.Message.Model
 		if m == "" || m == "<synthetic>" {
 			break
 		}
 		if t.model != "" && t.model != m {
-			t.conflict = fmt.Errorf("conflicting Claude Code replies from both %s and %s", t.model, m)
+			t.modelConflict = fmt.Errorf("conflicting Claude Code replies from both %s and %s", t.model, m)
 		}
 		t.model = m
 	case head.Type == "result":
 		t.result = nil
 		var r streamResult
 		if err := json.Unmarshal(raw, &r); err != nil {
-			t.resultErr = fmt.Errorf("invalid Claude Code result: %w", err)
+			t.streamErr = fmt.Errorf("invalid Claude Code result: %w", err)
 			return
 		}
 		if r.IsError == nil {
-			t.resultErr = errors.New("a Claude Code result needs a boolean is_error")
+			t.streamErr = errors.New("a Claude Code result needs a boolean is_error")
 			return
+		}
+		if !*r.IsError && r.Result != nil {
+			if t.answer != nil && *t.answer != *r.Result {
+				t.answerConflict = errors.New("conflicting final answers from the Claude Code caller")
+			}
+			t.answer = r.Result
 		}
 		t.result = &r
 	}
 }
 
 func (t *translator) sendSettings() {
-	if t.settingsSent {
-		return
-	}
-	t.settingsSent = true
-	s := map[string]any{"type": "settings", "tools": []string{}, "skills": []string{}, "permissionMode": "default", "invokedSkills": []string{}}
+	s := map[string]any{"type": "settings"}
 	var missing []string
-	if t.model != "" && t.conflict == nil {
+	for _, key := range []string{"tools", "skills", "permissionMode", "invokedSkills"} {
+		if value := t.init[key]; value != nil && string(value) != "null" {
+			s[key] = value
+		} else {
+			missing = append(missing, key)
+		}
+	}
+	if t.model != "" && t.modelConflict == nil {
 		s["model"] = t.model
 	} else {
 		missing = append(missing, "model")
@@ -129,8 +168,9 @@ func (t *translator) sendSettings() {
 
 func (t *translator) finish(ctxErr, scanErr, waitErr error) {
 	t.sendSettings()
-	if r := t.result; r != nil {
-		if t.resultErr == nil && t.conflict == nil && !*r.IsError && r.Result != nil {
+	conflict := errors.Join(t.modelConflict, t.answerConflict)
+	if r := t.result; r != nil && t.streamErr == nil && scanErr == nil {
+		if ctxErr == nil && conflict == nil && !*r.IsError && r.Result != nil {
 			t.emit(map[string]any{"type": "message", "agent": "caller", "text": *r.Result, "final": true})
 		}
 		u := map[string]any{"type": "usage"}
@@ -158,11 +198,7 @@ func (t *translator) finish(ctxErr, scanErr, waitErr error) {
 		if r.TotalCost != nil {
 			u["cost"] = *r.TotalCost
 			u["estimated"] = true
-			basis := ""
-			for _, m := range r.ModelUsage {
-				basis = m.CostBasis
-			}
-			u["details"] = map[string]any{"costSource": "Claude Code's total_cost_usd, its own estimate from list prices", "costBasis": basis}
+			u["details"] = map[string]any{"costSource": "Claude Code's total_cost_usd, its own estimate from list prices", "costBasis": r.costBasis()}
 		} else {
 			missing = append(missing, "cost", "estimated")
 		}
@@ -171,8 +207,8 @@ func (t *translator) finish(ctxErr, scanErr, waitErr error) {
 		}
 		t.emit(u)
 	}
-	if t.conflict != nil {
-		t.err = errors.Join(t.err, t.conflict)
+	if conflict != nil {
+		t.err = errors.Join(t.err, conflict, scanErr, t.streamErr)
 		return
 	}
 	end := map[string]any{"type": "end", "blindSpots": []string{}}
@@ -182,11 +218,9 @@ func (t *translator) finish(ctxErr, scanErr, waitErr error) {
 	case ctxErr != nil:
 		end["status"], end["reason"], end["captured"] = "stopped", "the attempt reached its time limit", false
 	case scanErr != nil:
-		end["status"], end["reason"], end["captured"] = "failed", fmt.Sprintf("the output couldn't be read: %v", scanErr), false
-	case t.resultErr != nil:
-		end["status"], end["reason"], end["captured"] = "failed", t.resultErr.Error(), false
-	case t.unreadable > 0:
-		end["status"], end["reason"], end["captured"] = "failed", fmt.Sprintf("%d line(s) of Claude Code's output weren't valid JSON", t.unreadable), false
+		end["status"], end["reason"], end["captured"] = "failed", fmt.Sprintf("the output couldn't be read: %v", errors.Join(scanErr, waitErr)), false
+	case t.streamErr != nil:
+		end["status"], end["reason"], end["captured"] = "failed", t.streamErr.Error(), false
 	case t.result == nil:
 		reason := "Claude Code ended without a result"
 		if waitErr != nil {

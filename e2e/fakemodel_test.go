@@ -70,13 +70,14 @@ func TestTheFakeServiceRejectsInvalidAndOversizedRequests(t *testing.T) {
 	transport := &http.Transport{Proxy: http.ProxyURL(proxy), TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}
 	defer transport.CloseIdleConnections()
 	client := &http.Client{Transport: transport}
-	post := func(path string, body io.Reader, want int) {
+	post := func(path, mediaType string, body io.Reader, want int) {
 		t.Helper()
 		req, err := http.NewRequest(http.MethodPost, "https://api.anthropic.com"+path, body)
 		if err != nil {
 			t.Fatal(err)
 		}
 		req.Header.Set("Authorization", "Bearer "+f.accessToken)
+		req.Header.Set("Content-Type", mediaType)
 		resp, err := client.Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -90,14 +91,25 @@ func TestTheFakeServiceRejectsInvalidAndOversizedRequests(t *testing.T) {
 			t.Fatalf("missing error response: %s", data)
 		}
 	}
+	if entries := f.entries(); len(entries) != 0 {
+		t.Fatalf("expected an empty request log, got %d entries", len(entries))
+	}
+	post("/oauth/token", "application/json", strings.NewReader(`{"refresh_token":"MARK-secret"`), http.StatusBadRequest)
+	post("/oauth/token", "application/x-www-form-urlencoded", strings.NewReader(`refresh_token=MARK-secret%`), http.StatusBadRequest)
 	for _, body := range []string{`{`, `null`, `[]`, `{"model":123}`, `{"model":null}`, `{"stream":"yes"}`, `{"stream":null}`, `{} {}`} {
-		post("/v1/messages", strings.NewReader(body), http.StatusBadRequest)
+		post("/v1/messages", "application/json", strings.NewReader(body), http.StatusBadRequest)
 	}
 	const limit = 64 << 20
 	prefix := `{"model":"m"}`
-	post("/v1/messages", io.MultiReader(strings.NewReader(prefix), io.LimitReader(spaceReader{}, int64(limit-len(prefix)))), http.StatusOK)
-	post("/v1/messages", io.MultiReader(strings.NewReader(prefix), io.LimitReader(spaceReader{}, int64(limit+1-len(prefix)))), http.StatusRequestEntityTooLarge)
-	post("/oauth/token", strings.NewReader(`{"refresh_token":"`+f.refreshToken+`"}`), http.StatusOK)
+	post("/v1/messages", "application/json", io.MultiReader(strings.NewReader(prefix), io.LimitReader(spaceReader{}, int64(limit-len(prefix)))), http.StatusOK)
+	post("/v1/messages", "application/json", io.MultiReader(strings.NewReader(prefix), io.LimitReader(spaceReader{}, int64(limit+1-len(prefix)))), http.StatusRequestEntityTooLarge)
+	post("/oauth/token", "application/json", strings.NewReader(`{"refresh_token":"`+f.refreshToken+`"}`), http.StatusOK)
+	if f.count("refresh", false) != 2 || f.count("refresh", true) != 1 {
+		t.Fatal("expected two rejected refresh attempts and a successful refresh")
+	}
+	if data, err := os.ReadFile(f.log); err != nil || strings.Contains(string(data), "MARK-secret") || strings.Contains(string(data), f.refreshToken) {
+		t.Fatalf("missing or unredacted request log: %v", err)
+	}
 }
 
 type spaceReader struct{}

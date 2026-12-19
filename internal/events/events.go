@@ -89,7 +89,6 @@ type Summary struct {
 type Settings struct {
 	Model          *string         `json:"model"`
 	Effort         *string         `json:"effort"`
-	EffortSource   string          `json:"-"`
 	Tools          *[]string       `json:"tools"`
 	Skills         *[]string       `json:"skills"`
 	PermissionMode *string         `json:"permissionMode"`
@@ -202,15 +201,6 @@ func Read(r io.Reader) (Summary, error) {
 				var st Settings
 				if err := json.Unmarshal(raw, &st); err != nil {
 					return fail("(settings) cannot decode event: %v", err)
-				}
-				var details struct {
-					EffortSource string `json:"effortSource"`
-				}
-				if st.Details != nil {
-					if err := json.Unmarshal(st.Details, &details); err != nil {
-						return fail("(settings) cannot decode details: %v", err)
-					}
-					st.EffortSource = details.EffortSource
 				}
 				summary.Settings = &st
 			}

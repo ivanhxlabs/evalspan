@@ -16,6 +16,7 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/adapter"
 	"github.com/ivanhxlabs/evalspan/internal/capture"
 	"github.com/ivanhxlabs/evalspan/internal/check"
+	"github.com/ivanhxlabs/evalspan/internal/claudecode"
 	"github.com/ivanhxlabs/evalspan/internal/events"
 	"github.com/ivanhxlabs/evalspan/internal/fileio"
 	"github.com/ivanhxlabs/evalspan/internal/home"
@@ -120,7 +121,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		}
 		return t, errors.Join(err, setupErr)
 	}
-	if setupErr == nil {
+	if setupErr == nil && l.BuiltIn == nil {
 		if err := folders.Before(); err != nil {
 			setupErr = fmt.Errorf("the workspace couldn't be listed before the trial: %w", err)
 		}
@@ -151,21 +152,21 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	captured := &capture.Buffer{Limit: maxEvents}
 	stderr := &capture.Buffer{Limit: maxAdapterStderr}
 	var problems []string
+	var builtInErr error
 	if l.BuiltIn != nil {
 		raw := &evidenceWriter{file: output, cancel: cancel}
-		err := l.BuiltIn(ctx, l.Case, folders, raw, captured)
+		builtInErr = l.BuiltIn(ctx, l.Case, folders, raw, captured)
 		if saveErr := errors.Join(raw.err, output.Close()); saveErr != nil {
-			return t, errors.Join(err, fmt.Errorf("saving harness output: %w", saveErr))
+			return t, errors.Join(parent.Err(), builtInErr, fmt.Errorf("saving harness output: %w", saveErr))
 		}
 		var setup *SetupFailure
 		switch {
-		case parent.Err() != nil:
-		case errors.As(err, &setup):
-			return o.setupFailed(t, record, l, strings.Join(append([]string{err.Error()}, notes...), "; "))
+		case parent.Err() == nil && errors.As(builtInErr, &setup):
+			return o.setupFailed(t, record, l, strings.Join(append([]string{builtInErr.Error()}, notes...), "; "))
 		case ctx.Err() != nil:
-			problems = append(problems, fmt.Sprintf("adapter %q didn't finish within %s: %v", l.Target.Adapter, attemptTimeout, err))
-		case err != nil:
-			problems = append(problems, fmt.Sprintf("adapter %q failed: %v", l.Target.Adapter, err))
+			problems = append(problems, fmt.Sprintf("adapter %q didn't finish within %s: %v", l.Target.Adapter, attemptTimeout, builtInErr))
+		case builtInErr != nil:
+			problems = append(problems, fmt.Sprintf("adapter %q failed: %v", l.Target.Adapter, builtInErr))
 		default:
 			zero := 0
 			record.ExitCode = &zero
@@ -181,13 +182,13 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		problems = append(problems, launchProblems...)
 	}
 	if err := attempt.WriteFile("events.jsonl", captured.Bytes()); err != nil {
-		return t, err
+		return t, errors.Join(parent.Err(), builtInErr, err)
 	}
 	if err := attempt.WriteFile("adapter-stderr", stderr.Bytes()); err != nil {
-		return t, err
+		return t, errors.Join(parent.Err(), builtInErr, err)
 	}
 	if err := parent.Err(); err != nil {
-		return t, err
+		return t, errors.Join(err, builtInErr)
 	}
 	if captured.Truncated {
 		problems = append(problems, fmt.Sprintf("adapter events truncated at %d bytes", maxEvents))
@@ -205,9 +206,15 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	t.Answer = summary.Answer
 	if summary.Settings != nil {
 		t.Effort = summary.Settings.Effort
-		if t.Effort != nil && summary.Settings.EffortSource != "" {
-			source := summary.Settings.EffortSource
-			t.EffortSource = &source
+		if l.Target.Adapter == claudecode.Name && t.Effort != nil && summary.Settings.Details != nil {
+			var details struct {
+				EffortSource *string `json:"effortSource"`
+			}
+			if err := json.Unmarshal(summary.Settings.Details, &details); err != nil {
+				readErr = errors.Join(readErr, fmt.Errorf("invalid Claude Code settings details: %w", err))
+			} else {
+				t.EffortSource = details.EffortSource
+			}
 		}
 	}
 	t.Usage = summary.Usage

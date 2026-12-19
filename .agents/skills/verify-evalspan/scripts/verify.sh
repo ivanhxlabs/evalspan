@@ -316,11 +316,21 @@ cmd_claude() {
   rm -f "$run/fake-model/ready"
   "$run/bin/fake-model" --ca "$run/fake-model/ca.pem" --log "$run/evidence/fake-model.log" --ready "$run/fake-model/ready" "$@" \
     >/dev/null 2>"$run/fake-model/stderr" </dev/null &
-  echo $! >"$run/fake-model/pid"
-  for _ in $(seq 50); do [ -s "$run/fake-model/ready" ] && break; sleep 0.1; done
-  [ -s "$run/fake-model/ready" ] || die "the fake model service didn't start; see $run/fake-model/stderr"
-  local proxy access refresh ready tmp
-  ready=$(/usr/bin/python3 -I "$GUARD" "$run" ready) || die "fake model readiness validation failed; Claude disabled"
+  local pid=$! proxy access refresh ready tmp
+  echo "$pid" >"$run/fake-model/pid"
+  for _ in $(seq 50); do
+    if [ -s "$run/fake-model/ready" ] || ! kill -0 "$pid" 2>/dev/null; then break; fi
+    sleep 0.1
+  done
+  if [ ! -s "$run/fake-model/ready" ] || ! ready=$(/usr/bin/python3 -I "$GUARD" "$run" ready); then
+    if kill -0 "$pid" 2>/dev/null; then
+      stop_fake_model "$run"
+    fi
+    local status=0
+    wait "$pid" || status=$?
+    rm -f "$run/fake-model/pid" "$run/fake-model/ready"
+    die "fake model startup failed (exit $status); Claude disabled; see $run/fake-model/stderr"
+  fi
   proxy=$(printf '%s\n' "$ready" | sed -n '1p')
   access=$(printf '%s\n' "$ready" | sed -n '2p')
   refresh=$(printf '%s\n' "$ready" | sed -n '3p')
@@ -352,9 +362,7 @@ cmd_claude() {
   fi
   cat >"$run/harness-bin/claude" <<SPY
 #!/bin/sh
-ready=\$(/usr/bin/python3 -I '$GUARD' '$run' ready) || { echo 'verify: fake model validation failed; Claude disabled' >&2; exit 1; }
-proxy=\$(printf '%s\n' "\$ready" | sed -n '1p')
-[ "\${HTTPS_PROXY:-}" = "\$proxy" ] && [ "\${NODE_EXTRA_CA_CERTS:-}" = '$run/fake-model/ca.pem' ] || { echo 'verify: unsafe Claude environment' >&2; exit 1; }
+/usr/bin/python3 -I '$GUARD' '$run' spy || exit 1
 {
   echo "--- launch"
   echo "args: \$*"

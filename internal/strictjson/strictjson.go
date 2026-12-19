@@ -20,14 +20,25 @@ func DecodeRecord(data []byte, v any) error {
 	return decode(data, v, true)
 }
 
-func decode(data []byte, v any, record bool) error {
+func DecodeOpen(data []byte, v any) error {
+	if err := validate(data, nil, false); err != nil {
+		return err
+	}
+	return json.Unmarshal(data, v)
+}
+
+func validate(data []byte, t reflect.Type, record bool) error {
 	if !utf8.Valid(data) {
 		return errors.New("not valid UTF-8")
 	}
 	if err := checkSurrogates(data); err != nil {
 		return err
 	}
-	if err := checkKeys(data, reflect.TypeOf(v).Elem(), record); err != nil {
+	return checkKeys(data, t, record)
+}
+
+func decode(data []byte, v any, record bool) error {
+	if err := validate(data, reflect.TypeOf(v).Elem(), record); err != nil {
 		return err
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))

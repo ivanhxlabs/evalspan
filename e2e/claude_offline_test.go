@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-const signedIn = `echo '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"pro"}'`
+const signedIn = `echo '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"pro","apiProvider":"firstParty"}'`
 const goodResult = `echo '{"type":"result","is_error":false,"result":"Port Amsel"}'`
 
 func offlineClaude(t *testing.T, auth, prompt, fields string) (*claudeWorld, string) {
@@ -40,14 +40,80 @@ esac
 
 func TestClaudeRequiresTheConfirmedSignIn(t *testing.T) {
 	t.Parallel()
-	for _, next := range []string{`{"loggedIn":true,"authMethod":"api_key"}`, `{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"max"}`} {
+	for _, next := range []string{
+		`{"loggedIn":true,"authMethod":"api_key","subscriptionType":"pro","apiProvider":"firstParty"}`,
+		`{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"max","apiProvider":"firstParty"}`,
+		`{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"pro","apiProvider":"bedrock"}`,
+	} {
 		w, plan := offlineClaude(t, `if test -e "$log/checked"; then echo '`+next+`'; else touch "$log/checked"; `+signedIn+`; fi`, goodResult, "")
 		res, trial := w.runClaude(plan)
-		if res.exit != 3 || trial.Status != "setup error" {
+		if res.exit != 3 || trial.Status != "setup error" || !strings.Contains(res.terminal, "provider: firstParty") {
 			t.Fatalf("changed sign-in: exit %d, %+v", res.exit, trial)
 		}
 		if _, err := os.Stat(filepath.Join(w.bin, "prompts")); !os.IsNotExist(err) {
 			t.Fatalf("unexpected prompt launch: %v", err)
+		}
+	}
+}
+
+func TestClaudeOnlyCountsFilesCreatedAfterSignIn(t *testing.T) {
+	t.Parallel()
+	w, plan := offlineClaude(t, `touch preflight; `+signedIn, `touch prompted; `+goodResult, "")
+	w.writeSuite("evals/geo.json", suiteWith("", `{"name":"auth","type":"file_exists","path":"preflight"},
+		{"name":"prompt","type":"file_exists","path":"prompted"}`))
+	res, trial := w.runClaude(plan)
+	if res.exit != 1 || trial.Findings[0].Outcome != "failed" || trial.Findings[1].Outcome != "passed" {
+		t.Fatalf("exit %d, trial %+v", res.exit, trial)
+	}
+}
+
+func TestClaudeOversizedFinalResultInvalidatesEarlierAnswer(t *testing.T) {
+	t.Parallel()
+	w, plan := offlineClaude(t, signedIn, goodResult+`
+printf '{"type":"result","is_error":true,"result":"'
+dd if=/dev/zero bs=1048576 count=64 2>/dev/null | tr '\000' x
+echo '"}'`, "")
+	res, trial := w.runClaude(plan)
+	if res.exit != 3 || trial.Status != "incomplete" || trial.Answer != nil || trial.Findings[0].Outcome != "inconclusive" || trial.Problem == "" {
+		t.Fatalf("exit %d, trial %+v", res.exit, trial)
+	}
+}
+
+func TestClaudeSettingsComeFromInitialization(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		tools string
+		exit  int
+	}{
+		{`["Read"]`, 0},
+		{`"Read"`, 3},
+	} {
+		w, plan := offlineClaude(t, signedIn, `echo '{"type":"system","subtype":"init","tools":`+tc.tools+`,"skills":[],"permissionMode":"plan"}'
+`+goodResult, "")
+		res, trial := w.runClaude(plan)
+		if res.exit != tc.exit || tc.exit == 3 && trial.Status != "adapter error" {
+			t.Errorf("tools %s: exit %d, trial %+v", tc.tools, res.exit, trial)
+		}
+	}
+}
+
+func TestClaudeRepeatedResultsMustAgree(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		last   string
+		status string
+	}{
+		{`{"is_error":false,"result":"Port Amsel","extra":{"ok":true}}`, "completed"},
+		{`{"is_error":false,"result":"Other"}`, "adapter error"},
+		{`{"is_error":true,"result":"failure"}`, "incomplete"},
+		{`{"is_error":true,"is_error":false,"result":"Port Amsel"}`, "incomplete"},
+		{`{"is_error":false,"result":"Port Amsel","usage":{"input_tokens":1,"input_tokens":2}}`, "incomplete"},
+	} {
+		w, plan := offlineClaude(t, signedIn, goodResult+`; echo '{"type":"result",`+tc.last[1:]+`'`, "")
+		res, trial := w.runClaude(plan)
+		if trial.Status != tc.status || (tc.status == "completed" && res.exit != 0) ||
+			(tc.status != "completed" && (res.exit != 3 || trial.Answer != nil || trial.Findings[0].Outcome != "inconclusive")) {
+			t.Errorf("%s: exit %d, trial %+v", tc.last, res.exit, trial)
 		}
 	}
 }
@@ -101,6 +167,19 @@ func TestInterruptedTrialCleansUpBeforeExiting(t *testing.T) {
 	assertTrialRemoved(t, w)
 }
 
+func TestInterruptedTrialReportsLinkCleanupFailure(t *testing.T) {
+	t.Parallel()
+	w, plan := offlineClaude(t, signedIn, `rm "$HOME/.claude"; mkdir "$HOME/.claude"
+kill -INT "$PPID"; exec sleep 15`, "")
+	res := w.runAnswering("y\n", "--json", "1", "run", plan)
+	env := parseEnvelope(t, res.commandOutput)
+	expectError(t, env, res.commandOutput, 6, "batch_interrupted")
+	if !strings.Contains(env.Error.Message, "/.claude") {
+		t.Fatalf("missing cleanup failure: %s", res.stdout)
+	}
+	assertTrialRemoved(t, w)
+}
+
 func TestRawOutputStorageFailureStopsTheBatch(t *testing.T) {
 	t.Parallel()
 	w, plan := offlineClaude(t, signedIn, `dd if=/dev/zero bs=1024 count=512; `+goodResult, "")
@@ -147,7 +226,7 @@ func TestClaudeProgramEscapesOnlyForDisplay(t *testing.T) {
 
 func TestClaudeStatusMustEstablishSignIn(t *testing.T) {
 	t.Parallel()
-	for _, status := range []string{"{", "{}", `{"loggedIn":null}`, `{"loggedIn":"yes"}`} {
+	for _, status := range []string{"{", "{}", `{"loggedIn":null}`, `{"loggedIn":"yes"}`, `{"loggedIn":false,"loggedIn":true}`} {
 		w, plan := offlineClaude(t, "echo '"+status+"'", goodResult, "")
 		env, res := w.runJSON("preview", plan)
 		expectError(t, env, res, 5, "harness_signed_out")
@@ -212,6 +291,22 @@ func TestClaudeReportsBothSignInAndCleanupFailures(t *testing.T) {
 	}
 }
 
+func TestClaudeCleanupCannotFollowAReplacedHome(t *testing.T) {
+	t.Parallel()
+	w, plan := offlineClaude(t, signedIn, `mkdir "$log/other"
+ln -s "$(readlink "$HOME/.claude")" "$log/other/.claude"
+mv "$HOME" "$HOME.old"
+ln -s "$log/other" "$HOME"
+`+goodResult, "")
+	res, trial := w.runClaude(plan)
+	if res.exit != 3 || trial.Status != "adapter error" {
+		t.Fatalf("replaced home: exit %d, %+v", res.exit, trial)
+	}
+	if target, err := os.Readlink(filepath.Join(w.bin, "other", ".claude")); err != nil || target != filepath.Join(w.home(), ".claude") {
+		t.Fatalf("unrelated link changed: %q, %v", target, err)
+	}
+}
+
 func TestClaudeReportsBothExecutionAndCleanupFailures(t *testing.T) {
 	t.Parallel()
 	w, plan := offlineClaude(t, signedIn, `rm "$HOME/.claude"; mkdir "$HOME/.claude"
@@ -227,11 +322,22 @@ exit 1`, "")
 
 func TestClaudeDescendantCannotKeepTheTrialOpen(t *testing.T) {
 	t.Parallel()
-	w, plan := offlineClaude(t, signedIn, "sleep 15 &\n"+goodResult, "")
-	start := time.Now()
-	res, trial := w.runClaude(plan)
-	assertTrialRemoved(t, w)
-	if res.exit != 3 || time.Since(start) > 10*time.Second {
-		t.Fatalf("inherited pipe: exit %d after %s, %+v", res.exit, time.Since(start), trial)
+	for _, code := range []string{"0", "7"} {
+		t.Run("exit-"+code, func(t *testing.T) {
+			t.Parallel()
+			w, plan := offlineClaude(t, signedIn, `(sleep 0.6; touch "$log/survived"; sleep 15) &
+`+goodResult+`; exit `+code, "")
+			start := time.Now()
+			res, trial := w.runClaude(plan)
+			assertTrialRemoved(t, w)
+			if res.exit != 3 || trial.Answer != nil || trial.Status != "incomplete" || time.Since(start) > 10*time.Second ||
+				code != "0" && !strings.Contains(trial.Problem, "exit status "+code) {
+				t.Fatalf("inherited pipe: exit %d after %s, %+v", res.exit, time.Since(start), trial)
+			}
+			time.Sleep(800 * time.Millisecond)
+			if _, err := os.Stat(filepath.Join(w.bin, "survived")); !os.IsNotExist(err) {
+				t.Fatalf("descendant survived: %v", err)
+			}
+		})
 	}
 }
