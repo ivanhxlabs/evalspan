@@ -40,6 +40,10 @@ func readWorkspaceRecord(t *testing.T, path string) workspaceRecord {
 	return r
 }
 
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
 func suiteWith(caseFields, checks string) string {
 	if checks == "" {
 		checks = `{"name": "names-capital", "type": "regex", "pattern": "Port Amsel"}`
@@ -355,8 +359,8 @@ func TestThePreviewListsEverySetupScriptAndHowItRuns(t *testing.T) {
 	t.Parallel()
 	s, replay, planPath := workspaceSetup(t)
 	marker := filepath.Join(s.dir, "setup-ran")
-	s.writeFile("evals/setup.sh", "touch "+marker+"\n", 0o600)
-	s.writeFile("evals/second.sh", "touch "+marker+"\n", 0o600)
+	s.writeFile("evals/setup.sh", "touch "+shellQuote(marker)+"\n", 0o600)
+	s.writeFile("evals/second.sh", "touch "+shellQuote(marker)+"\n", 0o600)
 	s.writeSuite("evals/geo.json", `{"version": 1, "evals": [
 	  {"id": 7, "prompt": "Say Port Amsel.", "setup": "setup.sh", "checks": [{"name": "c", "type": "regex", "pattern": "Port Amsel"}]},
 	  {"id": 8, "prompt": "Say Port Amsel.", "setup": "second.sh", "checks": [{"name": "c", "type": "regex", "pattern": "Port Amsel"}]},
@@ -686,9 +690,9 @@ func TestASetupScriptSwappedForALinkAfterThePreviewNeverRuns(t *testing.T) {
 			t.Parallel()
 			s, _, planPath := workspaceSetup(t)
 			marker := filepath.Join(s.dir, "outside-ran")
-			outside := s.writeFile("outside/second.sh", "touch "+marker+"\n", 0o600)
-			s.writeFile("evals/second.sh", "touch "+marker+"\n", 0o600)
-			s.writeFile("evals/swap.sh", "cd "+filepath.Join(s.dir, "evals")+"\nOUTSIDE="+outside+"\n"+tc.swap+"\n", 0o600)
+			outside := s.writeFile("outside/second.sh", "touch "+shellQuote(marker)+"\n", 0o600)
+			s.writeFile("evals/second.sh", "touch "+shellQuote(marker)+"\n", 0o600)
+			s.writeFile("evals/swap.sh", "cd "+shellQuote(filepath.Join(s.dir, "evals"))+"\nOUTSIDE="+shellQuote(outside)+"\n"+tc.swap+"\n", 0o600)
 			s.writeSuite("evals/geo.json", `{"version": 1, "evals": [
 			  {"id": 7, "prompt": "Say Port Amsel.", "setup": "swap.sh", "checks": [{"name": "c", "type": "regex", "pattern": "Port Amsel"}]},
 			  {"id": 8, "prompt": "Say Port Amsel.", "setup": "second.sh", "checks": [{"name": "c", "type": "regex", "pattern": "Port Amsel"}]}
@@ -722,7 +726,7 @@ func TestAnInputSwappedForALinkAfterThePreviewIsNeverCopied(t *testing.T) {
 			s, replay, planPath := workspaceSetup(t)
 			record := replay.recordWorkspace(answerEvents("Port Amsel"), nil)
 			secret := s.writeFile("outside/secret.txt", "invented secret\n", 0o600)
-			s.writeFile("evals/swap.sh", "cd "+filepath.Join(s.dir, "evals")+"\nSECRET="+secret+"\n"+tc.swap+"\n", 0o600)
+			s.writeFile("evals/swap.sh", "cd "+shellQuote(filepath.Join(s.dir, "evals"))+"\nSECRET="+shellQuote(secret)+"\n"+tc.swap+"\n", 0o600)
 			s.writeSuite("evals/geo.json", `{"version": 1, "evals": [
 			  {"id": 7, "prompt": "Say Port Amsel.", "setup": "swap.sh", "checks": [{"name": "c", "type": "regex", "pattern": "Port Amsel"}]},
 			  {"id": 8, "prompt": "Say Port Amsel.", "files": ["fixtures/notes.txt"], "checks": [{"name": "c", "type": "regex", "pattern": "Port Amsel"}]}
