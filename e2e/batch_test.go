@@ -254,6 +254,7 @@ func TestShowRejectsDamagedResults(t *testing.T) {
 		strings.Replace(original, `"failed":0`, `"failed":1`, 1),
 		strings.Replace(original, `"findings":`, `"lost":`, 1),
 		strings.Replace(original, `"outcome":"passed"`, `"outcome":"failed"`, 1),
+		strings.Replace(original, `"cost":0,`, `"cost":null,`, 1),
 	} {
 		if err := os.WriteFile(filepath.Join(r.Folder, "result.json"), []byte(broken), 0o600); err != nil {
 			t.Fatal(err)
