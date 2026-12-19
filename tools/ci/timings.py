@@ -112,13 +112,18 @@ def report(ids):
                                       if j["conclusion"] not in ("success", "skipped"))
         print(f'| [{run}]({info["url"]}) | {profile} | {revision} | {result} | {cache} |')
     before, after = samples.values()
-    a, b = before["Workflow"], after["Workflow"]
-    require(min(len(a), len(b)) >= 5, "need five green runs per side")
-    require(min(a + b) > 0, "invalid workflow duration")
-    target = median(a) / 100
-    print(f"\n{event}: {median(a)/median(b):.2f}×; target {target:g}s; gap {max(0, median(b)-target):g}s.")
-    print("Ranges overlap or worse; investigate noise." if min(a) <= max(b) else "After range entirely below before.")
-    print(f"\n| Seconds: median (range) | Before (n={len(a)}) | After (n={len(b)}) |\n|---|---|---|")
+    before_seconds, after_seconds = before["Workflow"], after["Workflow"]
+    require(min(len(before_seconds), len(after_seconds)) >= 5, "need five green runs per side")
+    require(min(before_seconds + after_seconds) > 0, "invalid workflow duration")
+    target_seconds = median(before_seconds) / 100
+    ratio = median(before_seconds) / median(after_seconds)
+    gap = max(0, median(after_seconds) - target_seconds)
+    print(f"\n{event}: {ratio:.2f}×; target {target_seconds:g}s; gap {gap:g}s.")
+    if min(before_seconds) <= max(after_seconds):
+        print("Ranges overlap or worse; investigate noise.")
+    else:
+        print("After range entirely below before.")
+    print(f"\n| Seconds: median (range) | Before (n={len(before_seconds)}) | After (n={len(after_seconds)}) |\n|---|---|---|")
     for key in ["Workflow"] + sorted((before.keys() | after.keys()) - {"Workflow"}, key=lambda k: (k.count(' / '), k)):
         label = key.replace("|", "\\|")
         print(f"| {label} | {cell(before.get(key))} | {cell(after.get(key))} |")
