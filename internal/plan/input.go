@@ -1,0 +1,129 @@
+package plan
+
+import (
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+
+	"github.com/ivanhxlabs/evalspan/internal/fileio"
+)
+
+type Input struct {
+	Entry string `json:"entry"`
+	Root  string `json:"root"`
+	From  string `json:"from"`
+	To    string `json:"to"`
+	Dir   bool   `json:"dir"`
+
+	previewed map[string]os.FileInfo
+	protected []os.FileInfo
+}
+
+func readInput(dir, entry string) (Input, error) {
+	real, err := within(dir, entry)
+	if err != nil {
+		return Input{}, err
+	}
+	info, err := os.Lstat(real)
+	if err != nil {
+		return Input{}, fmt.Errorf("%q can't be read: %w", entry, err)
+	}
+	in := Input{Entry: entry, Root: dir, From: real, To: entry, Dir: info.IsDir(), previewed: map[string]os.FileInfo{".": info}}
+	if !in.Dir && !info.Mode().IsRegular() {
+		return Input{}, fmt.Errorf("%q is neither a file nor a folder", entry)
+	}
+	if in.Dir {
+		err := filepath.WalkDir(real, func(p string, d os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			rel, err := filepath.Rel(real, p)
+			if err != nil {
+				return err
+			}
+			if !d.IsDir() && !d.Type().IsRegular() {
+				return fmt.Errorf("%q holds %q, which is neither a file nor a folder", entry, rel)
+			}
+			in.previewed[filepath.ToSlash(rel)], err = d.Info()
+			return err
+		})
+		if err != nil {
+			return Input{}, err
+		}
+	}
+	return in, nil
+}
+
+func (in Input) Walk(visit func(rel string, file *os.File, mode fs.FileMode) error) error {
+	src, entry, err := openSource(in.Root, in.Entry, in.From)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = src.Close() }()
+	seen := make(map[string]bool, len(in.previewed))
+	err = fs.WalkDir(src.FS(), filepath.ToSlash(entry), func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(entry, filepath.FromSlash(p))
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		seen[rel] = true
+		if d.IsDir() {
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			if err := in.verify(rel, info); err != nil {
+				return err
+			}
+			return visit(rel, nil, info.Mode())
+		}
+		file, err := fileio.OpenRegular(src, p)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = file.Close() }()
+		info, err := file.Stat()
+		if err != nil {
+			return err
+		}
+		if err := in.verify(rel, info); err != nil {
+			return err
+		}
+		return visit(rel, file, info.Mode())
+	})
+	if err != nil {
+		return err
+	}
+	for _, rel := range slices.Sorted(maps.Keys(in.previewed)) {
+		if !seen[rel] {
+			return fmt.Errorf("%q is missing since the preview", in.suitePath(rel))
+		}
+	}
+	return nil
+}
+
+func (in Input) suitePath(rel string) string { return path.Join(in.Entry, rel) }
+
+func (in Input) verify(rel string, info os.FileInfo) error {
+	for _, private := range in.protected {
+		if os.SameFile(info, private) {
+			return fmt.Errorf("input %q holds %s, which a trial must never see", in.Entry, private.Name())
+		}
+	}
+	before, ok := in.previewed[rel]
+	if !ok {
+		return fmt.Errorf("%q appeared after preview", in.suitePath(rel))
+	}
+	if !unchanged(before, info) {
+		return fmt.Errorf("%q changed after preview", in.suitePath(rel))
+	}
+	return nil
+}

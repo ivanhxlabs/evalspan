@@ -137,7 +137,11 @@ func recordAndWriteWorkspace(run *runFixture, workspace string) error {
 	}
 	if run.RecordWorkspaceTo != "" {
 		seen := map[string]string{}
+		dirs := []string{}
 		err := fs.WalkDir(root.FS(), ".", func(path string, d fs.DirEntry, err error) error {
+			if err == nil && d.IsDir() && path != "." {
+				dirs = append(dirs, path)
+			}
 			if err != nil || !d.Type().IsRegular() {
 				return err
 			}
@@ -155,7 +159,7 @@ func recordAndWriteWorkspace(run *runFixture, workspace string) error {
 		if err != nil {
 			return err
 		}
-		record, err := json.Marshal(map[string]any{"workspace": workspace, "home": os.Getenv("HOME"), "files": seen})
+		record, err := json.Marshal(map[string]any{"workspace": workspace, "home": os.Getenv("HOME"), "files": seen, "dirs": dirs})
 		if err != nil {
 			return err
 		}

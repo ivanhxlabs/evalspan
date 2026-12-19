@@ -205,7 +205,7 @@ func Read(path string) (*Plan, error) {
 			in := &c.Inputs[i]
 			in.protected = protected
 			for rel, info := range in.previewed {
-				if err := in.Verify(rel, info); err != nil {
+				if err := in.verify(rel, info); err != nil {
 					return fail("case %s: %v", c.Ref(), err)
 				}
 			}
