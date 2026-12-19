@@ -548,7 +548,7 @@ Never pass `--dangerously-bypass-hook-trust`.
 - **Location:** `~/.evalspan/batches/`, folders `0700` and files `0600`. Never inside a project.
 - **`EVALSPAN_HOME`** moves all of `~/.evalspan`, including adapter registrations. A folder inside a Git repository is refused.
 - **Owned by you alone:** EvalSpan refuses its folder, or a file in it, when another account owns it or the group or others can write it. Others may read it; the next write makes the folder `0700` again.
-- **Saved unchanged:** prompts, responses, harness output, events, changed files, grades, what each judge received, and exact copies of the skill, agents and cases. EvalSpan never reads sign-in files or saves environment values. Nothing is deleted automatically.
+- **Saved unchanged:** prompts, responses, harness output, events, changed files, grades, what each judge received, and exact copies of the skill, agents and cases. EvalSpan never reads sign-in files or saves the maintainer's environment values. A case's own `env` values stay in its exact copy and nowhere else. Nothing is deleted automatically.
 - **Scrubbed:** excerpts in a report, and evidence sent to a judge, for common secret formats plus `sensitivePatterns`. Each removal leaves a visible label. If scrubbing fails, the excerpt is left out or the check is a grader error. The scrubber's version is saved with each judge grade. Codex CLI's account ID and email must be removed too.
 - **Not scrubbed:** `show` and the dashboard.
 - **The Markdown report contains** names, versions, settings, results, counts, changes, which agent asked for which tool, refusals, gaps, exceptions and evidence IDs. It leaves out prompts, responses, source, paths, commands and grader explanations. `--excerpt EVIDENCE` adds one scrubbed item.
