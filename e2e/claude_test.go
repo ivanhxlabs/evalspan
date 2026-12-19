@@ -445,8 +445,6 @@ func TestClaudeCodeStartsFromTheTrialsZshEnvironment(t *testing.T) {
 
 func TestASimultaneousRefreshLeavesBothSignedIn(t *testing.T) {
 	t.Parallel()
-	// Linux can refresh during auth status. Expire the fake token only once
-	// the confirmed trial has reached -p, then release both real processes.
 	w := newClaudeWorld(t, false, "--reply", "Port Amsel", "--refresh-delay", "4s")
 	spy := w.spyOnClaude()
 	w.writeFile("spy.log.hold", "", 0o600)
@@ -975,8 +973,6 @@ func TestATrialWritesIntoTheMaintainersOwnClaudeFolder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Known side effect recorded in ADR 0007 and tracked in #209: the trial's
-	// Claude Code backs up its own .claude.json into the maintainer's folder.
 	if len(entries) < 2 {
 		t.Errorf("the trial no longer writes a backup into the maintainer's .claude; update ADR 0007 and #209: %v", entries)
 	}

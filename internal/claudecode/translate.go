@@ -171,7 +171,6 @@ func (t *translator) finish(ctxErr, scanErr, waitErr error) {
 		}
 		t.emit(u)
 	}
-	// A model conflict invalidates the trial, not the usage already emitted.
 	if t.conflict != nil {
 		t.err = errors.Join(t.err, t.conflict)
 		return

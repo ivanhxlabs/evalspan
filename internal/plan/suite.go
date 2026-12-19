@@ -90,8 +90,6 @@ type Case struct {
 	Checks      []check.Regex     `json:"checks"`
 }
 
-// Keep the checked bytes across confirmation and all repetitions. A later
-// replacement of the suite's script must not change what Bash runs.
 func readSetup(dir, rel string) ([]byte, error) {
 	root, err := os.OpenRoot(dir)
 	if err != nil {

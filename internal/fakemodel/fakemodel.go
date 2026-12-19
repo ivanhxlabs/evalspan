@@ -244,7 +244,6 @@ func (s *Service) messages(host string, r *http.Request, body []byte) (int, stri
 	s.mu.Lock()
 	authorized := r.Header.Get("Authorization") == "Bearer "+accessToken(s.generation)
 	s.mu.Unlock()
-	// Omitted fields keep their defaults; explicit nulls are invalid.
 	req := &struct {
 		Model  *string `json:"model"`
 		Stream *bool   `json:"stream"`

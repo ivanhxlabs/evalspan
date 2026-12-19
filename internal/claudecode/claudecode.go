@@ -316,8 +316,6 @@ func (h *Harness) Prepare(ctx context.Context, req Request) (*Prepared, error) {
 			return fail(err)
 		}
 	}
-	// Keep Claude's socket paths short even on macOS, where TMPDIR can
-	// already consume most of the Unix socket path limit.
 	p.claudeTmp, err = os.MkdirTemp("/tmp", "cc-")
 	if err != nil {
 		return fail(err)
@@ -361,8 +359,6 @@ func (p *Prepared) runSetup(parent context.Context) error {
 			cmd.Env = append(cmd.Env, k+"="+v)
 		}
 	}
-	// Output goes to the null device, never a pipe: a process the script leaves
-	// running would hold a pipe open and turn a finished setup into a failure.
 	cmd.SysProcAttr = &unix.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return unix.Kill(-cmd.Process.Pid, unix.SIGKILL) }
 	cmd.WaitDelay = 2 * time.Second
@@ -467,8 +463,6 @@ func (p *Prepared) Args() []string {
 func (p *Prepared) Run(ctx context.Context, events io.Writer) error {
 	cmd := p.launch(ctx, p.Args()...)
 	cmd.Stdin = strings.NewReader(p.req.Prompt)
-	// Let os/exec own the OS pipe so WaitDelay can close it even when a
-	// descendant inherited stdout. Save every byte before translating it.
 	reader, writer := io.Pipe()
 	cmd.Stdout = io.MultiWriter(p.req.HarnessOutput, writer)
 	if err := cmd.Start(); err != nil {
@@ -483,7 +477,6 @@ func (p *Prepared) Run(ctx context.Context, events io.Writer) error {
 		for sc.Scan() {
 			tr.line(sc.Bytes())
 		}
-		// An oversized line stops translation, not raw evidence capture.
 		_, drainErr := io.Copy(io.Discard, reader)
 		scanned <- errors.Join(sc.Err(), drainErr)
 	}()

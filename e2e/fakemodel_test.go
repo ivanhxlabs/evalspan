@@ -95,7 +95,6 @@ func TestTheFakeServiceRejectsInvalidAndOversizedRequests(t *testing.T) {
 	}
 	const limit = 64 << 20
 	prefix := `{"model":"m"}`
-	// Use chunked bodies so neither boundary depends on Content-Length.
 	post("/v1/messages", io.MultiReader(strings.NewReader(prefix), io.LimitReader(spaceReader{}, int64(limit-len(prefix)))), http.StatusOK)
 	post("/v1/messages", io.MultiReader(strings.NewReader(prefix), io.LimitReader(spaceReader{}, int64(limit+1-len(prefix)))), http.StatusRequestEntityTooLarge)
 	post("/oauth/token", strings.NewReader(`{"refresh_token":"`+f.refreshToken+`"}`), http.StatusOK)

@@ -11,8 +11,6 @@ import (
 const signedIn = `echo '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"pro"}'`
 const goodResult = `echo '{"type":"result","is_error":false,"result":"Port Amsel"}'`
 
-// Exercise process and stream failures that the fake model can't induce in a
-// real harness. Nothing delegates to an installed Claude or uses a sign-in.
 func offlineClaude(t *testing.T, auth, prompt, fields string) (*claudeWorld, string) {
 	t.Helper()
 	if _, err := os.Stat("/bin/zsh"); os.IsNotExist(err) {

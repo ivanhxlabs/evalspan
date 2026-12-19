@@ -262,8 +262,6 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// Keep storage errors separate from the harness exit: os/exec can report
-// only the exit status when both the child and its stdout copy fail.
 type evidenceWriter struct {
 	file   *os.File
 	cancel context.CancelFunc
