@@ -472,8 +472,8 @@ func formatResult(r batch.Result) string {
 				fmt.Fprintf(&b, "  effort: %s\n", terminalText(*t.Effort))
 			}
 			if u := trialusage.Read(t.Usage, t.CostUnknown); u.Reported {
-				fmt.Fprintf(&b, "  usage: %s input and %s output tokens, cost %s\n", count(u.Counts.InputTokens), count(u.Counts.OutputTokens), cost(u))
-			} else if u.Known {
+				fmt.Fprintf(&b, "  usage: %s input and %s output tokens, cost %s\n", count(u.Totals.InputTokens), count(u.Totals.OutputTokens), cost(u))
+			} else if u.Recorded {
 				fmt.Fprintf(&b, "  usage: unknown: %s\n", terminalText(u.CostUnknown))
 			}
 		}
@@ -494,13 +494,13 @@ func count(n *int64) string {
 }
 
 func cost(u trialusage.Reading) string {
-	if u.Counts.Cost == nil {
+	if u.Totals.Cost == nil {
 		return "unknown: " + terminalText(u.CostUnknown)
 	}
-	text := "$" + strconv.FormatFloat(*u.Counts.Cost, 'f', -1, 64)
-	if u.Counts.Estimated == nil {
+	text := "$" + strconv.FormatFloat(*u.Totals.Cost, 'f', -1, 64)
+	if u.Totals.Estimated == nil {
 		text += " (estimate status unknown)"
-	} else if *u.Counts.Estimated {
+	} else if *u.Totals.Estimated {
 		text += " (estimated)"
 	}
 	return text

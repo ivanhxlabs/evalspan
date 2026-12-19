@@ -327,19 +327,12 @@ func addUsage(total *Usage, u Usage) (*Usage, error) {
 		return &u, nil
 	}
 	sum := Usage{}
-	for _, f := range []struct {
-		name      string
-		a, b, out **int64
-	}{{"token", &total.InputTokens, &u.InputTokens, &sum.InputTokens}, {"token", &total.OutputTokens, &u.OutputTokens, &sum.OutputTokens}} {
-		a, b := *f.a, *f.b
-		if a == nil || b == nil {
-			continue
-		}
-		if *a > math.MaxInt64-*b {
-			return nil, fmt.Errorf("%s %w", f.name, ErrUsageRange)
-		}
-		n := *a + *b
-		*f.out = &n
+	var err error
+	if sum.InputTokens, err = addTokens(total.InputTokens, u.InputTokens); err != nil {
+		return nil, err
+	}
+	if sum.OutputTokens, err = addTokens(total.OutputTokens, u.OutputTokens); err != nil {
+		return nil, err
 	}
 	if total.Cost != nil && u.Cost != nil {
 		c := *total.Cost + *u.Cost
@@ -357,6 +350,17 @@ func addUsage(total *Usage, u Usage) (*Usage, error) {
 		sum.Estimated = total.Estimated
 	}
 	return &sum, nil
+}
+
+func addTokens(a, b *int64) (*int64, error) {
+	if a == nil || b == nil {
+		return nil, nil
+	}
+	if *a > math.MaxInt64-*b {
+		return nil, fmt.Errorf("token %w", ErrUsageRange)
+	}
+	n := *a + *b
+	return &n, nil
 }
 
 func readMissing(raw json.RawMessage, schema map[string]validator) (map[string]bool, error) {

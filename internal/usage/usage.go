@@ -70,16 +70,16 @@ func Check(u *events.Usage, costUnknown *string) error {
 }
 
 type Reading struct {
-	Known       bool
+	Recorded    bool
 	Reported    bool
-	Counts      events.Usage
+	Totals      events.Usage
 	CostUnknown string
 }
 
 func Read(u *events.Usage, costUnknown *string) Reading {
-	r := Reading{Known: u != nil || costUnknown != nil, Reported: u != nil}
+	r := Reading{Recorded: u != nil || costUnknown != nil, Reported: u != nil}
 	if u != nil {
-		r.Counts = *u
+		r.Totals = *u
 	}
 	if costUnknown != nil {
 		r.CostUnknown = *costUnknown
