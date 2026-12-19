@@ -122,19 +122,30 @@ func TestUsageTotalsCannotOverflow(t *testing.T) {
 			t.Errorf("overflowing %s: exit %d, trial %+v", usage, res.exit, trial)
 		}
 	}
+	trial, _, res := runEvents(t, []string{evStart, evSettings, evAnswer, evUsage, evUsage, evEnd}, 0)
+	if res.exit != 0 || trial.Status != "completed" || !strings.Contains(res.stdout, `"usage":{"inputTokens":24,"outputTokens":14,"cost":0.004,"estimated":true}`) {
+		t.Errorf("control: two valid usage events: exit %d, trial %+v\n%s", res.exit, trial, res.stdout)
+	}
 }
 
 func TestUnknownEstimateStatusStaysUnknown(t *testing.T) {
 	t.Parallel()
-	usage := strings.Replace(evUsage, `"estimated":true`, `"missing":["estimated"]`, 1)
-	s := newSandbox(t)
-	s.newReplayAdapter("replay", []string{evStart, evSettings, evAnswer, usage, evEnd}, "", 0).register("replay")
-	plan := s.writePlan("plan.json", planFor(s.writeSuite("evals/geo.json", oneCaseSuite), "replay"))
-	res := s.runAnswering("y\n", "--json", "1", "run", plan)
-	r := decodeResult(t, res.stdout)
-	shown := s.run("show", r.Batch)
-	if res.exit != 0 || !strings.Contains(res.stdout, `"estimated":null`) || shown.exit != 0 || !strings.Contains(shown.stdout, "$0.002 (estimate status unknown)") {
-		t.Fatalf("JSON: %s\nplain: %s", res.stdout, shown.stdout)
+	unknown := strings.Replace(evUsage, `"estimated":true`, `"missing":["estimated"]`, 1)
+	for _, tc := range []struct {
+		name, usage, json, plain string
+	}{
+		{"unknown", unknown, `"estimated":null`, "$0.002 (estimate status unknown)"},
+		{"estimated (control)", evUsage, `"estimated":true`, "$0.002 (estimated)"},
+	} {
+		s := newSandbox(t)
+		s.newReplayAdapter("replay", []string{evStart, evSettings, evAnswer, tc.usage, evEnd}, "", 0).register("replay")
+		plan := s.writePlan("plan.json", planFor(s.writeSuite("evals/geo.json", oneCaseSuite), "replay"))
+		res := s.runAnswering("y\n", "--json", "1", "run", plan)
+		r := decodeResult(t, res.stdout)
+		shown := s.run("show", r.Batch)
+		if res.exit != 0 || !strings.Contains(res.stdout, tc.json) || shown.exit != 0 || !strings.Contains(shown.stdout, tc.plain) {
+			t.Errorf("%s: JSON: %s\nplain: %s", tc.name, res.stdout, shown.stdout)
+		}
 	}
 }
 
