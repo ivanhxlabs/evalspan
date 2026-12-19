@@ -197,12 +197,14 @@ func Read(r io.Reader) (Summary, error) {
 		}
 		switch kind {
 		case "settings":
+			var st Settings
+			if err := json.Unmarshal(raw, &st); err != nil {
+				return fail("(settings) cannot decode event: %v", err)
+			}
 			if summary.Settings == nil {
-				var st Settings
-				if err := json.Unmarshal(raw, &st); err != nil {
-					return fail("(settings) cannot decode event: %v", err)
-				}
 				summary.Settings = &st
+			} else if err := summary.Settings.merge(st); err != nil {
+				return fail("(settings) %v", err)
 			}
 		case "usage":
 			var u Usage
@@ -272,6 +274,41 @@ func Read(r io.Reader) (Summary, error) {
 		return summary, &Error{Message: fmt.Sprintf("events couldn't be read: %v", err)}
 	}
 	return summary, nil
+}
+
+func (s *Settings) merge(later Settings) error {
+	if err := mergeField("effort", &s.Effort, later.Effort); err != nil {
+		return err
+	}
+	if err := mergeField("tools", &s.Tools, later.Tools); err != nil {
+		return err
+	}
+	if err := mergeField("skills", &s.Skills, later.Skills); err != nil {
+		return err
+	}
+	if err := mergeField("permissionMode", &s.PermissionMode, later.PermissionMode); err != nil {
+		return err
+	}
+	if s.Model == nil {
+		s.Model = later.Model
+	}
+	return nil
+}
+
+func mergeField[T any](name string, have **T, later *T) error {
+	if later == nil {
+		return nil
+	}
+	if *have == nil {
+		*have = later
+		return nil
+	}
+	a, _ := json.Marshal(*have)
+	b, _ := json.Marshal(later)
+	if !bytes.Equal(a, b) {
+		return fmt.Errorf("reports conflicting %s %s and %s", name, a, b)
+	}
+	return nil
 }
 
 func addUsage(total *Usage, u Usage) (*Usage, error) {

@@ -68,6 +68,10 @@ func TestEventsAreReadStrictly(t *testing.T) {
 		says   string
 	}{
 		{"conflicting models", []string{evStart, strings.Replace(evSettings, "model-1", "model-2", 1), evSettings, evAnswer, evEnd}, "conflicting models"},
+		{"conflicting effort", []string{evStart, evSettings, strings.Replace(evSettings, `"effort":"low"`, `"effort":"high"`, 1), evAnswer, evEnd}, "conflicting effort"},
+		{"conflicting tools", []string{evStart, evSettings, strings.Replace(evSettings, `["Read"]`, `["Read","Bash"]`, 1), evAnswer, evEnd}, "conflicting tools"},
+		{"conflicting skills", []string{evStart, evSettings, strings.Replace(evSettings, `"skills":[]`, `"skills":["notes"]`, 1), evAnswer, evEnd}, "conflicting skills"},
+		{"conflicting permission mode", []string{evStart, evSettings, strings.Replace(evSettings, `"default"`, `"plan"`, 1), evAnswer, evEnd}, "conflicting permissionMode"},
 		{"conflicting answers", []string{evStart, strings.Replace(evAnswer, "Port Amsel", "Lindmark", 1), evAnswer, evEnd}, "conflicting final answers"},
 		{"unknown event", []string{evStart, `{"type":"thought","text":"hm"}`, evAnswer, evEnd}, `unknown type "thought"`},
 		{"unpaired surrogate", []string{evStart, `"{\"type\":\"message\",\"agent\":\"caller\",\"text\":\"\\ud800\",\"final\":true}"`, evEnd}, "unpaired UTF-16"},
@@ -86,7 +90,7 @@ func TestEventsAreReadStrictly(t *testing.T) {
 	}
 	t.Run("no fault", func(t *testing.T) {
 		t.Parallel()
-		for _, events := range [][]string{allNineEvents, {evStart, evSettings, evAnswer, evEnd}} {
+		for _, events := range [][]string{allNineEvents, {evStart, evSettings, evAnswer, evEnd}, {evStart, evSettings, evSettings, evAnswer, evEnd}} {
 			trial, r, res := runEvents(t, events, 0)
 			if res.exit != 0 || r.Outcome != "passed" || trial.Status != "completed" || len(trial.Findings) != 1 || trial.Findings[0].Outcome != "passed" {
 				t.Errorf("exit %d outcome %q, trial %+v", res.exit, r.Outcome, trial)
@@ -107,6 +111,24 @@ func TestEventsAreReadStrictly(t *testing.T) {
 				t.Errorf("findings %+v, want names-capital inconclusive", trial.Findings)
 			}
 		})
+	}
+}
+
+func TestALaterSettingsEventFillsAFieldTheFirstLeftOut(t *testing.T) {
+	t.Parallel()
+	noEffort := strings.Replace(evSettings, `"effort":"low"`, `"missing":["effort"]`, 1)
+	for _, tc := range []struct {
+		name   string
+		events []string
+		effort string
+	}{
+		{"filled later", []string{evStart, noEffort, evSettings, evAnswer, evEnd}, `"effort":"low"`},
+		{"never reported (control)", []string{evStart, noEffort, noEffort, evAnswer, evEnd}, `"effort":null`},
+	} {
+		trial, _, res := runEvents(t, tc.events, 0)
+		if res.exit != 0 || trial.Status != "completed" || !strings.Contains(res.stdout, tc.effort) {
+			t.Errorf("%s: exit %d, trial %+v\n%s", tc.name, res.exit, trial, res.stdout)
+		}
 	}
 }
 
