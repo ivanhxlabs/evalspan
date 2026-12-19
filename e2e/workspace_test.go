@@ -10,6 +10,7 @@ import (
 )
 
 type workspaceRecord struct {
+	Home      string            `json:"home"`
 	Workspace string            `json:"workspace"`
 	Files     map[string]string `json:"files"`
 }
@@ -145,14 +146,19 @@ func TestDestinationsMoveOneInputAndThePromptIsNeverRewritten(t *testing.T) {
 	s.writePlan("plan.json", strings.Replace(planFor("evals/geo.json", "replay"), `"file": "evals/geo.json"`,
 		`"file": "evals/geo.json", "destinations": {"fixtures/notes.txt": "docs/brief.txt"}`, 1))
 	sent := replay.requestsSent()
-	var req struct {
-		Prompt string `json:"prompt"`
+	if len(sent) != 2 {
+		t.Fatalf("got %d requests, want relocated and original", len(sent))
 	}
-	if err := json.Unmarshal([]byte(sent[len(sent)-1]), &req); err != nil {
-		t.Fatal(err)
-	}
-	if req.Prompt != "Read fixtures/notes.txt and say what the capital of Veloria is." {
-		t.Errorf("prompt was rewritten to %q", req.Prompt)
+	for i, line := range sent {
+		var req struct {
+			Prompt string `json:"prompt"`
+		}
+		if err := json.Unmarshal([]byte(line), &req); err != nil {
+			t.Fatal(err)
+		}
+		if req.Prompt != "Read fixtures/notes.txt and say what the capital of Veloria is." {
+			t.Errorf("request %d: prompt was rewritten to %q", i+1, req.Prompt)
+		}
 	}
 
 	var p struct {
@@ -278,6 +284,13 @@ func TestTheSetupScriptGetsOnlyASmallFixedEnvironment(t *testing.T) {
 		t.Errorf("the setup script's environment lacks PATH or TERM: %q", seen.Files["env-names.txt"])
 	}
 	home := seen.Files["home.txt"]
+	var req struct{ Home string }
+	if err := json.Unmarshal([]byte(replay.requestsSent()[0]), &req); err != nil {
+		t.Fatal(err)
+	}
+	if seen.Home != home || req.Home != home {
+		t.Errorf("setup HOME %q, adapter HOME %q, request home %q", home, seen.Home, req.Home)
+	}
 	if home == "" || home == s.env["HOME"] || strings.HasPrefix(seen.Workspace, home+"/") {
 		t.Errorf("the setup script's HOME is %q, want the trial's own home beside workspace %q", home, seen.Workspace)
 	}
@@ -603,7 +616,7 @@ func TestFieldsForPeopleDontAffectATrial(t *testing.T) {
 		if err := json.Unmarshal([]byte(line), &m); err != nil {
 			t.Fatal(err)
 		}
-		for _, k := range []string{"batch", "harnessOutput", "workspace"} {
+		for _, k := range []string{"batch", "harnessOutput", "workspace", "home"} {
 			delete(m, k)
 		}
 		return m
@@ -637,6 +650,8 @@ func TestASetupScriptSwappedForALinkAfterThePreviewNeverRuns(t *testing.T) {
 		ran                bool
 	}{
 		{"swapped for an outward link", `rm second.sh && ln -s "$OUTSIDE" second.sh`, "setup error", false},
+		{"replaced at the same path", `mv second.sh old.sh && cp "$OUTSIDE" second.sh`, "setup error", false},
+		{"replaced by a pipe", `rm second.sh && mkfifo second.sh`, "setup error", false},
 		{"left in place", `true`, "completed", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -668,6 +683,10 @@ func TestAnInputSwappedForALinkAfterThePreviewIsNeverCopied(t *testing.T) {
 		name, swap, status string
 	}{
 		{"swapped for an outward link", `rm fixtures/notes.txt && ln -s "$SECRET" fixtures/notes.txt`, "setup error"},
+		{"swapped for the suite", `rm fixtures/notes.txt && ln -s ../geo.json fixtures/notes.txt`, "setup error"},
+		{"hard link to the suite", `rm fixtures/notes.txt && ln geo.json fixtures/notes.txt`, "setup error"},
+		{"replaced by a pipe", `rm fixtures/notes.txt && mkfifo fixtures/notes.txt`, "setup error"},
+		{"replaced by another file", `mv other.txt fixtures/notes.txt`, "setup error"},
 		{"left in place", `true`, "completed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -686,6 +705,9 @@ func TestAnInputSwappedForALinkAfterThePreviewIsNeverCopied(t *testing.T) {
 			if len(trials) != 2 || trials[1].Status != tc.status {
 				t.Fatalf("trials = %+v, want case 8 %s", trials, tc.status)
 			}
+			if tc.status == "setup error" && replay.runs() != 1 {
+				t.Errorf("the adapter ran with a substituted input")
+			}
 			if seen := readWorkspaceRecord(t, record); strings.Contains(seen.Files["fixtures/notes.txt"], "invented secret") {
 				t.Errorf("a file outside the suite's folder reached the workspace")
 			}
@@ -698,9 +720,12 @@ func TestSetupOutputCutAtItsCapIsReported(t *testing.T) {
 	for _, tc := range []struct {
 		name, script string
 		cut          bool
+		status       string
+		exit         int
 	}{
-		{"over the cap", "head -c 1048577 /dev/zero | tr '\\0' x\n", true},
-		{"at the cap", "head -c 1048576 /dev/zero | tr '\\0' x\n", false},
+		{"over the cap", "head -c 1048577 /dev/zero | tr '\\0' x\n", true, "completed", 0},
+		{"at the cap", "head -c 1048576 /dev/zero | tr '\\0' x\n", false, "completed", 0},
+		{"unreadable after setup", "head -c 1048577 /dev/zero\nmkdir locked && chmod 000 locked\n", true, "setup error", 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -710,7 +735,7 @@ func TestSetupOutputCutAtItsCapIsReported(t *testing.T) {
 			s.writePlan("plan.json", planFor("evals/geo.json", "replay"))
 			r, res := runConfirmed(t, s, planPath)
 			trial := r.onlyTrial(t)
-			if res.exit != 0 || trial.Status != "completed" {
+			if res.exit != tc.exit || trial.Status != tc.status {
 				t.Fatalf("run: exit %d, trial %+v", res.exit, trial)
 			}
 			if got := strings.Contains(trial.Problem, "setup output truncated at 1048576 bytes"); got != tc.cut {

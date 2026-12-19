@@ -1,17 +1,21 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
+	"os/signal"
 	"strconv"
 	"strings"
+	"syscall"
 
 	"github.com/ivanhxlabs/evalspan/internal/adapter"
 	"github.com/ivanhxlabs/evalspan/internal/batch"
 	"github.com/ivanhxlabs/evalspan/internal/check"
 	"github.com/ivanhxlabs/evalspan/internal/home"
 	"github.com/ivanhxlabs/evalspan/internal/plan"
+	"github.com/ivanhxlabs/evalspan/internal/trial"
 )
 
 type previewData struct {
@@ -82,6 +86,11 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 	p, err := plan.Read(path)
 	if err != nil {
 		return nil, planError(err)
+	}
+	for _, cs := range p.Cases {
+		if err := trial.CheckDestinations(cs, c.env.Getenv); err != nil {
+			return nil, invalid("plan_invalid", "can't place the inputs: %v", err)
+		}
 	}
 	h, folder, err := home.Open(c.env.Getenv)
 	if err != nil {
@@ -204,12 +213,14 @@ func runCommand(c commandContext) int {
 		return c.fail(internal("batch_id_unwritable", "can't write the batch ID to stderr: %v", err))
 	}
 
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	defer stop()
 	var evals []batch.Evaluation
 	for _, t := range pr.plan.Targets {
 		ev := batch.Evaluation{Target: t.Name, Adapter: t.Adapter, Model: t.Model, Trials: []batch.Trial{}}
 		for _, cs := range pr.plan.Cases {
 			for i := range pr.plan.TrialsFor(cs) {
-				trial, err := owner.Run(batch.Launch{Target: t, Registration: pr.regs[t.Name], Case: cs, Trial: i + 1})
+				trial, err := owner.Run(ctx, batch.Launch{Target: t, Registration: pr.regs[t.Name], Case: cs, Trial: i + 1})
 				if err != nil {
 					return c.fail(batchError(err))
 				}
@@ -229,6 +240,9 @@ func runCommand(c commandContext) int {
 }
 
 func batchError(err error) *Error {
+	if errors.Is(err, context.Canceled) {
+		return internal("batch_interrupted", "batch interrupted: %v", err)
+	}
 	var unsafe *home.UnsafeError
 	if errors.As(err, &unsafe) {
 		return unsafeHome(unsafe)

@@ -12,8 +12,10 @@ import (
 	"time"
 
 	"github.com/ivanhxlabs/evalspan/internal/adapter"
+	"github.com/ivanhxlabs/evalspan/internal/capture"
 	"github.com/ivanhxlabs/evalspan/internal/check"
 	"github.com/ivanhxlabs/evalspan/internal/events"
+	"github.com/ivanhxlabs/evalspan/internal/fileio"
 	"github.com/ivanhxlabs/evalspan/internal/home"
 	"github.com/ivanhxlabs/evalspan/internal/plan"
 	"github.com/ivanhxlabs/evalspan/internal/trial"
@@ -42,6 +44,7 @@ type request struct {
 	Model         string   `json:"model"`
 	Tools         []string `json:"tools"`
 	Workspace     string   `json:"workspace"`
+	Home          string   `json:"home"`
 	HarnessOutput string   `json:"harnessOutput"`
 }
 
@@ -57,7 +60,10 @@ type launchRecord struct {
 	Problem  string `json:"problem,omitempty"`
 }
 
-func (o *Owner) Run(l Launch) (Trial, error) {
+func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) {
+	if err := parent.Err(); err != nil {
+		return Trial{}, err
+	}
 	o.next++
 	n := o.next
 	t := Trial{Case: l.Case.Ref(), CaseName: l.Case.Name, Trial: l.Trial, Attempt: n, Asked: l.Case.Prompt, Events: map[string]int{}}
@@ -80,8 +86,15 @@ func (o *Owner) Run(l Launch) (Trial, error) {
 	if err != nil {
 		return o.setupFailed(t, record, l, err.Error())
 	}
-	defer folders.Remove()
-	setupOutput, setupErr := folders.RunSetup(l.Case.Setup, o.getenv)
+	defer func() {
+		if cleanupErr := folders.Remove(); cleanupErr != nil {
+			if result.Problem != "" {
+				cleanupErr = fmt.Errorf("%s; %w", result.Problem, cleanupErr)
+			}
+			err = errors.Join(err, cleanupErr)
+		}
+	}()
+	setupOutput, setupErr := folders.RunSetup(parent, l.Case.Setup, o.getenv)
 	var notes []string
 	if l.Case.Setup != nil {
 		if err := attempt.WriteFile("setup-output", setupOutput.Bytes); err != nil {
@@ -91,35 +104,57 @@ func (o *Owner) Run(l Launch) (Trial, error) {
 	if setupOutput.Truncated {
 		notes = append(notes, fmt.Sprintf("setup output truncated at %d bytes", trial.MaxSetupOutput))
 	}
+	if err := parent.Err(); err != nil {
+		if errors.Is(setupErr, err) {
+			return t, setupErr
+		}
+		return t, errors.Join(err, setupErr)
+	}
+	if setupErr == nil {
+		if err := folders.Before(); err != nil {
+			setupErr = fmt.Errorf("the workspace couldn't be listed before the trial: %w", err)
+		}
+	}
 	if setupErr != nil {
 		return o.setupFailed(t, record, l, strings.Join(append([]string{setupErr.Error()}, notes...), "; "))
-	}
-	if err := folders.Before(); err != nil {
-		return o.setupFailed(t, record, l, fmt.Sprintf("the workspace couldn't be listed before the trial: %v", err))
 	}
 
 	output, err := attempt.CreateFile("harness-output")
 	if err != nil {
 		return t, err
 	}
-	_ = output.Close()
-	req, _ := json.Marshal(request{
+	if err := output.Close(); err != nil {
+		return t, err
+	}
+	req, err := json.Marshal(request{
 		Contract: adapter.ContractVersion, Batch: o.ID, Case: l.Case.Ref(), Trial: l.Trial, Attempt: n,
 		Prompt: l.Case.Prompt, Model: l.Target.Model, Tools: []string{}, Workspace: folders.Workspace,
-		HarnessOutput: attempt.Path("harness-output"),
+		Home: folders.Home, HarnessOutput: attempt.Path("harness-output"),
 	})
+	if err != nil {
+		return t, err
+	}
 	req = append(req, '\n')
 	if err := attempt.WriteFile("request.json", req); err != nil {
 		return t, err
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), attemptTimeout)
+	ctx, cancel := context.WithTimeout(parent, attemptTimeout)
 	defer cancel()
-	cmd := adapter.Command(ctx, l.Registration, o.getenv, "run")
+	cmd := adapter.Command(ctx, l.Registration, func(key string) string {
+		switch key {
+		case "HOME":
+			return folders.Home
+		case "TMPDIR":
+			return folders.Root
+		default:
+			return o.getenv(key)
+		}
+	}, "run")
 	cmd.Stdin = bytes.NewReader(req)
-	captured := &cappedBuffer{limit: maxEvents}
+	captured := &capture.Buffer{Limit: maxEvents}
 	cmd.Stdout = captured
-	stderr := &cappedBuffer{limit: maxAdapterStderr}
+	stderr := &capture.Buffer{Limit: maxAdapterStderr}
 	cmd.Stderr = stderr
 
 	var problems []string
@@ -137,6 +172,8 @@ func (o *Owner) Run(l Launch) (Trial, error) {
 		switch {
 		case ctx.Err() != nil:
 			problems = append(problems, fmt.Sprintf("adapter %q didn't finish within %s", l.Registration.Name, attemptTimeout))
+		case errors.Is(waitErr, exec.ErrWaitDelay):
+			problems = append(problems, fmt.Sprintf("adapter %q left output pipes open after exit: %v", l.Registration.Name, waitErr))
 		case errors.As(waitErr, &exitErr):
 			code := exitErr.ExitCode()
 			record.ExitCode = &code
@@ -148,20 +185,23 @@ func (o *Owner) Run(l Launch) (Trial, error) {
 			record.ExitCode = &zero
 		}
 	}
-	if err := attempt.WriteFile("events.jsonl", captured.buf.Bytes()); err != nil {
+	if err := attempt.WriteFile("events.jsonl", captured.Bytes()); err != nil {
 		return t, err
 	}
-	if err := attempt.WriteFile("adapter-stderr", stderr.buf.Bytes()); err != nil {
+	if err := attempt.WriteFile("adapter-stderr", stderr.Bytes()); err != nil {
 		return t, err
 	}
-	if captured.overflow {
+	if err := parent.Err(); err != nil {
+		return t, err
+	}
+	if captured.Truncated {
 		problems = append(problems, fmt.Sprintf("adapter events truncated at %d bytes", maxEvents))
 	}
 	if err := attempt.MakeFilePrivate("harness-output"); err != nil {
 		problems = append(problems, fmt.Sprintf("the harness output wasn't saved where EvalSpan asked: %v", err))
 	}
 
-	summary, readErr := events.Read(bytes.NewReader(captured.buf.Bytes()))
+	summary, readErr := events.Read(bytes.NewReader(captured.Bytes()))
 	t.Events = summary.Counts
 	if summary.Model != "" {
 		model := summary.Model
@@ -193,21 +233,32 @@ func (o *Owner) Run(l Launch) (Trial, error) {
 		t.Status = SetAside
 		problems = append(problems, fmt.Sprintf("the trial ran on model %s, and the plan named %s", summary.Model, l.Target.Model))
 	}
-	if stderr.overflow {
+	if stderr.Truncated {
 		problems = append(problems, fmt.Sprintf("adapter stderr truncated at %d bytes", maxAdapterStderr))
+	}
+	evidence := check.Evidence{Answer: t.Answer}
+	created, changed, listErr := folders.Changes()
+	for _, path := range changed {
+		file, err := fileio.OpenRegular(folders.Work(), path)
+		if err != nil {
+			listErr = err
+			break
+		}
+		if err := saveChangedFile(attempt, file, path); err != nil {
+			return t, fmt.Errorf("can't save changed file %q: %w", path, err)
+		}
+	}
+	if listErr == nil {
+		t.Created = &created
+		evidence.Workspace = &check.Workspace{Root: folders.Work(), Created: created}
+	} else {
+		problems = append(problems, fmt.Sprintf("the workspace couldn't be compared after the trial: %v", listErr))
 	}
 	t.Problem = strings.Join(append(problems, notes...), "; ")
 	record.Phase = "finished"
 	record.Problem = t.Problem
 	if err := o.log(record); err != nil {
 		return t, err
-	}
-
-	evidence := check.Evidence{Answer: t.Answer}
-	created, listErr := folders.Created()
-	if listErr == nil {
-		t.Created = &created
-		evidence.Workspace = &check.Workspace{Dir: folders.Workspace, Created: created}
 	}
 	return o.decideAll(t, l, func(c check.Check) check.Decision {
 		switch {
@@ -258,23 +309,4 @@ func (o *Owner) setupFailed(t Trial, record launchRecord, l Launch, problem stri
 		return check.Decision{Outcome: check.Inconclusive, Seen: "no trial: the harness never started",
 			Reason: "setup failed before the harness started, so nothing can decide this check"}
 	})
-}
-
-type cappedBuffer struct {
-	buf      bytes.Buffer
-	limit    int
-	overflow bool
-}
-
-func (b *cappedBuffer) Write(p []byte) (int, error) {
-	room := b.limit - b.buf.Len()
-	if len(p) > room {
-		b.overflow = true
-		if room > 0 {
-			b.buf.Write(p[:room])
-		}
-	} else {
-		b.buf.Write(p)
-	}
-	return len(p), nil
 }

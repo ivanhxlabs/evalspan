@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/ivanhxlabs/evalspan/internal/fileio"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
 
@@ -29,6 +30,7 @@ type runFixture struct {
 	ReplaceOutputWithHardLinkTo string            `json:"replaceOutputWithHardLinkTo"`
 	HardLinkLaunchLogTo         string            `json:"hardLinkLaunchLogTo"`
 	RecordWorkspaceTo           string            `json:"recordWorkspaceTo"`
+	ReplaceWorkspaceWithLinkTo  string            `json:"replaceWorkspaceWithLinkTo"`
 	WriteFiles                  map[string]string `json:"writeFiles"`
 }
 
@@ -125,36 +127,42 @@ func recordAndWriteWorkspace(run *runFixture, workspace string) error {
 	if workspace == "" {
 		return errors.New("the request names no workspace")
 	}
-	if run.RecordWorkspaceTo != "" {
-		seen := map[string]string{}
-		err := filepath.WalkDir(workspace, func(path string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
-				return err
-			}
-			rel, err := filepath.Rel(workspace, path)
-			if err != nil {
-				return err
-			}
-			data, err := os.ReadFile(path) //nolint:gosec // G304: the fake reads the workspace EvalSpan gave it.
-			if err != nil {
-				return err
-			}
-			seen[filepath.ToSlash(rel)] = string(data)
-			return nil
-		})
-		if err != nil {
-			return err
-		}
-		record, _ := json.Marshal(map[string]any{"workspace": workspace, "files": seen})
-		if err := os.WriteFile(run.RecordWorkspaceTo, record, 0o600); err != nil {
-			return err
-		}
-	}
 	root, err := os.OpenRoot(workspace)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = root.Close() }()
+	if err := fileio.VerifyDirectory(workspace, root); err != nil {
+		return err
+	}
+	if run.RecordWorkspaceTo != "" {
+		seen := map[string]string{}
+		err := fs.WalkDir(root.FS(), ".", func(path string, d fs.DirEntry, err error) error {
+			if err != nil || !d.Type().IsRegular() {
+				return err
+			}
+			file, err := fileio.OpenRegular(root, path)
+			if err != nil {
+				return err
+			}
+			data, err := io.ReadAll(file)
+			if err := errors.Join(err, file.Close()); err != nil {
+				return err
+			}
+			seen[path] = string(data)
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		record, err := json.Marshal(map[string]any{"workspace": workspace, "home": os.Getenv("HOME"), "files": seen})
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(run.RecordWorkspaceTo, record, 0o600); err != nil {
+			return err
+		}
+	}
 	for rel, content := range run.WriteFiles {
 		kind, target, found := strings.Cut(rel, ":")
 		if !found {
@@ -209,6 +217,16 @@ func replay(fx fixture, requestsPath string, stdin io.Reader, stdout, stderr io.
 	if err := recordAndWriteWorkspace(fx.Run, req.Workspace); err != nil {
 		diagnosticln(stderr, err)
 		return 1
+	}
+	if target := fx.Run.ReplaceWorkspaceWithLinkTo; target != "" {
+		if err := os.Rename(req.Workspace, req.Workspace+".original"); err != nil {
+			diagnosticln(stderr, err)
+			return 1
+		}
+		if err := os.Symlink(target, req.Workspace); err != nil {
+			diagnosticln(stderr, err)
+			return 1
+		}
 	}
 	if fx.Run.HardLinkLaunchLogTo != "" {
 		launches := filepath.Join(filepath.Dir(filepath.Dir(filepath.Dir(req.HarnessOutput))), "launches.jsonl")

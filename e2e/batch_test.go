@@ -237,6 +237,66 @@ func TestCannotLaunchWithoutPublishingTheBatchID(t *testing.T) {
 	}
 }
 
+func TestChangedFilesSurviveWorkspaceRemoval(t *testing.T) {
+	t.Parallel()
+	s, replay, plan := workspaceSetup(t)
+	record := replay.recordWorkspace(answerEvents("Port Amsel"), map[string]string{
+		"out/report.bin": "new\x00bytes", "fixtures/notes.txt": "rewritten", "link:alias": "out/report.bin",
+	})
+	s.writeSuite("evals/geo.json", suiteWith(`"files":["fixtures"],`, `{"name":"new","type":"file_exists","path":"out/report.bin"},
+		{"name":"not new","type":"file_exists","path":"fixtures/notes.txt","exists":false}`))
+	s.writePlan("plan.json", planFor("evals/geo.json", "replay"))
+	r, res := runConfirmed(t, s, plan)
+	if res.exit != 0 {
+		t.Fatal(res.stdout)
+	}
+	base := filepath.Join(r.Folder, "attempts/1/changed-files")
+	for name, want := range map[string]string{"out/report.bin": "new\x00bytes", "fixtures/notes.txt": "rewritten"} {
+		path := filepath.Join(base, name)
+		if data, err := os.ReadFile(path); err != nil || string(data) != want {
+			t.Errorf("saved %s = %q, %v", name, data, err)
+		}
+		if info, err := os.Lstat(path); err != nil || info.Mode() != 0o600 {
+			t.Errorf("saved %s: %v, %v", name, info, err)
+		}
+	}
+	for _, path := range []string{readWorkspaceRecord(t, record).Workspace, filepath.Join(base, "fixtures/deep/map.txt"), filepath.Join(base, "alias")} {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Errorf("unexpected retained path %s: %v", path, err)
+		}
+	}
+}
+
+func TestShowRejectsFileFindingsWithoutSupportingEvidence(t *testing.T) {
+	t.Parallel()
+	for _, check := range []string{`{"name":"made","type":"file_exists","path":"output","exists":false}`,
+		`{"name":"read","type":"regex","pattern":"other","target":{"source":"file","path":"other.txt"}}`} {
+		s, replay, plan := workspaceSetup(t)
+		s.writeSuite("evals/geo.json", suiteWith(`"files":["other.txt"],`, check))
+		s.writePlan("plan.json", planFor("evals/geo.json", "replay"))
+		r, res := runConfirmed(t, s, plan)
+		env, shown := s.runJSON("show", r.Batch)
+		if res.exit != 0 || shown.exit != 0 || !env.OK {
+			t.Fatal(shown.stdout)
+		}
+		original := string(env.Data)
+		broken := []string{strings.Replace(original, `"created":[]`, `"created":null`, 1)}
+		if strings.Contains(check, "file_exists") {
+			broken = append(broken, strings.Replace(original, `"reads":"files"`, `"reads":"answer"`, 1))
+		}
+		for _, data := range broken {
+			if err := os.WriteFile(filepath.Join(r.Folder, "result.json"), []byte(data), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			env, shown = s.runJSON("show", r.Batch)
+			expectError(t, env, shown, 6, "batch_unreadable")
+		}
+		if replay.runs() != 1 {
+			t.Errorf("launches = %d", replay.runs())
+		}
+	}
+}
+
 func TestShowRejectsDamagedResults(t *testing.T) {
 	t.Parallel()
 	s, replay, plan := confirmSetup(t)

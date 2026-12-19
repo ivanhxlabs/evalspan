@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/ivanhxlabs/evalspan/internal/check"
+	"github.com/ivanhxlabs/evalspan/internal/fileio"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
 
@@ -90,6 +91,9 @@ type Input struct {
 	From  string `json:"from"`
 	To    string `json:"to"`
 	Dir   bool   `json:"dir"`
+
+	previewed map[string]os.FileInfo
+	protected []os.FileInfo
 }
 
 const SetupLimit = 120 * time.Second
@@ -98,17 +102,52 @@ type Setup struct {
 	Entry string `json:"entry"`
 	Root  string `json:"root"`
 	Path  string `json:"path"`
+	info  os.FileInfo
 }
 
-func (s Setup) Recheck() error {
-	path, err := within(s.Root, s.Entry)
+func openSource(dir, entry, previewed string) (*os.Root, string, error) {
+	path, err := within(dir, entry)
 	if err != nil {
-		return err
+		return nil, "", err
 	}
-	if path != s.Path {
-		return fmt.Errorf("%q now resolves to %s, not %s as previewed", s.Entry, path, s.Path)
+	if path != previewed {
+		return nil, "", fmt.Errorf("%q now resolves to %s, not %s as previewed", entry, path, previewed)
 	}
-	return nil
+	base, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return nil, "", err
+	}
+	rel, err := filepath.Rel(base, path)
+	if err != nil {
+		return nil, "", err
+	}
+	root, err := os.OpenRoot(base)
+	return root, rel, err
+}
+
+func (s Setup) Open() (*os.File, error) {
+	root, rel, err := openSource(s.Root, s.Entry, s.Path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	file, err := fileio.OpenRegular(root, rel)
+	if err != nil {
+		return nil, err
+	}
+	info, err := file.Stat()
+	if err == nil && !unchanged(s.info, info) {
+		err = fmt.Errorf("%q changed after preview", s.Entry)
+	}
+	if err != nil {
+		return nil, errors.Join(err, file.Close())
+	}
+	return file, nil
+}
+
+func unchanged(before, now os.FileInfo) bool {
+	return before != nil && os.SameFile(before, now) && before.Mode() == now.Mode() &&
+		(before.IsDir() || before.Size() == now.Size() && before.ModTime().Equal(now.ModTime()))
 }
 
 func (c Case) Ref() string { return c.Suite + ":" + strconv.FormatInt(c.ID, 10) }
@@ -179,10 +218,14 @@ func readSuite(alias, where, dir string, data []byte) ([]Case, error) {
 			if err != nil {
 				return fail("%s: setup script %v", at, err)
 			}
-			if info, err := os.Stat(script); err != nil || !info.Mode().IsRegular() {
+			info, err := os.Lstat(script)
+			if err != nil {
+				return fail("%s: setup script %v", at, err)
+			}
+			if !info.Mode().IsRegular() {
 				return fail("%s: setup script %q isn't a file", at, *nc.Setup)
 			}
-			c.Setup = &Setup{Entry: *nc.Setup, Root: dir, Path: script}
+			c.Setup = &Setup{Entry: *nc.Setup, Root: dir, Path: script, info: info}
 		}
 		names := map[string]bool{}
 		for j, rc := range *nc.Checks {
@@ -361,7 +404,7 @@ func readInput(dir, entry string) (Input, error) {
 	if err != nil {
 		return Input{}, fmt.Errorf("%q can't be read: %w", entry, err)
 	}
-	in := Input{Entry: entry, Root: dir, From: real, To: entry, Dir: info.IsDir()}
+	in := Input{Entry: entry, Root: dir, From: real, To: entry, Dir: info.IsDir(), previewed: map[string]os.FileInfo{".": info}}
 	if !in.Dir && !info.Mode().IsRegular() {
 		return Input{}, fmt.Errorf("%q is neither a file nor a folder", entry)
 	}
@@ -370,11 +413,15 @@ func readInput(dir, entry string) (Input, error) {
 			if err != nil {
 				return err
 			}
-			if d.IsDir() || d.Type().IsRegular() {
-				return nil
+			rel, err := filepath.Rel(real, p)
+			if err != nil {
+				return err
 			}
-			rel, _ := filepath.Rel(dir, p)
-			return fmt.Errorf("%q holds %q, which is neither a file nor a folder", entry, filepath.ToSlash(rel))
+			if !d.IsDir() && !d.Type().IsRegular() {
+				return fmt.Errorf("%q holds %q, which is neither a file nor a folder", entry, rel)
+			}
+			in.previewed[rel], err = d.Info()
+			return err
 		})
 		if err != nil {
 			return Input{}, err
@@ -405,10 +452,20 @@ func shorter(a, b string) string {
 	return b
 }
 
-func containsPath(in Input, path string) bool {
-	if in.Dir {
-		rel, err := filepath.Rel(in.From, path)
-		return err == nil && filepath.IsLocal(rel)
-	}
-	return in.From == path
+func (in Input) Open() (*os.Root, string, error) {
+	return openSource(in.Root, in.Entry, in.From)
 }
+
+func (in Input) Verify(rel string, info os.FileInfo) error {
+	for _, private := range in.protected {
+		if os.SameFile(info, private) {
+			return fmt.Errorf("input %q holds %s, which a trial must never see", in.Entry, private.Name())
+		}
+	}
+	if !unchanged(in.previewed[rel], info) {
+		return fmt.Errorf("%q changed after preview", filepath.Join(in.Entry, rel))
+	}
+	return nil
+}
+
+func (in Input) EntryCount() int { return len(in.previewed) }

@@ -7,6 +7,8 @@ import (
 	"os"
 	"path"
 	"strings"
+
+	"github.com/ivanhxlabs/evalspan/internal/fileio"
 )
 
 type Check interface {
@@ -55,29 +57,17 @@ type Evidence struct {
 const maxFileRead = 64 << 20
 
 type Workspace struct {
-	Dir     string
+	Root    *os.Root
 	Created []string
 }
 
 func (w *Workspace) read(rel string) (text string, found bool, err error) {
-	root, err := os.OpenRoot(w.Dir)
-	if err != nil {
-		return "", false, err
-	}
-	defer func() { _ = root.Close() }()
-	info, err := root.Stat(rel)
+	f, err := fileio.OpenRegular(w.Root, rel)
 	if errors.Is(err, os.ErrNotExist) {
 		return "", false, nil
 	}
 	if err != nil {
 		return "", false, err
-	}
-	if !info.Mode().IsRegular() {
-		return "", true, fmt.Errorf("%s isn't a regular file", rel)
-	}
-	f, err := root.Open(rel)
-	if err != nil {
-		return "", true, err
 	}
 	defer func() { _ = f.Close() }()
 	data, err := io.ReadAll(io.LimitReader(f, maxFileRead+1))

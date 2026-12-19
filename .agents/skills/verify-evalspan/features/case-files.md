@@ -13,7 +13,7 @@ A maintainer lists a native case's input files under `files` and its setup scrip
 - `relaunch-check` inputs and the setup script are resolved again against the suite's folder when each trial starts. One swapped for a link out of the folder after the preview makes that trial a `setup error`, and nothing outside the folder is copied or run.
 - `regex-file` `"target": {"source": "file", "path": "out/report.md"}` searches the file's contents after the trial. `not_contains` on a missing file is `inconclusive`, and `contains` on a missing file is `failed`.
 - `case-errors` duplicate case IDs, duplicate check names, unsafe check paths (absolute or `..`) and a case without checks are exit 2 `case_invalid`, naming the ID, check or path.
-- `people-fields` `name`, `description`, `expected_outcome` and `tags` are accepted on a native case. The adapter's request is the same with or without them, apart from the batch ID, workspace path and output path.
+- `people-fields` `name`, `description`, `expected_outcome` and `tags` are accepted on a native case. The adapter's request is the same with or without them, apart from the batch ID, trial home, workspace path and output path.
 
 ## How to get to it (user POV)
 
@@ -25,7 +25,7 @@ A maintainer lists a native case's input files under `files` and its setup scrip
 Preconditions:
 
 - A baseline run with `doctor` passing (see [run.md](./run.md)).
-- Write a fixture `$RUN/fixtures/files.json` that copies `answer.json` but adds two keys to `run`: `"recordWorkspaceTo": "<RUN>/evidence/workspace-seen.json"` (the scripted adapter writes `{"workspace": DIR, "files": {relpath: contents}}` there as it starts, which shows what the harness was given) and `"writeFiles": {"out/report.md": "Capital: Port Amsel\n"}` (files it then creates in the workspace, as a harness would). Register it with `verify.sh run "$RUN" register-files -- adapter register files scripted-adapter --fixture "$RUN/fixtures/files.json" --log "$RUN/evidence/files-launches.log" --requests "$RUN/evidence/files-requests.jsonl"`. `--requests` saves each JSON request the adapter got.
+- Write a fixture `$RUN/fixtures/files.json` that copies `answer.json` but adds two keys to `run`: `"recordWorkspaceTo": "<RUN>/evidence/workspace-seen.json"` (the scripted adapter writes `{"workspace": DIR, "home": HOME, "files": {relpath: contents}}` there as it starts, which shows what the harness was given) and `"writeFiles": {"out/report.md": "Capital: Port Amsel\n"}` (files it then creates in the workspace, as a harness would). Register it with `verify.sh run "$RUN" register-files -- adapter register files scripted-adapter --fixture "$RUN/fixtures/files.json" --log "$RUN/evidence/files-launches.log" --requests "$RUN/evidence/files-requests.jsonl"`. `--requests` saves each JSON request the adapter got.
 - Under `$RUN/sandbox/work/evals/` write `fixtures/notes.txt`, `fixtures/deep/map.txt` and `setup.sh` (for example `printf 'ran in %s\n' "$(pwd -P)" > made-by-setup.txt`). Write a suite `evals/files.json` with case 7 listing `"files": ["fixtures/notes.txt", "fixtures/deep"]`, `"setup": "setup.sh"`, and checks of each kind. Write a plan `files-plan.json` pointing at it with target adapter `files`. Use `verify.sh exec "$RUN" LABEL -- /bin/sh -c '...'` to write files inside the sandbox.
 
 - **Inputs keep their paths.** Run the plan answered `y`. `workspace-seen.json` lists `fixtures/notes.txt` and `fixtures/deep/map.txt` with the same contents, plus `made-by-setup.txt`. Its `workspace` path is outside `sandbox/work` and has no `evalspan`, `trial` or `eval` in it.
@@ -38,11 +38,11 @@ Preconditions:
 - **file_exists.** A `writeFiles` key `"link:out/report.md"` makes a link instead of a file, and the link doesn't count as created. A key `"unreadable:locked"` makes a folder nobody can read, which makes `created` `null` and file checks `grader error`. With `writeFiles` `{"out/report.md": ...}`, `{"path": "out/*.md"}` passes, and a check on an input path (`fixtures/notes.txt`) or on `made-by-setup.txt` fails. So does one on an input the fixture rewrites, for example by adding `"fixtures/notes.txt": "rewritten"` to `writeFiles`. `{"path": "out/*.md", "exists": false}` fails, and passes once `writeFiles` makes no match.
 - **regex on a file.** `{"type": "regex", "pattern": "Port Amsel", "target": {"source": "file", "path": "out/report.md"}}` passes, and fails when `writeFiles` gives that file other text. With `"match": "not_contains"` and no such file (drop it from `writeFiles`), the finding is `inconclusive` and the exit is 3.
 - **Case errors.** Two cases with `"id": 7`, two checks named alike, `"path": "../x"` or `"/etc/passwd"`, or `"checks": []` each give exit 2 `case_invalid` with the ID, name or path in the message.
-- **Fields for people.** Add `"name"`, `"description"`, `"expected_outcome"` and `"tags": ["a"]` to the case and run it, then remove them and run again. The two request lines are equal once `batch`, `workspace` and `harnessOutput` are removed, and both results have the same outcome. `"tags": "a"` is exit 2 naming `tags`.
+- **Fields for people.** Add `"name"`, `"description"`, `"expected_outcome"` and `"tags": ["a"]` to the case and run it, then remove them and run again. The two request lines are equal once `batch`, `home`, `workspace` and `harnessOutput` are removed, and both results have the same outcome. `"tags": "a"` is exit 2 naming `tags`.
 
 ## Gotchas
 
 - `recordWorkspaceTo` and `writeFiles` are fixture keys of the scripted adapter, not EvalSpan settings. `writeFiles` writes through the workspace only, and a `link:` or `unreadable:` prefix on a key plants a link or an unreadable folder.
-- The workspace is deleted after the trial, so `workspace-seen.json` is the only view of it. A trial's created files are listed in the result as `created`.
+- Compare `workspace-seen.json` (before the harness) with `attempts/N/changed-files/` (new and modified contents after the harness). Only new regular files appear in `created`. The workspace itself is deleted.
 - The 120-second setup limit is fixed. Nothing in a plan shortens it, so the timeout step takes about two minutes.
 - `setup.sh` runs with `/bin/bash` and needs no execute bit.

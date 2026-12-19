@@ -4,12 +4,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/ivanhxlabs/evalspan/internal/check"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
@@ -89,7 +91,7 @@ func Read(path string) (*Plan, error) {
 	if err != nil {
 		return nil, err
 	}
-	data, err := readRegular(abs)
+	data, planInfo, err := readRegular(abs)
 	if err != nil {
 		return nil, &Error{Code: "plan_unreadable", Message: fmt.Sprintf("can't read the plan %s: %v", path, err)}
 	}
@@ -125,6 +127,7 @@ func Read(path string) (*Plan, error) {
 	p := &Plan{Path: abs, Source: data, Trials: f.Trials}
 	dir := filepath.Dir(abs)
 
+	protected := []os.FileInfo{planInfo}
 	folded := map[string]string{}
 	for _, alias := range slices.Sorted(maps.Keys(*f.Suites)) {
 		entry := (*f.Suites)[alias]
@@ -156,7 +159,7 @@ func Read(path string) (*Plan, error) {
 			return fail("suite %q: file %q must be relative to the plan", alias, *entry.File)
 		}
 		suitePath := filepath.Join(dir, *entry.File)
-		source, err := readRegular(suitePath)
+		source, suiteInfo, err := readRegular(suitePath)
 		if err != nil {
 			return nil, &Error{Code: "case_unreadable", Message: fmt.Sprintf("plan %s: can't read suite %q at %s: %v", path, alias, *entry.File, err)}
 		}
@@ -188,15 +191,24 @@ func Read(path string) (*Plan, error) {
 			}
 			cases = selected
 		}
-		realSuite, err := filepath.EvalSymlinks(suitePath)
-		if err != nil {
-			return nil, &Error{Code: "case_unreadable", Message: fmt.Sprintf("plan %s: can't read suite %q at %s: %v", path, alias, *entry.File, err)}
-		}
-		if err := place(cases, entry.Destinations, realSuite, abs); err != nil {
+		protected = append(protected, suiteInfo)
+		if err := place(cases, entry.Destinations); err != nil {
 			return fail("suite %q: %v", alias, err)
 		}
 		p.Suites = append(p.Suites, Suite{Alias: alias, Format: *entry.Format, File: *entry.File, Source: source})
 		p.Cases = append(p.Cases, cases...)
+	}
+
+	for _, c := range p.Cases {
+		for i := range c.Inputs {
+			in := &c.Inputs[i]
+			in.protected = protected
+			for rel, info := range in.previewed {
+				if err := in.Verify(rel, info); err != nil {
+					return fail("case %s: %v", c.Ref(), err)
+				}
+			}
+		}
 	}
 
 	for _, name := range slices.Sorted(maps.Keys(*f.Targets)) {
@@ -218,7 +230,7 @@ func Read(path string) (*Plan, error) {
 	return p, nil
 }
 
-func place(cases []Case, destinations *map[string]string, suite, planFile string) error {
+func place(cases []Case, destinations *map[string]string) error {
 	used := map[string]bool{}
 	if destinations != nil {
 		for _, from := range slices.Sorted(maps.Keys(*destinations)) {
@@ -228,21 +240,12 @@ func place(cases []Case, destinations *map[string]string, suite, planFile string
 			}
 		}
 	}
-	realPlan, err := filepath.EvalSymlinks(planFile)
-	if err != nil {
-		return err
-	}
 	for i := range cases {
 		for j, in := range cases[i].Inputs {
 			if destinations != nil {
 				if to, ok := (*destinations)[in.Entry]; ok {
 					cases[i].Inputs[j].To = to
 					used[in.Entry] = true
-				}
-			}
-			for _, private := range []string{suite, realPlan} {
-				if containsPath(in, private) {
-					return fmt.Errorf("case %s: input %q holds %s, which a trial must never see", cases[i].Ref(), in.Entry, filepath.Base(private))
 				}
 			}
 		}
@@ -260,18 +263,24 @@ func place(cases []Case, destinations *map[string]string, suite, planFile string
 	return nil
 }
 
-func readRegular(path string) ([]byte, error) {
-	info, err := os.Stat(path)
+func readRegular(path string) ([]byte, os.FileInfo, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) //nolint:gosec // G304: the plan or suite the maintainer named.
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil, errors.New("no such file")
+			return nil, nil, errors.New("no such file")
 		}
-		return nil, err
+		return nil, nil, err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, nil, err
 	}
 	if !info.Mode().IsRegular() {
-		return nil, errors.New("not a regular file")
+		return nil, nil, errors.New("not a regular file")
 	}
-	return os.ReadFile(path) //nolint:gosec // G304: reading the plan or suite file the maintainer named is the plan boundary.
+	data, err := io.ReadAll(f)
+	return data, info, err
 }
 
 func validName(s string) bool {

@@ -1,0 +1,110 @@
+package trial
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"syscall"
+	"time"
+
+	"github.com/ivanhxlabs/evalspan/internal/capture"
+	"github.com/ivanhxlabs/evalspan/internal/plan"
+)
+
+const MaxSetupOutput = 1 << 20
+
+type SetupOutput struct {
+	Bytes     []byte
+	Truncated bool
+}
+
+func (f *Folders) RunSetup(parent context.Context, s *plan.Setup, getenv func(string) string) (SetupOutput, error) {
+	if s == nil {
+		return SetupOutput{}, nil
+	}
+	script, err := s.Open()
+	if err != nil {
+		return SetupOutput{}, fmt.Errorf("setup script %s: %w", s.Entry, err)
+	}
+	defer func() { _ = script.Close() }()
+	if err := f.verify(); err != nil {
+		return SetupOutput{}, err
+	}
+	ctx, cancel := context.WithTimeout(parent, plan.SetupLimit)
+	defer cancel()
+	// Bash reads the verified descriptor, never the suite pathname again.
+	cmd := exec.Command("/bin/bash", "/dev/fd/3")
+	cmd.ExtraFiles = []*os.File{script}
+	cmd.Dir = f.Workspace
+	cmd.Env = []string{"HOME=" + f.Home, "TMPDIR=" + f.Root, "TERM=dumb", "PATH=" + getenv("PATH")}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	out := &capture.Buffer{Limit: MaxSetupOutput}
+	err = runGroup(ctx, cmd, out)
+	result := SetupOutput{Bytes: out.Bytes(), Truncated: out.Truncated}
+	if err != nil {
+		return result, fmt.Errorf("setup script %s: %w", s.Entry, err)
+	}
+	return result, nil
+}
+
+func runGroup(ctx context.Context, cmd *exec.Cmd, output io.Writer) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// Hand exec a real pipe so Wait only waits for Bash, not helpers which
+	// inherited its output. Kill the group before waiting for EOF.
+	r, w, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = r.Close() }()
+	cmd.Stdout, cmd.Stderr = w, w
+	if err := cmd.Start(); err != nil {
+		return errors.Join(err, w.Close())
+	}
+	closeErr := w.Close()
+	drained := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(output, r)
+		drained <- err
+	}()
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	var waitErr error
+	select {
+	case waitErr = <-done:
+	case <-ctx.Done():
+		waitErr = ctx.Err()
+		if errors.Is(waitErr, context.DeadlineExceeded) {
+			waitErr = fmt.Errorf("didn't finish within %d seconds: %w", int(plan.SetupLimit.Seconds()), waitErr)
+		}
+		waitErr = errors.Join(waitErr, killGroup(cmd.Process.Pid))
+		var exit *exec.ExitError
+		if err := <-done; err != nil && !errors.As(err, &exit) {
+			waitErr = errors.Join(waitErr, err)
+		}
+	}
+	// Always sweep after Bash has exited. During cancellation it may have
+	// been forking a helper when the first signal was delivered.
+	killErr := killGroup(cmd.Process.Pid)
+	// A descendant may have left the group with the write end still open.
+	deadlineErr := r.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if deadlineErr != nil {
+		deadlineErr = errors.Join(deadlineErr, r.Close())
+	}
+	return errors.Join(waitErr, killErr, closeErr, deadlineErr, <-drained)
+}
+
+func killGroup(pid int) error {
+	err := syscall.Kill(-pid, syscall.SIGKILL)
+	if errors.Is(err, syscall.ESRCH) {
+		return nil // No group members remain.
+	}
+	if err != nil {
+		return fmt.Errorf("terminate setup process group: %w", err)
+	}
+	return nil
+}
