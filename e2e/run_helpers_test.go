@@ -129,6 +129,7 @@ func planFor(suite, adapterName string) string {
 }
 
 type runResult struct {
+	rawData     json.RawMessage
 	Batch       string         `json:"batch"`
 	Outcome     string         `json:"outcome"`
 	ExitCode    int            `json:"exitCode"`
@@ -149,6 +150,8 @@ type resultTrial struct {
 	Answer        *string         `json:"answer"`
 	ReportedModel *string         `json:"reportedModel"`
 	Events        map[string]int  `json:"events"`
+	Usage         json.RawMessage `json:"usage"`
+	CostUnknown   *string         `json:"costUnknown"`
 	Findings      []resultFinding `json:"findings"`
 }
 
@@ -165,6 +168,7 @@ func decodeResult(t *testing.T, stdout string) runResult {
 	env := parseEnvelope(t, commandOutput{stdout: stdout})
 	var r runResult
 	decodeData(t, env, &r)
+	r.rawData = env.Data
 	return r
 }
 

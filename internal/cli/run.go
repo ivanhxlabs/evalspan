@@ -17,10 +17,10 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/batch"
 	"github.com/ivanhxlabs/evalspan/internal/check"
 	"github.com/ivanhxlabs/evalspan/internal/claudecode"
-	"github.com/ivanhxlabs/evalspan/internal/events"
 	"github.com/ivanhxlabs/evalspan/internal/home"
 	"github.com/ivanhxlabs/evalspan/internal/plan"
 	"github.com/ivanhxlabs/evalspan/internal/trial"
+	trialusage "github.com/ivanhxlabs/evalspan/internal/usage"
 )
 
 type previewData struct {
@@ -471,13 +471,10 @@ func formatResult(r batch.Result) string {
 			} else if t.Effort != nil {
 				fmt.Fprintf(&b, "  effort: %s\n", terminalText(*t.Effort))
 			}
-			switch {
-			case t.Usage != nil && t.Usage.Cost != nil:
-				fmt.Fprintf(&b, "  usage: %s input and %s output tokens, cost %s\n", count(t.Usage.InputTokens), count(t.Usage.OutputTokens), cost(t.Usage))
-			case t.Usage != nil:
-				fmt.Fprintf(&b, "  usage: %s input and %s output tokens, cost unknown: %s\n", count(t.Usage.InputTokens), count(t.Usage.OutputTokens), terminalText(*t.CostUnknown))
-			case t.CostUnknown != nil:
-				fmt.Fprintf(&b, "  usage: unknown: %s\n", terminalText(*t.CostUnknown))
+			if u := trialusage.Read(t.Usage, t.CostUnknown); u.Reported {
+				fmt.Fprintf(&b, "  usage: %s input and %s output tokens, cost %s\n", count(u.Totals.InputTokens), count(u.Totals.OutputTokens), cost(u))
+			} else if u.Recorded {
+				fmt.Fprintf(&b, "  usage: unknown: %s\n", terminalText(u.CostUnknown))
 			}
 		}
 	}
@@ -496,14 +493,14 @@ func count(n *int64) string {
 	return strconv.FormatInt(*n, 10)
 }
 
-func cost(u *events.Usage) string {
-	if u.Cost == nil {
-		return "unknown"
+func cost(u trialusage.Reading) string {
+	if u.Totals.Cost == nil {
+		return "unknown: " + terminalText(u.CostUnknown)
 	}
-	text := "$" + strconv.FormatFloat(*u.Cost, 'f', -1, 64)
-	if u.Estimated == nil {
+	text := "$" + strconv.FormatFloat(*u.Totals.Cost, 'f', -1, 64)
+	if u.Totals.Estimated == nil {
 		text += " (estimate status unknown)"
-	} else if *u.Estimated {
+	} else if *u.Totals.Estimated {
 		text += " (estimated)"
 	}
 	return text

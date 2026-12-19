@@ -465,9 +465,6 @@ func TestShowOpensABatchSavedBeforeEffortAndUsageWereRecorded(t *testing.T) {
 	if err := json.Unmarshal(data, &result); err != nil {
 		t.Fatal(err)
 	}
-	trialOf := func(r map[string]any) map[string]any {
-		return r["evaluations"].([]any)[0].(map[string]any)["trials"].([]any)[0].(map[string]any)
-	}
 	var broken map[string]any
 	if err := json.Unmarshal(data, &broken); err != nil {
 		t.Fatal(err)
@@ -509,4 +506,84 @@ func TestShowOpensABatchSavedBeforeEffortAndUsageWereRecorded(t *testing.T) {
 	if got := trial.Evaluations[0].Trials[0]; got.Effort != nil || got.Usage != nil {
 		t.Errorf("unknown effort and usage came back as %v and %v", got.Effort, got.Usage)
 	}
+}
+
+func TestShowChecksSavedUsageAgainstItsReason(t *testing.T) {
+	t.Parallel()
+	s, _, plan := confirmSetup(t)
+	res := s.runAnswering("y\n", "--json", "1", "run", plan)
+	r := decodeResult(t, res.stdout)
+	saved := filepath.Join(r.Folder, "result.json")
+	original, err := os.ReadFile(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opens := func(change func(trial, usage map[string]any)) (bool, string) {
+		t.Helper()
+		var result map[string]any
+		if err := json.Unmarshal(original, &result); err != nil {
+			t.Fatal(err)
+		}
+		trial := trialOf(result)
+		change(trial, trial["usage"].(map[string]any))
+		data, err := json.MarshalIndent(result, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(saved, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		env, shown := s.runJSON("show", r.Batch)
+		plain := s.run("show", r.Batch)
+		if shown.exit != 0 || !env.OK {
+			expectError(t, env, shown, 6, "batch_unreadable")
+			return false, ""
+		}
+		if plain.exit != 0 {
+			t.Errorf("JSON show opened the batch and plain show exited %d: %s", plain.exit, plain.stderr)
+		}
+		return true, plain.stdout
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(trial, usage map[string]any)
+		opens  bool
+		plain  string
+	}{
+		{"zero counts and cost (control)", func(_, u map[string]any) { u["inputTokens"], u["outputTokens"], u["cost"] = 0, 0, 0 }, true, "  usage: 0 input and 0 output tokens, cost $0\n"},
+		{"negative input tokens", func(_, u map[string]any) { u["inputTokens"] = -1 }, false, ""},
+		{"negative output tokens", func(_, u map[string]any) { u["outputTokens"] = -1 }, false, ""},
+		{"negative cost", func(_, u map[string]any) { u["cost"] = -0.5 }, false, ""},
+		{"negative zero cost from an older batch (control)", func(_, u map[string]any) { u["cost"] = json.Number("-0") }, true, "  usage: 12 input and 7 output tokens, cost $0\n"},
+		{"unknown counts (control)", func(_, u map[string]any) { u["inputTokens"], u["outputTokens"] = nil, nil }, true, "  usage: unknown input and unknown output tokens, cost $0\n"},
+		{"missing cost with a reason (control)", func(tr, u map[string]any) {
+			u["cost"], tr["costUnknown"] = nil, "the adapter listed the cost as missing"
+		}, true,
+			"  usage: 12 input and 7 output tokens, cost unknown: the adapter listed the cost as missing\n"},
+		{"missing cost, reason left out", func(tr, u map[string]any) { u["cost"] = nil; delete(tr, "costUnknown") }, false, ""},
+		{"missing cost, null reason", func(tr, u map[string]any) { u["cost"], tr["costUnknown"] = nil, nil }, false, ""},
+		{"missing cost, empty reason", func(tr, u map[string]any) { u["cost"], tr["costUnknown"] = nil, "" }, false, ""},
+		{"missing cost, blank reason", func(tr, u map[string]any) { u["cost"], tr["costUnknown"] = nil, " \t\n" }, false, ""},
+		{"zero cost with a reason", func(tr, _ map[string]any) { tr["costUnknown"] = "the adapter listed the cost as missing" }, false, ""},
+		{"no usage with a reason (control)", func(tr, _ map[string]any) { tr["usage"], tr["costUnknown"] = nil, "the adapter reported no usage" }, true, "  usage: unknown: the adapter reported no usage\n"},
+		{"no usage, blank reason", func(tr, _ map[string]any) { tr["usage"], tr["costUnknown"] = nil, "  " }, false, ""},
+		{"legacy: usage and reason left out", func(tr, _ map[string]any) { delete(tr, "usage"); delete(tr, "costUnknown") }, true, ""},
+		{"legacy: usage and reason both null", func(tr, _ map[string]any) { tr["usage"], tr["costUnknown"] = nil, nil }, true, ""},
+	} {
+		got, plain := opens(tc.change)
+		if got != tc.opens {
+			t.Errorf("%s: opened %v, want %v", tc.name, got, tc.opens)
+			continue
+		}
+		if tc.opens && tc.plain != "" && !strings.Contains(plain, tc.plain) {
+			t.Errorf("%s: plain show lacks %q:\n%s", tc.name, tc.plain, plain)
+		}
+		if tc.opens && tc.plain == "" && strings.Contains(plain, "usage:") {
+			t.Errorf("%s: plain show invents usage:\n%s", tc.name, plain)
+		}
+	}
+}
+
+func trialOf(result map[string]any) map[string]any {
+	return result["evaluations"].([]any)[0].(map[string]any)["trials"].([]any)[0].(map[string]any)
 }

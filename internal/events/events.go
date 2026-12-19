@@ -102,10 +102,23 @@ type Usage struct {
 	Estimated    *bool    `json:"estimated"`
 }
 
+func (u Usage) WithNormalizedCost() Usage {
+	if u.Cost != nil && *u.Cost == 0 {
+		zero := 0.0
+		u.Cost = &zero
+	}
+	return u
+}
+
 type Error struct {
 	Line    int
 	Message string
+	Err     error
 }
+
+func (e *Error) Unwrap() error { return e.Err }
+
+var ErrUsageRange = errors.New("total exceeds the supported range")
 
 func (e *Error) Error() string {
 	if e.Line == 0 {
@@ -211,10 +224,12 @@ func Read(r io.Reader) (Summary, error) {
 			if err := json.Unmarshal(raw, &u); err != nil {
 				return fail("(usage) cannot decode event: %v", err)
 			}
-			summary.Usage, err = addUsage(summary.Usage, u)
+			total, err := addUsage(summary.Usage, u.WithNormalizedCost())
 			if err != nil {
-				return fail("(usage) %v", err)
+				summary.Usage = nil
+				return summary, &Error{Line: line, Message: fmt.Sprintf("(usage) %v", err), Err: err}
 			}
+			summary.Usage = total
 		}
 		switch kind {
 		case "start":
@@ -315,37 +330,41 @@ func addUsage(total *Usage, u Usage) (*Usage, error) {
 	if total == nil {
 		return &u, nil
 	}
-	for _, pair := range [][2]*int64{{total.InputTokens, u.InputTokens}, {total.OutputTokens, u.OutputTokens}} {
-		if a, b := pair[0], pair[1]; a != nil && b != nil && *a > math.MaxInt64-*b {
-			return nil, errors.New("token total exceeds the supported range")
-		}
+	sum := Usage{}
+	var err error
+	if sum.InputTokens, err = addTokens(total.InputTokens, u.InputTokens); err != nil {
+		return nil, err
 	}
-	sum := func(a, b *int64) *int64 {
-		if a == nil || b == nil {
-			return nil
-		}
-		n := *a + *b
-		return &n
+	if sum.OutputTokens, err = addTokens(total.OutputTokens, u.OutputTokens); err != nil {
+		return nil, err
 	}
-	total.InputTokens = sum(total.InputTokens, u.InputTokens)
-	total.OutputTokens = sum(total.OutputTokens, u.OutputTokens)
-	if total.Cost == nil || u.Cost == nil {
-		total.Cost = nil
-	} else {
+	if total.Cost != nil && u.Cost != nil {
 		c := *total.Cost + *u.Cost
 		if math.IsInf(c, 0) || math.IsNaN(c) {
-			return nil, errors.New("cost total exceeds the supported range")
+			return nil, fmt.Errorf("cost %w", ErrUsageRange)
 		}
-		total.Cost = &c
+		sum.Cost = &c
 	}
 	switch {
 	case total.Estimated != nil && *total.Estimated:
+		sum.Estimated = total.Estimated
 	case u.Estimated != nil && *u.Estimated:
-		total.Estimated = u.Estimated
-	case total.Estimated == nil || u.Estimated == nil:
-		total.Estimated = nil
+		sum.Estimated = u.Estimated
+	case total.Estimated != nil && u.Estimated != nil:
+		sum.Estimated = total.Estimated
 	}
-	return total, nil
+	return &sum, nil
+}
+
+func addTokens(a, b *int64) (*int64, error) {
+	if a == nil || b == nil {
+		return nil, nil
+	}
+	if *a > math.MaxInt64-*b {
+		return nil, fmt.Errorf("token %w", ErrUsageRange)
+	}
+	n := *a + *b
+	return &n, nil
 }
 
 func readMissing(raw json.RawMessage, schema map[string]validator) (map[string]bool, error) {

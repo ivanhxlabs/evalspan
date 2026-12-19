@@ -21,6 +21,7 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/home"
 	"github.com/ivanhxlabs/evalspan/internal/plan"
 	"github.com/ivanhxlabs/evalspan/internal/trial"
+	"github.com/ivanhxlabs/evalspan/internal/usage"
 )
 
 const attemptTimeout = 600 * time.Second
@@ -222,15 +223,8 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 			}
 		}
 	}
-	t.Usage = summary.Usage
-	switch {
-	case summary.Usage == nil:
-		reason := "the adapter reported no usage"
-		t.CostUnknown = &reason
-	case summary.Usage.Cost == nil:
-		reason := "the adapter listed the cost as missing"
-		t.CostUnknown = &reason
-	}
+	reportedUsage := usage.FromStream(usage.Stream{Total: summary.Usage, ReadErr: readErr, Ended: summary.Ended, Captured: summary.Captured, Truncated: captured.Truncated})
+	t.Usage, t.CostUnknown = reportedUsage.Usage, reportedUsage.CostUnknown
 	if readErr != nil {
 		problems = append(problems, fmt.Sprintf("adapter %q broke the event contract: %v", l.Target.Adapter, readErr))
 	}
@@ -258,6 +252,9 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	if summary.Model != "" && summary.Model != l.Target.Model {
 		t.Status = SetAside
 		problems = append(problems, fmt.Sprintf("the trial ran on model %s, and the plan named %s", summary.Model, l.Target.Model))
+	}
+	if reportedUsage.MayBeIncomplete {
+		problems = append(problems, usage.Incomplete)
 	}
 	if stderr.Truncated {
 		problems = append(problems, fmt.Sprintf("adapter stderr truncated at %d bytes", maxAdapterStderr))
