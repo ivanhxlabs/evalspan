@@ -3,6 +3,7 @@ set -eu
 dir=${1:?usage: tools/ci/harnesses.sh DIR}
 . "$(dirname "$0")/harness-versions.env"
 mkdir -p "$dir/bin" "$dir/npm"
+dir=$(cd "$dir" && pwd -P)
 case "$(uname -s)-$(uname -m)" in
 Darwin-arm64) platform=darwin-arm64 ;;
 Darwin-x86_64) platform=darwin-x64 ;;
