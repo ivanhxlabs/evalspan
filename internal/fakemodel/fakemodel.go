@@ -1,0 +1,348 @@
+package fakemodel
+
+import (
+	"bufio"
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"math/big"
+	"net"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/ivanhxlabs/evalspan/internal/strictjson"
+)
+
+var Hosts = []string{"api.anthropic.com", "platform.claude.com", "console.anthropic.com", "claude.ai", "claude.com"}
+
+type Reply struct {
+	Text         string
+	Model        string
+	InputTokens  int
+	OutputTokens int
+}
+
+type Config struct {
+	Reply        Reply
+	RefreshDelay time.Duration
+	RefuseModel  bool
+	Log          io.Writer
+}
+
+type Service struct {
+	cfg      Config
+	listener net.Listener
+	done     chan error
+	tls      *tls.Config
+	CAPEM    []byte
+
+	mu         sync.Mutex
+	generation int
+	logMu      sync.Mutex
+	logFailed  bool
+}
+
+func Start(cfg Config) (*Service, error) {
+	leaf, caPEM, err := certificates()
+	if err != nil {
+		return nil, err
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, err
+	}
+	s := &Service{cfg: cfg, listener: l, done: make(chan error, 1), CAPEM: caPEM, generation: 1,
+		tls: &tls.Config{Certificates: []tls.Certificate{leaf}, MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"}}}
+	go func() { s.done <- s.serve() }()
+	return s, nil
+}
+
+func (s *Service) ProxyURL() string { return "http://" + s.listener.Addr().String() }
+
+func (s *Service) Close() error { return s.listener.Close() }
+
+func (s *Service) Done() <-chan error { return s.done }
+
+func (s *Service) AccessToken() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return accessToken(s.generation)
+}
+
+func (s *Service) RefreshToken() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return refreshToken(s.generation)
+}
+
+func accessToken(n int) string  { return fmt.Sprintf("sk-ant-oat01-fake-access-%d", n) }
+func refreshToken(n int) string { return fmt.Sprintf("sk-ant-ort01-fake-refresh-%d", n) }
+
+func (s *Service) record(entry map[string]any) bool {
+	if s.cfg.Log == nil {
+		return true
+	}
+	entry["time"] = time.Now().UTC().Format(time.RFC3339Nano)
+	line, err := json.Marshal(entry)
+	s.logMu.Lock()
+	defer s.logMu.Unlock()
+	if err == nil && !s.logFailed {
+		_, err = s.cfg.Log.Write(append(line, '\n'))
+	}
+	if err != nil {
+		s.logFailed = true
+	}
+	return !s.logFailed
+}
+
+var unrecorded = map[string]any{"type": "error", "error": map[string]any{"type": "api_error", "message": "the fake model service can no longer record requests, so it answers none"}}
+
+func (s *Service) serve() error {
+	for {
+		conn, err := s.listener.Accept()
+		if errors.Is(err, net.ErrClosed) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("accept fake model connection: %w", err)
+		}
+		go s.proxy(conn)
+	}
+}
+
+func (s *Service) proxy(conn net.Conn) {
+	defer func() { _ = conn.Close() }()
+	req, err := http.ReadRequest(bufio.NewReader(conn))
+	if err != nil {
+		return
+	}
+	host := req.Host
+	if req.Method != http.MethodConnect && req.URL != nil {
+		host = req.URL.Host
+	}
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	if req.Method != http.MethodConnect || !slices.Contains(Hosts, host) {
+		s.record(map[string]any{"kind": "refused-host", "host": host})
+		_, _ = io.WriteString(conn, "HTTP/1.1 502 Refused by the fake model service\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+		return
+	}
+	if _, err := io.WriteString(conn, "HTTP/1.1 200 Connection established\r\n\r\n"); err != nil {
+		return
+	}
+	tlsConn := tls.Server(conn, s.tls)
+	if err := tlsConn.Handshake(); err != nil {
+		return
+	}
+	r := bufio.NewReader(tlsConn)
+	for {
+		req, err := http.ReadRequest(r)
+		if err != nil {
+			return
+		}
+		const maxBody = 64 << 20
+		body, readErr := io.ReadAll(io.LimitReader(req.Body, maxBody+1))
+		if readErr == nil && len(body) <= maxBody {
+			_ = req.Body.Close()
+		}
+		reqHost := req.Host
+		if h, _, err := net.SplitHostPort(reqHost); err == nil {
+			reqHost = h
+		}
+		var status int
+		var contentType string
+		var out []byte
+		closeConn := readErr != nil || len(body) > maxBody
+		if closeConn {
+			message := "could not read request body"
+			statusCode := http.StatusBadRequest
+			if len(body) > maxBody {
+				message = "request body exceeds 64 MiB"
+				statusCode = http.StatusRequestEntityTooLarge
+			}
+			if !s.record(map[string]any{"kind": "invalid-request", "host": reqHost, "method": req.Method, "path": req.URL.Path, "error": message}) {
+				status, contentType, out = jsonReply(http.StatusInternalServerError, unrecorded)
+			} else {
+				status, contentType, out = jsonReply(statusCode, map[string]any{"type": "error", "error": map[string]any{"type": "invalid_request_error", "message": message}})
+			}
+		} else if reqHost != host {
+			s.record(map[string]any{"kind": "refused-host", "host": reqHost, "tunnel": host})
+			status, contentType, out = jsonReply(http.StatusMisdirectedRequest, map[string]any{"type": "error", "error": map[string]any{"type": "not_found_error", "message": "this tunnel answers only for " + host}})
+		} else {
+			status, contentType, out = s.handle(host, req, body)
+		}
+		resp := &http.Response{
+			StatusCode: status, ProtoMajor: 1, ProtoMinor: 1, Request: req,
+			Header:        http.Header{"Content-Type": {contentType}, "Content-Length": {strconv.Itoa(len(out))}},
+			Body:          io.NopCloser(bytes.NewReader(out)),
+			ContentLength: int64(len(out)), Close: closeConn,
+		}
+		if err := resp.Write(tlsConn); err != nil || closeConn {
+			return
+		}
+	}
+}
+
+func (s *Service) handle(host string, r *http.Request, body []byte) (int, string, []byte) {
+	switch {
+	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/oauth/token"):
+		mediaType, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";")
+		return s.refresh(body, strings.EqualFold(strings.TrimSpace(mediaType), "application/x-www-form-urlencoded"))
+	case r.Method == http.MethodPost && r.URL.Path == "/v1/messages":
+		return s.messages(host, r, body)
+	default:
+		s.record(map[string]any{"kind": "other", "host": host, "method": r.Method, "path": r.URL.Path})
+		return jsonReply(http.StatusNotFound, map[string]any{"type": "error", "error": map[string]any{"type": "not_found_error", "message": "not served by the fake model service"}})
+	}
+}
+
+func (s *Service) refresh(body []byte, formEncoded bool) (int, string, []byte) {
+	started := time.Now().UTC()
+	invalid := func() (int, string, []byte) {
+		if !s.record(map[string]any{"kind": "refresh", "accepted": false, "started": started.Format(time.RFC3339Nano), "error": "invalid_request"}) {
+			return jsonReply(http.StatusInternalServerError, unrecorded)
+		}
+		return jsonReply(http.StatusBadRequest, map[string]string{"error": "invalid_request"})
+	}
+	var given string
+	if formEncoded {
+		form, err := url.ParseQuery(string(body))
+		if err != nil || len(form["refresh_token"]) != 1 {
+			return invalid()
+		}
+		given = form.Get("refresh_token")
+	} else {
+		var req struct {
+			RefreshToken string `json:"refresh_token"`
+		}
+		if err := strictjson.DecodeOpen(body, &req); err != nil || req.RefreshToken == "" {
+			return invalid()
+		}
+		given = req.RefreshToken
+	}
+	time.Sleep(s.cfg.RefreshDelay)
+	s.mu.Lock()
+	ok := given == refreshToken(s.generation)
+	if ok {
+		s.generation++
+	}
+	n := s.generation
+	s.mu.Unlock()
+	if !s.record(map[string]any{"kind": "refresh", "accepted": ok, "started": started.Format(time.RFC3339Nano)}) {
+		return jsonReply(http.StatusInternalServerError, unrecorded)
+	}
+	if !ok {
+		return jsonReply(http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "Refresh token already used or unknown"})
+	}
+	return jsonReply(http.StatusOK, map[string]any{
+		"access_token": accessToken(n), "refresh_token": refreshToken(n), "expires_in": 28800, "token_type": "Bearer",
+		"scope": "user:inference user:profile user:sessions:claude_code user:mcp_servers user:file_upload",
+	})
+}
+
+func (s *Service) messages(host string, r *http.Request, body []byte) (int, string, []byte) {
+	s.mu.Lock()
+	authorized := r.Header.Get("Authorization") == "Bearer "+accessToken(s.generation)
+	s.mu.Unlock()
+	req := &struct {
+		Model  *string `json:"model"`
+		Stream *bool   `json:"stream"`
+	}{Stream: new(bool)}
+	decodeErr := json.Unmarshal(body, &req)
+	entry := map[string]any{"kind": "model", "host": host, "authorized": authorized}
+	if json.Valid(body) {
+		entry["body"] = json.RawMessage(body)
+	}
+	if !s.record(entry) {
+		return jsonReply(http.StatusInternalServerError, unrecorded)
+	}
+	if decodeErr != nil || req == nil || req.Model == nil || req.Stream == nil {
+		return jsonReply(http.StatusBadRequest, map[string]any{"type": "error", "error": map[string]any{"type": "invalid_request_error", "message": "request body must be a valid JSON object with valid model and stream fields"}})
+	}
+	if !authorized || s.cfg.RefuseModel {
+		return jsonReply(http.StatusUnauthorized, map[string]any{"type": "error", "error": map[string]any{"type": "authentication_error", "message": "invalid or expired token"}})
+	}
+	reply := s.cfg.Reply
+	model := reply.Model
+	if model == "" {
+		model = *req.Model
+	}
+	usage := map[string]any{"input_tokens": reply.InputTokens, "output_tokens": reply.OutputTokens}
+	if !*req.Stream {
+		return jsonReply(http.StatusOK, map[string]any{
+			"id": "msg_fake", "type": "message", "role": "assistant", "model": model,
+			"content":     []any{map[string]any{"type": "text", "text": reply.Text}},
+			"stop_reason": "end_turn", "stop_sequence": nil, "usage": usage,
+		})
+	}
+	events := []map[string]any{
+		{"type": "message_start", "message": map[string]any{"id": "msg_fake", "type": "message", "role": "assistant", "model": model, "content": []any{}, "stop_reason": nil, "stop_sequence": nil, "usage": usage}},
+		{"type": "content_block_start", "index": 0, "content_block": map[string]any{"type": "text", "text": ""}},
+		{"type": "content_block_delta", "index": 0, "delta": map[string]any{"type": "text_delta", "text": reply.Text}},
+		{"type": "content_block_stop", "index": 0},
+		{"type": "message_delta", "delta": map[string]any{"stop_reason": "end_turn", "stop_sequence": nil}, "usage": usage},
+		{"type": "message_stop"},
+	}
+	var b bytes.Buffer
+	for _, e := range events {
+		data, _ := json.Marshal(e)
+		fmt.Fprintf(&b, "event: %s\ndata: %s\n\n", e["type"], data)
+	}
+	return http.StatusOK, "text/event-stream", b.Bytes()
+}
+
+func jsonReply(status int, v any) (int, string, []byte) {
+	data, _ := json.Marshal(v)
+	return status, "application/json", data
+}
+
+func certificates() (tls.Certificate, []byte, error) {
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return tls.Certificate{}, nil, err
+	}
+	now := time.Now()
+	caTemplate := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "EvalSpan fake model service (throwaway)"},
+		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(48 * time.Hour),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTemplate, caTemplate, &caKey.PublicKey, caKey)
+	if err != nil {
+		return tls.Certificate{}, nil, err
+	}
+	ca, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		return tls.Certificate{}, nil, err
+	}
+	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return tls.Certificate{}, nil, err
+	}
+	leafTemplate := &x509.Certificate{
+		SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: "fake provider"}, DNSNames: Hosts,
+		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(47 * time.Hour),
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, leafTemplate, ca, &leafKey.PublicKey, caKey)
+	if err != nil {
+		return tls.Certificate{}, nil, err
+	}
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})
+	return tls.Certificate{Certificate: [][]byte{leafDER, caDER}, PrivateKey: leafKey}, caPEM, nil
+}

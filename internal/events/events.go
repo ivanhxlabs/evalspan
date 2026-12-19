@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 
@@ -77,10 +78,28 @@ type Summary struct {
 	Counts    map[string]int
 	Answer    *string
 	Model     string
+	Settings  *Settings
+	Usage     *Usage
 	Ended     bool
 	EndStatus string
 	EndReason string
 	Captured  *bool
+}
+
+type Settings struct {
+	Model          *string         `json:"model"`
+	Effort         *string         `json:"effort"`
+	Tools          *[]string       `json:"tools"`
+	Skills         *[]string       `json:"skills"`
+	PermissionMode *string         `json:"permissionMode"`
+	Details        json.RawMessage `json:"details,omitempty"`
+}
+
+type Usage struct {
+	InputTokens  *int64   `json:"inputTokens"`
+	OutputTokens *int64   `json:"outputTokens"`
+	Cost         *float64 `json:"cost"`
+	Estimated    *bool    `json:"estimated"`
 }
 
 type Error struct {
@@ -177,6 +196,27 @@ func Read(r io.Reader) (Summary, error) {
 			return fail("(%s) cannot decode event: %v", kind, err)
 		}
 		switch kind {
+		case "settings":
+			var st Settings
+			if err := json.Unmarshal(raw, &st); err != nil {
+				return fail("(settings) cannot decode event: %v", err)
+			}
+			if summary.Settings == nil {
+				summary.Settings = &st
+			} else if err := summary.Settings.merge(st); err != nil {
+				return fail("(settings) %v", err)
+			}
+		case "usage":
+			var u Usage
+			if err := json.Unmarshal(raw, &u); err != nil {
+				return fail("(usage) cannot decode event: %v", err)
+			}
+			summary.Usage, err = addUsage(summary.Usage, u)
+			if err != nil {
+				return fail("(usage) %v", err)
+			}
+		}
+		switch kind {
 		case "start":
 			if event.Contract != nil && *event.Contract != adapter.ContractVersion {
 				return fail("(start) reports contract %d, and this EvalSpan speaks only %d", *event.Contract, adapter.ContractVersion)
@@ -234,6 +274,78 @@ func Read(r io.Reader) (Summary, error) {
 		return summary, &Error{Message: fmt.Sprintf("events couldn't be read: %v", err)}
 	}
 	return summary, nil
+}
+
+func (s *Settings) merge(later Settings) error {
+	if err := mergeField("effort", &s.Effort, later.Effort); err != nil {
+		return err
+	}
+	if err := mergeField("tools", &s.Tools, later.Tools); err != nil {
+		return err
+	}
+	if err := mergeField("skills", &s.Skills, later.Skills); err != nil {
+		return err
+	}
+	if err := mergeField("permissionMode", &s.PermissionMode, later.PermissionMode); err != nil {
+		return err
+	}
+	if s.Model == nil {
+		s.Model = later.Model
+	}
+	return nil
+}
+
+func mergeField[T any](name string, have **T, later *T) error {
+	if later == nil {
+		return nil
+	}
+	if *have == nil {
+		*have = later
+		return nil
+	}
+	a, _ := json.Marshal(*have)
+	b, _ := json.Marshal(later)
+	if !bytes.Equal(a, b) {
+		return fmt.Errorf("reports conflicting %s %s and %s", name, a, b)
+	}
+	return nil
+}
+
+func addUsage(total *Usage, u Usage) (*Usage, error) {
+	if total == nil {
+		return &u, nil
+	}
+	for _, pair := range [][2]*int64{{total.InputTokens, u.InputTokens}, {total.OutputTokens, u.OutputTokens}} {
+		if a, b := pair[0], pair[1]; a != nil && b != nil && *a > math.MaxInt64-*b {
+			return nil, errors.New("token total exceeds the supported range")
+		}
+	}
+	sum := func(a, b *int64) *int64 {
+		if a == nil || b == nil {
+			return nil
+		}
+		n := *a + *b
+		return &n
+	}
+	total.InputTokens = sum(total.InputTokens, u.InputTokens)
+	total.OutputTokens = sum(total.OutputTokens, u.OutputTokens)
+	if total.Cost == nil || u.Cost == nil {
+		total.Cost = nil
+	} else {
+		c := *total.Cost + *u.Cost
+		if math.IsInf(c, 0) || math.IsNaN(c) {
+			return nil, errors.New("cost total exceeds the supported range")
+		}
+		total.Cost = &c
+	}
+	switch {
+	case total.Estimated != nil && *total.Estimated:
+	case u.Estimated != nil && *u.Estimated:
+		total.Estimated = u.Estimated
+	case total.Estimated == nil || u.Estimated == nil:
+		total.Estimated = nil
+	}
+	return total, nil
 }
 
 func readMissing(raw json.RawMessage, schema map[string]validator) (map[string]bool, error) {

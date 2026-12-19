@@ -11,6 +11,8 @@ import (
 var (
 	evalspanBin        string
 	scriptedAdapterBin string
+	fakeModelBin       string
+	claudeBin          string
 )
 
 func TestMain(m *testing.M) {
@@ -20,7 +22,12 @@ func TestMain(m *testing.M) {
 func run(m *testing.M) int {
 	evalspanBin = os.Getenv("EVALSPAN_BIN")
 	scriptedAdapterBin = os.Getenv("EVALSPAN_SCRIPTED_ADAPTER")
-	if evalspanBin == "" || scriptedAdapterBin == "" {
+	fakeModelBin = os.Getenv("EVALSPAN_FAKE_MODEL")
+	claudeBin = os.Getenv("EVALSPAN_CLAUDE_BIN")
+	if claudeBin == "" {
+		claudeBin, _ = exec.LookPath("claude")
+	}
+	if evalspanBin == "" || scriptedAdapterBin == "" || fakeModelBin == "" {
 		dir, err := os.MkdirTemp("", "evalspan-e2e-bin-")
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -41,14 +48,34 @@ func run(m *testing.M) int {
 				return 1
 			}
 		}
+		if fakeModelBin == "" {
+			fakeModelBin = filepath.Join(dir, "fake-model")
+			if err := build(fakeModelBin, "../cmd/fake-model"); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 1
+			}
+		}
 	}
-	for _, p := range []*string{&evalspanBin, &scriptedAdapterBin} {
+	for _, p := range []*string{&evalspanBin, &scriptedAdapterBin, &fakeModelBin} {
 		abs, err := filepath.Abs(*p)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			return 1
 		}
 		*p = abs
+	}
+	if claudeBin != "" {
+		real, err := filepath.EvalSymlinks(claudeBin)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		abs, err := filepath.Abs(real)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		claudeBin = abs
 	}
 	return m.Run()
 }

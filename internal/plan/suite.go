@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -25,25 +27,25 @@ type nativeSuite struct {
 }
 
 type nativeCase struct {
-	ID              *int64          `json:"id"`
-	Prompt          *string         `json:"prompt"`
-	Checks          *[]rawCheck     `json:"checks"`
-	Runs            *int            `json:"runs"`
-	Name            *string         `json:"name"`
-	Description     *string         `json:"description"`
-	ExpectedOutcome *string         `json:"expected_outcome"`
-	Tags            *[]string       `json:"tags"`
-	Files           *[]string       `json:"files"`
-	Setup           *string         `json:"setup"`
-	SkillName       json.RawMessage `json:"skill_name" built:"no"`
-	AppendSystem    json.RawMessage `json:"append_system_prompt" built:"no"`
-	AllowedTools    json.RawMessage `json:"allowed_tools" built:"no"`
-	DisallowedTools json.RawMessage `json:"disallowed_tools" built:"no"`
-	Env             json.RawMessage `json:"env" built:"no"`
-	AddDirs         json.RawMessage `json:"add_dirs" built:"no"`
-	MaxTurns        json.RawMessage `json:"max_turns" built:"no"`
-	TimeoutSeconds  json.RawMessage `json:"timeout_seconds" built:"no"`
-	History         json.RawMessage `json:"history" built:"no"`
+	ID              *int64             `json:"id"`
+	Prompt          *string            `json:"prompt"`
+	Checks          *[]rawCheck        `json:"checks"`
+	Runs            *int               `json:"runs"`
+	Name            *string            `json:"name"`
+	Description     *string            `json:"description"`
+	ExpectedOutcome *string            `json:"expected_outcome"`
+	Tags            *[]string          `json:"tags"`
+	Files           *[]string          `json:"files"`
+	Setup           *string            `json:"setup"`
+	SkillName       json.RawMessage    `json:"skill_name" built:"no"`
+	AppendSystem    json.RawMessage    `json:"append_system_prompt" built:"no"`
+	AllowedTools    json.RawMessage    `json:"allowed_tools" built:"no"`
+	DisallowedTools json.RawMessage    `json:"disallowed_tools" built:"no"`
+	Env             *map[string]string `json:"env"`
+	AddDirs         json.RawMessage    `json:"add_dirs" built:"no"`
+	MaxTurns        json.RawMessage    `json:"max_turns" built:"no"`
+	TimeoutSeconds  json.RawMessage    `json:"timeout_seconds" built:"no"`
+	History         json.RawMessage    `json:"history" built:"no"`
 }
 
 type rawCheck struct {
@@ -75,14 +77,16 @@ var checkTypes = []string{"regex", "tool_used", "tool_order", "file_exists", "ll
 var categories = []string{"correctness", "activation", "adherence", "authorization", "efficiency"}
 
 type Case struct {
-	Suite  string        `json:"suite"`
-	ID     int64         `json:"id"`
-	Name   string        `json:"name,omitempty"`
-	Prompt string        `json:"prompt"`
-	Runs   int           `json:"runs"`
-	Inputs []Input       `json:"inputs"`
-	Setup  *Setup        `json:"setup"`
-	Checks []check.Check `json:"checks"`
+	Suite    string            `json:"suite"`
+	ID       int64             `json:"id"`
+	Name     string            `json:"name,omitempty"`
+	Prompt   string            `json:"prompt"`
+	Runs     int               `json:"runs"`
+	Inputs   []Input           `json:"inputs"`
+	Setup    *Setup            `json:"setup"`
+	Env      map[string]string `json:"-"`
+	EnvNames []string          `json:"env"`
+	Checks   []check.Check     `json:"checks"`
 }
 
 type Input struct {
@@ -149,6 +153,8 @@ func unchanged(before, now os.FileInfo) bool {
 	return before != nil && os.SameFile(before, now) && before.Mode() == now.Mode() &&
 		(before.IsDir() || before.Size() == now.Size() && before.ModTime().Equal(now.ModTime()))
 }
+
+var envName = regexp.MustCompile(`^EVAL_[A-Z0-9_]*$`)
 
 func (c Case) Ref() string { return c.Suite + ":" + strconv.FormatInt(c.ID, 10) }
 
@@ -226,6 +232,18 @@ func readSuite(alias, where, dir string, data []byte) ([]Case, error) {
 				return fail("%s: setup script %q isn't a file", at, *nc.Setup)
 			}
 			c.Setup = &Setup{Entry: *nc.Setup, Root: dir, Path: script, info: info}
+		}
+		if nc.Env != nil {
+			for name, value := range *nc.Env {
+				if !envName.MatchString(name) {
+					return fail(`%s: "env" can only name EVAL_ variables in capitals, digits and underscores, not %q`, at, name)
+				}
+				if strings.ContainsRune(value, 0) {
+					return fail(`%s: "env" variable %q contains a NUL byte`, at, name)
+				}
+			}
+			c.Env = *nc.Env
+			c.EnvNames = slices.Sorted(maps.Keys(c.Env))
 		}
 		names := map[string]bool{}
 		for j, rc := range *nc.Checks {

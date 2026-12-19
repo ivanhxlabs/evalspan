@@ -34,4 +34,8 @@ Issues and pull requests are public. Use invented data, minimal snippets and fak
 
 Work on a branch and open a pull request into `main`. GitHub requires [verified commit signatures](https://docs.github.com/en/authentication/managing-commit-signature-verification/signing-commits) on every branch. A `Signed-off-by` line alone isn't a signature.
 
+Run `mise run setup` once per clone to enable the [pre-push hook](.githooks/pre-push). This sets `core.hooksPath` to `.githooks` in that clone only. Git then uses the tracked hooks instead of `.git/hooks`, so check for any hooks you need to keep first. Future hook changes arrive with `git pull`. Verify the setup with `git hook run pre-push`.
+
+The hook runs `tools/ci/lint.sh`, the same Go checks as CI through `go vet`, including the [comment ratchet](docs/agents/comments.md). It checks the current working tree, so push from a clean checkout of the branch you want to check. Run `golangci-lint run ./...` separately before pushing. CI checks the pushed revision.
+
 Keep the pull request focused. Summarize the change, how you checked it and any remaining uncertainty. For documentation, check links and label illustrative results as examples. Distinguish documentation or source review from an actual run.

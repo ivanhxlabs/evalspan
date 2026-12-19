@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math"
+	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -13,6 +16,8 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/adapter"
 	"github.com/ivanhxlabs/evalspan/internal/batch"
 	"github.com/ivanhxlabs/evalspan/internal/check"
+	"github.com/ivanhxlabs/evalspan/internal/claudecode"
+	"github.com/ivanhxlabs/evalspan/internal/events"
 	"github.com/ivanhxlabs/evalspan/internal/home"
 	"github.com/ivanhxlabs/evalspan/internal/plan"
 	"github.com/ivanhxlabs/evalspan/internal/trial"
@@ -51,11 +56,13 @@ type previewSetup struct {
 }
 
 type previewTarget struct {
-	Name    string           `json:"name"`
-	Adapter string           `json:"adapter"`
-	Model   string           `json:"model"`
-	Harness *adapter.Version `json:"harness"`
-	Program string           `json:"program"`
+	Name    string             `json:"name"`
+	Adapter string             `json:"adapter"`
+	Model   string             `json:"model"`
+	Effort  string             `json:"effort,omitempty"`
+	Harness *adapter.Version   `json:"harness"`
+	Program string             `json:"program"`
+	SignIn  *claudecode.SignIn `json:"signIn,omitempty"`
 }
 
 type previewLaunches struct {
@@ -67,6 +74,7 @@ type previewLaunches struct {
 type prepared struct {
 	plan    *plan.Plan
 	regs    map[string]adapter.Registration
+	builtIn map[string]batch.BuiltIn
 	preview previewData
 	folder  *home.Folder
 	home    home.Home
@@ -76,6 +84,10 @@ func (p *prepared) close() {
 	if p.folder != nil {
 		_ = p.folder.Close()
 	}
+}
+
+func trialContext() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 }
 
 func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
@@ -99,7 +111,7 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 	if err != nil {
 		return nil, homeError(err)
 	}
-	prep := &prepared{plan: p, regs: map[string]adapter.Registration{}, folder: folder, home: h}
+	prep := &prepared{plan: p, regs: map[string]adapter.Registration{}, builtIn: map[string]batch.BuiltIn{}, folder: folder, home: h}
 	defer func() {
 		if failure != nil {
 			prep.close()
@@ -111,7 +123,40 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 	}
 	preview := previewData{Plan: p.Path}
 	for _, t := range p.Targets {
-		target := previewTarget{Name: t.Name, Adapter: t.Adapter, Model: t.Model}
+		target := previewTarget{Name: t.Name, Adapter: t.Adapter, Model: t.Model, Effort: t.Effort}
+		if t.Adapter == claudecode.Name {
+			if e := checkClaudeTarget(t); e != nil {
+				return nil, e
+			}
+			harness, err := claudecode.Find(c.env.Getenv)
+			if err != nil {
+				return nil, harnessError(t, err)
+			}
+			ctx, stop := trialContext()
+			signIn, err := checkSignIn(ctx, harness, c.env.Getenv)
+			stop()
+			if err != nil {
+				return nil, harnessError(t, err)
+			}
+			prep.builtIn[t.Name] = claudeLauncher(harness, t, signIn)
+			target.Harness = &adapter.Version{Name: "Claude Code", Version: harness.Version}
+			target.Program = harness.Program
+			target.SignIn = &signIn
+			preview.Targets = append(preview.Targets, target)
+			continue
+		}
+		for _, cs := range p.Cases {
+			if cs.Env != nil {
+				e := invalid("case_field_not_built", "case %s sets \"env\", which only the built-in claude-code adapter supports in this EvalSpan yet, and target %q uses adapter %q", cs.Ref(), t.Name, t.Adapter)
+				e.Details = map[string]any{"name": "env", "case": cs.Ref(), "target": t.Name}
+				return nil, e
+			}
+		}
+		if t.Effort != "" {
+			e := invalid("plan_setting_not_built", "target %q sets \"effort\", which only the built-in claude-code adapter supports in this EvalSpan yet", t.Name)
+			e.Details = map[string]any{"name": "effort"}
+			return nil, e
+		}
 		if adapter.IsBuiltIn(t.Adapter) {
 			e := invalid("adapter_not_built", "target %q names built-in adapter %q, which isn't built in this EvalSpan yet", t.Name, t.Adapter)
 			e.Details = map[string]any{"target": t.Name, "adapter": t.Adapter}
@@ -137,12 +182,8 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 			}
 			return nil, describeError(err)
 		}
-		for _, short := range *desc.ShortModelNames {
-			if short == t.Model {
-				e := invalid("plan_model_short_name", "target %q uses model %q, a short name that adapter %q lists; write the full model name", t.Name, t.Model, t.Adapter)
-				e.Details = map[string]any{"target": t.Name, "model": t.Model}
-				return nil, e
-			}
+		if e := checkShortName(t, *desc.ShortModelNames); e != nil {
+			return nil, e
 		}
 		harness := desc.Harness
 		target.Harness = &harness
@@ -165,6 +206,41 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 	preview.Launches.Total = preview.Launches.Trials
 	prep.preview = preview
 	return prep, nil
+}
+
+func checkClaudeTarget(t plan.Target) *Error {
+	if e := checkShortName(t, claudecode.ShortModelNames); e != nil {
+		return e
+	}
+	if t.Effort != "" && !slices.Contains(claudecode.Efforts, t.Effort) {
+		e := invalid("plan_invalid", "target %q sets effort %q; Claude Code accepts %s", t.Name, t.Effort, strings.Join(claudecode.Efforts, ", "))
+		e.Details = map[string]any{"target": t.Name, "effort": t.Effort}
+		return e
+	}
+	return nil
+}
+
+func checkShortName(t plan.Target, shortNames []string) *Error {
+	if !slices.Contains(shortNames, t.Model) {
+		return nil
+	}
+	e := invalid("plan_model_short_name", "target %q uses model %q, a short name that adapter %q lists; write the full model name", t.Name, t.Model, t.Adapter)
+	e.Details = map[string]any{"target": t.Name, "model": t.Model}
+	return e
+}
+
+func harnessError(t plan.Target, err error) *Error {
+	var p *claudecode.Problem
+	if !errors.As(err, &p) {
+		return internal("harness_unavailable", "target %q: %v", t.Name, err)
+	}
+	e := invalid(p.Code, "target %q: %v", t.Name, err)
+	e.Details = map[string]any{"target": t.Name, "adapter": t.Adapter}
+	if p.Code == "harness_signed_out" {
+		e.Exit = exitRefused
+		e.NextAction = "Sign in to Claude Code yourself with claude, then preview again. EvalSpan never signs in for you."
+	}
+	return e
 }
 
 func planError(err error) *Error {
@@ -216,14 +292,15 @@ func runCommand(c commandContext) int {
 		return c.fail(internal("batch_id_unwritable", "can't write the batch ID to stderr: %v", err))
 	}
 
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
+	ctx, stop := trialContext()
 	defer stop()
 	var evals []batch.Evaluation
 	for _, t := range pr.plan.Targets {
 		ev := batch.Evaluation{Target: t.Name, Adapter: t.Adapter, Model: t.Model, Trials: []batch.Trial{}}
 		for _, cs := range pr.plan.Cases {
 			for i := range pr.plan.TrialsFor(cs) {
-				trial, err := owner.Run(ctx, batch.Launch{Target: t, Registration: pr.regs[t.Name], Case: cs, Trial: i + 1})
+				launch := batch.Launch{Target: t, Registration: pr.regs[t.Name], BuiltIn: pr.builtIn[t.Name], Case: cs, Trial: i + 1}
+				trial, err := owner.Run(ctx, launch)
 				if err != nil {
 					return c.fail(batchError(err))
 				}
@@ -240,6 +317,36 @@ func runCommand(c commandContext) int {
 		return code
 	}
 	return result.ExitCode
+}
+
+func claudeLauncher(h *claudecode.Harness, t plan.Target, confirmed claudecode.SignIn) batch.BuiltIn {
+	return func(ctx context.Context, cs plan.Case, folders *trial.Folders, harnessOutput, events io.Writer) (err error) {
+		session, err := h.Prepare(ctx, claudecode.Request{Prompt: cs.Prompt, Model: t.Model, Effort: t.Effort, Env: cs.Env,
+			Folders: folders, HarnessOutput: harnessOutput})
+		if err != nil {
+			if _, ok := errors.AsType[*claudecode.Problem](err); ok {
+				return &batch.SetupFailure{Message: err.Error()}
+			}
+			return &batch.SetupFailure{Message: fmt.Sprintf("the trial home couldn't be prepared: %v", err)}
+		}
+		defer func() { err = errors.Join(err, session.Close()) }()
+		if session.SignIn != confirmed {
+			return &batch.SetupFailure{Message: "Claude Code's sign-in method, billing type or provider changed after confirmation. Preview again before launching"}
+		}
+		if err := folders.Before(); err != nil {
+			return &batch.SetupFailure{Message: fmt.Sprintf("the workspace couldn't be listed before the trial: %v", err)}
+		}
+		return session.Run(ctx, events)
+	}
+}
+
+func checkSignIn(ctx context.Context, h *claudecode.Harness, getenv func(string) string) (claudecode.SignIn, error) {
+	folders, err := trial.Build(plan.Case{}, getenv)
+	if err != nil {
+		return claudecode.SignIn{}, err
+	}
+	signIn, err := h.CheckSignIn(ctx, folders)
+	return signIn, errors.Join(err, folders.Remove())
 }
 
 func batchError(err error) *Error {
@@ -288,8 +395,21 @@ func formatPreview(p previewData) string {
 	fmt.Fprintf(&b, "Plan %s\n\n", terminalText(p.Plan))
 	for _, t := range p.Targets {
 		fmt.Fprintf(&b, "Target %s: adapter %s, model %s\n", terminalText(t.Name), terminalText(t.Adapter), terminalText(t.Model))
+		if t.Effort != "" {
+			fmt.Fprintf(&b, "  effort: %s\n", terminalText(t.Effort))
+		}
 		fmt.Fprintf(&b, "  harness: %s %s\n", terminalText(t.Harness.Name), terminalText(t.Harness.Version))
 		fmt.Fprintf(&b, "  program: %s\n", terminalText(t.Program))
+		if t.SignIn != nil {
+			method := t.SignIn.Method
+			if method == "" {
+				method = "method not reported"
+			}
+			fmt.Fprintf(&b, "  sign-in: %s, %s\n", terminalText(method), terminalText(t.SignIn.Billing))
+			if t.SignIn.APIProvider != "" {
+				fmt.Fprintf(&b, "  provider: %s\n", terminalText(t.SignIn.APIProvider))
+			}
+		}
 	}
 	b.WriteString("\n")
 	for _, cs := range p.Cases {
@@ -344,6 +464,23 @@ func formatResult(r batch.Result) string {
 			}
 			if t.ReportedModel != nil && *t.ReportedModel != e.Model {
 				fmt.Fprintf(&b, "  model: the plan named %s and the adapter reported %s\n", terminalText(e.Model), terminalText(*t.ReportedModel))
+			} else if t.ReportedModel != nil {
+				fmt.Fprintf(&b, "  model: %s\n", terminalText(*t.ReportedModel))
+			} else {
+				b.WriteString("  model: not reported\n")
+			}
+			if t.Effort != nil && t.EffortSource != nil {
+				fmt.Fprintf(&b, "  effort: %s (%s)\n", terminalText(*t.Effort), terminalText(*t.EffortSource))
+			} else if t.Effort != nil {
+				fmt.Fprintf(&b, "  effort: %s\n", terminalText(*t.Effort))
+			}
+			switch {
+			case t.Usage != nil && t.Usage.Cost != nil:
+				fmt.Fprintf(&b, "  usage: %s input and %s output tokens, cost %s\n", count(t.Usage.InputTokens), count(t.Usage.OutputTokens), cost(t.Usage))
+			case t.Usage != nil:
+				fmt.Fprintf(&b, "  usage: %s input and %s output tokens, cost unknown: %s\n", count(t.Usage.InputTokens), count(t.Usage.OutputTokens), terminalText(*t.CostUnknown))
+			case t.CostUnknown != nil:
+				fmt.Fprintf(&b, "  usage: unknown: %s\n", terminalText(*t.CostUnknown))
 			}
 		}
 	}
@@ -353,6 +490,26 @@ func formatResult(r batch.Result) string {
 	fmt.Fprintf(&b, "  checks: %d passed, %d failed, %d inconclusive, %d grader errors\n", c.Passed, c.Failed, c.Inconclusive, c.GraderErrors)
 	fmt.Fprintf(&b, "  open it again with: evalspan show %s\n", r.Batch)
 	return b.String()
+}
+
+func count(n *int64) string {
+	if n == nil {
+		return "unknown"
+	}
+	return strconv.FormatInt(*n, 10)
+}
+
+func cost(u *events.Usage) string {
+	if u.Cost == nil {
+		return "unknown"
+	}
+	text := "$" + strconv.FormatFloat(*u.Cost, 'f', -1, 64)
+	if u.Estimated == nil {
+		text += " (estimate status unknown)"
+	} else if *u.Estimated {
+		text += " (estimated)"
+	}
+	return text
 }
 
 func terminalText(s string) string {

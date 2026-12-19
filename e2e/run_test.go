@@ -97,15 +97,16 @@ func TestTheAdapterGetsOneJSONRequestOnStdin(t *testing.T) {
 		t.Fatalf("requests = %q, want one line", sent)
 	}
 	var req struct {
-		Contract      int    `json:"contract"`
-		Prompt        string `json:"prompt"`
-		Model         string `json:"model"`
-		HarnessOutput string `json:"harnessOutput"`
+		Contract      int             `json:"contract"`
+		Effort        json.RawMessage `json:"effort"`
+		Prompt        string          `json:"prompt"`
+		Model         string          `json:"model"`
+		HarnessOutput string          `json:"harnessOutput"`
 	}
 	if err := json.Unmarshal([]byte(sent[0]), &req); err != nil {
 		t.Fatalf("request isn't JSON: %v: %s", err, sent[0])
 	}
-	if req.Contract != 1 || !strings.Contains(req.Prompt, "Veloria") || req.Model != "replay-model-1" || req.HarnessOutput == "" {
+	if req.Contract != 1 || req.Effort != nil || !strings.Contains(req.Prompt, "Veloria") || req.Model != "replay-model-1" || req.HarnessOutput == "" {
 		t.Errorf("request = %s", sent[0])
 	}
 }

@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -14,6 +16,7 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/adapter"
 	"github.com/ivanhxlabs/evalspan/internal/capture"
 	"github.com/ivanhxlabs/evalspan/internal/check"
+	"github.com/ivanhxlabs/evalspan/internal/claudecode"
 	"github.com/ivanhxlabs/evalspan/internal/events"
 	"github.com/ivanhxlabs/evalspan/internal/fileio"
 	"github.com/ivanhxlabs/evalspan/internal/home"
@@ -30,9 +33,16 @@ const maxEvents = 256 << 20
 type Launch struct {
 	Target       plan.Target
 	Registration adapter.Registration
+	BuiltIn      BuiltIn
 	Case         plan.Case
 	Trial        int
 }
+
+type BuiltIn func(ctx context.Context, c plan.Case, folders *trial.Folders, harnessOutput, events io.Writer) error
+
+type SetupFailure struct{ Message string }
+
+func (e *SetupFailure) Error() string { return e.Message }
 
 type request struct {
 	Contract      int      `json:"contract"`
@@ -42,6 +52,7 @@ type request struct {
 	Attempt       int      `json:"attempt"`
 	Prompt        string   `json:"prompt"`
 	Model         string   `json:"model"`
+	Effort        string   `json:"effort,omitempty"`
 	Tools         []string `json:"tools"`
 	Workspace     string   `json:"workspace"`
 	Home          string   `json:"home"`
@@ -67,7 +78,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	o.next++
 	n := o.next
 	t := Trial{Case: l.Case.Ref(), CaseName: l.Case.Name, Trial: l.Trial, Attempt: n, Asked: l.Case.Prompt, Events: map[string]int{}}
-	record := launchRecord{Attempt: n, Phase: "starting", Target: l.Target.Name, Adapter: l.Registration.Name, Case: l.Case.Ref(), Trial: l.Trial}
+	record := launchRecord{Attempt: n, Phase: "starting", Target: l.Target.Name, Adapter: l.Target.Adapter, Case: l.Case.Ref(), Trial: l.Trial}
 	if err := o.log(record); err != nil {
 		return t, err
 	}
@@ -110,7 +121,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		}
 		return t, errors.Join(err, setupErr)
 	}
-	if setupErr == nil {
+	if setupErr == nil && l.BuiltIn == nil {
 		if err := folders.Before(); err != nil {
 			setupErr = fmt.Errorf("the workspace couldn't be listed before the trial: %w", err)
 		}
@@ -123,76 +134,61 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	if err != nil {
 		return t, err
 	}
-	if err := output.Close(); err != nil {
-		return t, err
-	}
 	req, err := json.Marshal(request{
 		Contract: adapter.ContractVersion, Batch: o.ID, Case: l.Case.Ref(), Trial: l.Trial, Attempt: n,
-		Prompt: l.Case.Prompt, Model: l.Target.Model, Tools: []string{}, Workspace: folders.Workspace,
+		Prompt: l.Case.Prompt, Model: l.Target.Model, Effort: l.Target.Effort, Tools: []string{}, Workspace: folders.Workspace,
 		Home: folders.Home, HarnessOutput: attempt.Path("harness-output"),
 	})
-	if err != nil {
-		return t, err
+	if err == nil {
+		req = append(req, '\n')
+		err = attempt.WriteFile("request.json", req)
 	}
-	req = append(req, '\n')
-	if err := attempt.WriteFile("request.json", req); err != nil {
-		return t, err
+	if err != nil {
+		return t, errors.Join(err, output.Close())
 	}
 
 	ctx, cancel := context.WithTimeout(parent, attemptTimeout)
 	defer cancel()
-	cmd := adapter.Command(ctx, l.Registration, func(key string) string {
-		switch key {
-		case "HOME":
-			return folders.Home
-		case "TMPDIR":
-			return folders.Root
-		default:
-			return o.getenv(key)
-		}
-	}, "run")
-	cmd.Stdin = bytes.NewReader(req)
 	captured := &capture.Buffer{Limit: maxEvents}
-	cmd.Stdout = captured
 	stderr := &capture.Buffer{Limit: maxAdapterStderr}
-	cmd.Stderr = stderr
-
 	var problems []string
-	regErr, startErr := adapter.StartRegistered(o.reg, l.Registration, cmd)
-	switch {
-	case regErr != nil && errors.Is(regErr, adapter.ErrNotRegistered):
-		problems = append(problems, fmt.Sprintf("adapter %q was removed or changed after the preview, so it wasn't run", l.Registration.Name))
-	case regErr != nil:
-		return t, regErr
-	case startErr != nil:
-		problems = append(problems, fmt.Sprintf("adapter %q couldn't start: %v", l.Registration.Name, startErr))
-	default:
-		waitErr := cmd.Wait()
-		var exitErr *exec.ExitError
+	var builtInErr error
+	if l.BuiltIn != nil {
+		raw := &evidenceWriter{file: output, cancel: cancel}
+		builtInErr = l.BuiltIn(ctx, l.Case, folders, raw, captured)
+		if saveErr := errors.Join(raw.err, output.Close()); saveErr != nil {
+			return t, errors.Join(parent.Err(), builtInErr, fmt.Errorf("saving harness output: %w", saveErr))
+		}
+		var setup *SetupFailure
 		switch {
+		case parent.Err() == nil && errors.As(builtInErr, &setup):
+			return o.setupFailed(t, record, l, strings.Join(append([]string{builtInErr.Error()}, notes...), "; "))
 		case ctx.Err() != nil:
-			problems = append(problems, fmt.Sprintf("adapter %q didn't finish within %s", l.Registration.Name, attemptTimeout))
-		case errors.Is(waitErr, exec.ErrWaitDelay):
-			problems = append(problems, fmt.Sprintf("adapter %q left output pipes open after exit: %v", l.Registration.Name, waitErr))
-		case errors.As(waitErr, &exitErr):
-			code := exitErr.ExitCode()
-			record.ExitCode = &code
-			problems = append(problems, fmt.Sprintf("adapter %q exited with status %d", l.Registration.Name, code))
-		case waitErr != nil:
-			problems = append(problems, fmt.Sprintf("adapter %q failed: %v", l.Registration.Name, waitErr))
+			problems = append(problems, fmt.Sprintf("adapter %q didn't finish within %s: %v", l.Target.Adapter, attemptTimeout, builtInErr))
+		case builtInErr != nil:
+			problems = append(problems, fmt.Sprintf("adapter %q failed: %v", l.Target.Adapter, builtInErr))
 		default:
 			zero := 0
 			record.ExitCode = &zero
 		}
+	} else {
+		if err := output.Close(); err != nil {
+			return t, err
+		}
+		launchProblems, err := o.runRegistered(ctx, l, folders, req, captured, stderr, &record)
+		if err != nil {
+			return t, err
+		}
+		problems = append(problems, launchProblems...)
 	}
 	if err := attempt.WriteFile("events.jsonl", captured.Bytes()); err != nil {
-		return t, err
+		return t, errors.Join(parent.Err(), builtInErr, err)
 	}
 	if err := attempt.WriteFile("adapter-stderr", stderr.Bytes()); err != nil {
-		return t, err
+		return t, errors.Join(parent.Err(), builtInErr, err)
 	}
 	if err := parent.Err(); err != nil {
-		return t, err
+		return t, errors.Join(err, builtInErr)
 	}
 	if captured.Truncated {
 		problems = append(problems, fmt.Sprintf("adapter events truncated at %d bytes", maxEvents))
@@ -208,13 +204,38 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		t.ReportedModel = &model
 	}
 	t.Answer = summary.Answer
+	if summary.Settings != nil {
+		t.Effort = summary.Settings.Effort
+		if l.Target.Adapter == claudecode.Name && t.Effort != nil && summary.Settings.Details != nil {
+			var details struct {
+				EffortSource *string `json:"effortSource"`
+			}
+			if err := json.Unmarshal(summary.Settings.Details, &details); err != nil {
+				readErr = errors.Join(readErr, fmt.Errorf("invalid Claude Code settings details: %w", err))
+			} else {
+				t.EffortSource = details.EffortSource
+			}
+		}
+	}
+	t.Usage = summary.Usage
+	switch {
+	case summary.Usage == nil:
+		reason := "the adapter reported no usage"
+		t.CostUnknown = &reason
+	case summary.Usage.Cost == nil:
+		reason := "the adapter listed the cost as missing"
+		t.CostUnknown = &reason
+	}
 	if readErr != nil {
-		problems = append(problems, fmt.Sprintf("adapter %q broke the event contract: %v", l.Registration.Name, readErr))
+		problems = append(problems, fmt.Sprintf("adapter %q broke the event contract: %v", l.Target.Adapter, readErr))
 	}
 	adapterError := len(problems) != 0
 	switch {
 	case adapterError:
 		t.Status = AdapterError
+		if l.BuiltIn != nil && summary.EndStatus == "failed" && summary.EndReason != "" {
+			problems = append(problems, summary.EndReason)
+		}
 	case !summary.Ended:
 		t.Status = CutOff
 		problems = append(problems, "the adapter's output ended without an end event")
@@ -309,4 +330,64 @@ func (o *Owner) setupFailed(t Trial, record launchRecord, l Launch, problem stri
 		return check.Decision{Outcome: check.Inconclusive, Seen: "no trial: the harness never started",
 			Reason: "setup failed before the harness started, so nothing can decide this check"}
 	})
+}
+
+type evidenceWriter struct {
+	file   *os.File
+	cancel context.CancelFunc
+	err    error
+}
+
+func (w *evidenceWriter) Write(p []byte) (int, error) {
+	n, err := w.file.Write(p)
+	if err != nil {
+		w.err = err
+		w.cancel()
+	}
+	return n, err
+}
+
+func (o *Owner) runRegistered(ctx context.Context, l Launch, folders *trial.Folders, req []byte, captured, stderr *capture.Buffer, record *launchRecord) ([]string, error) {
+	cmd := adapter.Command(ctx, l.Registration, func(key string) string {
+		switch key {
+		case "HOME":
+			return folders.Home
+		case "TMPDIR":
+			return folders.Root
+		default:
+			return o.getenv(key)
+		}
+	}, "run")
+	cmd.Stdin = bytes.NewReader(req)
+	cmd.Stdout = captured
+	cmd.Stderr = stderr
+	var problems []string
+	regErr, startErr := adapter.StartRegistered(o.reg, l.Registration, cmd)
+	switch {
+	case regErr != nil && errors.Is(regErr, adapter.ErrNotRegistered):
+		problems = append(problems, fmt.Sprintf("adapter %q was removed or changed after the preview, so it wasn't run", l.Registration.Name))
+	case regErr != nil:
+		return nil, regErr
+	case startErr != nil:
+		problems = append(problems, fmt.Sprintf("adapter %q couldn't start: %v", l.Registration.Name, startErr))
+	default:
+		waitErr := cmd.Wait()
+		var exitErr *exec.ExitError
+		switch {
+		case ctx.Err() != nil:
+			problems = append(problems, fmt.Sprintf("adapter %q didn't finish within %s", l.Registration.Name, attemptTimeout))
+		case errors.Is(waitErr, exec.ErrWaitDelay):
+			problems = append(problems, fmt.Sprintf("adapter %q left output pipes open after exit: %v", l.Registration.Name, waitErr))
+		case errors.As(waitErr, &exitErr):
+			code := exitErr.ExitCode()
+			record.ExitCode = &code
+			problems = append(problems, fmt.Sprintf("adapter %q exited with status %d", l.Registration.Name, code))
+		case waitErr != nil:
+			problems = append(problems, fmt.Sprintf("adapter %q failed: %v", l.Registration.Name, waitErr))
+		default:
+			zero := 0
+			record.ExitCode = &zero
+		}
+	}
+	return problems, nil
 }

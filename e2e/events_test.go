@@ -51,6 +51,15 @@ func TestAllNineEventKindsAreAcceptedAndSaved(t *testing.T) {
 	}
 }
 
+func TestExternalSettingsDetailsBelongToTheAdapter(t *testing.T) {
+	t.Parallel()
+	settings := strings.TrimSuffix(evSettings, "}") + `,"details":{"effortSource":{"source":"explicit"}}}`
+	trial, _, res := runEvents(t, []string{evStart, settings, evAnswer, evEnd}, 0)
+	if res.exit != 0 || trial.Status != "completed" {
+		t.Fatalf("exit %d, trial %+v", res.exit, trial)
+	}
+}
+
 func TestEventsAreReadStrictly(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -59,6 +68,10 @@ func TestEventsAreReadStrictly(t *testing.T) {
 		says   string
 	}{
 		{"conflicting models", []string{evStart, strings.Replace(evSettings, "model-1", "model-2", 1), evSettings, evAnswer, evEnd}, "conflicting models"},
+		{"conflicting effort", []string{evStart, evSettings, strings.Replace(evSettings, `"effort":"low"`, `"effort":"high"`, 1), evAnswer, evEnd}, "conflicting effort"},
+		{"conflicting tools", []string{evStart, evSettings, strings.Replace(evSettings, `["Read"]`, `["Read","Bash"]`, 1), evAnswer, evEnd}, "conflicting tools"},
+		{"conflicting skills", []string{evStart, evSettings, strings.Replace(evSettings, `"skills":[]`, `"skills":["notes"]`, 1), evAnswer, evEnd}, "conflicting skills"},
+		{"conflicting permission mode", []string{evStart, evSettings, strings.Replace(evSettings, `"default"`, `"plan"`, 1), evAnswer, evEnd}, "conflicting permissionMode"},
 		{"conflicting answers", []string{evStart, strings.Replace(evAnswer, "Port Amsel", "Lindmark", 1), evAnswer, evEnd}, "conflicting final answers"},
 		{"unknown event", []string{evStart, `{"type":"thought","text":"hm"}`, evAnswer, evEnd}, `unknown type "thought"`},
 		{"unpaired surrogate", []string{evStart, `"{\"type\":\"message\",\"agent\":\"caller\",\"text\":\"\\ud800\",\"final\":true}"`, evEnd}, "unpaired UTF-16"},
@@ -77,7 +90,7 @@ func TestEventsAreReadStrictly(t *testing.T) {
 	}
 	t.Run("no fault", func(t *testing.T) {
 		t.Parallel()
-		for _, events := range [][]string{allNineEvents, {evStart, evSettings, evAnswer, evEnd}} {
+		for _, events := range [][]string{allNineEvents, {evStart, evSettings, evAnswer, evEnd}, {evStart, evSettings, evSettings, evAnswer, evEnd}} {
 			trial, r, res := runEvents(t, events, 0)
 			if res.exit != 0 || r.Outcome != "passed" || trial.Status != "completed" || len(trial.Findings) != 1 || trial.Findings[0].Outcome != "passed" {
 				t.Errorf("exit %d outcome %q, trial %+v", res.exit, r.Outcome, trial)
@@ -98,6 +111,69 @@ func TestEventsAreReadStrictly(t *testing.T) {
 				t.Errorf("findings %+v, want names-capital inconclusive", trial.Findings)
 			}
 		})
+	}
+}
+
+func TestALaterSettingsEventFillsAFieldTheFirstLeftOut(t *testing.T) {
+	t.Parallel()
+	noEffort := strings.Replace(evSettings, `"effort":"low"`, `"missing":["effort"]`, 1)
+	for _, tc := range []struct {
+		name   string
+		events []string
+		effort string
+	}{
+		{"filled later", []string{evStart, noEffort, evSettings, evAnswer, evEnd}, `"effort":"low"`},
+		{"never reported (control)", []string{evStart, noEffort, noEffort, evAnswer, evEnd}, `"effort":null`},
+	} {
+		trial, _, res := runEvents(t, tc.events, 0)
+		if res.exit != 0 || trial.Status != "completed" || !strings.Contains(res.stdout, tc.effort) {
+			t.Errorf("%s: exit %d, trial %+v\n%s", tc.name, res.exit, trial, res.stdout)
+		}
+	}
+}
+
+func TestUsageTotalsCannotOverflow(t *testing.T) {
+	t.Parallel()
+	for _, usage := range []string{
+		strings.Replace(evUsage, `:12`, `:9223372036854775807`, 1),
+		strings.Replace(evUsage, `:7`, `:9223372036854775807`, 1),
+		strings.Replace(evUsage, `:0.002`, `:1e308`, 1),
+	} {
+		trial, _, res := runEvents(t, []string{evStart, evSettings, evAnswer, usage, usage, evEnd}, 0)
+		if res.exit != 3 || trial.Status != "adapter error" || trial.Findings[0].Outcome != "inconclusive" {
+			t.Errorf("overflowing %s: exit %d, trial %+v", usage, res.exit, trial)
+		}
+	}
+	trial, _, res := runEvents(t, []string{evStart, evSettings, evAnswer, evUsage, evUsage, evEnd}, 0)
+	if res.exit != 0 || trial.Status != "completed" || !strings.Contains(res.stdout, `"usage":{"inputTokens":24,"outputTokens":14,"cost":0.004,"estimated":true}`) {
+		t.Errorf("control: two valid usage events: exit %d, trial %+v\n%s", res.exit, trial, res.stdout)
+	}
+}
+
+func TestUnknownEstimateStatusStaysUnknown(t *testing.T) {
+	t.Parallel()
+	unknown := strings.Replace(evUsage, `"estimated":true`, `"missing":["estimated"]`, 1)
+	notEstimated := strings.Replace(evUsage, `"estimated":true`, `"estimated":false`, 1)
+	for _, tc := range []struct {
+		name        string
+		usage       []string
+		json, plain string
+	}{
+		{"unknown", []string{unknown}, `"estimated":null`, "$0.002 (estimate status unknown)"},
+		{"estimated (control)", []string{evUsage}, `"estimated":true`, "$0.002 (estimated)"},
+		{"estimated beside unknown", []string{evUsage, unknown}, `"estimated":true`, "$0.004 (estimated)"},
+		{"not estimated beside unknown", []string{notEstimated, unknown}, `"estimated":null`, "$0.004 (estimate status unknown)"},
+	} {
+		s := newSandbox(t)
+		events := append(append([]string{evStart, evSettings, evAnswer}, tc.usage...), evEnd)
+		s.newReplayAdapter("replay", events, "", 0).register("replay")
+		plan := s.writePlan("plan.json", planFor(s.writeSuite("evals/geo.json", oneCaseSuite), "replay"))
+		res := s.runAnswering("y\n", "--json", "1", "run", plan)
+		r := decodeResult(t, res.stdout)
+		shown := s.run("show", r.Batch)
+		if res.exit != 0 || !strings.Contains(res.stdout, tc.json) || shown.exit != 0 || !strings.Contains(shown.stdout, tc.plain) {
+			t.Errorf("%s: JSON: %s\nplain: %s", tc.name, res.stdout, shown.stdout)
+		}
 	}
 }
 

@@ -314,6 +314,7 @@ func TestShowRejectsDamagedResults(t *testing.T) {
 		strings.Replace(original, `"failed":0`, `"failed":1`, 1),
 		strings.Replace(original, `"findings":`, `"lost":`, 1),
 		strings.Replace(original, `"outcome":"passed"`, `"outcome":"failed"`, 1),
+		strings.Replace(original, `"cost":0,`, `"cost":null,`, 1),
 	} {
 		if err := os.WriteFile(filepath.Join(r.Folder, "result.json"), []byte(broken), 0o600); err != nil {
 			t.Fatal(err)
@@ -421,5 +422,65 @@ func TestALinkInPlaceOfTheLaunchLogIsNeverWritten(t *testing.T) {
 		if !linked && res.exit != 0 {
 			t.Errorf("not linked: exit %d\n%s", res.exit, res.stdout)
 		}
+	}
+}
+
+func TestShowOpensABatchSavedBeforeEffortAndUsageWereRecorded(t *testing.T) {
+	t.Parallel()
+	s, _, plan := confirmSetup(t)
+	res := s.runAnswering("y\n", "--json", "1", "run", plan)
+	r := decodeResult(t, res.stdout)
+	saved := filepath.Join(r.Folder, "result.json")
+	data, err := os.ReadFile(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var result map[string]any
+	if err := json.Unmarshal(data, &result); err != nil {
+		t.Fatal(err)
+	}
+	trialOf := func(r map[string]any) map[string]any {
+		return r["evaluations"].([]any)[0].(map[string]any)["trials"].([]any)[0].(map[string]any)
+	}
+	var broken map[string]any
+	if err := json.Unmarshal(data, &broken); err != nil {
+		t.Fatal(err)
+	}
+	trialOf(broken)["usage"].(map[string]any)["cost"] = nil
+	delete(trialOf(broken), "costUnknown")
+	brokenData, _ := json.MarshalIndent(broken, "", "  ")
+	if err := os.WriteFile(saved, brokenData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if env, shown := s.runJSON("show", r.Batch); shown.exit == 0 || env.OK {
+		t.Errorf("control: a usage with no cost and no reason opened: exit %d\n%s", shown.exit, shown.stdout)
+	}
+	for _, e := range result["evaluations"].([]any) {
+		for _, tr := range e.(map[string]any)["trials"].([]any) {
+			delete(tr.(map[string]any), "effort")
+			delete(tr.(map[string]any), "effortSource")
+			delete(tr.(map[string]any), "usage")
+			delete(tr.(map[string]any), "costUnknown")
+		}
+	}
+	older, _ := json.MarshalIndent(result, "", "  ")
+	if err := os.WriteFile(saved, older, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env, shown := s.runJSON("show", r.Batch)
+	if shown.exit != 0 || !env.OK {
+		t.Fatalf("a result saved without effort and usage can't be opened: exit %d\n%s", shown.exit, shown.stdout)
+	}
+	var trial struct {
+		Evaluations []struct {
+			Trials []struct {
+				Effort *string `json:"effort"`
+				Usage  *any    `json:"usage"`
+			} `json:"trials"`
+		} `json:"evaluations"`
+	}
+	decodeData(t, env, &trial)
+	if got := trial.Evaluations[0].Trials[0]; got.Effort != nil || got.Usage != nil {
+		t.Errorf("unknown effort and usage came back as %v and %v", got.Effort, got.Usage)
 	}
 }

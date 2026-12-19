@@ -183,4 +183,11 @@ func (f *Folders) Remove() (err error) {
 	return os.Remove(f.Root)
 }
 
+func (f *Folders) VerifiedHome() (*os.Root, error) {
+	if err := f.verify(); err != nil {
+		return nil, err
+	}
+	return f.home, nil
+}
+
 func (f *Folders) Work() *os.Root { return f.work }

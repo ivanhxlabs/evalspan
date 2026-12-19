@@ -151,14 +151,24 @@ type confirmedOutput struct {
 
 func (s *sandbox) runAnswering(answer string, args ...string) confirmedOutput {
 	s.t.Helper()
-	return s.runAnsweringWithin(60*time.Second, answer, args...)
+	return s.answerProgram(answer, nil, evalspanBin, args...)
 }
 
 func (s *sandbox) runAnsweringWithin(limit time.Duration, answer string, args ...string) confirmedOutput {
 	s.t.Helper()
+	return s.answerProgramWithin(limit, answer, nil, evalspanBin, args...)
+}
+
+func (s *sandbox) answerProgram(answer string, afterAnswer func(context.Context) error, program string, args ...string) confirmedOutput {
+	s.t.Helper()
+	return s.answerProgramWithin(60*time.Second, answer, afterAnswer, program, args...)
+}
+
+func (s *sandbox) answerProgramWithin(limit time.Duration, answer string, afterAnswer func(context.Context) error, program string, args ...string) confirmedOutput {
+	s.t.Helper()
 	ctx, cancel := context.WithTimeout(s.t.Context(), limit)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, evalspanBin, args...) //nolint:gosec // G204: evalspanBin is the executable TestMain built.
+	cmd := exec.CommandContext(ctx, program, args...) //nolint:gosec // G204: the test runs the built CLI, optionally under a resource limit.
 	cmd.Env = s.environ()
 	cmd.Dir = s.dir
 	var stdout, stderr bytes.Buffer
@@ -172,6 +182,12 @@ func (s *sandbox) runAnsweringWithin(limit time.Duration, answer string, args ..
 	if answer != "" {
 		if err := typeInto(terminal, answer); err != nil {
 			s.t.Fatalf("type into the terminal: %v", err)
+		}
+	}
+	if afterAnswer != nil {
+		if err := afterAnswer(ctx); err != nil {
+			cancel()
+			s.t.Fatalf("after confirmation: %v", errors.Join(err, cmd.Wait()))
 		}
 	}
 	res, err := waitInTerminal(ctx, cmd, terminal, 2*time.Second)

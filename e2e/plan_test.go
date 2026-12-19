@@ -5,11 +5,14 @@ import (
 	"testing"
 )
 
-func previewIn(t *testing.T, plan, suite string) (envelope, commandOutput, *replayAdapter) {
+func previewIn(t *testing.T, plan, suite string, extraFiles ...string) (envelope, commandOutput, *replayAdapter) {
 	t.Helper()
 	s := newSandbox(t)
 	replay := s.newReplayAdapter("replay", answerEvents("Port Amsel"), "", 0)
 	replay.register("replay")
+	for _, f := range extraFiles {
+		s.writeFile(f, "true\n", 0o600)
+	}
 	s.writeSuite("evals/geo.json", suite)
 	env, res := s.runJSON("preview", s.writePlan("plan.json", plan))
 	return env, res, replay
@@ -251,7 +254,7 @@ func TestSettingsAndChecksNotBuiltYetAreRefusedByName(t *testing.T) {
 		t.Parallel()
 		previewError(t, plan, strings.Replace(oneCaseSuite, `"pattern": "Port Amsel"`, `"pattern": "Port Amsel", "weight": null`, 1), "check_field_not_built", "weight")
 	})
-	t.Run("target setting effort", func(t *testing.T) {
+	t.Run("target setting effort on a registered adapter", func(t *testing.T) {
 		t.Parallel()
 		previewError(t, strings.Replace(plan, `"model": "replay-model-1"`, `"model": "replay-model-1", "effort": "high"`, 1), oneCaseSuite, "plan_setting_not_built", "effort")
 	})
@@ -340,4 +343,15 @@ func TestTheSuggestedRegisterCommandQuotesTheName(t *testing.T) {
 	if !strings.Contains(env.Error.NextAction, "evalspan adapter register ghost PROGRAM") {
 		t.Errorf("next action = %q", env.Error.NextAction)
 	}
+}
+
+func TestEnvIsRefusedOnARegisteredAdapter(t *testing.T) {
+	t.Parallel()
+	plan := planFor("evals/geo.json", "replay")
+	env, res, replay := previewIn(t, plan, strings.Replace(oneCaseSuite, `"id": 7,`, `"id": 7, "env": {"EVAL_REGION": "north"},`, 1))
+	expectError(t, env, res, 2, "case_field_not_built")
+	if !strings.Contains(env.Error.Message, "env") || replay.runs() != 0 {
+		t.Errorf("message %q, runs %d", env.Error.Message, replay.runs())
+	}
+	previewOK(t, plan, oneCaseSuite)
 }
