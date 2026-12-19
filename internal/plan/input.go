@@ -75,22 +75,14 @@ func (in Input) Walk(visit func(rel string, file *os.File, mode fs.FileMode) err
 		}
 		rel = filepath.ToSlash(rel)
 		seen[rel] = true
+		var file *os.File
+		var info os.FileInfo
 		if d.IsDir() {
-			info, err := d.Info()
-			if err != nil {
-				return err
-			}
-			if err := in.verify(rel, info); err != nil {
-				return err
-			}
-			return visit(rel, nil, info.Mode())
+			info, err = d.Info()
+		} else if file, err = fileio.OpenRegular(src, p); err == nil {
+			defer func() { _ = file.Close() }()
+			info, err = file.Stat()
 		}
-		file, err := fileio.OpenRegular(src, p)
-		if err != nil {
-			return err
-		}
-		defer func() { _ = file.Close() }()
-		info, err := file.Stat()
 		if err != nil {
 			return err
 		}
@@ -105,6 +97,16 @@ func (in Input) Walk(visit func(rel string, file *os.File, mode fs.FileMode) err
 	for _, rel := range slices.Sorted(maps.Keys(in.previewed)) {
 		if !seen[rel] {
 			return fmt.Errorf("%q is missing since the preview", in.suitePath(rel))
+		}
+	}
+	return nil
+}
+
+func (in *Input) protect(protected []os.FileInfo) error {
+	in.protected = protected
+	for rel, info := range in.previewed {
+		if err := in.verify(rel, info); err != nil {
+			return err
 		}
 	}
 	return nil
