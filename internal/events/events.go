@@ -338,11 +338,12 @@ func addUsage(total *Usage, u Usage) (*Usage, error) {
 		}
 		total.Cost = &c
 	}
-	if total.Estimated == nil || u.Estimated == nil {
+	switch {
+	case total.Estimated != nil && *total.Estimated:
+	case u.Estimated != nil && *u.Estimated:
+		total.Estimated = u.Estimated
+	case total.Estimated == nil || u.Estimated == nil:
 		total.Estimated = nil
-	} else {
-		e := *total.Estimated || *u.Estimated
-		total.Estimated = &e
 	}
 	return total, nil
 }

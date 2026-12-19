@@ -153,14 +153,20 @@ func TestUsageTotalsCannotOverflow(t *testing.T) {
 func TestUnknownEstimateStatusStaysUnknown(t *testing.T) {
 	t.Parallel()
 	unknown := strings.Replace(evUsage, `"estimated":true`, `"missing":["estimated"]`, 1)
+	notEstimated := strings.Replace(evUsage, `"estimated":true`, `"estimated":false`, 1)
 	for _, tc := range []struct {
-		name, usage, json, plain string
+		name        string
+		usage       []string
+		json, plain string
 	}{
-		{"unknown", unknown, `"estimated":null`, "$0.002 (estimate status unknown)"},
-		{"estimated (control)", evUsage, `"estimated":true`, "$0.002 (estimated)"},
+		{"unknown", []string{unknown}, `"estimated":null`, "$0.002 (estimate status unknown)"},
+		{"estimated (control)", []string{evUsage}, `"estimated":true`, "$0.002 (estimated)"},
+		{"estimated beside unknown", []string{evUsage, unknown}, `"estimated":true`, "$0.004 (estimated)"},
+		{"not estimated beside unknown", []string{notEstimated, unknown}, `"estimated":null`, "$0.004 (estimate status unknown)"},
 	} {
 		s := newSandbox(t)
-		s.newReplayAdapter("replay", []string{evStart, evSettings, evAnswer, tc.usage, evEnd}, "", 0).register("replay")
+		events := append(append([]string{evStart, evSettings, evAnswer}, tc.usage...), evEnd)
+		s.newReplayAdapter("replay", events, "", 0).register("replay")
 		plan := s.writePlan("plan.json", planFor(s.writeSuite("evals/geo.json", oneCaseSuite), "replay"))
 		res := s.runAnswering("y\n", "--json", "1", "run", plan)
 		r := decodeResult(t, res.stdout)
