@@ -347,20 +347,23 @@ func TestClaudeNeverPromptsWithoutAnInitialWorkspace(t *testing.T) {
 	for _, tc := range []struct {
 		name, auth, status string
 		exit               int
-		prompted           bool
+		prompts            int
 	}{
-		{"unreadable after sign-in", `mkdir -p locked && chmod 000 locked; ` + signedIn, "setup error", 3, false},
-		{"readable (control)", `mkdir -p open; ` + signedIn, "completed", 0, true},
+		{"unreadable after sign-in", `mkdir -p locked && chmod 000 locked; ` + signedIn, "setup error", 3, 0},
+		{"readable (control)", `mkdir -p open; ` + signedIn, "completed", 0, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			w, plan := offlineClaude(t, tc.auth, goodResult, "")
 			res, trial := w.runClaude(plan)
-			_, err := os.Stat(filepath.Join(w.bin, "prompts"))
-			if res.exit != tc.exit || trial.Status != tc.status || (err == nil) != tc.prompted {
-				t.Fatalf("exit %d, prompted %v, trial %+v", res.exit, err == nil, trial)
+			log, err := os.ReadFile(filepath.Join(w.bin, "prompts"))
+			if err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
 			}
-			if !tc.prompted && (trial.Findings[0].Outcome != "inconclusive" || !strings.Contains(trial.Problem, "listed before the trial")) {
+			if prompts := strings.Count(string(log), "\n"); res.exit != tc.exit || trial.Status != tc.status || prompts != tc.prompts {
+				t.Fatalf("exit %d, %d prompts, trial %+v", res.exit, prompts, trial)
+			}
+			if tc.prompts == 0 && (trial.Findings[0].Outcome != "inconclusive" || !strings.Contains(trial.Problem, "listed before the trial")) {
 				t.Errorf("findings %+v, problem %q", trial.Findings, trial.Problem)
 			}
 		})
