@@ -70,7 +70,12 @@ func run(m *testing.M) int {
 			fmt.Fprintln(os.Stderr, err)
 			return 1
 		}
-		claudeBin = real
+		abs, err := filepath.Abs(real)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		claudeBin = abs
 	}
 	return m.Run()
 }
