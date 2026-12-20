@@ -8,8 +8,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/ivanhxlabs/evalspan/internal/fileio"
@@ -163,7 +166,21 @@ func recordAndWriteWorkspace(run *runFixture, workspace string) error {
 			return err
 		}
 	}
-	for rel, content := range run.WriteFiles {
+	keys := slices.SortedFunc(maps.Keys(run.WriteFiles), func(a, b string) int {
+		removeA, removeB := strings.HasPrefix(a, "remove:"), strings.HasPrefix(b, "remove:")
+		switch {
+		case removeA && !removeB:
+			return -1
+		case removeB && !removeA:
+			return 1
+		case removeA:
+			return strings.Compare(b, a)
+		default:
+			return strings.Compare(a, b)
+		}
+	})
+	for _, rel := range keys {
+		content := run.WriteFiles[rel]
 		kind, target, found := strings.Cut(rel, ":")
 		if !found {
 			kind, target = "file", rel
@@ -176,6 +193,10 @@ func recordAndWriteWorkspace(run *runFixture, workspace string) error {
 			err = root.Symlink(content, target)
 		case "unreadable":
 			err = root.Mkdir(target, 0o000)
+		case "remove":
+			err = root.Remove(target)
+		case "bytes":
+			err = writeBytes(root, target, content)
 		default:
 			err = root.WriteFile(target, []byte(content), 0o600)
 		}
@@ -184,6 +205,29 @@ func recordAndWriteWorkspace(run *runFixture, workspace string) error {
 		}
 	}
 	return nil
+}
+
+func writeBytes(root *os.Root, target, size string) error {
+	n, err := strconv.ParseInt(size, 10, 64)
+	if err != nil {
+		return fmt.Errorf("bytes:%s: %w", target, err)
+	}
+	if n < 0 {
+		return fmt.Errorf("bytes:%s: byte count must not be negative: %d", target, n)
+	}
+	f, err := root.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = io.CopyN(f, zeros{}, n)
+	return errors.Join(err, f.Close())
+}
+
+type zeros struct{}
+
+func (zeros) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
 }
 
 func replay(fx fixture, requestsPath string, stdin io.Reader, stdout, stderr io.Writer) int {

@@ -333,6 +333,17 @@ func TestShowRejectsDamagedResults(t *testing.T) {
 		t.Fatalf("control: %s", shown.stdout)
 	}
 	original := string(env.Data)
+	for _, field := range []string{"created", "deleted", "notSaved"} {
+		broken := strings.Replace(original, `"`+field+`":[]`, `"`+field+`":["../outside"]`, 1)
+		if err := os.WriteFile(filepath.Join(r.Folder, "result.json"), []byte(broken), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		env, shown = s.runJSON("show", r.Batch)
+		expectError(t, env, shown, 6, "batch_unreadable")
+		if !strings.Contains(env.Error.Message, field) {
+			t.Errorf("invalid %s not identified: %s", field, env.Error.Message)
+		}
+	}
 	for _, broken := range []string{
 		`{"format":1}`,
 		strings.Replace(original, r.Batch, "b-20000101-000000-00000000", 1),

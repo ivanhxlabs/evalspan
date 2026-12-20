@@ -56,8 +56,6 @@ type Evidence struct {
 	Workspace *Workspace
 }
 
-const maxFileRead = 64 << 20
-
 type Workspace struct {
 	Root    *os.Root
 	Created []string
@@ -72,12 +70,12 @@ func (w *Workspace) read(rel string) (text string, found bool, err error) {
 		return "", false, err
 	}
 	defer func() { _ = f.Close() }()
-	data, err := io.ReadAll(io.LimitReader(f, maxFileRead+1))
+	data, err := io.ReadAll(io.LimitReader(f, fileio.MaxWorkspaceFileSize+1))
 	if err != nil {
 		return "", true, err
 	}
-	if len(data) > maxFileRead {
-		return "", true, fmt.Errorf("%s is larger than %d bytes", rel, maxFileRead)
+	if len(data) > fileio.MaxWorkspaceFileSize {
+		return "", true, fmt.Errorf("%s is larger than %d bytes", rel, fileio.MaxWorkspaceFileSize)
 	}
 	return string(data), true, nil
 }

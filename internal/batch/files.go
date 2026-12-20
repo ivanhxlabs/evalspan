@@ -5,13 +5,14 @@ import (
 	"io"
 	"strings"
 
+	"github.com/ivanhxlabs/evalspan/internal/fileio"
 	"github.com/ivanhxlabs/evalspan/internal/home"
 )
 
-func saveChangedFile(attempt *home.Folder, src io.Reader, path string) (err error) {
+func saveChangedFile(attempt *home.Folder, src io.Reader, path string) (tooLarge bool, err error) {
 	dir, err := attempt.Sub("changed-files", home.CreateOrOpen)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { err = errors.Join(err, dir.Close()) }()
 	for {
@@ -21,18 +22,23 @@ func saveChangedFile(attempt *home.Folder, src io.Reader, path string) (err erro
 		}
 		child, err := dir.Sub(part, home.CreateOrOpen)
 		if err != nil {
-			return err
+			return false, err
 		}
 		parent := dir
 		dir, path = child, rest
 		if err := parent.Close(); err != nil {
-			return err
+			return false, err
 		}
 	}
 	out, err := dir.CreateFile(path)
 	if err != nil {
-		return err
+		return false, err
 	}
-	_, err = io.Copy(out, src)
-	return errors.Join(err, out.Close())
+	n, err := io.Copy(out, io.LimitReader(src, fileio.MaxWorkspaceFileSize+1))
+	err = errors.Join(err, out.Close())
+	tooLarge = n > fileio.MaxWorkspaceFileSize
+	if err != nil || tooLarge {
+		err = errors.Join(err, dir.RemoveFile(path))
+	}
+	return tooLarge, err
 }

@@ -7,6 +7,8 @@ import (
 	"syscall"
 )
 
+const MaxWorkspaceFileSize = 64 << 20
+
 func VerifyDirectory(path string, pinned *os.Root) error {
 	info, err := pinned.Stat(".")
 	if err != nil {
