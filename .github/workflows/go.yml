@@ -129,9 +129,15 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
-      - name: Install zsh
+      - name: Install zsh and let bubblewrap create user namespaces
         if: runner.os == 'Linux'
-        run: sudo apt-get install -y --no-install-recommends zsh
+        run: |
+          sudo apt-get install -y --no-install-recommends zsh bubblewrap
+          printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' \
+            'profile bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '  include if exists <local/bwrap>' '}' |
+            sudo tee /etc/apparmor.d/bwrap >/dev/null
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap
+          bwrap --unshare-all --die-with-parent --ro-bind / / true
       - name: Install the pinned harnesses
         run: tools/ci/harnesses.sh "$RUNNER_TEMP/harnesses"
       - name: Build the executables
@@ -165,9 +171,15 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
-      - name: Install zsh
+      - name: Install zsh and let bubblewrap create user namespaces
         if: runner.os == 'Linux'
-        run: sudo apt-get install -y --no-install-recommends zsh
+        run: |
+          sudo apt-get install -y --no-install-recommends zsh bubblewrap
+          printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' \
+            'profile bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '  include if exists <local/bwrap>' '}' |
+            sudo tee /etc/apparmor.d/bwrap >/dev/null
+          sudo apparmor_parser -r /etc/apparmor.d/bwrap
+          bwrap --unshare-all --die-with-parent --ro-bind / / true
       - name: Install the pinned harnesses
         run: tools/ci/harnesses.sh "$RUNNER_TEMP/harnesses"
       - name: Build the executables with the race detector
