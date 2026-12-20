@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"cmp"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -169,10 +168,16 @@ func recordAndWriteWorkspace(run *runFixture, workspace string) error {
 	}
 	keys := slices.SortedFunc(maps.Keys(run.WriteFiles), func(a, b string) int {
 		removeA, removeB := strings.HasPrefix(a, "remove:"), strings.HasPrefix(b, "remove:")
-		if removeA && removeB {
-			return cmp.Compare(b, a)
+		switch {
+		case removeA && !removeB:
+			return -1
+		case removeB && !removeA:
+			return 1
+		case removeA:
+			return strings.Compare(b, a)
+		default:
+			return strings.Compare(a, b)
 		}
-		return cmp.Or(cmp.Compare(btoi(!removeA), btoi(!removeB)), cmp.Compare(a, b))
 	})
 	for _, rel := range keys {
 		content := run.WriteFiles[rel]
@@ -200,13 +205,6 @@ func recordAndWriteWorkspace(run *runFixture, workspace string) error {
 		}
 	}
 	return nil
-}
-
-func btoi(b bool) int {
-	if b {
-		return 1
-	}
-	return 0
 }
 
 func writeBytes(root *os.Root, target, size string) error {
