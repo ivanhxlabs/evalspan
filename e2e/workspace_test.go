@@ -506,6 +506,28 @@ func TestFileChecksCantBeDecidedWhenTheWorkspaceCantBeCompared(t *testing.T) {
 	}
 }
 
+func TestInvertedFileChecksCantBeDecidedWhenTheWorkspaceCantBeCompared(t *testing.T) {
+	t.Parallel()
+	checks := `{"name": "no-drafts", "type": "file_exists", "path": "out/*.txt", "exists": false},
+		{"name": "no-old-name", "type": "regex", "pattern": "Lindmark", "match": "not_contains", "target": {"source": "file", "path": "out/report.md"}}`
+	for _, tc := range []struct {
+		name    string
+		writes  map[string]string
+		outcome string
+	}{
+		{"unreadable folder", map[string]string{"out/report.md": "done", "unreadable:locked": ""}, "grader error"},
+		{"readable workspace", map[string]string{"out/report.md": "done"}, "passed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			findings := runWithWrites(t, "", checks, tc.writes).Findings
+			if len(findings) != 2 || findings[0].Outcome != tc.outcome || findings[1].Outcome != tc.outcome {
+				t.Errorf("findings %+v; want both %s", findings, tc.outcome)
+			}
+		})
+	}
+}
+
 func TestRegexReadsAFileAfterTheTrial(t *testing.T) {
 	t.Parallel()
 	inputs := `"files": ["fixtures/notes.txt"],`
