@@ -508,6 +508,8 @@ func TestFileChecksCantBeDecidedWhenTheWorkspaceCantBeCompared(t *testing.T) {
 
 func TestInvertedFileChecksCantBeDecidedWhenTheWorkspaceCantBeCompared(t *testing.T) {
 	t.Parallel()
+	checks := `{"name": "no-drafts", "type": "file_exists", "path": "out/*.txt", "exists": false},
+		{"name": "no-old-name", "type": "regex", "pattern": "Lindmark", "match": "not_contains", "target": {"source": "file", "path": "out/report.md"}}`
 	for _, tc := range []struct {
 		name    string
 		writes  map[string]string
@@ -518,21 +520,7 @@ func TestInvertedFileChecksCantBeDecidedWhenTheWorkspaceCantBeCompared(t *testin
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			s, replay, planPath := workspaceSetup(t)
-			replay.recordWorkspace(answerEvents("Port Amsel"), tc.writes)
-			s.writeSuite("evals/geo.json", suiteWith("", `{"name": "no-drafts", "type": "file_exists", "path": "out/*.txt", "exists": false},
-				{"name": "no-old-name", "type": "regex", "pattern": "Lindmark", "match": "not_contains", "target": {"source": "file", "path": "out/report.md"}}`))
-			s.writePlan("plan.json", planFor("evals/geo.json", "replay"))
-			res := s.runAnswering("y\n", "--json", "1", "run", planPath)
-			var r struct {
-				Evaluations []struct {
-					Trials []struct {
-						Findings []resultFinding `json:"findings"`
-					} `json:"trials"`
-				} `json:"evaluations"`
-			}
-			decodeData(t, parseEnvelope(t, res.commandOutput), &r)
-			findings := r.Evaluations[0].Trials[0].Findings
+			findings := runWithWrites(t, "", checks, tc.writes).Findings
 			if len(findings) != 2 || findings[0].Outcome != tc.outcome || findings[1].Outcome != tc.outcome {
 				t.Errorf("findings %+v; want both %s", findings, tc.outcome)
 			}
