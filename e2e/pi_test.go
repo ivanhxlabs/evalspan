@@ -336,6 +336,54 @@ func TestPiResultsFollowWhatItsStreamReports(t *testing.T) {
 	}
 }
 
+func TestPiCountsCompactionUsage(t *testing.T) {
+	t.Parallel()
+	reply := `{"type":"agent_end","messages":[` + piReply("gpt-6.2-sol", "", "stop", `{"type":"text","text":"Port Amsel"}`) + `]}`
+	settled := `{"type":"agent_settled","aborted":false}`
+	summary := `{"type":"compaction_end","reason":"threshold","result":{"summary":"Earlier turns.","firstKeptEntryId":"e1","tokensBefore":900,"usage":{"input":10,"output":5,"cacheRead":0,"cacheWrite":0,"cost":{"total":1.25,"totalFromProvider":true}}},"aborted":false,"willRetry":false}`
+	for _, tc := range []struct {
+		name       string
+		compaction string
+		known      bool
+		input      int64
+		output     int64
+		cost       float64
+	}{
+		{name: "no compaction (control)", known: true, input: 4, output: 2, cost: 0.5},
+		{name: "compaction with usage", compaction: summary, known: true, input: 14, output: 7, cost: 1.75},
+		{name: "compaction without usage", compaction: strings.Replace(summary, `"usage":`, `"omitted":`, 1)},
+		{name: "failed compaction", compaction: `{"type":"compaction_end","reason":"threshold","aborted":false,"willRetry":false,"errorMessage":"Compaction failed: invented"}`},
+		{name: "aborted compaction", compaction: `{"type":"compaction_end","reason":"threshold","aborted":true,"willRetry":false}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := newPiWorld(t)
+			lines := []string{reply, settled}
+			if tc.compaction != "" {
+				lines = []string{reply, tc.compaction, settled}
+			}
+			w.replay(lines...)
+			res := w.runAnswering("y\n", "--json", "1", "run", w.plan)
+			var data struct {
+				Evaluations []struct{ Trials []claudeTrial }
+			}
+			decodeData(t, parseEnvelope(t, res.commandOutput), &data)
+			got := data.Evaluations[0].Trials[0]
+			u := got.Usage
+			if res.exit != 0 || got.Status != "completed" || u == nil {
+				t.Fatalf("exit %d: %s", res.exit, res.stdout)
+			}
+			known := u.InputTokens != nil && u.OutputTokens != nil && u.Cost != nil
+			if known != tc.known || known && (*u.InputTokens != tc.input || *u.OutputTokens != tc.output || *u.Cost != tc.cost || u.Estimated == nil || !*u.Estimated) {
+				t.Errorf("usage: %s", res.stdout)
+			}
+			if !tc.known && (u.InputTokens != nil || u.OutputTokens != nil || u.Cost != nil) {
+				t.Errorf("partial usage reported as a total: %s", res.stdout)
+			}
+		})
+	}
+}
+
 func TestPiSendsThePreviewedPromptUnchanged(t *testing.T) {
 	t.Parallel()
 	w := newPiWorld(t, "--reply", "Port Amsel")

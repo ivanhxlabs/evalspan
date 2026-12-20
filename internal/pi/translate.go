@@ -80,6 +80,9 @@ func (t *translator) Line(raw []byte) {
 		Message  json.RawMessage `json:"message"`
 		Messages []message       `json:"messages"`
 		Aborted  *bool           `json:"aborted"`
+		Result   *struct {
+			Usage *messageUsage `json:"usage"`
+		} `json:"result"`
 	}
 	if err := strictjson.DecodeOpen(raw, &record); err != nil || record.Type == "" {
 		t.streamErr = errors.New("invalid Pi stream record")
@@ -123,6 +126,14 @@ func (t *translator) Line(raw []byte) {
 		}
 		if len(t.pending) != 0 {
 			t.streamErr = errors.New("the Pi agent_end omitted a finalized assistant message")
+		}
+	case "compaction_end":
+		var u *messageUsage
+		if record.Result != nil {
+			u = record.Result.Usage
+		}
+		if err := t.usage(u); err != nil {
+			t.writeErr = err
 		}
 	case "agent_settled":
 		if record.Aborted == nil {
