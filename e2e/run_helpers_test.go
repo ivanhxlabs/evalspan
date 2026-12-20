@@ -225,36 +225,20 @@ func (s *sandbox) runAndShowBuiltIn(planPath string) shownBuiltIn {
 	s.t.Helper()
 	res, trial := s.runBuiltIn(planPath)
 	r := decodeResult(s.t, res.stdout)
-	shownEnv, shown := s.runJSON("show", r.Batch)
-	if shown.exit != 0 || !shownEnv.OK || string(shownEnv.Data) != string(r.rawData) {
-		s.t.Fatalf("show changed the result: exit %d\nrun:  %s\nshow: %s", shown.exit, r.rawData, shownEnv.Data)
-	}
-	plain := s.run("show", r.Batch)
-	if plain.exit != 0 {
-		s.t.Fatalf("plain show: exit %d\n%s", plain.exit, plain.stderr)
-	}
-	ran := s.runAnswering("y\n", "run", planPath)
-	if ran.exit != res.exit || trialLines(ran.stdout) != trialLines(plain.stdout) {
-		s.t.Fatalf("plain run and show differ: exit %d and %d\nrun:\n%s\nshow:\n%s", ran.exit, res.exit, ran.stdout, plain.stdout)
-	}
-	var data struct {
-		Evaluations []struct {
-			Trials []struct {
-				Usage json.RawMessage `json:"usage"`
-			} `json:"trials"`
-		} `json:"evaluations"`
-	}
-	decodeData(s.t, shownEnv, &data)
-	return shownBuiltIn{res: res, trial: trial, json: string(data.Evaluations[0].Trials[0].Usage), plain: plain.stdout}
+	plain := s.showMatchesRun(r, res, planPath)
+	return shownBuiltIn{res: res, trial: trial, json: string(r.onlyTrial(s.t).Usage), plain: plain}
 }
 
 type usageCase struct {
-	name, json, plain string
-	reason            bool
+	name, json, plain, status string
+	reason                    bool
 }
 
 func (c usageCase) check(t *testing.T, got shownBuiltIn) {
 	t.Helper()
+	if got.trial.Status != c.status || (got.res.exit == 0) != (c.status == "completed") {
+		t.Errorf("exit %d, status %q, want %q", got.res.exit, got.trial.Status, c.status)
+	}
 	if got.json != c.json {
 		t.Errorf("usage %s, want %s", got.json, c.json)
 	}
@@ -263,5 +247,20 @@ func (c usageCase) check(t *testing.T, got shownBuiltIn) {
 	}
 	if !strings.Contains(got.plain, c.plain) {
 		t.Errorf("plain result lacks %q:\n%s", c.plain, got.plain)
+	}
+}
+
+type keptUsageCase struct {
+	name, status string
+	warned       bool
+}
+
+func (c keptUsageCase) check(t *testing.T, got shownBuiltIn, kept string, costKnown bool) {
+	t.Helper()
+	if got.trial.Status != c.status || got.json != kept || costKnown != (got.trial.CostUnknown == nil) {
+		t.Errorf("status %q, usage %s, cost unknown %v", got.trial.Status, got.json, got.trial.CostUnknown)
+	}
+	if strings.Contains(got.trial.Problem, incompleteUsage) != c.warned || strings.Contains(got.plain, incompleteUsage) != c.warned {
+		t.Errorf("problem %q, want warned %v\n%s", got.trial.Problem, c.warned, got.plain)
 	}
 }

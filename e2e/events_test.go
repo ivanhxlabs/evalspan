@@ -290,19 +290,25 @@ type usageRun struct {
 func runAndShowUsage(t *testing.T, events []string) usageRun {
 	t.Helper()
 	trial, r, res := runEvents(t, events, 0)
-	shownEnv, shown := res.sandbox.runJSON("show", r.Batch)
+	plain := res.sandbox.showMatchesRun(r, res.confirmedOutput, res.plan)
+	return usageRun{exit: res.exit, trial: trial, plain: plain}
+}
+
+func (s *sandbox) showMatchesRun(r runResult, res confirmedOutput, planPath string) string {
+	s.t.Helper()
+	shownEnv, shown := s.runJSON("show", r.Batch)
 	if shown.exit != 0 || !shownEnv.OK || string(shownEnv.Data) != string(r.rawData) {
-		t.Fatalf("show changed the result: exit %d\nrun:  %s\nshow: %s", shown.exit, r.rawData, shownEnv.Data)
+		s.t.Fatalf("show changed the result: exit %d\nrun:  %s\nshow: %s", shown.exit, r.rawData, shownEnv.Data)
 	}
-	plain := res.sandbox.run("show", r.Batch)
+	plain := s.run("show", r.Batch)
 	if plain.exit != 0 {
-		t.Fatalf("plain show: exit %d\n%s", plain.exit, plain.stderr)
+		s.t.Fatalf("plain show: exit %d\n%s", plain.exit, plain.stderr)
 	}
-	ran := res.sandbox.runAnswering("y\n", "run", res.plan)
+	ran := s.runAnswering("y\n", "run", planPath)
 	if ran.exit != res.exit || trialLines(ran.stdout) != trialLines(plain.stdout) {
-		t.Fatalf("plain run and show differ: exit %d and %d\nrun:\n%s\nshow:\n%s", ran.exit, res.exit, ran.stdout, plain.stdout)
+		s.t.Fatalf("plain run and show differ: exit %d and %d\nrun:\n%s\nshow:\n%s", ran.exit, res.exit, ran.stdout, plain.stdout)
 	}
-	return usageRun{exit: res.exit, trial: trial, plain: plain.stdout}
+	return plain.stdout
 }
 
 func trialLines(plain string) string {
