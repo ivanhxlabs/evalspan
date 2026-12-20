@@ -323,16 +323,24 @@ func TestCodexStatusIsReadFromItsStderrOnly(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		status string
-		exit   int
+		code   string
 	}{
-		{name: "stderr says signed in (control)", status: `echo "Logged in using ChatGPT" >&2`, exit: 0},
-		{name: "only stdout says signed in", status: `echo "Logged in using ChatGPT"; echo "Not logged in" >&2`, exit: 5},
+		{name: "stderr says signed in (control)", status: `echo "Logged in using ChatGPT" >&2`},
+		{name: "only stdout says signed in", status: `echo "Logged in using ChatGPT"; echo "Not logged in" >&2`, code: "harness_signed_out"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			w, plan := offlineCodex(t, tc.status, "")
-			if res := w.run("preview", plan); res.exit != tc.exit {
-				t.Errorf("preview exit %d, want %d\n%s%s", res.exit, tc.exit, res.stdout, res.stderr)
+			env, res := w.runJSON("preview", plan)
+			if tc.code == "" {
+				if res.exit != 0 || !env.OK {
+					t.Errorf("preview exit %d\n%s%s", res.exit, res.stdout, res.stderr)
+				}
+			} else {
+				expectError(t, env, res, 5, tc.code)
+			}
+			if _, err := os.Stat(filepath.Join(w.bin, "prompts")); !os.IsNotExist(err) {
+				t.Errorf("preview launched a Codex CLI turn: %v", err)
 			}
 		})
 	}
