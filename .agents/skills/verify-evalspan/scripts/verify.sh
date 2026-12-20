@@ -9,6 +9,7 @@
 #   verify.sh answer  RUN LABEL TEXT [--] ARG..
 #                                          run evalspan ARG.. with a terminal as stdin and
 #                                          controlling terminal, type TEXT into it, recorded
+#   verify.sh pi      RUN [FAKE-MODEL ARG..]  install a guarded Pi spy and fake sign-in
 #   verify.sh claude  RUN [FAKE-MODEL ARG..]
 #                                          sign the sandbox in to the installed Claude Code
 #                                          with a fake token and start the fake model service
@@ -60,15 +61,16 @@ need_run() {
 }
 
 sandbox_env() {
-  local run=$1
-  if [ -f "$run/claude.env" ]; then
+  local run=$1 config=$1/claude.env
+  if [ -f "$run/pi.env" ]; then config=$run/pi.env; fi
+  if [ -f "$config" ]; then
     echo "PATH=$run/bin:$run/harness-bin:/usr/bin:/bin"
     local ready proxy tmp expected
-    ready=$(/usr/bin/python3 -I "$GUARD" "$run" ready) || die "fake model is not safe; Claude disabled"
+    ready=$(/usr/bin/python3 -I "$GUARD" "$run" ready) || die "fake model is not safe; harness disabled"
     proxy=$(printf '%s\n' "$ready" | sed -n '1p')
     tmp=$(/usr/bin/python3 -I "$GUARD" "$run" tmp) || die "unsafe fake model temporary directory"
     expected=$(printf 'USER=maintainer\nHTTPS_PROXY=%s\nNODE_EXTRA_CA_CERTS=%s\nTMPDIR=%s' "$proxy" "$run/fake-model/ca.pem" "$tmp")
-    [ ! -L "$run/claude.env" ] && [ "$(cat "$run/claude.env")" = "$expected" ] || die "invalid Claude environment; Claude disabled"
+    [ ! -L "$config" ] && [ "$(cat "$config")" = "$expected" ] || die "invalid fake model environment; harness disabled"
     printf '%s\n' "$expected"
   else
     echo "PATH=$run/bin:/usr/bin:/bin"
@@ -76,7 +78,7 @@ sandbox_env() {
   echo "LANG=C"
   echo "HOME=$run/sandbox/home"
   echo "EVALSPAN_HOME=$run/sandbox/evalspan-home"
-  [ -f "$run/claude.env" ] || echo "TMPDIR=$run/sandbox/tmp"
+  [ -f "$config" ] || echo "TMPDIR=$run/sandbox/tmp"
 }
 
 # in_sandbox RUN PROGRAM ARG..: run with only the sandbox environment.
@@ -151,10 +153,10 @@ JSON
   echo "RUN=$run"
 }
 
+# shellcheck disable=SC2016 # check evals its second argument
 cmd_doctor() {
   local run fail=0 want got
   run=$(need_run "${1:-}")
-  # shellcheck disable=SC2016 # check evals its second argument
   check() { if eval "$2"; then echo "ok   $1"; else echo "FAIL $1"; fail=1; fi; }
   if [ ! -d "$run/sandbox" ] || [ ! -d "$run/bin" ]; then
     echo "FAIL run was cleaned up; evidence only at $run/evidence. Run launch for a new run."
@@ -163,10 +165,13 @@ cmd_doctor() {
   check "evalspan binary is executable" '[ -x "$run/bin/evalspan" ]'
   check "scripted-adapter binary is executable" '[ -x "$run/bin/scripted-adapter" ]'
   check "fake-model binary is executable" '[ -x "$run/bin/fake-model" ]'
-  if [ -f "$run/claude.env" ]; then
-    check "fake model service is running" '/usr/bin/python3 -I "$GUARD" "$run" ready >/dev/null'
-    check "claude spy is on the sandbox PATH" '[ -x "$run/harness-bin/claude" ]'
-  fi
+  local harness
+  for harness in claude pi; do
+    if [ -f "$run/$harness.env" ]; then
+      check "fake model service is running" '/usr/bin/python3 -I "$GUARD" "$run" ready >/dev/null'
+      check "$harness spy is on the sandbox PATH" '[ -x "$run/harness-bin/$harness" ]'
+    fi
+  done
   want=$(source_rev); got=$(sed -n 's/^SOURCE_REV=//p' "$run/run.env")
   check "binaries match the checkout ($got)" '[ "$want" = "$got" ]'
   [ "$want" = "$got" ] || echo "     checkout is now $want; run launch again"
@@ -286,27 +291,28 @@ cmd_exec() {
   record "$run" "$label" "$@"
 }
 
-# cmd_claude RUN [FAKE-MODEL ARG..]: start the fake model service with the
-# given arguments (--reply TEXT, --reply-model MODEL, --refresh-delay 2s),
-# store a fake sign-in for it in the sandbox home (a throwaway keychain on
-# macOS, Claude Code's file elsewhere; EXPIRED=1 makes the token expired),
-# and put the installed claude behind a spy on the sandbox PATH. The spy
-# appends each launch's arguments, working folder, sign-in links and
-# environment to $RUN/evidence/claude-spy.log. Run it again to restart the
-# service with other arguments; the sign-in is replaced each time.
-cmd_claude() {
-  local run real home cred expires
+cmd_harness() {
+  local harness=$1 run real home expires node
+  shift
   run=$(need_run "${1:-}"); shift
   [ -d "$run/sandbox" ] || die "$run was cleaned up; run launch for a new run"
-  real=${CLAUDE_BIN:-$(command -v claude || true)}
-  [ -n "$real" ] || die "claude isn't on PATH; install Claude Code or set CLAUDE_BIN"
+  if [ "$harness" = pi ]; then
+    real=${PI_BIN:-$(command -v pi || true)}
+    node=$(command -v node) || die 'Pi needs Node'
+    "$node" --use-env-proxy --version >/dev/null || die 'Pi needs Node with --use-env-proxy'
+    [ ! -e "$run/claude.env" ] || die 'use a fresh run for Pi'
+  else
+    real=${CLAUDE_BIN:-$(command -v claude || true)}
+    [ ! -e "$run/pi.env" ] || die 'use a fresh run for Claude Code'
+  fi
+  [ -n "$real" ] || die "$harness isn't on PATH"
   real=$(cd "$(dirname "$real")" && pwd -P)/$(basename "$real")
   while [ -L "$real" ]; do
     local target; target=$(readlink "$real")
     case "$target" in /*) real=$target ;; *) real=$(dirname "$real")/$target ;; esac
   done
   [ ! -L "$run/fake-model" ] && [ ! -L "$run/harness-bin" ] || die "unsafe fake-model or harness directory"
-  rm -f "$run/claude.env"
+  rm -f "$run/$harness.env"
   stop_fake_model "$run"
   mkdir -p "$run/harness-bin" "$run/fake-model"
   [ -O "$run/fake-model" ] && [ -O "$run/harness-bin" ] || die "fake-model directories must be owned"
@@ -329,7 +335,7 @@ cmd_claude() {
     local status=0
     wait "$pid" || status=$?
     rm -f "$run/fake-model/pid" "$run/fake-model/ready"
-    die "fake model startup failed (exit $status); Claude disabled; see $run/fake-model/stderr"
+    die "fake model startup failed (exit $status); harness disabled; see $run/fake-model/stderr"
   fi
   proxy=$(printf '%s\n' "$ready" | sed -n '1p')
   access=$(printf '%s\n' "$ready" | sed -n '2p')
@@ -339,6 +345,60 @@ cmd_claude() {
   echo "$tmp" >"$run/fake-model/tmpdir"
   home=$run/sandbox/home
   expires=4102444800000; [ "${EXPIRED:-}" = 1 ] && expires=1000
+  if [ "$harness" = pi ]; then
+    install_pi_spy "$run" "$real" "$node" "$access" "$refresh" "$expires"
+  else
+    install_claude_spy "$run" "$real" "$home" "$access" "$refresh" "$expires"
+  fi
+  printf 'USER=maintainer\nHTTPS_PROXY=%s\nNODE_EXTRA_CA_CERTS=%s\nTMPDIR=%s\n' "$proxy" "$run/fake-model/ca.pem" "$tmp" >"$run/$harness.env"
+  sandbox_env "$run" >/dev/null || die 'fake model validation failed; harness disabled'
+  echo "verify: $harness at $real, behind $run/harness-bin/$harness"
+  echo "verify: fake model service at $proxy, log $run/evidence/fake-model.log"
+  echo "verify: sandbox home signed in with a fake token$( [ "${EXPIRED:-}" = 1 ] && echo ' that has expired')"
+}
+
+install_pi_spy() {
+  local run=$1 real=$2 node=$3 access=$4 refresh=$5 expires=$6 home=$1/sandbox/home
+  for path in "$home" "$home/.pi" "$home/.pi/agent" "$home/.pi/agent/auth.json" "$run/harness-bin/pi"; do
+    [ ! -L "$path" ] || die "unsafe Pi path: $path"
+  done
+  mkdir -p "$home/.pi/agent"
+  rm -f "$run/harness-bin/node" "$home/.pi/agent/auth.json"
+  ln -s "$node" "$run/harness-bin/node"
+  printf '{"openai":{"type":"oauth","access":"%s","refresh":"%s","expires":%s,"clientId":"fake-client","scopes":["chatgpt.tokens.use.direct"]}}\n' "$access" "$refresh" "$expires" >"$home/.pi/agent/auth.json"
+  chmod 600 "$home/.pi/agent/auth.json"
+  cat >"$run/harness-bin/pi" <<SPY
+#!/bin/sh
+set -eu
+/usr/bin/python3 -I '$GUARD' '$run' spy
+log='$run/evidence'
+{
+  echo '--- launch'
+  echo "args: \$*"
+  echo "cwd: \$(pwd -P)"
+  find "\$HOME" -type l | while read -r link; do echo "link: \${link#\$HOME/} -> \$(readlink "\$link")"; done
+  for path in settings.json AGENTS.md APPEND_SYSTEM.md skills extensions; do
+    if [ -e "\$HOME/.pi/agent/\$path" ]; then echo "present: \$path"; fi
+  done
+  env | sort | sed 's/^/env: /'
+} >> "\$log/pi-spy.log"
+export NODE_USE_ENV_PROXY=1 PI_OFFLINE=1
+if [ "\$1" = -p ]; then
+  label=own
+  if [ -L "\$HOME/.pi/agent/auth.json" ]; then label=trial; fi
+  touch "\$log/\$label.started"
+  status=0
+  '$real' "\$@" || status=\$?
+  touch "\$log/\$label.ended"
+  exit "\$status"
+fi
+exec '$real' "\$@"
+SPY
+  chmod 700 "$run/harness-bin/pi"
+}
+
+install_claude_spy() {
+  local run=$1 real=$2 home=$3 access=$4 refresh=$5 expires=$6 cred
   local subscription=',"subscriptionType":"pro"'
   if [ "${SUBSCRIPTION+set}" = set ]; then
     subscription=''
@@ -375,11 +435,6 @@ cmd_claude() {
 exec '$real' "\$@"
 SPY
   chmod 700 "$run/harness-bin/claude"
-  printf 'USER=maintainer\nHTTPS_PROXY=%s\nNODE_EXTRA_CA_CERTS=%s\nTMPDIR=%s\n' "$proxy" "$run/fake-model/ca.pem" "$tmp" >"$run/claude.env"
-  sandbox_env "$run" >/dev/null || die "fake model validation failed; Claude disabled"
-  echo "verify: Claude Code at $real, behind $run/harness-bin/claude"
-  echo "verify: fake model service at $proxy, log $run/evidence/fake-model.log"
-  echo "verify: sandbox home signed in with a fake token$( [ "${EXPIRED:-}" = 1 ] && echo ' that has expired')"
 }
 
 stop_fake_model() {
@@ -406,7 +461,7 @@ cmd_cleanup() {
     [ ! -L "$run/$item" ] || die "unsafe cleanup path: $item"
     [ ! -e "$run/$item" ] || [ -O "$run/$item" ] || die "cleanup path is not owned: $item"
   done
-  rm -f "$run/claude.env"
+  rm -f "$run/claude.env" "$run/pi.env"
   stop_fake_model "$run"
   # Only what launch created; evidence and fixtures stay.
   chmod -R u+rwx "$run/sandbox" 2>/dev/null || true
@@ -421,7 +476,7 @@ case "${1:-}" in
   run) shift; cmd_run "$@" ;;
   exec) shift; cmd_exec "$@" ;;
   answer) shift; cmd_answer "$@" ;;
-  claude) shift; cmd_claude "$@" ;;
+  claude|pi) cmd_harness "$@" ;;
   cleanup) shift; cmd_cleanup "$@" ;;
   *) sed -n '2,13p' "$0" >&2; exit 2 ;;
 esac
