@@ -95,10 +95,10 @@ func startRecord(model, effort string) string {
 func TestCodexModelComesFromOneStartEvent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		posts   []string
-		model   string
-		status  string
+		name   string
+		posts  []string
+		model  string
+		status string
 	}{
 		{name: "one start event (control)", posts: []string{startRecord("gpt-veloria-1", "low")}, model: "gpt-veloria-1", status: "completed"},
 		{name: "the same start event twice", posts: []string{startRecord("gpt-veloria-1", "low"), startRecord("gpt-veloria-1", "low")}, model: "gpt-veloria-1", status: "completed"},

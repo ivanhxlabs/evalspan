@@ -42,6 +42,13 @@ func openAIAccessToken(n int, exp int64) string {
 
 func openAIRefreshToken(n int) string { return fmt.Sprintf("fake-codex-refresh-%d", n) }
 
+func codexRefresh(body []byte) bool {
+	var req struct {
+		RefreshToken string `json:"refresh_token"`
+	}
+	return json.Unmarshal(body, &req) == nil && strings.HasPrefix(req.RefreshToken, "fake-codex-refresh-")
+}
+
 func openAITokens(n int, exp int64) map[string]any {
 	return map[string]any{
 		"id_token":     jwt(openAIClaims(exp, map[string]any{"email": openAIEmail})),

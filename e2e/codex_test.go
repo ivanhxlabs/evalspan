@@ -385,7 +385,7 @@ func TestThePreviewShowsTheSignInCodexCLIReports(t *testing.T) {
 						Method   string `json:"method"`
 						Billing  string `json:"billing"`
 					} `json:"signIn"`
-					Tools []string `json:"tools"`
+					Warning string `json:"warning"`
 				} `json:"targets"`
 			}
 			decodeData(t, env, &data)
@@ -396,11 +396,11 @@ func TestThePreviewShowsTheSignInCodexCLIReports(t *testing.T) {
 			if got.Harness.Name != "Codex CLI" || got.Harness.Version == "" {
 				t.Errorf("harness = %+v", got.Harness)
 			}
-			if len(got.Tools) != 1 || !strings.HasPrefix(got.Tools[0], "shell") {
-				t.Errorf("the preview doesn't say Codex CLI always has a shell: %q", got.Tools)
+			if !strings.Contains(got.Warning, "no tool allowlist") || !strings.Contains(got.Warning, "account ID and email") {
+				t.Errorf("the preview's warning doesn't say Codex CLI always has a shell and that telemetry keeps the account ID and email: %q", got.Warning)
 			}
 			plain := w.run("preview", planPath).stdout
-			if !strings.Contains(plain, "sign-in: "+tc.method+", billing type not reported") || !strings.Contains(plain, "tool granted anyway: shell") {
+			if !strings.Contains(plain, "sign-in: "+tc.method+", billing type not reported") || !strings.Contains(plain, "warning: Codex CLI has no tool allowlist") {
 				t.Errorf("plain preview:\n%s", plain)
 			}
 			if !strings.Contains(plain, "account ID and email") || !strings.Contains(string(env.Data), "account ID and email") {

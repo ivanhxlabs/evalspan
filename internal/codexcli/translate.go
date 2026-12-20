@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/ivanhxlabs/evalspan/internal/harness"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
 
@@ -22,6 +23,7 @@ type translator struct {
 	turnEnded bool
 	failure   string
 	streamErr error
+	telemetry []record
 }
 
 type streamUsage struct {
@@ -29,8 +31,10 @@ type streamUsage struct {
 	OutputTokens *int64 `json:"output_tokens"`
 }
 
-func newTranslator(harnessVersion string, out io.Writer) *translator {
-	return &translator{out: out, harnessVersion: harnessVersion}
+func newTranslator(harnessVersion, _ string, out io.Writer) harness.Stream {
+	t := &translator{out: out, harnessVersion: harnessVersion}
+	t.start()
+	return t
 }
 
 func (t *translator) emit(v map[string]any) {
@@ -49,11 +53,11 @@ func (t *translator) start() {
 	t.emit(map[string]any{
 		"type": "start", "contract": 1,
 		"adapter": map[string]string{"name": Name, "version": AdapterVersion},
-		"harness": map[string]string{"name": HarnessName, "version": t.harnessVersion},
+		"harness": map[string]string{"name": "Codex CLI", "version": t.harnessVersion},
 	})
 }
 
-func (t *translator) line(raw []byte) {
+func (t *translator) Line(raw []byte) {
 	if t.streamErr != nil {
 		return
 	}
@@ -150,14 +154,18 @@ func (t *translator) sendSettings(started record) {
 	t.emit(s)
 }
 
-func (t *translator) finish(ctxErr, scanErr, waitErr error, telemetry []record, telemetryErr error) {
-	started, conflict := t.startEvent(telemetry)
+func (t *translator) Finish(ctxErr, scanErr, waitErr error) error {
+	t.finish(ctxErr, scanErr, waitErr)
+	return t.err
+}
+
+func (t *translator) finish(ctxErr, scanErr, waitErr error) {
+	started, conflict := t.startEvent(t.telemetry)
 	t.sendSettings(started)
 	if conflict != nil {
 		t.err = errors.Join(t.err, conflict)
 		return
 	}
-	scanErr = errors.Join(scanErr, telemetryErr)
 	captured := t.turnEnded && t.streamErr == nil && scanErr == nil && ctxErr == nil
 	if captured && t.failure == "" && t.answer != nil {
 		t.emit(map[string]any{"type": "message", "agent": "caller", "text": *t.answer, "final": true})

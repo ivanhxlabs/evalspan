@@ -184,13 +184,24 @@ func (s *sandbox) answerProgramWithin(limit time.Duration, answer string, afterA
 			s.t.Fatalf("type into the terminal: %v", err)
 		}
 	}
+	var res commandOutput
+	done := make(chan struct{})
+	go func() {
+		res, err = waitInTerminal(ctx, cmd, terminal, 2*time.Second)
+		cancel()
+		close(done)
+	}()
+	var actionErr error
 	if afterAnswer != nil {
-		if err := afterAnswer(ctx); err != nil {
+		actionErr = afterAnswer(ctx)
+		if actionErr != nil {
 			cancel()
-			s.t.Fatalf("after confirmation: %v", errors.Join(err, cmd.Wait()))
 		}
 	}
-	res, err := waitInTerminal(ctx, cmd, terminal, 2*time.Second)
+	<-done
+	if actionErr != nil {
+		s.t.Fatalf("after confirmation: %v\nstdout: %s\nstderr: %s", errors.Join(actionErr, err), stdout.String(), stderr.String())
+	}
 	if err != nil {
 		s.t.Fatalf("evalspan in the terminal: %v\nterminal so far:\n%s\nstderr: %s", err, res.stdout, stderr.String())
 	}

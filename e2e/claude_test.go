@@ -880,7 +880,7 @@ func TestAdapterListShowsTheBuiltInClaudeCode(t *testing.T) {
 	}
 	data.Adapters = nil
 	decodeData(t, env, &data)
-	if len(data.Adapters) != 2 || data.Adapters[0].Name != "claude-code" || data.Adapters[1].Name != "codex-cli" {
+	if len(data.Adapters) != 3 || data.Adapters[0].Name != "claude-code" || data.Adapters[1].Name != "pi" || data.Adapters[2].Name != "codex-cli" {
 		t.Errorf("control: list = %s", env.Data)
 	}
 	for _, a := range data.Adapters {

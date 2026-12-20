@@ -27,7 +27,7 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
 
-var Hosts = []string{"api.anthropic.com", "platform.claude.com", "console.anthropic.com", "claude.ai", "claude.com", "chatgpt.com", "auth.openai.com"}
+var Hosts = []string{"api.anthropic.com", "platform.claude.com", "console.anthropic.com", "claude.ai", "claude.com", "api.openai.com", "auth.openai.com", "chatgpt.com"}
 
 type Reply struct {
 	Text         string
@@ -201,14 +201,14 @@ func (s *Service) proxy(conn net.Conn) {
 }
 
 func (s *Service) handle(host string, r *http.Request, body []byte) (int, string, []byte) {
-	if host == "chatgpt.com" || host == "auth.openai.com" {
+	if host == "chatgpt.com" || host == "auth.openai.com" && codexRefresh(body) {
 		return s.handleOpenAI(host, r, body)
 	}
 	switch {
 	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/oauth/token"):
 		mediaType, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";")
-		return s.refresh(body, strings.EqualFold(strings.TrimSpace(mediaType), "application/x-www-form-urlencoded"))
-	case r.Method == http.MethodPost && r.URL.Path == "/v1/messages":
+		return s.refresh(host, body, strings.EqualFold(strings.TrimSpace(mediaType), "application/x-www-form-urlencoded"))
+	case r.Method == http.MethodPost && (r.URL.Path == "/v1/messages" || host == "api.openai.com" && r.URL.Path == "/v1/responses"):
 		return s.messages(host, r, body)
 	default:
 		s.record(map[string]any{"kind": "other", "host": host, "method": r.Method, "path": r.URL.Path})
@@ -216,7 +216,7 @@ func (s *Service) handle(host string, r *http.Request, body []byte) (int, string
 	}
 }
 
-func (s *Service) refresh(body []byte, formEncoded bool) (int, string, []byte) {
+func (s *Service) refresh(host string, body []byte, formEncoded bool) (int, string, []byte) {
 	started := time.Now().UTC()
 	invalid := func() (int, string, []byte) {
 		if !s.record(map[string]any{"kind": "refresh", "accepted": false, "started": started.Format(time.RFC3339Nano), "error": "invalid_request"}) {
@@ -254,9 +254,13 @@ func (s *Service) refresh(body []byte, formEncoded bool) (int, string, []byte) {
 	if !ok {
 		return jsonReply(http.StatusBadRequest, map[string]any{"error": "invalid_grant", "error_description": "Refresh token already used or unknown"})
 	}
+	scope := "user:inference user:profile user:sessions:claude_code user:mcp_servers user:file_upload"
+	if host == "auth.openai.com" {
+		scope = "openid offline_access resource.invoke chatgpt.tokens.use.direct"
+	}
 	return jsonReply(http.StatusOK, map[string]any{
 		"access_token": accessToken(n), "refresh_token": refreshToken(n), "expires_in": 28800, "token_type": "Bearer",
-		"scope": "user:inference user:profile user:sessions:claude_code user:mcp_servers user:file_upload",
+		"scope": scope,
 	})
 }
 
@@ -288,6 +292,9 @@ func (s *Service) messages(host string, r *http.Request, body []byte) (int, stri
 		model = *req.Model
 	}
 	usage := map[string]any{"input_tokens": reply.InputTokens, "output_tokens": reply.OutputTokens}
+	if r.URL.Path == "/v1/responses" {
+		return responses(reply, model, usage)
+	}
 	if !*req.Stream {
 		return jsonReply(http.StatusOK, map[string]any{
 			"id": "msg_fake", "type": "message", "role": "assistant", "model": model,
@@ -303,6 +310,35 @@ func (s *Service) messages(host string, r *http.Request, body []byte) (int, stri
 		{"type": "message_delta", "delta": map[string]any{"stop_reason": "end_turn", "stop_sequence": nil}, "usage": usage},
 		{"type": "message_stop"},
 	}
+	return eventStream(events)
+}
+
+func responses(reply Reply, model string, usage map[string]any) (int, string, []byte) {
+	usage["total_tokens"] = reply.InputTokens + reply.OutputTokens
+	usage["input_tokens_details"] = map[string]int{"cached_tokens": 0}
+	usage["output_tokens_details"] = map[string]int{"reasoning_tokens": 0}
+	part := func(text string) map[string]any {
+		return map[string]any{"type": "output_text", "text": text, "annotations": []any{}}
+	}
+	item := func(status string, content []any) map[string]any {
+		return map[string]any{"type": "message", "id": "msg_1", "role": "assistant", "status": status, "content": content}
+	}
+	end := item("completed", []any{part(reply.Text)})
+	events := []map[string]any{
+		{"type": "response.created", "response": map[string]any{"id": "resp_fake", "model": model, "status": "in_progress"}},
+		{"type": "response.output_item.added", "output_index": 0, "item": item("in_progress", []any{})},
+		{"type": "response.content_part.added", "output_index": 0, "content_index": 0, "item_id": "msg_1", "part": part("")},
+		{"type": "response.output_text.delta", "output_index": 0, "content_index": 0, "item_id": "msg_1", "delta": reply.Text},
+		{"type": "response.output_item.done", "output_index": 0, "item": end},
+		{"type": "response.completed", "response": map[string]any{"id": "resp_fake", "model": model, "status": "completed", "output": []any{end}, "usage": usage}},
+	}
+	for i, event := range events {
+		event["sequence_number"] = i
+	}
+	return eventStream(events)
+}
+
+func eventStream(events []map[string]any) (int, string, []byte) {
 	var b bytes.Buffer
 	for _, e := range events {
 		data, _ := json.Marshal(e)

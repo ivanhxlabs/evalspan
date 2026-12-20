@@ -9,8 +9,11 @@ import (
 	"unicode/utf8"
 
 	"github.com/ivanhxlabs/evalspan/internal/adapter"
+	"github.com/ivanhxlabs/evalspan/internal/claudecode"
+	"github.com/ivanhxlabs/evalspan/internal/codexcli"
 	"github.com/ivanhxlabs/evalspan/internal/harness"
 	"github.com/ivanhxlabs/evalspan/internal/home"
+	"github.com/ivanhxlabs/evalspan/internal/pi"
 )
 
 var adapterCommands = map[string]func(commandContext) int{
@@ -26,17 +29,20 @@ type adapterEntry struct {
 	Error    *errorBody           `json:"error,omitempty"`
 }
 
-func builtInEntries(getenv func(string) string) []adapterEntry {
-	var entries []adapterEntry
-	for _, name := range builtInOrder {
-		entries = append(entries, builtInEntry(builtIns[name], getenv))
+var builtIns = []harness.Spec{claudecode.Spec, pi.Spec, codexcli.Spec}
+
+func builtIn(name string) (harness.Spec, bool) {
+	for _, spec := range builtIns {
+		if spec.Name == name {
+			return spec, true
+		}
 	}
-	return entries
+	return harness.Spec{}, false
 }
 
-func builtInEntry(b builtInAdapter, getenv func(string) string) adapterEntry {
-	entry := adapterEntry{Registration: adapter.Registration{Name: b.name, Args: []string{}}, BuiltIn: true}
-	h, err := b.find(getenv)
+func builtInEntry(spec harness.Spec, getenv func(string) string) adapterEntry {
+	entry := adapterEntry{Registration: adapter.Registration{Name: spec.Name, Args: []string{}}, BuiltIn: true}
+	installed, err := spec.Find(getenv)
 	if err != nil {
 		var p *harness.Problem
 		e := internal("harness_unavailable", "%v", err)
@@ -46,14 +52,14 @@ func builtInEntry(b builtInAdapter, getenv func(string) string) adapterEntry {
 		entry.Error = &errorBody{Code: e.Code, Message: e.Message}
 		return entry
 	}
-	entry.Program = h.program()
+	entry.Program = installed.Program
 	versions := []int{adapter.ContractVersion}
 	capabilities := []string{"answer"}
-	settings := []adapter.Setting{{Name: "effort", Values: slices.Clone(b.efforts)}}
-	shortNames := slices.Clone(b.shortNames)
+	settings := []adapter.Setting{{Name: "effort", Values: spec.Efforts}}
+	shortNames := slices.Clone(spec.ShortModelNames)
 	entry.Describe = &adapter.Description{
-		Adapter:          adapter.Version{Name: b.name, Version: b.version},
-		Harness:          adapter.Version{Name: b.harness, Version: h.version()},
+		Adapter:          adapter.Version{Name: spec.Name, Version: spec.AdapterVersion},
+		Harness:          adapter.Version{Name: spec.Label, Version: installed.Version},
 		ContractVersions: &versions,
 		Capabilities:     &capabilities,
 		Settings:         &settings,
@@ -135,7 +141,10 @@ func adapterList(c commandContext) int {
 	if err != nil {
 		return c.fail(registryError(err))
 	}
-	entries := builtInEntries(c.env.Getenv)
+	entries := make([]adapterEntry, 0, len(builtIns)+len(regs))
+	for _, spec := range builtIns {
+		entries = append(entries, builtInEntry(spec, c.env.Getenv))
+	}
 	for _, reg := range regs {
 		entry := adapterEntry{Registration: reg}
 		desc, err := adapter.Describe(reg, folder, c.env.Getenv, c.env.Stderr)
@@ -161,7 +170,7 @@ func adapterList(c commandContext) int {
 		}
 		text.WriteString(formatEntry(entry))
 	}
-	if len(entries) == len(builtInOrder) {
+	if len(regs) == 0 {
 		text.WriteString("\nNo adapters are registered.\n")
 	}
 	return c.out.success(c.action, map[string]any{"adapters": entries}, text.String())

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"os/signal"
@@ -62,8 +63,7 @@ type previewTarget struct {
 	Harness *adapter.Version `json:"harness"`
 	Program string           `json:"program"`
 	SignIn  *harness.SignIn  `json:"signIn,omitempty"`
-	Tools   []string         `json:"tools"`
-	Notes   []string         `json:"notes"`
+	Warning string           `json:"warning,omitempty"`
 }
 
 type previewLaunches struct {
@@ -125,26 +125,25 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 	preview := previewData{Plan: p.Path}
 	for _, t := range p.Targets {
 		target := previewTarget{Name: t.Name, Adapter: t.Adapter, Model: t.Model, Effort: t.Effort}
-		if b, ok := builtIns[t.Adapter]; ok {
-			if e := checkBuiltInTarget(t, b); e != nil {
+		if spec, ok := builtIn(t.Adapter); ok {
+			if e := checkBuiltInTarget(t, spec); e != nil {
 				return nil, e
 			}
-			h, err := b.find(c.env.Getenv)
+			installed, err := spec.Find(c.env.Getenv)
 			if err != nil {
-				return nil, harnessError(t, err)
+				return nil, harnessError(t, spec, err)
 			}
 			ctx, stop := trialContext()
-			signIn, err := checkSignIn(ctx, h, c.env.Getenv)
+			signIn, err := checkSignIn(ctx, installed, t.Model)
 			stop()
 			if err != nil {
-				return nil, harnessError(t, err)
+				return nil, harnessError(t, spec, err)
 			}
-			prep.builtIn[t.Name] = h.launcher(t, signIn)
-			target.Harness = &adapter.Version{Name: b.harness, Version: h.version()}
-			target.Program = h.program()
+			prep.builtIn[t.Name] = builtInLauncher(installed, t, signIn)
+			target.Harness = &adapter.Version{Name: spec.Label, Version: installed.Version}
+			target.Program = installed.Program
+			target.Warning = spec.Warning
 			target.SignIn = &signIn
-			target.Tools = slices.Clone(b.tools)
-			target.Notes = slices.Clone(b.notes)
 			preview.Targets = append(preview.Targets, target)
 			continue
 		}
@@ -190,8 +189,6 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 		}
 		harness := desc.Harness
 		target.Harness = &harness
-		target.Tools = []string{}
-		target.Notes = []string{}
 		preview.Targets = append(preview.Targets, target)
 	}
 	for _, cs := range p.Cases {
@@ -213,17 +210,17 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 	return prep, nil
 }
 
-func checkBuiltInTarget(t plan.Target, b builtInAdapter) *Error {
-	if e := checkShortName(t, b.shortNames); e != nil {
+func checkBuiltInTarget(t plan.Target, spec harness.Spec) *Error {
+	if e := checkShortName(t, spec.ShortModelNames); e != nil {
 		return e
 	}
-	if strings.HasPrefix(t.Model, "-") {
-		e := invalid("plan_invalid", "target %q uses model %q; a model name can't start with -, because %s would read it as an option", t.Name, t.Model, b.harness)
-		e.Details = map[string]any{"target": t.Name, "model": t.Model}
-		return e
+	if spec.ValidateModel != nil {
+		if err := spec.ValidateModel(t.Model); err != nil {
+			return invalid("plan_invalid", "target %q: %v", t.Name, err)
+		}
 	}
-	if t.Effort != "" && !slices.Contains(b.efforts, t.Effort) {
-		e := invalid("plan_invalid", "target %q sets effort %q; %s accepts %s", t.Name, t.Effort, b.harness, strings.Join(b.efforts, ", "))
+	if t.Effort != "" && !slices.Contains(spec.Efforts, t.Effort) {
+		e := invalid("plan_invalid", "target %q sets effort %q; %s accepts %s", t.Name, t.Effort, spec.Label, strings.Join(spec.Efforts, ", "))
 		e.Details = map[string]any{"target": t.Name, "effort": t.Effort}
 		return e
 	}
@@ -239,7 +236,7 @@ func checkShortName(t plan.Target, shortNames []string) *Error {
 	return e
 }
 
-func harnessError(t plan.Target, err error) *Error {
+func harnessError(t plan.Target, spec harness.Spec, err error) *Error {
 	var p *harness.Problem
 	if !errors.As(err, &p) {
 		return internal("harness_unavailable", "target %q: %v", t.Name, err)
@@ -248,7 +245,7 @@ func harnessError(t plan.Target, err error) *Error {
 	e.Details = map[string]any{"target": t.Name, "adapter": t.Adapter}
 	if p.Code == "harness_signed_out" {
 		e.Exit = exitRefused
-		e.NextAction = "Sign in to " + builtIns[t.Adapter].harness + " yourself with " + builtIns[t.Adapter].signInCommand + ", then preview again. EvalSpan never signs in for you."
+		e.NextAction = "Sign in to " + spec.Label + " yourself with " + spec.SignIn() + ", then preview again. EvalSpan never signs in for you."
 	}
 	return e
 }
@@ -329,12 +326,30 @@ func runCommand(c commandContext) int {
 	return result.ExitCode
 }
 
-func checkSignIn(ctx context.Context, h builtInHarness, getenv func(string) string) (harness.SignIn, error) {
-	folders, err := trial.Build(plan.Case{}, getenv)
+func builtInLauncher(h *harness.Harness, t plan.Target, confirmed harness.SignIn) batch.BuiltIn {
+	return func(ctx context.Context, cs plan.Case, folders *trial.Folders, evidence batch.Evidence, events io.Writer, runWithSnapshot batch.RunWithSnapshot) (err error) {
+		session, err := h.Prepare(ctx, harness.Request{Prompt: cs.Prompt, Model: t.Model, Effort: t.Effort, Env: cs.Env,
+			Folders: folders, HarnessOutput: evidence.HarnessOutput, Save: evidence.Extra})
+		if err != nil {
+			if _, ok := errors.AsType[*harness.Problem](err); ok {
+				return &batch.SetupFailure{Message: err.Error()}
+			}
+			return &batch.SetupFailure{Message: fmt.Sprintf("the trial home couldn't be prepared: %v", err)}
+		}
+		defer func() { err = errors.Join(err, session.Close()) }()
+		if session.SignIn != confirmed {
+			return &batch.SetupFailure{Message: h.Label + "'s sign-in method, billing type or provider changed after confirmation. Preview again before launching"}
+		}
+		return runWithSnapshot(func() error { return session.Run(ctx, events) })
+	}
+}
+
+func checkSignIn(ctx context.Context, h *harness.Harness, model string) (harness.SignIn, error) {
+	folders, err := trial.Build(plan.Case{}, h.Getenv)
 	if err != nil {
 		return harness.SignIn{}, err
 	}
-	signIn, err := h.checkSignIn(ctx, folders)
+	signIn, err := h.CheckSignIn(ctx, folders, model)
 	return signIn, errors.Join(err, folders.Remove())
 }
 
@@ -389,6 +404,9 @@ func formatPreview(p previewData) string {
 		}
 		fmt.Fprintf(&b, "  harness: %s %s\n", terminalText(t.Harness.Name), terminalText(t.Harness.Version))
 		fmt.Fprintf(&b, "  program: %s\n", terminalText(t.Program))
+		if t.Warning != "" {
+			fmt.Fprintf(&b, "  warning: %s\n", t.Warning)
+		}
 		if t.SignIn != nil {
 			method := t.SignIn.Method
 			if method == "" {
@@ -398,12 +416,6 @@ func formatPreview(p previewData) string {
 			if t.SignIn.APIProvider != "" {
 				fmt.Fprintf(&b, "  provider: %s\n", terminalText(t.SignIn.APIProvider))
 			}
-		}
-		for _, tool := range t.Tools {
-			fmt.Fprintf(&b, "  tool granted anyway: %s\n", terminalText(tool))
-		}
-		for _, note := range t.Notes {
-			fmt.Fprintf(&b, "  note: %s\n", terminalText(note))
 		}
 	}
 	b.WriteString("\n")
@@ -426,7 +438,7 @@ func formatPreview(p previewData) string {
 		}
 	}
 	fmt.Fprintf(&b, "\nLaunches: %d trial(s), %d judge vote(s), %d in total\n", p.Launches.Trials, p.Launches.Judge, p.Launches.Total)
-	b.WriteString("Tools granted: none, apart from those listed under a target\n")
+	b.WriteString("Tools granted: none\n")
 	scripts := 0
 	for _, cs := range p.Cases {
 		if cs.Setup != nil {

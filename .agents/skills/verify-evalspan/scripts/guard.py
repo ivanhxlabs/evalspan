@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate fake-model metadata before enabling Claude or touching its resources."""
+"""Validate fake-model metadata before enabling a harness or touching its resources."""
 import json
 import os
 import re
@@ -39,7 +39,7 @@ def process(allow_gone=False):
         return ''
     match = re.match(r'^(\d+)\s+(.*)$', line)
     if result.returncode or not match or int(match[1]) != os.getuid() or not (match[2] == expected or match[2].startswith(expected + ' ')):
-        fail('fake-model PID does not identify this run\'s service; refusing to signal or enable Claude')
+        fail('fake-model PID does not identify this run\'s service; refusing to signal or enable a harness')
     return pid
 
 if action == 'pid':
@@ -96,13 +96,13 @@ elif action in ('ready', 'spy', 'codex-spy'):
                 fail('unsafe Codex NO_PROXY: ' + value)
     elif action == 'spy':
         if os.getenv('HTTPS_PROXY') != data['proxy'] or os.getenv('NODE_EXTRA_CA_CERTS') != data['ca']:
-            fail('unsafe Claude environment')
+            fail('unsafe harness environment')
         for name, value in os.environ.items():
             key = name.upper()
-            if value and key in ('NO_PROXY', 'ANTHROPIC_BASE_URL', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'):
-                fail('unsafe Claude routing variable: ' + name)
+            if value and key in ('NO_PROXY', 'OPENAI_BASE_URL', 'OPENAI_API_KEY', 'NODE_OPTIONS', 'ANTHROPIC_BASE_URL', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'):
+                fail('unsafe harness routing variable: ' + name)
             if key in ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY') and value != data['proxy']:
-                fail('conflicting Claude proxy: ' + name)
+                fail('conflicting harness proxy: ' + name)
     else:
         print(data['proxy'])
         print(data['accessToken'])
