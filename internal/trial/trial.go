@@ -75,17 +75,13 @@ func (f *Folders) digest(path string) ([sha256.Size]byte, error) {
 	return [sha256.Size]byte(h.Sum(nil)), errors.Join(err, file.Close())
 }
 
-const MaxChangedFile = 64 << 20
-
-var ErrTooLarge = fmt.Errorf("over %d MiB", MaxChangedFile>>20)
-
 type Changes struct {
 	Created  []string
 	Deleted  []string
 	NotSaved []string
 }
 
-func (o *Snapshot) Changes(keep func(path string, contents io.Reader) error) (Changes, error) {
+func (o *Snapshot) Changes(keep func(path string, contents io.Reader) (tooLarge bool, err error)) (Changes, error) {
 	files, err := o.f.list()
 	if err != nil {
 		return Changes{}, &WorkspaceError{Err: err}
@@ -117,12 +113,12 @@ func (o *Snapshot) Changes(keep func(path string, contents io.Reader) error) (Ch
 		if err != nil {
 			return Changes{}, &WorkspaceError{Err: err}
 		}
-		err = errors.Join(keep(p, file), file.Close())
-		switch {
-		case errors.Is(err, ErrTooLarge):
-			c.NotSaved = append(c.NotSaved, p)
-		case err != nil:
+		tooLarge, err := keep(p, file)
+		if err := errors.Join(err, file.Close()); err != nil {
 			return Changes{}, fmt.Errorf("changed file %q: %w", p, err)
+		}
+		if tooLarge {
+			c.NotSaved = append(c.NotSaved, p)
 		}
 	}
 	return c, nil

@@ -210,7 +210,10 @@ func recordAndWriteWorkspace(run *runFixture, workspace string) error {
 func writeBytes(root *os.Root, target, size string) error {
 	n, err := strconv.ParseInt(size, 10, 64)
 	if err != nil {
-		return err
+		return fmt.Errorf("bytes:%s: %w", target, err)
+	}
+	if n < 0 {
+		return fmt.Errorf("bytes:%s: byte count must not be negative: %d", target, n)
 	}
 	f, err := root.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {

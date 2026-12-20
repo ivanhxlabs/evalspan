@@ -204,11 +204,18 @@ func (r Result) validate(id string) error {
 				return fmt.Errorf("inconsistent status at attempt %d", attempt)
 			}
 			if (t.Created == nil) != (t.Deleted == nil) || (t.Created == nil) != (t.NotSaved == nil) {
-				return fmt.Errorf("inconsistent workspace change lists at attempt %d", attempt)
+				return fmt.Errorf("created, deleted and notSaved must all be lists or all be null at attempt %d", attempt)
 			}
-			for _, list := range []*[]string{t.Created, t.Deleted, t.NotSaved} {
-				if list != nil && !validPathList(*list) {
-					return fmt.Errorf("invalid workspace change list at attempt %d", attempt)
+			for _, list := range []struct {
+				field string
+				paths *[]string
+			}{
+				{"created", t.Created},
+				{"deleted", t.Deleted},
+				{"notSaved", t.NotSaved},
+			} {
+				if list.paths != nil && !validPathList(*list.paths) {
+					return fmt.Errorf("invalid %s at attempt %d", list.field, attempt)
 				}
 			}
 			checks := map[string]bool{}

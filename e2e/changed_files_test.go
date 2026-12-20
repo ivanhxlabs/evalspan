@@ -3,7 +3,6 @@ package e2e
 import (
 	"bytes"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -67,6 +66,23 @@ func TestDeletedFilesAreRecorded(t *testing.T) {
 	}
 }
 
+func TestScriptedAdapterRejectsNegativeByteCountsBeforeTruncating(t *testing.T) {
+	t.Parallel()
+	trial, saved := runChanging(t, "", map[string]string{"bytes:prepared.txt": "-1"})
+	if trial.Status != "adapter error" || string(trial.Deleted) != `[]` || string(trial.NotSaved) != `[]` {
+		t.Fatalf("expected an adapter error with the original file intact: %+v", trial)
+	}
+	expectAbsent(t, filepath.Join(saved, "prepared.txt"))
+
+	trial, saved = runChanging(t, "", map[string]string{"bytes:prepared.txt": "0"})
+	if trial.Status != "completed" {
+		t.Fatal(trial.Problem)
+	}
+	if info, err := os.Stat(filepath.Join(saved, "prepared.txt")); err != nil || info.Size() != 0 {
+		t.Errorf("expected an empty replacement: %v, %v", info, err)
+	}
+}
+
 func TestOversizedChangedFilesAreNotSaved(t *testing.T) {
 	t.Parallel()
 	over := strconv.Itoa(changedFileLimit + 1)
@@ -126,51 +142,59 @@ func TestChangeListsAreNullWhenTheWorkspaceCantBeListed(t *testing.T) {
 	}
 }
 
-func chflags(flag, path string) error {
-	return exec.Command("chflags", flag, path).Run() //nolint:gosec // G204: the path is a copy inside this test's own sandbox.
+func changedFilesDir(t *testing.T, s *sandbox) string {
+	t.Helper()
+	dirs, err := filepath.Glob(filepath.Join(s.env["EVALSPAN_HOME"], "batches/*/attempts/1/changed-files"))
+	if err != nil || len(dirs) != 1 {
+		t.Fatalf("changed-files folders: %v, %v", dirs, err)
+	}
+	return dirs[0]
+}
+
+func TestFailedChangedFileCopyIsRemoved(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	replay := s.newReplayAdapter("replay", answerEvents("Port Amsel"), "", 0)
+	replay.recordWorkspace(answerEvents("Port Amsel"), map[string]string{"bytes:big.bin": "524288"})
+	args := append([]string{"adapter", "register", "replay", "/bin/sh", "-c", `ulimit -S -f 2048 && exec "$@"`, "adapter"}, replay.command()...)
+	if env, res := s.runJSON(args...); res.exit != 0 || !env.OK {
+		t.Fatal(res.stdout, res.stderr)
+	}
+	s.writeSuite("evals/geo.json", oneCaseSuite)
+	plan := s.writePlan("plan.json", planFor("evals/geo.json", "replay"))
+	res := s.answerProgram("y\n", nil, "/bin/sh", "-c", `ulimit -S -f 128 && exec "$@"`, "limit", evalspanBin, "--json", "1", "run", plan)
+	env := parseEnvelope(t, res.commandOutput)
+	expectError(t, env, res.commandOutput, 6, "batch_unwritable")
+	if !strings.Contains(env.Error.Message, "big.bin") {
+		t.Fatal(res.stdout)
+	}
+	expectAbsent(t, filepath.Join(changedFilesDir(t, s), "big.bin"))
 }
 
 func TestAnOversizedCopyThatCantBeRemovedStopsTheBatch(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS != "darwin" {
-		t.Skip("needs the macOS append-only file flag, which an unprivileged user can set")
+		t.Skip("needs a macOS ACL that permits creation but denies deletion")
 	}
 	s, replay, plan := workspaceSetup(t)
 	replay.recordWorkspace(answerEvents("Port Amsel"), map[string]string{"bytes:big.bin": strconv.Itoa(changedFileLimit + 1)})
-	s.writeSuite("evals/geo.json", suiteWith("", ""))
+	s.writeSuite("evals/geo.json", suiteWith(`"setup":"setup.sh",`, ""))
 	s.writePlan("plan.json", planFor("evals/geo.json", "replay"))
-	pattern := filepath.Join(s.env["EVALSPAN_HOME"], "batches/*/attempts/1/changed-files/big.bin")
-	done := make(chan struct{})
-	flagged := make(chan string, 1)
-	go func() {
-		for {
-			select {
-			case <-done:
-				return
-			default:
-			}
-			if copies, _ := filepath.Glob(pattern); len(copies) == 1 && chflags("uappnd", copies[0]) == nil {
-				flagged <- copies[0]
-				return
-			}
-		}
-	}()
+	batches := filepath.Join(s.env["EVALSPAN_HOME"], "batches")
+	s.writeFile("evals/setup.sh", "cd "+shellQuote(batches)+"/*/attempts/1 && mkdir changed-files && chmod +a 'group:everyone deny delete_child' changed-files\n", 0o600)
 	t.Cleanup(func() {
-		if copies, _ := filepath.Glob(pattern); len(copies) == 1 {
-			_ = chflags("nouappnd", copies[0])
+		if res := s.runProgram("/bin/chmod", "-N", changedFilesDir(t, s)); res.exit != 0 {
+			t.Errorf("clear ACL: %s", res.stderr)
 		}
 	})
 
 	res := s.runAnswering("y\n", "--json", "1", "run", plan)
-	close(done)
-	select {
-	case <-flagged:
-	default:
-		t.Fatal("the partial copy wasn't seen in time to protect it")
-	}
 	env := parseEnvelope(t, res.commandOutput)
 	expectError(t, env, res.commandOutput, 6, "batch_unwritable")
 	if env.Data != nil {
 		t.Errorf("a trial result was reported: %s", res.stdout)
+	}
+	if info, err := os.Stat(filepath.Join(changedFilesDir(t, s), "big.bin")); err != nil || info.Size() != changedFileLimit+1 {
+		t.Errorf("expected the oversized copy to reach the removal step: %v, %v", info, err)
 	}
 }
