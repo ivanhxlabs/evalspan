@@ -39,14 +39,17 @@ type Launch struct {
 	Trial        int
 }
 
-type BuiltIn func(ctx context.Context, c plan.Case, folders *trial.Folders, evidence Evidence, events io.Writer, runWithSnapshot RunWithSnapshot) error
+type BuiltIn func(ctx context.Context, c plan.Case, folders *trial.Folders, evidence Evidence) (Session, error)
+
+type Session interface {
+	Run(ctx context.Context, events io.Writer) error
+	Close() error
+}
 
 type Evidence struct {
 	HarnessOutput io.Writer
 	Extra         func(name string, src io.Reader) error
 }
-
-type RunWithSnapshot func(harness func() error) error
 
 type SetupFailure struct{ Message string }
 
@@ -138,9 +141,9 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	var problems []string
 	var builtInErr error
 	var snapshot *trial.Snapshot
-	runWithSnapshot := func(harness func() error) error {
+	observe := func(launch func() error) error {
 		var err error
-		snapshot, err = folders.RunWithSnapshot(harness)
+		snapshot, err = folders.RunWithSnapshot(launch)
 		if snapshot == nil {
 			return &SetupFailure{Message: err.Error()}
 		}
@@ -174,7 +177,12 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 			}
 			return copyErr
 		}
-		builtInErr = l.BuiltIn(ctx, l.Case, folders, Evidence{HarnessOutput: raw, Extra: extra}, captured, runWithSnapshot)
+		session, err := l.BuiltIn(ctx, l.Case, folders, Evidence{HarnessOutput: raw, Extra: extra})
+		if err != nil {
+			builtInErr = err
+		} else {
+			builtInErr = errors.Join(observe(func() error { return session.Run(ctx, captured) }), session.Close())
+		}
 		saveErr := errors.Join(raw.err, output.Close(), extraErr)
 		if saveErr != nil {
 			return t, errors.Join(parent.Err(), builtInErr, fmt.Errorf("saving harness output: %w", saveErr))
@@ -193,7 +201,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		}
 	} else {
 		var launchProblems []string
-		err := runWithSnapshot(func() error {
+		err := observe(func() error {
 			output, req, err := o.startEvidence(attempt, l, folders, n)
 			if err != nil {
 				return err

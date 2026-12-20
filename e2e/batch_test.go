@@ -237,6 +237,51 @@ func TestCannotLaunchWithoutPublishingTheBatchID(t *testing.T) {
 	}
 }
 
+func TestARegisteredAdapterChangedAfterThePreviewIsNeverLaunched(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		replace bool
+		change  []string
+		runs    int
+	}{
+		{name: "removed", change: []string{"adapter", "remove", "replay"}},
+		{name: "replaced", change: []string{"adapter", "remove", "replay"}, replace: true},
+		{name: "kept (control)", change: []string{"adapter", "list"}, runs: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s, replay, planPath := workspaceSetup(t)
+			replacement := s.newReplayAdapter("replacement", answerEvents("Port Amsel"), "", 0)
+			commands := [][]string{append([]string{evalspanBin}, tc.change...)}
+			if tc.replace {
+				commands = append(commands, append([]string{evalspanBin, "adapter", "register", "replay"}, replacement.command()...))
+			}
+			script := "export EVALSPAN_HOME=" + shellQuote(s.env["EVALSPAN_HOME"]) + "\n"
+			for _, command := range commands {
+				for _, arg := range command {
+					script += shellQuote(arg) + " "
+				}
+				script += ">/dev/null\n"
+			}
+			s.writeFile("evals/setup.sh", script, 0o600)
+			s.writeSuite("evals/geo.json", suiteWith(`"setup": "setup.sh",`, ""))
+			s.writePlan("plan.json", planFor("evals/geo.json", "replay"))
+			r, res := runConfirmed(t, s, planPath)
+			trial := r.onlyTrial(t)
+			if replay.runs() != tc.runs || replacement.runs() != 0 {
+				t.Fatalf("launched %d times and the replacement %d times, want %d and 0: %+v", replay.runs(), replacement.runs(), tc.runs, trial)
+			}
+			if tc.runs == 0 && (res.exit != 3 || trial.Status != "adapter error" || !strings.Contains(trial.Problem, "removed or changed after the preview")) {
+				t.Errorf("exit %d, trial %+v", res.exit, trial)
+			}
+			if tc.runs == 1 && (res.exit != 0 || trial.Status != "completed") {
+				t.Errorf("exit %d, trial %+v", res.exit, trial)
+			}
+		})
+	}
+}
+
 func TestChangedFilesSurviveWorkspaceRemoval(t *testing.T) {
 	t.Parallel()
 	s, replay, plan := workspaceSetup(t)
