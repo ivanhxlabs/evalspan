@@ -239,7 +239,7 @@ try:
     os.close(slave)
     os.write(master, answer.encode())
     shown = bytearray()
-    deadline = time.monotonic() + 120
+    deadline = time.monotonic() + 150
     while time.monotonic() < deadline:
         ready, _, _ = select.select([master], [], [], 0.2)
         if ready:

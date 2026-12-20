@@ -51,7 +51,7 @@ Read-only. It checks that both binaries exist, that they were built from the che
 
 `run` starts `$RUN/bin/evalspan` with the arguments; `exec` runs any program (to stage a broken adapter, inspect files, use a different binary). Both run from `$RUN/sandbox/work` with an environment built from scratch (`env -i`): `PATH=$RUN/bin:/usr/bin:/bin`, `LANG=C`, `HOME`, `EVALSPAN_HOME`, `TMPDIR`. Nothing from your shell leaks in, including `CLAUDECODE` or a real `EVALSPAN_HOME`. To change the environment for one step, use `exec` with `/usr/bin/env VAR=value evalspan ...`. stdin is `/dev/null`, so the commands see no terminal.
 
-`evalspan run` asks on the terminal before it launches anything. To answer it, use `answer`, which gives the command a fresh pseudo-terminal as stdin and controlling terminal and types TEXT into it. Pass a real newline with `$'y\n'`; a literal `'y\n'` never ends the line and the step hangs until its two-minute limit:
+`evalspan run` asks on the terminal before it launches anything. To answer it, use `answer`, which gives the command a fresh pseudo-terminal as stdin and controlling terminal and types TEXT into it. Pass a real newline with `$'y\n'`; a literal `'y\n'` never ends the line and the step hangs until its 150-second limit (longer than the real 120-second setup deadline):
 
 ```sh
 .agents/skills/verify-evalspan/scripts/verify.sh answer "$RUN" LABEL $'y\n' -- [evalspan args...]

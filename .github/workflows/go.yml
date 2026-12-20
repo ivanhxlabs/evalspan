@@ -1,4 +1,5 @@
 name: Go
+run-name: ${{ inputs.profile && format('Go / {0}', inputs.profile) || github.event.pull_request.title || github.event.head_commit.message || 'Nightly Go' }}
 
 on:
   pull_request:
@@ -21,15 +22,21 @@ on:
       - "tools/**"
       - .github/workflows/go.yml
   schedule:
-    - cron: "41 6 * * 1"
+    - cron: "41 6 * * *"
   workflow_dispatch:
+    inputs:
+      profile:
+        description: Full matrix or a controlled comparison for issue 220
+        type: choice
+        required: true
+        default: full
+        options: [full, before-pr, after-pr, before-main, after-main]
 
 permissions: {}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
 
 jobs:
   lint:
@@ -47,6 +54,8 @@ jobs:
           go-version-file: go.mod
       - name: Formatting, module tidiness, tool versions, comment ratchet and vet
         run: tools/ci/lint.sh
+      - name: Check test selection and nightly reporting controls
+        run: tools/ci/test-controls.sh
       - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.16.0
@@ -74,6 +83,7 @@ jobs:
         run: tools/modules/test.sh
 
   build:
+    if: github.event_name == 'schedule' || inputs.profile == 'full' || startsWith(inputs.profile, 'before-')
     name: Cross-build
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -105,7 +115,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04", "macos-15"]' || '["ubuntu-24.04", "ubuntu-24.04-arm", "macos-15", "macos-15-intel"]') }}
+        os: >-
+          ${{ fromJSON(inputs.profile == 'before-pr' && '["ubuntu-24.04", "macos-15"]' ||
+          (github.event_name == 'schedule' || inputs.profile == 'full' || inputs.profile == 'before-main') &&
+          '["ubuntu-24.04", "ubuntu-24.04-arm", "macos-15", "macos-15-intel"]' || '["ubuntu-24.04"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -126,12 +139,9 @@ jobs:
           CGO_ENABLED: "0"
         run: go build -trimpath -o "$RUNNER_TEMP/bin/" ./cmd/...
       - name: Test the built executables
-        run: |
-          export EVALSPAN_BIN="$RUNNER_TEMP/bin/evalspan"
-          export EVALSPAN_SCRIPTED_ADAPTER="$RUNNER_TEMP/bin/scripted-adapter"
-          export EVALSPAN_FAKE_MODEL="$RUNNER_TEMP/bin/fake-model"
-          export EVALSPAN_CLAUDE_BIN="$RUNNER_TEMP/harnesses/bin/claude"
-          go test -count=1 ./...
+        env:
+          MODE: ${{ (github.event_name == 'schedule' || inputs.profile == 'full' || startsWith(inputs.profile, 'before-')) && 'full' || 'short' }}
+        run: tools/ci/test.sh "$MODE"
 
   race:
     name: Race detector on ${{ matrix.os }}
@@ -142,7 +152,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04"]' || '["ubuntu-24.04", "macos-15"]') }}
+        os: >-
+          ${{ fromJSON((github.event_name == 'schedule' || inputs.profile == 'full' || inputs.profile == 'before-main') &&
+          '["ubuntu-24.04", "macos-15"]' || '["ubuntu-24.04"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -165,9 +177,25 @@ jobs:
       - name: Test the race-enabled executables
         env:
           CGO_ENABLED: "1"
+          MODE: ${{ (github.event_name == 'schedule' || inputs.profile == 'full' || startsWith(inputs.profile, 'before-')) && 'race' || 'focused' }}
+        run: tools/ci/test.sh "$MODE"
+
+  nightly-failures:
+    if: failure() && github.event_name == 'schedule'
+    needs: [lint, audit, build, test, race]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Identify failed jobs in this attempt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
         run: |
-          export EVALSPAN_BIN="$RUNNER_TEMP/bin/evalspan"
-          export EVALSPAN_SCRIPTED_ADAPTER="$RUNNER_TEMP/bin/scripted-adapter"
-          export EVALSPAN_FAKE_MODEL="$RUNNER_TEMP/bin/fake-model"
-          export EVALSPAN_CLAUDE_BIN="$RUNNER_TEMP/harnesses/bin/claude"
-          go test -race -count=1 -timeout=15m ./...
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" |
+            tools/ci/nightly.sh
