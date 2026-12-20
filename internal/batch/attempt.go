@@ -181,7 +181,10 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		if err != nil {
 			builtInErr = err
 		} else {
-			builtInErr = errors.Join(observe(func() error { return session.Run(ctx, captured) }), session.Close())
+			builtInErr = func() (err error) {
+				defer func() { err = errors.Join(err, session.Close()) }()
+				return observe(func() error { return session.Run(ctx, captured) })
+			}()
 		}
 		saveErr := errors.Join(raw.err, output.Close(), extraErr)
 		if saveErr != nil {
