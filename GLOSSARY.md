@@ -160,6 +160,10 @@ What was saved from an attempt that can support or contradict a finding.
 A program that runs one harness and reports what happened as events.
 _Avoid_: Integration, plugin, provider
 
+**Changed file**:
+A regular file in the trial workspace that the harness created, rewrote or deleted, compared by content with what was there after setup.
+_Avoid_: Modified file, workspace diff
+
 **Event**:
 One fact an adapter reports about an attempt. There are nine kinds: `start`, `settings`, `agent`, `request`, `result`, `refusal`, `message`, `usage` and `end`.
 
