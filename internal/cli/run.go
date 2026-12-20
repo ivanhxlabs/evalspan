@@ -125,19 +125,19 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 	preview := previewData{Plan: p.Path}
 	for _, t := range p.Targets {
 		target := previewTarget{Name: t.Name, Adapter: t.Adapter, Model: t.Model, Effort: t.Effort}
-		if spec, ok := builtIns[t.Adapter]; ok {
+		if spec, ok := builtIn(t.Adapter); ok {
 			if e := checkBuiltInTarget(t, spec); e != nil {
 				return nil, e
 			}
 			installed, err := spec.Find(c.env.Getenv)
 			if err != nil {
-				return nil, harnessError(t, err)
+				return nil, harnessError(t, spec, err)
 			}
 			ctx, stop := trialContext()
 			signIn, err := checkSignIn(ctx, installed, t.Model)
 			stop()
 			if err != nil {
-				return nil, harnessError(t, err)
+				return nil, harnessError(t, spec, err)
 			}
 			prep.builtIn[t.Name] = builtInLauncher(installed, t, signIn)
 			target.Harness = &adapter.Version{Name: spec.Label, Version: installed.Version}
@@ -236,7 +236,7 @@ func checkShortName(t plan.Target, shortNames []string) *Error {
 	return e
 }
 
-func harnessError(t plan.Target, err error) *Error {
+func harnessError(t plan.Target, spec harness.Spec, err error) *Error {
 	var p *harness.Problem
 	if !errors.As(err, &p) {
 		return internal("harness_unavailable", "target %q: %v", t.Name, err)
@@ -245,7 +245,6 @@ func harnessError(t plan.Target, err error) *Error {
 	e.Details = map[string]any{"target": t.Name, "adapter": t.Adapter}
 	if p.Code == "harness_signed_out" {
 		e.Exit = exitRefused
-		spec := builtIns[t.Adapter]
 		e.NextAction = "Sign in to " + spec.Label + " yourself with " + spec.Binary + ", then preview again. EvalSpan never signs in for you."
 	}
 	return e

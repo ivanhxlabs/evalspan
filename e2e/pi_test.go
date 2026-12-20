@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -171,7 +172,7 @@ func TestPiIsolatesPersonalSettingsAndUnlinksOnlySignIn(t *testing.T) {
 	}
 }
 
-func TestCopiedPiSignInsThatRefreshTogetherSignTheMaintainerOut(t *testing.T) {
+func TestCopiedPiSignInsRaceAndOneRefreshIsRejected(t *testing.T) {
 	t.Parallel()
 	w := newPiWorld(t, "--reply", "Port Amsel", "--refresh-delay", "2s")
 	w.signIn(1000)
@@ -192,9 +193,8 @@ func TestCopiedPiSignInsThatRefreshTogetherSignTheMaintainerOut(t *testing.T) {
 	}
 	ownErr := session(w.env["HOME"]).Run()
 	copyErr := copy.Wait()
-	after := session(w.env["HOME"]).Run()
-	if ownErr == nil && copyErr == nil && after == nil || w.service.count("refresh", false) == 0 {
-		t.Fatalf("copies racing to refresh: own %v, copy %v, after %v, refused %d", ownErr, copyErr, after, w.service.count("refresh", false))
+	if (ownErr == nil) == (copyErr == nil) || w.service.count("refresh", true) != 1 || w.service.count("refresh", false) != 1 {
+		t.Fatalf("copies racing to refresh: own %v, copy %v, accepted %d, refused %d", ownErr, copyErr, w.service.count("refresh", true), w.service.count("refresh", false))
 	}
 }
 
@@ -264,19 +264,40 @@ func TestPiResultsFollowWhatItsStreamReports(t *testing.T) {
 		return `{"type":"agent_end","messages":[` + strings.Join(messages, ",") + `]}`
 	}
 	settled := `{"type":"agent_settled","aborted":false}`
+	finished := `{"type":"message_end","message":` + good + `}`
+	signed := func(signature string) []string {
+		part := asJSON(map[string]string{"type": "text", "text": "Port Amsel", "textSignature": signature})
+		return []string{end(piReply("gpt-6.2-sol", "", "stop", part)), settled}
+	}
 	for _, tc := range []struct {
 		name, status, answer, model string
 		lines                       []string
 		input                       int64
 	}{
 		{name: "completed (control)", status: "completed", answer: "Port Amsel", model: "openai/gpt-6.2-sol", input: 4, lines: []string{end(good), settled}},
-		{name: "conflicting models", status: "adapter error", lines: []string{end(piReply("gpt-other", "", "toolUse", `{"type":"text","text":"x"}`), good), settled}},
+		{name: "cut off after a finalized message", status: "incomplete", model: "openai/gpt-6.2-sol", input: 4, lines: []string{finished}},
+		{name: "agent end repeats the finalized message", status: "completed", answer: "Port Amsel", model: "openai/gpt-6.2-sol", input: 4, lines: []string{finished, end(good), settled}},
+		{name: "agent end omits finalized usage", status: "completed", answer: "Port Amsel", model: "openai/gpt-6.2-sol", input: 4, lines: []string{finished, end(strings.Replace(good, `"usage":`, `"omitted":`, 1)), settled}},
+		{name: "agent end contradicts finalized usage", status: "incomplete", model: "openai/gpt-6.2-sol", input: 4, lines: []string{finished, end(strings.Replace(good, `"input":3`, `"input":7`, 1)), settled}},
+		{name: "cut off during retry", status: "incomplete", model: "openai/gpt-6.2-sol", input: 8, lines: []string{finished, end(good), finished}},
+		{name: "identical replies on separate attempts", status: "completed", answer: "Port Amsel", model: "openai/gpt-6.2-sol", input: 8, lines: []string{finished, end(good), finished, end(good), settled}},
+		{name: "conflicting models", status: "adapter error", input: 8, lines: []string{end(piReply("gpt-other", "", "toolUse", `{"type":"text","text":"x"}`), good), settled}},
 		{name: "text part without text", status: "incomplete", model: "openai/gpt-6.2-sol", input: 4, lines: []string{end(piReply("gpt-6.2-sol", "", "stop", `{"type":"text"},{"type":"text","text":"Port Amsel"}`)), settled}},
 		{name: "a retry ends the agent again", status: "completed", answer: "Port Amsel", model: "openai/gpt-6.2-sol", input: 8, lines: []string{end(piReply("gpt-6.2-sol", "", "error", "")), end(good), settled}},
 		{name: "text parts joined as Pi prints them", status: "completed", answer: "Port Amsel", model: "openai/gpt-6.2-sol", input: 4, lines: []string{end(piReply("gpt-6.2-sol", "", "stop", `{"type":"text","text":"\nPort "},{"type":"thinking","thinking":"x"},{"type":"text","text":"Amsel\n"}`)), settled}},
 		{name: "commentary isn't the answer", status: "completed", answer: "No", model: "openai/gpt-6.2-sol", input: 4, lines: []string{end(piReply("gpt-6.2-sol", "", "stop", `{"type":"text","text":"Yes? Checking.","textSignature":"{\"v\":1,\"id\":\"a\",\"phase\":\"commentary\"}"},{"type":"text","text":"No","textSignature":"{\"v\":1,\"id\":\"b\",\"phase\":\"final_answer\"}"}`)), settled}},
+		{name: "commentary followed by unmarked text", status: "incomplete", model: "openai/gpt-6.2-sol", input: 4, lines: []string{end(piReply("gpt-6.2-sol", "", "stop", `{"type":"text","text":"Checking.","textSignature":"{\"v\":1,\"id\":\"a\",\"phase\":\"commentary\"}"},{"type":"text","text":"Port Amsel"}`)), settled}},
+		{name: "opaque legacy ID", status: "completed", answer: "Port Amsel", model: "openai/gpt-6.2-sol", input: 4, lines: signed("msg_abc")},
+		{name: "signature without phase", status: "completed", answer: "Port Amsel", model: "openai/gpt-6.2-sol", input: 4, lines: signed(`{"v":1,"id":"a"}`)},
+		{name: "malformed signature", status: "incomplete", model: "openai/gpt-6.2-sol", input: 4, lines: signed("{broken")},
+		{name: "unknown signature version", status: "incomplete", model: "openai/gpt-6.2-sol", input: 4, lines: signed(`{"v":2,"id":"a"}`)},
+		{name: "signature missing ID", status: "incomplete", model: "openai/gpt-6.2-sol", input: 4, lines: signed(`{"v":1,"phase":"final_answer"}`)},
+		{name: "unknown phase", status: "incomplete", model: "openai/gpt-6.2-sol", input: 4, lines: signed(`{"v":1,"id":"a","phase":"unknown"}`)},
 		{name: "only commentary", status: "incomplete", model: "openai/gpt-6.2-sol", input: 4, lines: []string{end(piReply("gpt-6.2-sol", "", "stop", `{"type":"text","text":"Checking.","textSignature":"{\"v\":1,\"id\":\"a\",\"phase\":\"commentary\"}"}`)), settled}},
 		{name: "whitespace-only text", status: "incomplete", model: "openai/gpt-6.2-sol", input: 4, lines: []string{end(piReply("gpt-6.2-sol", "", "stop", `{"type":"text","text":" \n"}`)), settled}},
+		{name: "missing abort flag", status: "incomplete", model: "openai/gpt-6.2-sol", input: 4, lines: []string{end(good), `{"type":"agent_settled"}`}},
+		{name: "null abort flag", status: "incomplete", model: "openai/gpt-6.2-sol", input: 4, lines: []string{end(good), `{"type":"agent_settled","aborted":null}`}},
+		{name: "aborted", status: "incomplete", model: "openai/gpt-6.2-sol", input: 4, lines: []string{end(good), `{"type":"agent_settled","aborted":true}`}},
 		{name: "output stops before Pi settles", status: "incomplete", model: "openai/gpt-6.2-sol", input: 4, lines: []string{end(good)}},
 		{name: "stopped at the length limit", status: "incomplete", model: "openai/gpt-6.2-sol", input: 4, lines: []string{end(piReply("gpt-6.2-sol", "", "length", `{"type":"text","text":"Port"}`)), settled}},
 		{name: "the provider answered with another model", status: "set aside", answer: "Port Amsel", model: "openai/gpt-other", input: 4, lines: []string{end(piReply("gpt-6.2-sol", "gpt-other", "stop", `{"type":"text","text":"Port Amsel"}`)), settled}},
@@ -302,10 +323,57 @@ func TestPiResultsFollowWhatItsStreamReports(t *testing.T) {
 			if got.Usage != nil && got.Usage.InputTokens != nil {
 				input = *got.Usage.InputTokens
 			}
+			if got.Usage == nil || got.Usage.OutputTokens == nil || *got.Usage.OutputTokens != tc.input/2 || got.Usage.Cost == nil || *got.Usage.Cost != float64(tc.input)/8 {
+				t.Errorf("unexpected usage: %s", res.stdout)
+			}
+			if (tc.status == "incomplete" || tc.status == "adapter error") && (res.exit != 3 || got.Findings[0].Outcome != "inconclusive") {
+				t.Errorf("incomplete evidence was graded: exit %d %s", res.exit, res.stdout)
+			}
 			if got.Status != tc.status || answer != tc.answer || model != tc.model || input != tc.input {
 				t.Errorf("status %q, answer %q, model %q, input tokens %d: %s", got.Status, answer, model, input, res.stdout)
 			}
 		})
+	}
+}
+
+func TestPiSendsThePreviewedPromptUnchanged(t *testing.T) {
+	t.Parallel()
+	w := newPiWorld(t, "--reply", "Port Amsel")
+	for i, prompt := range []string{"  Port Amsel?  \n", "@not-a-file\t\n", "--approve", "\ufeffPort Amsel?"} {
+		w.writeSuite("geo.json", strings.Replace(claudeSuite, `"What is the capital of the invented country Veloria?"`, asJSON(prompt), 1))
+		env, _ := w.runJSON("preview", w.plan)
+		var preview struct{ Cases []struct{ Prompt string } }
+		decodeData(t, env, &preview)
+		res := w.runAnswering("y\n", "--json", "1", "run", w.plan)
+		trial := decodeResult(t, res.stdout).onlyTrial(t)
+		calls := w.service.modelCalls()
+		if res.exit != 0 || preview.Cases[0].Prompt != prompt || trial.Asked != prompt || len(calls) != i+1 {
+			t.Fatalf("prompt %q: preview %s, result %s, calls %d", prompt, env.Data, res.stdout, len(calls))
+		}
+		var request struct {
+			Input []struct {
+				Role    string
+				Content json.RawMessage
+			}
+		}
+		if err := json.Unmarshal(calls[i].Body, &request); err != nil {
+			t.Fatal(err)
+		}
+		var texts []string
+		for _, message := range request.Input {
+			if message.Role == "user" {
+				var parts []struct{ Text string }
+				if err := json.Unmarshal(message.Content, &parts); err != nil {
+					t.Fatal(err)
+				}
+				for _, part := range parts {
+					texts = append(texts, part.Text)
+				}
+			}
+		}
+		if !slices.Equal(texts, []string{prompt}) {
+			t.Fatalf("want one user message %q, got %q", prompt, texts)
+		}
 	}
 }
 
@@ -342,6 +410,40 @@ func TestPiRunsWithoutClaudeCode(t *testing.T) {
 	}
 }
 
+func TestPiRequiresAnExactModelBeforeConfirmation(t *testing.T) {
+	t.Parallel()
+	w := newPiWorld(t)
+	for _, model := range []string{"openai/sol", "openai/GPT-6.2-sol", "openai/not-in-the-catalog"} {
+		plan := w.writePlan("short.json", strings.Replace(piPlan, "openai/gpt-6.2-sol", model, 1))
+		env, result := w.runJSON("preview", plan)
+		expectError(t, env, result, 2, "plan_invalid")
+		res := w.runAnswering("y\n", "--json", "1", "run", plan)
+		expectError(t, parseEnvelope(t, res.commandOutput), res.commandOutput, 2, "plan_invalid")
+		if strings.Contains(res.terminal, "Launch ") {
+			t.Errorf("asked for confirmation for %q: %s", model, res.terminal)
+		}
+	}
+	if len(w.service.entries()) != 0 || len(readSpy(t, w.spy)) != 0 {
+		t.Fatal("an inexact model reached the provider or started a trial")
+	}
+}
+
+func TestPiAcceptsExactCatalogIDsWithSpecialCharacters(t *testing.T) {
+	t.Parallel()
+	w := newPiWorld(t)
+	w.writeFile("home/.pi/agent/auth.json", `{
+		"cloudflare-workers-ai":{"type":"api_key","key":"invented","env":{"CLOUDFLARE_ACCOUNT_ID":"invented"}},
+		"openrouter":{"type":"api_key","key":"invented"}
+	}`, 0o600)
+	for _, model := range []string{"cloudflare-workers-ai/@cf/zai-org/glm-5.3", "openrouter/~anthropic/claude-opus-latest"} {
+		plan := w.writePlan("exact.json", strings.Replace(piPlan, "openai/gpt-6.2-sol", model, 1))
+		env, res := w.runJSON("preview", plan)
+		if res.exit != 0 || !env.OK || len(w.service.entries()) != 0 {
+			t.Fatalf("preview %q: exit %d %s", model, res.exit, res.stdout)
+		}
+	}
+}
+
 func TestPiPreviewChecksSignInOffline(t *testing.T) {
 	t.Parallel()
 	w := newPiWorld(t)
@@ -350,8 +452,10 @@ func TestPiPreviewChecksSignInOffline(t *testing.T) {
 		env, res := w.runJSON("preview", w.writePlan("bad.json", strings.Replace(piPlan, "openai/gpt-6.2-sol", bad, 1)))
 		expectError(t, env, res, 2, "plan_invalid")
 	}
-	if env, res := w.runJSON("preview", w.writePlan("colon.json", strings.Replace(piPlan, "openai/gpt-6.2-sol", "amazon-bedrock/amazon.nova-lite-v1:0", 1))); env.Error != nil && env.Error.Code == "plan_invalid" {
-		t.Errorf("an exact model ID with a version after a colon was refused: %s", res.stdout)
+	for _, model := range []string{"amazon-bedrock/amazon.nova-lite-v1:0", "cloudflare-workers-ai/@cf/zai-org/glm-5.3", "openrouter/~anthropic/claude-opus-latest"} {
+		plan := w.writePlan("exact.json", strings.Replace(piPlan, "openai/gpt-6.2-sol", model, 1))
+		env, res := w.runJSON("preview", plan)
+		expectError(t, env, res, 5, "harness_signed_out")
 	}
 	env, res := w.runJSON("preview", w.writePlan("case.json", strings.Replace(piPlan, "openai/", "OpenAI/", 1)))
 	expectError(t, env, res, 2, "plan_invalid")
@@ -367,7 +471,7 @@ func TestPiPreviewChecksSignInOffline(t *testing.T) {
 	}
 	decodeData(t, env, &data)
 	got := data.Targets[0]
-	if res.exit != 0 || got.Harness.Name != "Pi" || got.Harness.Version == "" || !got.SignIn.LoggedIn || got.SignIn.Method != "oauth" || got.SignIn.APIProvider != "openai" || got.SignIn.Billing != "billing type not reported" || !strings.Contains(res.stdout, "no sandbox") {
+	if res.exit != 0 || got.Harness.Name != "Pi" || got.Harness.Version == "" || !got.SignIn.LoggedIn || got.SignIn.Method != "oauth" || got.SignIn.APIProvider != "openai" || got.SignIn.Billing != "billing type not reported" || !strings.Contains(res.stdout, "no sandbox") || !strings.Contains(res.stdout, "requested model") {
 		t.Fatalf("preview: exit %d %s", res.exit, res.stdout)
 	}
 	if !slices.Contains(spyArgs(t, w.spy), "auth check --provider openai --json --no-refresh") {

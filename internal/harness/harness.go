@@ -29,9 +29,10 @@ type Spec struct {
 	PrivateTempVar                      string
 	Warning                             string
 	ValidateModel                       func(string) error
+	CheckModel                          func(model string, probe func(...string) ([]byte, error)) error
 	StatusArgs                          func(string) []string
 	ParseStatus                         func(string, []byte) (SignIn, error)
-	Args                                func(Request) []string
+	Args                                func(Request) (args []string, stdin string)
 	NewStream                           func(version, effort string, events io.Writer) Stream
 }
 
@@ -250,6 +251,11 @@ func (h *Harness) Prepare(ctx context.Context, req Request) (*Prepared, error) {
 	if !signIn.LoggedIn {
 		return fail(&Problem{Code: "harness_signed_out", Message: h.Label + " reports that it isn't signed in from the trial home. Sign in with " + h.Binary + ", then run again"})
 	}
+	if h.CheckModel != nil {
+		if err := h.CheckModel(req.Model, func(args ...string) ([]byte, error) { return p.probe(ctx, args...) }); err != nil {
+			return fail(err)
+		}
+	}
 	return p, nil
 }
 
@@ -284,10 +290,9 @@ func (p *Prepared) launch(ctx context.Context, args ...string) *exec.Cmd {
 	return cmd
 }
 
-func (p *Prepared) status(parent context.Context) (SignIn, error) {
+func (p *Prepared) probe(parent context.Context, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(parent, statusTimeout)
 	defer cancel()
-	args := p.h.StatusArgs(p.req.Model)
 	cmd := p.launch(ctx, args...)
 	name := p.h.Binary + " " + strings.Join(args, " ")
 	out := &capture.Buffer{Limit: maxCommandOutput, OnTruncate: cancel}
@@ -295,15 +300,27 @@ func (p *Prepared) status(parent context.Context) (SignIn, error) {
 	cmd.Stderr = io.Discard
 	err := cmd.Run()
 	if parent.Err() != nil {
-		return SignIn{}, parent.Err()
+		return nil, parent.Err()
 	}
 	if out.Truncated {
-		return SignIn{}, &Problem{Code: "harness_signed_out", Message: fmt.Sprintf("%s printed more than %d bytes", name, maxCommandOutput)}
+		return nil, &Problem{Code: "harness_signed_out", Message: fmt.Sprintf("%s printed more than %d bytes", name, maxCommandOutput)}
 	}
 	if ctx.Err() != nil {
-		return SignIn{}, &Problem{Code: "harness_status_failed", Message: name + " didn't answer within " + statusTimeout.String()}
+		return nil, &Problem{Code: "harness_status_failed", Message: name + " didn't answer within " + statusTimeout.String()}
 	}
-	s, parseErr := p.h.ParseStatus(p.req.Model, out.Bytes())
+	return out.Bytes(), err
+}
+
+func (p *Prepared) status(ctx context.Context) (SignIn, error) {
+	args := p.h.StatusArgs(p.req.Model)
+	name := p.h.Binary + " " + strings.Join(args, " ")
+	out, err := p.probe(ctx, args...)
+	if err != nil {
+		if _, ok := errors.AsType[*exec.ExitError](err); !ok {
+			return SignIn{}, err
+		}
+	}
+	s, parseErr := p.h.ParseStatus(p.req.Model, out)
 	if p, ok := errors.AsType[*Problem](parseErr); ok {
 		return SignIn{}, p
 	}
@@ -334,8 +351,9 @@ func (p *Prepared) Close() error {
 }
 
 func (p *Prepared) Run(ctx context.Context, events io.Writer) error {
-	cmd := p.launch(ctx, p.h.Args(p.req)...)
-	cmd.Stdin = strings.NewReader(p.req.Prompt)
+	args, stdin := p.h.Args(p.req)
+	cmd := p.launch(ctx, args...)
+	cmd.Stdin = strings.NewReader(stdin)
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		return err

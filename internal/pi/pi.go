@@ -2,9 +2,11 @@ package pi
 
 import (
 	"errors"
+	"fmt"
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/ivanhxlabs/evalspan/internal/harness"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
@@ -18,14 +20,14 @@ var Spec = harness.Spec{
 	Efforts: efforts, ShortModelNames: []string{},
 	Links:         []string{".pi/agent/auth.json"},
 	Environment:   []string{"PI_OFFLINE=1", "PI_SKIP_VERSION_CHECK=1", "NODE_USE_ENV_PROXY=1"},
-	Warning:       "Pi has no sandbox and can't deny reads. Undeclared commands can use your sign-in, and a script that reads a protected file without naming it can go unnoticed.",
-	ValidateModel: validateModel, StatusArgs: statusArgs, ParseStatus: parseStatus,
+	Warning:       "Pi has no sandbox and can't deny reads. Undeclared commands can use your sign-in, and a script that reads a protected file without naming it can go unnoticed. Pi may repeat the requested model instead of identifying the model that answered. Prompts with leading whitespace appear in Pi's command line.",
+	ValidateModel: validateModel, CheckModel: checkModel, StatusArgs: statusArgs, ParseStatus: parseStatus,
 	Args: args, NewStream: newTranslator,
 }
 
 var efforts = []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"}
 
-var fullModel = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*/[a-zA-Z0-9][a-zA-Z0-9_./:-]*$`)
+var fullModel = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*/[^-[:space:][:cntrl:]][^[:space:][:cntrl:]]*$`)
 
 func validateModel(model string) error {
 	colon := strings.LastIndex(model, ":")
@@ -35,13 +37,45 @@ func validateModel(model string) error {
 	return nil
 }
 
-func args(req harness.Request) []string {
+var isolated = []string{"--offline", "--no-session", "--no-approve", "--no-skills", "--no-extensions", "--no-context-files", "--no-mcp", "--no-prompt-templates", "--no-themes", "--no-tools"}
+
+func checkModel(model string, probe func(...string) ([]byte, error)) error {
+	provider, id, _ := strings.Cut(model, "/")
+	out, err := probe(append([]string{"--list-models", provider}, isolated...)...)
+	if err != nil {
+		return &harness.Problem{Code: "harness_status_failed", Message: fmt.Sprintf("pi --list-models failed: %v", err)}
+	}
+	header, rows, _ := strings.Cut(string(out), "\n")
+	if !slices.Equal(strings.Fields(header), []string{"provider", "model", "context", "max-out", "thinking", "images"}) {
+		return &harness.Problem{Code: "harness_status_failed", Message: "pi --list-models didn't report its model catalog"}
+	}
+	for row := range strings.Lines(rows) {
+		fields := strings.Fields(row)
+		if len(fields) != 6 {
+			return &harness.Problem{Code: "harness_status_failed", Message: "pi --list-models reported an unreadable model"}
+		}
+		if fields[0] == provider && fields[1] == id {
+			return nil
+		}
+	}
+	return &harness.Problem{Code: "plan_invalid", Message: fmt.Sprintf("%q is not an exact Pi model; use a provider and model ID from pi --list-models", model)}
+}
+
+func args(req harness.Request) ([]string, string) {
 	provider, model, _ := strings.Cut(req.Model, "/")
-	args := []string{"-p", "--mode", "json", "--provider", provider, "--model", model, "--offline", "--no-session", "--no-approve", "--no-skills", "--no-extensions", "--no-context-files", "--no-mcp", "--no-prompt-templates", "--no-themes", "--no-tools"}
+	args := append([]string{"-p", "--mode", "json", "--provider", provider, "--model", model}, isolated...)
 	if req.Effort != "" {
 		args = append(args, "--thinking", req.Effort)
 	}
-	return args
+	space := func(r rune) bool { return unicode.IsSpace(r) || r == '\ufeff' }
+	if strings.TrimLeftFunc(req.Prompt, space) != req.Prompt {
+		return append(args, "--", req.Prompt), ""
+	}
+	stdin := strings.TrimRightFunc(req.Prompt, space)
+	if len(stdin) < len(req.Prompt) {
+		args = append(args, "--", req.Prompt[len(stdin):])
+	}
+	return args, stdin
 }
 
 func statusArgs(model string) []string {

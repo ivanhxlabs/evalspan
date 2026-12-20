@@ -5,19 +5,22 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
+	"reflect"
 	"strings"
 
 	"github.com/ivanhxlabs/evalspan/internal/harness"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
+	"github.com/ivanhxlabs/evalspan/internal/usage"
 )
 
 type translator struct {
 	out       *json.Encoder
 	writeErr  error
 	streamErr error
-	messages  []message
-	all       []message
+	pending   []message
+	last      *message
+	model     string
+	conflict  error
 	settled   bool
 	aborted   bool
 }
@@ -31,7 +34,7 @@ type message struct {
 	ProviderThinkingLevel string          `json:"providerThinkingLevel"`
 	StopReason            string          `json:"stopReason"`
 	Content               json.RawMessage `json:"content"`
-	Usage                 *usage          `json:"usage"`
+	Usage                 *messageUsage   `json:"usage"`
 }
 
 func (m message) reportedModel() string {
@@ -45,7 +48,7 @@ func (m message) reportedModel() string {
 	return m.Provider + "/" + model
 }
 
-type usage struct {
+type messageUsage struct {
 	Input      *int64 `json:"input"`
 	Output     *int64 `json:"output"`
 	CacheRead  *int64 `json:"cacheRead"`
@@ -69,56 +72,91 @@ func (t *translator) emit(event map[string]any) {
 }
 
 func (t *translator) Line(raw []byte) {
-	if t.streamErr != nil {
+	if t.streamErr != nil || t.writeErr != nil {
 		return
 	}
 	var record struct {
-		Type     string    `json:"type"`
-		Messages []message `json:"messages"`
-		Aborted  bool      `json:"aborted"`
+		Type     string          `json:"type"`
+		Message  json.RawMessage `json:"message"`
+		Messages []message       `json:"messages"`
+		Aborted  *bool           `json:"aborted"`
 	}
 	if err := strictjson.DecodeOpen(raw, &record); err != nil || record.Type == "" {
 		t.streamErr = errors.New("invalid Pi stream record")
 		return
 	}
 	switch record.Type {
+	case "message_end":
+		var m message
+		if err := json.Unmarshal(record.Message, &m); err != nil || m.Role == "" {
+			t.streamErr = errors.New("invalid Pi message_end")
+			return
+		}
+		if m.Role == "assistant" {
+			t.pending = append(t.pending, m)
+			t.settled = false
+		}
 	case "agent_end":
 		if len(record.Messages) == 0 {
 			t.streamErr = errors.New("a Pi agent_end has no messages")
 			return
 		}
-		t.messages, t.settled = record.Messages, false
-		t.all = append(t.all, record.Messages...)
+		t.last, t.settled = nil, false
+		for i := range record.Messages {
+			m := &record.Messages[i]
+			if m.Role != "assistant" {
+				continue
+			}
+			if len(t.pending) > 0 {
+				finished := t.pending[0]
+				if finished.Usage != nil && m.Usage != nil && !reflect.DeepEqual(finished.Usage, m.Usage) {
+					t.streamErr = errors.New("the Pi agent_end disagrees with finalized message usage")
+					return
+				}
+				if m.Usage == nil {
+					m.Usage = finished.Usage
+				}
+				t.pending = t.pending[1:]
+			}
+			t.account(*m)
+			t.last = m
+		}
+		if len(t.pending) != 0 {
+			t.streamErr = errors.New("the Pi agent_end omitted a finalized assistant message")
+		}
 	case "agent_settled":
-		t.settled, t.aborted = true, record.Aborted
+		if record.Aborted == nil {
+			t.streamErr = errors.New("the Pi settlement didn't report whether the trial was aborted")
+			return
+		}
+		t.settled, t.aborted = true, *record.Aborted
+	}
+}
+
+func (t *translator) account(m message) {
+	if err := t.usage(m.Usage); err != nil {
+		t.writeErr = err
+		return
+	}
+	if reported := m.reportedModel(); reported != "" && t.conflict == nil {
+		if t.model != "" && t.model != reported {
+			t.conflict = fmt.Errorf("conflicting Pi assistant models %s and %s", t.model, reported)
+		}
+		t.model = reported
 	}
 }
 
 func (t *translator) Finish(ctxErr, scanErr, waitErr error) error {
-	var last *message
-	for i := range t.messages {
-		if t.messages[i].Role == "assistant" {
-			last = &t.messages[i]
-		}
+	last := t.last
+	for i := range t.pending {
+		last = &t.pending[i]
+		t.account(*last)
 	}
-	model := ""
-	for _, m := range t.all {
-		if reported := m.reportedModel(); m.Role == "assistant" && reported != "" {
-			if model != "" && model != reported {
-				return fmt.Errorf("conflicting Pi assistant models %s and %s", model, reported)
-			}
-			model = reported
-		}
+	if t.conflict != nil || t.writeErr != nil {
+		return errors.Join(t.conflict, t.writeErr)
 	}
 	if last != nil {
-		t.settings(*last, model)
-		for _, m := range t.all {
-			if m.Role == "assistant" {
-				if err := t.usage(m.Usage); err != nil {
-					return err
-				}
-			}
-		}
+		t.settings(*last, t.model)
 	}
 	end := map[string]any{"type": "end", "blindSpots": []string{}, "captured": false, "status": "failed"}
 	switch {
@@ -128,6 +166,8 @@ func (t *translator) Finish(ctxErr, scanErr, waitErr error) error {
 		end["reason"] = fmt.Sprintf("Pi output incomplete: %v", errors.Join(t.streamErr, scanErr, waitErr))
 	case last == nil:
 		end["reason"] = "Pi ended without an assistant reply"
+	case len(t.pending) != 0:
+		end["reason"] = "Pi's output ended before agent_end"
 	case !t.settled:
 		end["reason"] = "Pi's output ended before it settled"
 	case t.aborted:
@@ -149,9 +189,9 @@ func (t *translator) Finish(ctxErr, scanErr, waitErr error) error {
 
 func finalText(content json.RawMessage) (string, error) {
 	var parts []struct {
-		Type          string  `json:"type"`
-		Text          *string `json:"text"`
-		TextSignature string  `json:"textSignature"`
+		Type          string          `json:"type"`
+		Text          *string         `json:"text"`
+		TextSignature json.RawMessage `json:"textSignature"`
 	}
 	if err := json.Unmarshal(content, &parts); err != nil {
 		return "", errors.New("the final reply from Pi is unreadable")
@@ -164,11 +204,14 @@ func finalText(content json.RawMessage) (string, error) {
 		if p.Text == nil {
 			return "", errors.New("a text part of Pi's final reply has no text")
 		}
-		phase := textPhase(p.TextSignature)
+		phase, err := textPhase(p.TextSignature)
+		if err != nil {
+			return "", fmt.Errorf("invalid Pi text signature: %w", err)
+		}
 		byPhase[phase] = append(byPhase[phase], *p.Text)
 	}
 	texts := byPhase["final_answer"]
-	if texts == nil {
+	if texts == nil && byPhase["commentary"] == nil {
 		texts = byPhase[""]
 	}
 	answer := strings.TrimSpace(strings.Join(texts, ""))
@@ -178,19 +221,39 @@ func finalText(content json.RawMessage) (string, error) {
 	return answer, nil
 }
 
-func textPhase(signature string) string {
+func textPhase(raw json.RawMessage) (string, error) {
+	if raw == nil {
+		return "", nil
+	}
+	var signature string
+	if err := strictjson.Decode(raw, &signature); err != nil {
+		return "", err
+	}
+	signature = strings.TrimSpace(signature)
+	if signature == "" {
+		return "", errors.New("empty signature")
+	}
+	if !strings.HasPrefix(signature, "{") && !strings.HasPrefix(signature, "[") {
+		return "", nil
+	}
 	var parsed struct {
-		V     int    `json:"v"`
-		ID    string `json:"id"`
-		Phase string `json:"phase"`
+		V     int     `json:"v"`
+		ID    string  `json:"id"`
+		Phase *string `json:"phase"`
 	}
-	if !strings.HasPrefix(signature, "{") || json.Unmarshal([]byte(signature), &parsed) != nil || parsed.V != 1 || parsed.ID == "" {
-		return ""
+	if err := strictjson.Decode([]byte(signature), &parsed); err != nil {
+		return "", err
 	}
-	if parsed.Phase == "commentary" || parsed.Phase == "final_answer" {
-		return parsed.Phase
+	if parsed.V != 1 || strings.TrimSpace(parsed.ID) == "" {
+		return "", errors.New("expected version 1 and a nonblank ID")
 	}
-	return ""
+	if parsed.Phase == nil {
+		return "", nil
+	}
+	if *parsed.Phase != "commentary" && *parsed.Phase != "final_answer" {
+		return "", errors.New("unknown answer phase")
+	}
+	return *parsed.Phase, nil
 }
 
 func (t *translator) settings(last message, model string) {
@@ -214,23 +277,18 @@ func (t *translator) settings(last message, model string) {
 	t.emit(settings)
 }
 
-func (t *translator) usage(u *usage) error {
+func (t *translator) usage(u *messageUsage) error {
 	if u == nil {
-		u = &usage{}
+		u = &messageUsage{}
 	}
 	event := map[string]any{"type": "usage"}
 	var missing []string
-	if u.Input != nil {
-		count := *u.Input
-		for _, extra := range []*int64{u.CacheRead, u.CacheWrite} {
-			if extra != nil {
-				if count < 0 || *extra < 0 || count > math.MaxInt64-*extra {
-					return errors.New("invalid Pi input token count")
-				}
-				count += *extra
-			}
-		}
-		event["inputTokens"] = count
+	in, err := usage.InputTokens(u.Input, u.CacheRead, u.CacheWrite)
+	if err != nil {
+		return err
+	}
+	if in != nil {
+		event["inputTokens"] = *in
 	} else {
 		missing = append(missing, "inputTokens")
 	}

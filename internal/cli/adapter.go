@@ -28,7 +28,16 @@ type adapterEntry struct {
 	Error    *errorBody           `json:"error,omitempty"`
 }
 
-var builtIns = map[string]harness.Spec{claudecode.Name: claudecode.Spec, pi.Name: pi.Spec}
+var builtIns = []harness.Spec{claudecode.Spec, pi.Spec}
+
+func builtIn(name string) (harness.Spec, bool) {
+	for _, spec := range builtIns {
+		if spec.Name == name {
+			return spec, true
+		}
+	}
+	return harness.Spec{}, false
+}
 
 func builtInEntry(spec harness.Spec, getenv func(string) string) adapterEntry {
 	entry := adapterEntry{Registration: adapter.Registration{Name: spec.Name, Args: []string{}}, BuiltIn: true}
@@ -131,7 +140,10 @@ func adapterList(c commandContext) int {
 	if err != nil {
 		return c.fail(registryError(err))
 	}
-	entries := []adapterEntry{builtInEntry(claudecode.Spec, c.env.Getenv), builtInEntry(pi.Spec, c.env.Getenv)}
+	entries := make([]adapterEntry, 0, len(builtIns)+len(regs))
+	for _, spec := range builtIns {
+		entries = append(entries, builtInEntry(spec, c.env.Getenv))
+	}
 	for _, reg := range regs {
 		entry := adapterEntry{Registration: reg}
 		desc, err := adapter.Describe(reg, folder, c.env.Getenv, c.env.Stderr)

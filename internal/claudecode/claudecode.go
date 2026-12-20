@@ -48,11 +48,11 @@ func parseStatus(_ string, data []byte) (harness.SignIn, error) {
 	return s, nil
 }
 
-func args(req harness.Request) []string {
+func args(req harness.Request) ([]string, string) {
 	args := []string{"-p", "--output-format", "stream-json", "--verbose", "--model", req.Model, "--tools", "",
 		"--setting-sources", "", "--strict-mcp-config", "--no-session-persistence"}
 	if req.Effort != "" {
 		args = append(args, "--effort", req.Effort)
 	}
-	return args
+	return args, req.Prompt
 }
