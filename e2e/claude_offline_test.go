@@ -54,7 +54,7 @@ func TestClaudeRequiresTheConfirmedSignIn(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			w, plan := offlineClaude(t, `if test -e "$log/checked"; then echo "$HOME" > "$log/home"; `+tc.breakLink+`echo '`+tc.next+`'; else touch "$log/checked"; `+signedIn+`; fi`, goodResult, "")
-			kept := w.writeHome(".claude/settings.json", "maintainer\n")
+			kept := keepSignIn(w)
 			res, trial := w.runBuiltIn(plan)
 			if res.exit != tc.exit || trial.Status != tc.status || !strings.Contains(res.terminal, "provider: firstParty") {
 				t.Fatalf("exit %d, %+v", res.exit, trial)
@@ -87,10 +87,19 @@ func readTrimmed(t *testing.T, path string) string {
 	return strings.TrimSpace(string(data))
 }
 
-func assertSignInKept(t *testing.T, kept, trialHome string) {
+func keepSignIn(w *claudeWorld) []string {
+	return []string{
+		w.writeHome(".claude/.credentials.json", "maintainer\n"),
+		w.writeHome("Library/Keychains/login.keychain-db", "maintainer\n"),
+	}
+}
+
+func assertSignInKept(t *testing.T, kept []string, trialHome string) {
 	t.Helper()
-	if data, err := os.ReadFile(kept); err != nil || string(data) != "maintainer\n" {
-		t.Errorf("the maintainer's sign-in changed: %q, %v", data, err)
+	for _, path := range kept {
+		if data, err := os.ReadFile(path); err != nil || string(data) != "maintainer\n" {
+			t.Errorf("the maintainer's sign-in at %s changed: %q, %v", path, data, err)
+		}
 	}
 	if _, err := os.Lstat(trialHome); !os.IsNotExist(err) {
 		t.Errorf("trial home %s not removed: %v", trialHome, err)
@@ -434,7 +443,7 @@ func TestClaudeNeverPromptsWithoutAnInitialWorkspace(t *testing.T) {
 				t.Skip("root can read a directory even with mode 000")
 			}
 			w, plan := offlineClaude(t, tc.auth, goodResult, "")
-			kept := w.writeHome(".claude/settings.json", "maintainer\n")
+			kept := keepSignIn(w)
 			res, trial := w.runBuiltIn(plan)
 			log, err := os.ReadFile(filepath.Join(w.bin, "prompts"))
 			if err != nil && !os.IsNotExist(err) {
