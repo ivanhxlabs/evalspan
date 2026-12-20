@@ -151,7 +151,7 @@ func finalText(content json.RawMessage) (string, error) {
 		Text *string `json:"text"`
 	}
 	if err := json.Unmarshal(content, &parts); err != nil {
-		return "", errors.New("Pi's final reply content is unreadable")
+		return "", errors.New("the final reply from Pi is unreadable")
 	}
 	var texts []string
 	for _, p := range parts {
@@ -164,7 +164,7 @@ func finalText(content json.RawMessage) (string, error) {
 		texts = append(texts, *p.Text)
 	}
 	if len(texts) == 0 {
-		return "", errors.New("Pi's final reply has no text")
+		return "", errors.New("the final reply from Pi has no text")
 	}
 	return strings.Join(texts, "\n"), nil
 }
