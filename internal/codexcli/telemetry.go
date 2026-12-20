@@ -1,7 +1,7 @@
 package codexcli
 
 import (
-	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,22 +18,24 @@ const maxTelemetryBatch = 64 << 20
 type receiver struct {
 	listener net.Listener
 	server   *http.Server
-	saved    io.Writer
+	save     func(name string) io.Writer
 	done     chan error
+	handlers sync.WaitGroup
 
 	mu      sync.Mutex
+	batches int
 	records []record
 	err     error
 }
 
 type record map[string]string
 
-func startReceiver(saved io.Writer) (*receiver, error) {
+func startReceiver(save func(name string) io.Writer) (*receiver, error) {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, fmt.Errorf("can't listen for Codex CLI telemetry: %w", err)
 	}
-	r := &receiver{listener: l, saved: saved, done: make(chan error, 1)}
+	r := &receiver{listener: l, save: save, done: make(chan error, 1)}
 	r.server = &http.Server{Handler: r, ReadHeaderTimeout: 10 * time.Second}
 	go func() { r.done <- r.server.Serve(l) }()
 	return r, nil
@@ -42,6 +44,8 @@ func startReceiver(saved io.Writer) (*receiver, error) {
 func (r *receiver) endpoint() string { return "http://" + r.listener.Addr().String() + "/v1/logs" }
 
 func (r *receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
+	r.handlers.Add(1)
+	defer r.handlers.Done()
 	if req.Method != http.MethodPost || req.URL.Path != "/v1/logs" {
 		http.NotFound(w, req)
 		return
@@ -60,12 +64,9 @@ func (r *receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			r.err = errors.Join(r.err, decodeErr)
 		}
 		r.records = append(r.records, records...)
-		var line bytes.Buffer
-		if json.Compact(&line, body) == nil {
-			line.WriteByte('\n')
-			if _, err := r.saved.Write(line.Bytes()); err != nil {
-				r.err = errors.Join(r.err, fmt.Errorf("saving telemetry: %w", err))
-			}
+		r.batches++
+		if _, err := r.save(fmt.Sprintf("telemetry-%04d.json", r.batches)).Write(body); err != nil {
+			r.err = errors.Join(r.err, fmt.Errorf("saving telemetry: %w", err))
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -73,10 +74,13 @@ func (r *receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 }
 
 func (r *receiver) stop() ([]record, error) {
-	closeErr := r.server.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	closeErr := r.server.Shutdown(ctx)
 	if err := <-r.done; err != nil && !errors.Is(err, http.ErrServerClosed) {
 		closeErr = errors.Join(closeErr, err)
 	}
+	r.handlers.Wait()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.records, errors.Join(r.err, closeErr)

@@ -43,7 +43,7 @@ type Request struct {
 	Env           map[string]string
 	Folders       *trial.Folders
 	HarnessOutput io.Writer
-	Telemetry     io.Writer
+	Telemetry     func(name string) io.Writer
 }
 
 type Harness struct {

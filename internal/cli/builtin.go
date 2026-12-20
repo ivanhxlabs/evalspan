@@ -84,7 +84,7 @@ func (c codexHarness) checkSignIn(ctx context.Context, folders *trial.Folders) (
 func (c codexHarness) launcher(t plan.Target, confirmed harness.SignIn) batch.BuiltIn {
 	return func(ctx context.Context, cs plan.Case, folders *trial.Folders, evidence batch.Evidence, events io.Writer, runWithSnapshot batch.RunWithSnapshot) (err error) {
 		session, err := c.h.Prepare(ctx, codexcli.Request{Prompt: cs.Prompt, Model: t.Model, Effort: t.Effort, Env: cs.Env,
-			Folders: folders, HarnessOutput: evidence.HarnessOutput, Telemetry: evidence.Extra("telemetry.jsonl")})
+			Folders: folders, HarnessOutput: evidence.HarnessOutput, Telemetry: evidence.Extra})
 		if err != nil {
 			return setupFailure(err)
 		}

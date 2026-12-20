@@ -118,16 +118,23 @@ func (t *translator) line(raw []byte) {
 	}
 }
 
-func (t *translator) sendSettings(telemetry []record) {
-	s := map[string]any{"type": "settings"}
-	missing := []string{"tools", "skills", "permissionMode", "invokedSkills"}
+func (t *translator) startEvent(telemetry []record) (record, error) {
 	var started record
 	for _, r := range telemetry {
-		if r["event.name"] == "codex.conversation_starts" && t.threadID != "" && r["conversation.id"] == t.threadID {
-			started = r
-			break
+		if r["event.name"] != "codex.conversation_starts" || t.threadID == "" || r["conversation.id"] != t.threadID {
+			continue
 		}
+		if started != nil && (started["model"] != r["model"] || started["reasoning_effort"] != r["reasoning_effort"]) {
+			return nil, fmt.Errorf("conflicting Codex CLI start events name both %s and %s", started["model"], r["model"])
+		}
+		started = r
 	}
+	return started, nil
+}
+
+func (t *translator) sendSettings(started record) {
+	s := map[string]any{"type": "settings"}
+	missing := []string{"tools", "skills", "permissionMode", "invokedSkills"}
 	if m := started["model"]; m != "" {
 		s["model"] = m
 		s["details"] = map[string]any{"modelSource": "the model Codex CLI requested, from its telemetry start event"}
@@ -144,7 +151,12 @@ func (t *translator) sendSettings(telemetry []record) {
 }
 
 func (t *translator) finish(ctxErr, scanErr, waitErr error, telemetry []record, telemetryErr error) {
-	t.sendSettings(telemetry)
+	started, conflict := t.startEvent(telemetry)
+	t.sendSettings(started)
+	if conflict != nil {
+		t.err = errors.Join(t.err, conflict)
+		return
+	}
 	scanErr = errors.Join(scanErr, telemetryErr)
 	captured := t.turnEnded && t.streamErr == nil && scanErr == nil && ctxErr == nil
 	if captured && t.failure == "" && t.answer != nil {

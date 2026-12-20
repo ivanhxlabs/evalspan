@@ -79,3 +79,67 @@ func TestCodexAnswerRules(t *testing.T) {
 		})
 	}
 }
+
+const postTelemetry = `endpoint=$(printf '%s\n' "$@" | sed -n 's/^otel.exporter={otlp-http={endpoint="\([^"]*\)".*/\1/p')
+post() { curl -s -o /dev/null -X POST -H 'Content-Type: application/json' --data-binary "$1" "$endpoint"; }
+`
+
+func startRecord(model, effort string) string {
+	return `{"resourceLogs":[{"scopeLogs":[{"logRecords":[{"attributes":[` +
+		`{"key":"event.name","value":{"stringValue":"codex.conversation_starts"}},` +
+		`{"key":"conversation.id","value":{"stringValue":"t-1"}},` +
+		`{"key":"model","value":{"stringValue":"` + model + `"}},` +
+		`{"key":"reasoning_effort","value":{"stringValue":"` + effort + `"}}]}]}]}]}`
+}
+
+func TestCodexModelComesFromOneStartEvent(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		posts   []string
+		model   string
+		status  string
+	}{
+		{name: "one start event (control)", posts: []string{startRecord("gpt-veloria-1", "low")}, model: "gpt-veloria-1", status: "completed"},
+		{name: "the same start event twice", posts: []string{startRecord("gpt-veloria-1", "low"), startRecord("gpt-veloria-1", "low")}, model: "gpt-veloria-1", status: "completed"},
+		{name: "start events that disagree", posts: []string{startRecord("gpt-veloria-1", "low"), startRecord("gpt-other-9", "low")}, status: "adapter error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			stream := postTelemetry
+			for _, p := range tc.posts {
+				stream += "post '" + p + "'\n"
+			}
+			stream += codexStream(threadStarted, `{"type":"item.completed","item":{"type":"agent_message","text":"Port Amsel"}}`, turnCompleted)
+			w, plan := offlineCodex(t, codexSignedInStatus, stream)
+			res := w.runAnswering("y\n", "--json", "1", "run", plan)
+			trial := decodeResult(t, res.stdout).onlyTrial(t)
+			got := ""
+			if trial.ReportedModel != nil {
+				got = *trial.ReportedModel
+			}
+			if got != tc.model || trial.Status != tc.status {
+				t.Errorf("model %q, status %q; want %q, %q (%+v)", got, trial.Status, tc.model, tc.status, trial)
+			}
+		})
+	}
+}
+
+func TestCodexTelemetryIsSavedUnchanged(t *testing.T) {
+	t.Parallel()
+	batch := "{\n  \"resourceLogs\": []\n}"
+	stream := postTelemetry + "post '" + batch + "'\npost 'not json'\n" + codexStream(threadStarted, `{"type":"item.completed","item":{"type":"agent_message","text":"Port Amsel"}}`, turnCompleted)
+	w, plan := offlineCodex(t, codexSignedInStatus, stream)
+	res := w.runAnswering("y\n", "--json", "1", "run", plan)
+	r := decodeResult(t, res.stdout)
+	trial := r.onlyTrial(t)
+	for name, want := range map[string]string{"telemetry-0001.json": batch, "telemetry-0002.json": "not json"} {
+		saved, err := os.ReadFile(filepath.Join(r.Folder, "attempts/1", name))
+		if err != nil || string(saved) != want {
+			t.Errorf("%s = %q, %v; want the batch exactly as received, %q", name, saved, err, want)
+		}
+	}
+	if trial.Status != "incomplete" || res.exit != 3 {
+		t.Errorf("unreadable telemetry didn't leave the trial incomplete: exit %d, %+v", res.exit, trial)
+	}
+}
