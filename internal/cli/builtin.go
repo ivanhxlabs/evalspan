@@ -16,7 +16,7 @@ import (
 
 type builtInAdapter struct {
 	name, version, harness, signInCommand string
-	efforts, shortNames, tools            []string
+	efforts, shortNames, tools, notes     []string
 	find                                  func(getenv func(string) string) (builtInHarness, error)
 }
 
@@ -40,7 +40,7 @@ var builtIns = map[string]builtInAdapter{
 			return claudeHarness{h}, nil
 		}},
 	codexcli.Name: {name: codexcli.Name, version: codexcli.AdapterVersion, harness: codexcli.HarnessName, signInCommand: "codex login",
-		efforts: codexcli.Efforts, shortNames: codexcli.ShortModelNames, tools: []string{codexcli.Shell},
+		efforts: codexcli.Efforts, shortNames: codexcli.ShortModelNames, tools: []string{codexcli.Shell}, notes: []string{codexcli.TelemetryNote},
 		find: func(getenv func(string) string) (builtInHarness, error) {
 			h, err := codexcli.Find(getenv)
 			if err != nil {

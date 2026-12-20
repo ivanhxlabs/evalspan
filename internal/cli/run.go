@@ -63,6 +63,7 @@ type previewTarget struct {
 	Program string           `json:"program"`
 	SignIn  *harness.SignIn  `json:"signIn,omitempty"`
 	Tools   []string         `json:"tools"`
+	Notes   []string         `json:"notes"`
 }
 
 type previewLaunches struct {
@@ -143,6 +144,7 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 			target.Program = h.program()
 			target.SignIn = &signIn
 			target.Tools = slices.Clone(b.tools)
+			target.Notes = slices.Clone(b.notes)
 			preview.Targets = append(preview.Targets, target)
 			continue
 		}
@@ -189,6 +191,7 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 		harness := desc.Harness
 		target.Harness = &harness
 		target.Tools = []string{}
+		target.Notes = []string{}
 		preview.Targets = append(preview.Targets, target)
 	}
 	for _, cs := range p.Cases {
@@ -398,6 +401,9 @@ func formatPreview(p previewData) string {
 		}
 		for _, tool := range t.Tools {
 			fmt.Fprintf(&b, "  tool granted anyway: %s\n", terminalText(tool))
+		}
+		for _, note := range t.Notes {
+			fmt.Fprintf(&b, "  note: %s\n", terminalText(note))
 		}
 	}
 	b.WriteString("\n")

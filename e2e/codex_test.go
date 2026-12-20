@@ -403,6 +403,9 @@ func TestThePreviewShowsTheSignInCodexCLIReports(t *testing.T) {
 			if !strings.Contains(plain, "sign-in: "+tc.method+", billing type not reported") || !strings.Contains(plain, "tool granted anyway: shell") {
 				t.Errorf("plain preview:\n%s", plain)
 			}
+			if !strings.Contains(plain, "account ID and email") || !strings.Contains(string(env.Data), "account ID and email") {
+				t.Errorf("the preview doesn't warn that saved Codex CLI telemetry keeps the account ID and email:\n%s", plain)
+			}
 			if n := len(w.service.modelCalls()); n != 0 {
 				t.Errorf("checking the sign-in sent %d prompts", n)
 			}

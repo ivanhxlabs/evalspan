@@ -25,6 +25,8 @@ var Efforts = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max
 
 var ShortModelNames = []string{}
 
+const TelemetryNote = "signed-in Codex CLI telemetry holds the account ID and email, and the saved evidence keeps both"
+
 const Shell = "shell: Codex CLI has no tool allowlist, so its model can always run commands, here in its read-only sandbox with the network off"
 
 var allowedEnv = []string{
