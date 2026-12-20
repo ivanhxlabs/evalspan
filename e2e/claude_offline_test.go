@@ -266,6 +266,26 @@ func TestClaudeRefusesBrokenTempPaths(t *testing.T) {
 	}
 }
 
+func TestClaudeCountsCacheTokensOnlyWithKnownValidInput(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		usage, status, input string
+	}{
+		{`"input_tokens":3,"cache_read_input_tokens":4,"cache_creation_input_tokens":5`, "completed", "12"},
+		{`"input_tokens":0`, "completed", "0"},
+		{`"cache_read_input_tokens":4`, "completed", "null"},
+		{`"input_tokens":-1`, "adapter error", ""},
+		{`"input_tokens":3,"cache_creation_input_tokens":-1`, "adapter error", ""},
+		{`"input_tokens":9223372036854775807,"cache_read_input_tokens":1`, "adapter error", ""},
+	} {
+		w, plan := offlineClaude(t, signedIn, `echo '{"type":"result","is_error":false,"result":"Port Amsel","usage":{`+tc.usage+`}}'`, "")
+		res, trial := w.runClaude(plan)
+		if trial.Status != tc.status || tc.input != "" && (trial.Usage == nil || asJSON(trial.Usage.InputTokens) != tc.input) {
+			t.Errorf("usage %s: %s", tc.usage, res.stdout)
+		}
+	}
+}
+
 func TestClaudeKeepsUsageWhenModelsConflict(t *testing.T) {
 	t.Parallel()
 	w, plan := offlineClaude(t, signedIn, `echo '{"type":"assistant","message":{"model":"a"}}'

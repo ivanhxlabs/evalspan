@@ -2,6 +2,7 @@ package usage
 
 import (
 	"errors"
+	"math"
 	"strings"
 
 	"github.com/ivanhxlabs/evalspan/internal/events"
@@ -15,6 +16,23 @@ const (
 
 	Incomplete = "the reported usage may be incomplete"
 )
+
+func InputTokens(input, cacheRead, cacheWrite *int64) (*int64, error) {
+	if input == nil {
+		return nil, nil
+	}
+	var total int64
+	for _, n := range []*int64{input, cacheRead, cacheWrite} {
+		if n == nil {
+			continue
+		}
+		if *n < 0 || total > math.MaxInt64-*n {
+			return nil, errors.New("invalid or overflowing input token counts")
+		}
+		total += *n
+	}
+	return &total, nil
+}
 
 type Stream struct {
 	Total     *events.Usage

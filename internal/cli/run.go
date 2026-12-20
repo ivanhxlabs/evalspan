@@ -16,7 +16,7 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/adapter"
 	"github.com/ivanhxlabs/evalspan/internal/batch"
 	"github.com/ivanhxlabs/evalspan/internal/check"
-	"github.com/ivanhxlabs/evalspan/internal/claudecode"
+	"github.com/ivanhxlabs/evalspan/internal/harness"
 	"github.com/ivanhxlabs/evalspan/internal/home"
 	"github.com/ivanhxlabs/evalspan/internal/plan"
 	"github.com/ivanhxlabs/evalspan/internal/trial"
@@ -56,13 +56,14 @@ type previewSetup struct {
 }
 
 type previewTarget struct {
-	Name    string             `json:"name"`
-	Adapter string             `json:"adapter"`
-	Model   string             `json:"model"`
-	Effort  string             `json:"effort,omitempty"`
-	Harness *adapter.Version   `json:"harness"`
-	Program string             `json:"program"`
-	SignIn  *claudecode.SignIn `json:"signIn,omitempty"`
+	Name    string           `json:"name"`
+	Adapter string           `json:"adapter"`
+	Model   string           `json:"model"`
+	Effort  string           `json:"effort,omitempty"`
+	Harness *adapter.Version `json:"harness"`
+	Program string           `json:"program"`
+	SignIn  *harness.SignIn  `json:"signIn,omitempty"`
+	Warning string           `json:"warning,omitempty"`
 }
 
 type previewLaunches struct {
@@ -124,36 +125,37 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 	preview := previewData{Plan: p.Path}
 	for _, t := range p.Targets {
 		target := previewTarget{Name: t.Name, Adapter: t.Adapter, Model: t.Model, Effort: t.Effort}
-		if t.Adapter == claudecode.Name {
-			if e := checkClaudeTarget(t); e != nil {
+		if spec, ok := builtIn(t.Adapter); ok {
+			if e := checkBuiltInTarget(t, spec); e != nil {
 				return nil, e
 			}
-			harness, err := claudecode.Find(c.env.Getenv)
+			installed, err := spec.Find(c.env.Getenv)
 			if err != nil {
-				return nil, harnessError(t, err)
+				return nil, harnessError(t, spec, err)
 			}
 			ctx, stop := trialContext()
-			signIn, err := checkSignIn(ctx, harness, c.env.Getenv)
+			signIn, err := checkSignIn(ctx, installed, t.Model)
 			stop()
 			if err != nil {
-				return nil, harnessError(t, err)
+				return nil, harnessError(t, spec, err)
 			}
-			prep.builtIn[t.Name] = claudeLauncher(harness, t, signIn)
-			target.Harness = &adapter.Version{Name: "Claude Code", Version: harness.Version}
-			target.Program = harness.Program
+			prep.builtIn[t.Name] = builtInLauncher(installed, t, signIn)
+			target.Harness = &adapter.Version{Name: spec.Label, Version: installed.Version}
+			target.Program = installed.Program
+			target.Warning = spec.Warning
 			target.SignIn = &signIn
 			preview.Targets = append(preview.Targets, target)
 			continue
 		}
 		for _, cs := range p.Cases {
 			if cs.Env != nil {
-				e := invalid("case_field_not_built", "case %s sets \"env\", which only the built-in claude-code adapter supports in this EvalSpan yet, and target %q uses adapter %q", cs.Ref(), t.Name, t.Adapter)
+				e := invalid("case_field_not_built", "case %s sets \"env\", which only the built-in claude-code and pi adapters support in this EvalSpan yet, and target %q uses adapter %q", cs.Ref(), t.Name, t.Adapter)
 				e.Details = map[string]any{"name": "env", "case": cs.Ref(), "target": t.Name}
 				return nil, e
 			}
 		}
 		if t.Effort != "" {
-			e := invalid("plan_setting_not_built", "target %q sets \"effort\", which only the built-in claude-code adapter supports in this EvalSpan yet", t.Name)
+			e := invalid("plan_setting_not_built", "target %q sets \"effort\", which only the built-in claude-code and pi adapters support in this EvalSpan yet", t.Name)
 			e.Details = map[string]any{"name": "effort"}
 			return nil, e
 		}
@@ -208,12 +210,17 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 	return prep, nil
 }
 
-func checkClaudeTarget(t plan.Target) *Error {
-	if e := checkShortName(t, claudecode.ShortModelNames); e != nil {
+func checkBuiltInTarget(t plan.Target, spec harness.Spec) *Error {
+	if e := checkShortName(t, spec.ShortModelNames); e != nil {
 		return e
 	}
-	if t.Effort != "" && !slices.Contains(claudecode.Efforts, t.Effort) {
-		e := invalid("plan_invalid", "target %q sets effort %q; Claude Code accepts %s", t.Name, t.Effort, strings.Join(claudecode.Efforts, ", "))
+	if spec.ValidateModel != nil {
+		if err := spec.ValidateModel(t.Model); err != nil {
+			return invalid("plan_invalid", "target %q: %v", t.Name, err)
+		}
+	}
+	if t.Effort != "" && !slices.Contains(spec.Efforts, t.Effort) {
+		e := invalid("plan_invalid", "target %q sets effort %q; %s accepts %s", t.Name, t.Effort, spec.Label, strings.Join(spec.Efforts, ", "))
 		e.Details = map[string]any{"target": t.Name, "effort": t.Effort}
 		return e
 	}
@@ -229,8 +236,8 @@ func checkShortName(t plan.Target, shortNames []string) *Error {
 	return e
 }
 
-func harnessError(t plan.Target, err error) *Error {
-	var p *claudecode.Problem
+func harnessError(t plan.Target, spec harness.Spec, err error) *Error {
+	var p *harness.Problem
 	if !errors.As(err, &p) {
 		return internal("harness_unavailable", "target %q: %v", t.Name, err)
 	}
@@ -238,7 +245,7 @@ func harnessError(t plan.Target, err error) *Error {
 	e.Details = map[string]any{"target": t.Name, "adapter": t.Adapter}
 	if p.Code == "harness_signed_out" {
 		e.Exit = exitRefused
-		e.NextAction = "Sign in to Claude Code yourself with claude, then preview again. EvalSpan never signs in for you."
+		e.NextAction = "Sign in to " + spec.Label + " yourself with " + spec.Binary + ", then preview again. EvalSpan never signs in for you."
 	}
 	return e
 }
@@ -319,30 +326,30 @@ func runCommand(c commandContext) int {
 	return result.ExitCode
 }
 
-func claudeLauncher(h *claudecode.Harness, t plan.Target, confirmed claudecode.SignIn) batch.BuiltIn {
+func builtInLauncher(h *harness.Harness, t plan.Target, confirmed harness.SignIn) batch.BuiltIn {
 	return func(ctx context.Context, cs plan.Case, folders *trial.Folders, harnessOutput, events io.Writer, runWithSnapshot batch.RunWithSnapshot) (err error) {
-		session, err := h.Prepare(ctx, claudecode.Request{Prompt: cs.Prompt, Model: t.Model, Effort: t.Effort, Env: cs.Env,
+		session, err := h.Prepare(ctx, harness.Request{Prompt: cs.Prompt, Model: t.Model, Effort: t.Effort, Env: cs.Env,
 			Folders: folders, HarnessOutput: harnessOutput})
 		if err != nil {
-			if _, ok := errors.AsType[*claudecode.Problem](err); ok {
+			if _, ok := errors.AsType[*harness.Problem](err); ok {
 				return &batch.SetupFailure{Message: err.Error()}
 			}
 			return &batch.SetupFailure{Message: fmt.Sprintf("the trial home couldn't be prepared: %v", err)}
 		}
 		defer func() { err = errors.Join(err, session.Close()) }()
 		if session.SignIn != confirmed {
-			return &batch.SetupFailure{Message: "Claude Code's sign-in method, billing type or provider changed after confirmation. Preview again before launching"}
+			return &batch.SetupFailure{Message: h.Label + "'s sign-in method, billing type or provider changed after confirmation. Preview again before launching"}
 		}
 		return runWithSnapshot(func() error { return session.Run(ctx, events) })
 	}
 }
 
-func checkSignIn(ctx context.Context, h *claudecode.Harness, getenv func(string) string) (claudecode.SignIn, error) {
-	folders, err := trial.Build(plan.Case{}, getenv)
+func checkSignIn(ctx context.Context, h *harness.Harness, model string) (harness.SignIn, error) {
+	folders, err := trial.Build(plan.Case{}, h.Getenv)
 	if err != nil {
-		return claudecode.SignIn{}, err
+		return harness.SignIn{}, err
 	}
-	signIn, err := h.CheckSignIn(ctx, folders)
+	signIn, err := h.CheckSignIn(ctx, folders, model)
 	return signIn, errors.Join(err, folders.Remove())
 }
 
@@ -397,6 +404,9 @@ func formatPreview(p previewData) string {
 		}
 		fmt.Fprintf(&b, "  harness: %s %s\n", terminalText(t.Harness.Name), terminalText(t.Harness.Version))
 		fmt.Fprintf(&b, "  program: %s\n", terminalText(t.Program))
+		if t.Warning != "" {
+			fmt.Fprintf(&b, "  warning: %s\n", t.Warning)
+		}
 		if t.SignIn != nil {
 			method := t.SignIn.Method
 			if method == "" {

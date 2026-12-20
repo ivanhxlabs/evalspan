@@ -6,9 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 
+	"github.com/ivanhxlabs/evalspan/internal/harness"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
+	"github.com/ivanhxlabs/evalspan/internal/usage"
 )
 
 type translator struct {
@@ -32,7 +33,7 @@ type streamResult struct {
 	TotalCost  *float64              `json:"total_cost_usd"`
 	Terminal   string                `json:"terminal_reason"`
 	ModelUsage map[string]modelUsage `json:"modelUsage"`
-	Usage      *struct {
+	Usage      struct {
 		InputTokens         *int64 `json:"input_tokens"`
 		OutputTokens        *int64 `json:"output_tokens"`
 		CacheCreationTokens *int64 `json:"cache_creation_input_tokens"`
@@ -59,8 +60,10 @@ func (r *streamResult) costBasis() string {
 	return basis
 }
 
-func newTranslator(harnessVersion, effort string, out io.Writer) *translator {
-	return &translator{out: out, harnessVersion: harnessVersion, effort: effort}
+func newTranslator(harnessVersion, effort string, out io.Writer) harness.Stream {
+	t := &translator{out: out, harnessVersion: harnessVersion, effort: effort}
+	t.start()
+	return t
 }
 
 func (t *translator) emit(v map[string]any) {
@@ -83,7 +86,7 @@ func (t *translator) start() {
 	})
 }
 
-func (t *translator) line(raw []byte) {
+func (t *translator) Line(raw []byte) {
 	if t.streamErr != nil {
 		return
 	}
@@ -166,6 +169,11 @@ func (t *translator) sendSettings() {
 	t.emit(s)
 }
 
+func (t *translator) Finish(ctxErr, scanErr, waitErr error) error {
+	t.finish(ctxErr, scanErr, waitErr)
+	return t.err
+}
+
 func (t *translator) finish(ctxErr, scanErr, waitErr error) {
 	t.sendSettings()
 	conflict := errors.Join(t.modelConflict, t.answerConflict)
@@ -175,22 +183,17 @@ func (t *translator) finish(ctxErr, scanErr, waitErr error) {
 		}
 		u := map[string]any{"type": "usage"}
 		var missing []string
-		if r.Usage != nil && r.Usage.InputTokens != nil {
-			in := *r.Usage.InputTokens
-			for _, extra := range []*int64{r.Usage.CacheCreationTokens, r.Usage.CacheReadTokens} {
-				if extra != nil {
-					if in < 0 || *extra < 0 || in > math.MaxInt64-*extra {
-						t.err = errors.Join(t.err, errors.New("invalid or overflowing Claude Code input token counts"))
-						return
-					}
-					in += *extra
-				}
-			}
-			u["inputTokens"] = in
+		in, err := usage.InputTokens(r.Usage.InputTokens, r.Usage.CacheReadTokens, r.Usage.CacheCreationTokens)
+		if err != nil {
+			t.err = errors.Join(t.err, err)
+			return
+		}
+		if in != nil {
+			u["inputTokens"] = *in
 		} else {
 			missing = append(missing, "inputTokens")
 		}
-		if r.Usage != nil && r.Usage.OutputTokens != nil {
+		if r.Usage.OutputTokens != nil {
 			u["outputTokens"] = *r.Usage.OutputTokens
 		} else {
 			missing = append(missing, "outputTokens")

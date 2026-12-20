@@ -21,7 +21,7 @@ Preconditions:
 
 - **Unknown on an empty run.** `verify.sh run "$RUN" remove-missing -- --json 1 adapter remove replay`. Exit 2, `adapter_not_registered`, `nextAction` suggests `evalspan adapter list`. `adapters.json.after` is `(no adapters.json)` and `$RUN/sandbox/evalspan-home` still doesn't exist (`verify.sh exec "$RUN" home-absent -- /bin/ls -d "$RUN/sandbox/evalspan-home"` exits 1).
 - **Register then remove.** Register `replay` with `--log "$L"`, then `verify.sh run "$RUN" remove -- --json 1 adapter remove replay`. Exit 0, `"action":"adapter.remove"`, data holds name, program and args. `adapters.json.after` has `"adapters": []`. `$L` has exactly one line (from register): remove never launches the adapter.
-- **Second view.** `verify.sh run "$RUN" list-after -- --json 1 adapter list` lists only the built-in `claude-code` entry.
+- **Second view.** `verify.sh run "$RUN" list-after -- --json 1 adapter list` lists only the built-in `claude-code` and `pi` entries.
 - **Plain text.** Register again and `verify.sh run "$RUN" remove-text -- adapter remove replay`: stdout `Removed adapter replay.`.
 - **Built-in.** `verify.sh run "$RUN" remove-pi -- --json 1 adapter remove pi`. Exit 2, `adapter_name_reserved`.
 
