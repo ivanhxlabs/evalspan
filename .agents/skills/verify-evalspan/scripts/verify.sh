@@ -299,6 +299,7 @@ cmd_harness() {
   if [ "$harness" = pi ]; then
     real=${PI_BIN:-$(command -v pi || true)}
     node=$(command -v node) || die 'Pi needs Node'
+    node=$(cd "$(dirname "$node")" && pwd -P)/$(basename "$node")
     "$node" --use-env-proxy --version >/dev/null || die 'Pi needs Node with --use-env-proxy'
     [ ! -e "$run/claude.env" ] || die 'use a fresh run for Pi'
   else
