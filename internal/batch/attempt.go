@@ -141,7 +141,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	var problems []string
 	var builtInErr error
 	var snapshot *trial.Snapshot
-	observe := func(launch func() error) error {
+	runWithSnapshot := func(launch func() error) error {
 		var err error
 		snapshot, err = folders.RunWithSnapshot(launch)
 		if snapshot == nil {
@@ -183,7 +183,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		} else {
 			builtInErr = func() (err error) {
 				defer func() { err = errors.Join(err, session.Close()) }()
-				return observe(func() error { return session.Run(ctx, captured) })
+				return runWithSnapshot(func() error { return session.Run(ctx, captured) })
 			}()
 		}
 		saveErr := errors.Join(raw.err, output.Close(), extraErr)
@@ -204,7 +204,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		}
 	} else {
 		var launchProblems []string
-		err := observe(func() error {
+		err := runWithSnapshot(func() error {
 			output, req, err := o.startEvidence(attempt, l, folders, n)
 			if err != nil {
 				return err

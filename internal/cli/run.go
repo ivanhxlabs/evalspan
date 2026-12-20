@@ -139,7 +139,7 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 			if err != nil {
 				return nil, harnessError(t, spec, err)
 			}
-			prep.builtIn[t.Name] = builtInLauncher(installed, t, signIn)
+			prep.builtIn[t.Name] = prepareBuiltIn(installed, t, signIn)
 			target.Harness = &adapter.Version{Name: spec.Label, Version: installed.Version}
 			target.Program = installed.Program
 			target.Warning = spec.Warning
@@ -326,7 +326,7 @@ func runCommand(c commandContext) int {
 	return result.ExitCode
 }
 
-func builtInLauncher(h *harness.Harness, t plan.Target, confirmed harness.SignIn) batch.BuiltIn {
+func prepareBuiltIn(h *harness.Harness, t plan.Target, confirmed harness.SignIn) batch.BuiltIn {
 	return func(ctx context.Context, cs plan.Case, folders *trial.Folders, evidence batch.Evidence) (batch.Session, error) {
 		session, err := h.Prepare(ctx, harness.Request{Prompt: cs.Prompt, Model: t.Model, Effort: t.Effort, Env: cs.Env,
 			Folders: folders, HarnessOutput: evidence.HarnessOutput, Save: evidence.Extra})
