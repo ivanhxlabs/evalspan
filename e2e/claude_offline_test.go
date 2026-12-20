@@ -535,3 +535,61 @@ func TestClaudeSavesNewAndRewrittenFilesButNotLinks(t *testing.T) {
 		}
 	}
 }
+
+func TestClaudeUsageKeepsEachKnownValue(t *testing.T) {
+	t.Parallel()
+	result := func(fields string) string {
+		return `echo '{"type":"result","is_error":false,"result":"Port Amsel","terminal_reason":"completed"` + fields + `}'`
+	}
+	for _, tc := range []struct {
+		usageCase
+		stream string
+	}{
+		{usageCase{"zero cost", `{"inputTokens":12,"outputTokens":2,"cost":0,"estimated":true}`, "  usage: 12 input and 2 output tokens, cost $0 (estimated)\n", false},
+			result(`,"usage":{"input_tokens":3,"cache_read_input_tokens":4,"cache_creation_input_tokens":5,"output_tokens":2},"total_cost_usd":0`)},
+		{usageCase{"cost unavailable", `{"inputTokens":12,"outputTokens":2,"cost":null,"estimated":null}`, "  usage: 12 input and 2 output tokens, cost unknown: ", true},
+			result(`,"usage":{"input_tokens":3,"cache_read_input_tokens":4,"cache_creation_input_tokens":5,"output_tokens":2}`)},
+		{usageCase{"zero input, output missing", `{"inputTokens":0,"outputTokens":null,"cost":0.01,"estimated":true}`, "  usage: 0 input and unknown output tokens, cost $0.01 (estimated)\n", false},
+			result(`,"usage":{"input_tokens":0},"total_cost_usd":0.01`)},
+		{usageCase{"zero output, input missing", `{"inputTokens":null,"outputTokens":0,"cost":0.01,"estimated":true}`, "  usage: unknown input and 0 output tokens, cost $0.01 (estimated)\n", false},
+			result(`,"usage":{"cache_read_input_tokens":4,"output_tokens":0},"total_cost_usd":0.01`)},
+		{usageCase{"no usage", `null`, "  usage: unknown: ", true}, `echo '{"type":"assistant","message":{"model":"claude-veloria-1"}}'`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, plan := offlineClaude(t, signedIn, tc.stream, "")
+			got := w.runAndShowBuiltIn(plan)
+			tc.check(t, got)
+			if tc.name != "no usage" && (got.res.exit != 0 || got.trial.Status != "completed") {
+				t.Errorf("exit %d, trial %+v", got.res.exit, got.trial)
+			}
+		})
+	}
+}
+
+func TestClaudeKeepsUsageFromAnIncompleteStream(t *testing.T) {
+	t.Parallel()
+	const kept = `{"inputTokens":8,"outputTokens":2,"cost":0.01,"estimated":true}`
+	result := `echo '{"type":"result","is_error":false,"result":"Port Amsel","usage":{"input_tokens":8,"output_tokens":2},"total_cost_usd":0.01}'`
+	for _, tc := range []struct {
+		name, stream, status string
+		warned               bool
+	}{
+		{"complete (control)", result, "completed", false},
+		{"conflicting models", `echo '{"type":"assistant","message":{"model":"a"}}'
+echo '{"type":"assistant","message":{"model":"b"}}'
+` + result, "adapter error", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, plan := offlineClaude(t, signedIn, tc.stream, "")
+			got := w.runAndShowBuiltIn(plan)
+			if got.trial.Status != tc.status || got.json != kept || got.trial.CostUnknown != nil {
+				t.Errorf("status %q, usage %s, cost unknown %v", got.trial.Status, got.json, got.trial.CostUnknown)
+			}
+			if strings.Contains(got.trial.Problem, incompleteUsage) != tc.warned || strings.Contains(got.plain, incompleteUsage) != tc.warned {
+				t.Errorf("problem %q, want warned %v\n%s", got.trial.Problem, tc.warned, got.plain)
+			}
+		})
+	}
+}

@@ -213,3 +213,55 @@ func (r runResult) onlyTrial(t *testing.T) resultTrial {
 	}
 	return r.Evaluations[0].Trials[0]
 }
+
+type shownBuiltIn struct {
+	res   confirmedOutput
+	trial builtInTrial
+	json  string
+	plain string
+}
+
+func (s *sandbox) runAndShowBuiltIn(planPath string) shownBuiltIn {
+	s.t.Helper()
+	res, trial := s.runBuiltIn(planPath)
+	r := decodeResult(s.t, res.stdout)
+	shownEnv, shown := s.runJSON("show", r.Batch)
+	if shown.exit != 0 || !shownEnv.OK || string(shownEnv.Data) != string(r.rawData) {
+		s.t.Fatalf("show changed the result: exit %d\nrun:  %s\nshow: %s", shown.exit, r.rawData, shownEnv.Data)
+	}
+	plain := s.run("show", r.Batch)
+	if plain.exit != 0 {
+		s.t.Fatalf("plain show: exit %d\n%s", plain.exit, plain.stderr)
+	}
+	ran := s.runAnswering("y\n", "run", planPath)
+	if ran.exit != res.exit || trialLines(ran.stdout) != trialLines(plain.stdout) {
+		s.t.Fatalf("plain run and show differ: exit %d and %d\nrun:\n%s\nshow:\n%s", ran.exit, res.exit, ran.stdout, plain.stdout)
+	}
+	var data struct {
+		Evaluations []struct {
+			Trials []struct {
+				Usage json.RawMessage `json:"usage"`
+			} `json:"trials"`
+		} `json:"evaluations"`
+	}
+	decodeData(s.t, shownEnv, &data)
+	return shownBuiltIn{res: res, trial: trial, json: string(data.Evaluations[0].Trials[0].Usage), plain: plain.stdout}
+}
+
+type usageCase struct {
+	name, json, plain string
+	reason            bool
+}
+
+func (c usageCase) check(t *testing.T, got shownBuiltIn) {
+	t.Helper()
+	if got.json != c.json {
+		t.Errorf("usage %s, want %s", got.json, c.json)
+	}
+	if c.reason != (got.trial.CostUnknown != nil) || got.trial.CostUnknown != nil && strings.TrimSpace(*got.trial.CostUnknown) == "" {
+		t.Errorf("cost unknown %v, want a reason: %v", got.trial.CostUnknown, c.reason)
+	}
+	if !strings.Contains(got.plain, c.plain) {
+		t.Errorf("plain result lacks %q:\n%s", c.plain, got.plain)
+	}
+}

@@ -181,34 +181,18 @@ func (t *translator) finish(ctxErr, scanErr, waitErr error) {
 		if ctxErr == nil && conflict == nil && !*r.IsError && r.Result != nil {
 			t.emit(map[string]any{"type": "message", "agent": "caller", "text": *r.Result, "final": true})
 		}
-		u := map[string]any{"type": "usage"}
-		var missing []string
 		in, err := usage.InputTokens(r.Usage.InputTokens, r.Usage.CacheReadTokens, r.Usage.CacheCreationTokens)
 		if err != nil {
 			t.err = errors.Join(t.err, err)
 			return
 		}
-		if in != nil {
-			u["inputTokens"] = *in
-		} else {
-			missing = append(missing, "inputTokens")
-		}
-		if r.Usage.OutputTokens != nil {
-			u["outputTokens"] = *r.Usage.OutputTokens
-		} else {
-			missing = append(missing, "outputTokens")
-		}
+		u := usage.Event{InputTokens: in, OutputTokens: r.Usage.OutputTokens, Cost: r.TotalCost}
 		if r.TotalCost != nil {
-			u["cost"] = *r.TotalCost
-			u["estimated"] = true
-			u["details"] = map[string]any{"costSource": "Claude Code's total_cost_usd, its own estimate from list prices", "costBasis": r.costBasis()}
-		} else {
-			missing = append(missing, "cost", "estimated")
+			estimated := true
+			u.Estimated = &estimated
+			u.Details = map[string]any{"costSource": "Claude Code's total_cost_usd, its own estimate from list prices", "costBasis": r.costBasis()}
 		}
-		if len(missing) > 0 {
-			u["missing"] = missing
-		}
-		t.emit(u)
+		t.emit(u.Encode())
 	}
 	if conflict != nil {
 		t.err = errors.Join(t.err, conflict, scanErr, t.streamErr)

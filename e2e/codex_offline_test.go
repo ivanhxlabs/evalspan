@@ -506,3 +506,51 @@ func TestUnrecognizedCodexStatusIsAStatusFailureNotASignOut(t *testing.T) {
 		})
 	}
 }
+
+func TestCodexUsageKeepsEachKnownTokenCount(t *testing.T) {
+	t.Parallel()
+	answer := `{"type":"item.completed","item":{"type":"agent_message","text":"Port Amsel"}}`
+	for _, tc := range []struct {
+		usageCase
+		usage string
+	}{
+		{usageCase{"both counts", `{"inputTokens":3,"outputTokens":2,"cost":null,"estimated":null}`, "  usage: 3 input and 2 output tokens, cost unknown: ", true}, `{"input_tokens":3,"output_tokens":2}`},
+		{usageCase{"zero input, output missing", `{"inputTokens":0,"outputTokens":null,"cost":null,"estimated":null}`, "  usage: 0 input and unknown output tokens, cost unknown: ", true}, `{"input_tokens":0}`},
+		{usageCase{"zero output, input missing", `{"inputTokens":null,"outputTokens":0,"cost":null,"estimated":null}`, "  usage: unknown input and 0 output tokens, cost unknown: ", true}, `{"output_tokens":0}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, plan := offlineCodex(t, codexSignedInStatus, postTelemetry+"post '"+startRecord("gpt-veloria-1", "low")+"'\n"+codexStream(threadStarted, answer, `{"type":"turn.completed","usage":`+tc.usage+`}`))
+			got := w.runAndShowBuiltIn(plan)
+			tc.check(t, got)
+			if got.res.exit != 0 || got.trial.Status != "completed" {
+				t.Errorf("exit %d, trial %+v", got.res.exit, got.trial)
+			}
+		})
+	}
+}
+
+func TestCodexKeepsUsageFromAnIncompleteStream(t *testing.T) {
+	t.Parallel()
+	const kept = `{"inputTokens":3,"outputTokens":2,"cost":null,"estimated":null}`
+	answer := `{"type":"item.completed","item":{"type":"agent_message","text":"Port Amsel"}}`
+	for _, tc := range []struct {
+		name, stream, status string
+		warned               bool
+	}{
+		{"complete (control)", postTelemetry + "post '" + startRecord("gpt-veloria-1", "low") + "'\n" + codexStream(threadStarted, answer, turnCompleted), "completed", false},
+		{"invalid telemetry", postTelemetry + "post 'not json'\n" + codexStream(threadStarted, answer, turnCompleted), "incomplete", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, plan := offlineCodex(t, codexSignedInStatus, tc.stream)
+			got := w.runAndShowBuiltIn(plan)
+			if got.trial.Status != tc.status || got.json != kept || got.trial.CostUnknown == nil {
+				t.Errorf("status %q, usage %s, cost unknown %v", got.trial.Status, got.json, got.trial.CostUnknown)
+			}
+			if strings.Contains(got.trial.Problem, incompleteUsage) != tc.warned || strings.Contains(got.plain, incompleteUsage) != tc.warned {
+				t.Errorf("problem %q, want warned %v\n%s", got.trial.Problem, tc.warned, got.plain)
+			}
+		})
+	}
+}

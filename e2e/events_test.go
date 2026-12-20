@@ -467,3 +467,31 @@ func TestNoUsageBeforeIncompleteEvidenceSaysSo(t *testing.T) {
 		}
 	}
 }
+
+func TestAUsageEventMustListEachFieldItLeavesOut(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, usage, says string
+	}{
+		{"valid (control)", usageEvent(`"outputTokens":7,"estimated":false,"missing":["inputTokens","cost"]`), ""},
+		{"valid in another order (control)", usageEvent(`"outputTokens":7,"estimated":false,"missing":["cost","inputTokens"]`), ""},
+		{"input left out, unlisted", usageEvent(`"outputTokens":7,"estimated":false,"missing":["cost"]`), `"inputTokens"`},
+		{"estimated left out, unlisted", usageEvent(`"inputTokens":12,"outputTokens":7,"missing":["cost"]`), `"estimated"`},
+		{"cost sent and listed", usageEvent(`"inputTokens":12,"outputTokens":7,"cost":0,"estimated":false,"missing":["cost"]`), "also lists it as missing"},
+		{"output sent and listed", usageEvent(`"inputTokens":12,"outputTokens":7,"cost":0,"estimated":false,"missing":["outputTokens"]`), "also lists it as missing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			trial, _, res := runEvents(t, []string{evStart, evSettings, evAnswer, tc.usage, evEnd}, 0)
+			if tc.says == "" {
+				if res.exit != 0 || trial.Status != "completed" {
+					t.Errorf("exit %d, trial %+v", res.exit, trial)
+				}
+				return
+			}
+			if res.exit != 3 || trial.Status != "adapter error" || !strings.Contains(trial.Problem, tc.says) {
+				t.Errorf("exit %d, status %q, problem %q; want it to say %s", res.exit, trial.Status, trial.Problem, tc.says)
+			}
+		})
+	}
+}

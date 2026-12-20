@@ -540,3 +540,70 @@ func TestPiPreviewChecksSignInOffline(t *testing.T) {
 		t.Errorf("preview contacted fake provider: %+v", got)
 	}
 }
+
+func TestPiUsageKeepsEachKnownValue(t *testing.T) {
+	t.Parallel()
+	settled := `{"type":"agent_settled","aborted":false}`
+	reply := func(usage string) string {
+		return `{"type":"agent_end","messages":[{"role":"assistant","provider":"openai","model":"gpt-6.2-sol","thinkingLevel":"low","stopReason":"stop","content":[{"type":"text","text":"Port Amsel"}]` + usage + `}]}`
+	}
+	retried := `{"type":"agent_end","messages":[{"role":"assistant","provider":"openai","model":"gpt-6.2-sol","thinkingLevel":"low","stopReason":"error","content":[],"usage":{"input":5,"output":1,"cacheRead":0,"cacheWrite":0,"cost":{"total":0.25,"totalFromProvider":false}}}]}`
+	compaction := `{"type":"compaction_end","reason":"threshold","result":{"summary":"Earlier turns.","firstKeptEntryId":"e1","tokensBefore":900,"usage":{"input":10,"output":5,"cacheRead":0,"cacheWrite":0,"cost":{"total":1.25,"totalFromProvider":true}}},"aborted":false,"willRetry":false}`
+	for _, tc := range []struct {
+		usageCase
+		lines []string
+	}{
+		{usageCase{"zero cost from the provider", `{"inputTokens":4,"outputTokens":2,"cost":0,"estimated":false}`, "  usage: 4 input and 2 output tokens, cost $0\n", false},
+			[]string{reply(`,"usage":{"input":3,"output":2,"cacheRead":1,"cacheWrite":0,"cost":{"total":0,"totalFromProvider":true}}`), settled}},
+		{usageCase{"estimated cost", `{"inputTokens":4,"outputTokens":2,"cost":0.5,"estimated":true}`, "  usage: 4 input and 2 output tokens, cost $0.5 (estimated)\n", false},
+			[]string{reply(`,"usage":{"input":3,"output":2,"cacheRead":1,"cacheWrite":0,"cost":{"total":0.5,"totalFromProvider":false}}`), settled}},
+		{usageCase{"cost unavailable", `{"inputTokens":4,"outputTokens":2,"cost":null,"estimated":null}`, "  usage: 4 input and 2 output tokens, cost unknown: ", true},
+			[]string{reply(`,"usage":{"input":3,"output":2,"cacheRead":1,"cacheWrite":0,"cost":{}}`), settled}},
+		{usageCase{"zero input, output missing", `{"inputTokens":0,"outputTokens":null,"cost":0.5,"estimated":true}`, "  usage: 0 input and unknown output tokens, cost $0.5 (estimated)\n", false},
+			[]string{reply(`,"usage":{"input":0,"cost":{"total":0.5}}`), settled}},
+		{usageCase{"zero output, input missing", `{"inputTokens":null,"outputTokens":0,"cost":0.5,"estimated":true}`, "  usage: unknown input and 0 output tokens, cost $0.5 (estimated)\n", false},
+			[]string{reply(`,"usage":{"output":0,"cacheRead":1,"cost":{"total":0.5}}`), settled}},
+		{usageCase{"no usage reported", `{"inputTokens":null,"outputTokens":null,"cost":null,"estimated":null}`, "  usage: unknown input and unknown output tokens, cost unknown: ", true},
+			[]string{reply(``), settled}},
+		{usageCase{"retry and compaction", `{"inputTokens":19,"outputTokens":8,"cost":2,"estimated":true}`, "  usage: 19 input and 8 output tokens, cost $2 (estimated)\n", false},
+			[]string{retried, reply(`,"usage":{"input":3,"output":2,"cacheRead":1,"cacheWrite":0,"cost":{"total":0.5,"totalFromProvider":false}}`), compaction, settled}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := newPiWorld(t)
+			w.replay(tc.lines...)
+			got := w.runAndShowBuiltIn(w.plan)
+			tc.check(t, got)
+			if got.res.exit != 0 || got.trial.Status != "completed" {
+				t.Errorf("exit %d, trial %+v", got.res.exit, got.trial)
+			}
+		})
+	}
+}
+
+func TestPiKeepsUsageFromAnIncompleteStream(t *testing.T) {
+	t.Parallel()
+	const kept = `{"inputTokens":4,"outputTokens":2,"cost":0.5,"estimated":true}`
+	reply := `{"type":"agent_end","messages":[` + piReply("gpt-6.2-sol", "", "stop", `{"type":"text","text":"Port Amsel"}`) + `]}`
+	for _, tc := range []struct {
+		name, status string
+		lines        []string
+		warned       bool
+	}{
+		{"complete (control)", "completed", []string{reply, `{"type":"agent_settled","aborted":false}`}, false},
+		{"output stops before Pi settles", "incomplete", []string{reply}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := newPiWorld(t)
+			w.replay(tc.lines...)
+			got := w.runAndShowBuiltIn(w.plan)
+			if got.trial.Status != tc.status || got.json != kept || got.trial.CostUnknown != nil {
+				t.Errorf("status %q, usage %s, cost unknown %v", got.trial.Status, got.json, got.trial.CostUnknown)
+			}
+			if strings.Contains(got.trial.Problem, incompleteUsage) != tc.warned || strings.Contains(got.plain, incompleteUsage) != tc.warned {
+				t.Errorf("problem %q, want warned %v\n%s", got.trial.Problem, tc.warned, got.plain)
+			}
+		})
+	}
+}
