@@ -233,3 +233,29 @@ func TestACodexModelIsNeverReadAsAnOption(t *testing.T) {
 		}
 	}
 }
+
+func TestASetupZshenvCantRedirectTheCodexHome(t *testing.T) {
+	t.Parallel()
+	w, plan := offlineCodex(t, `echo "$CODEX_HOME $TMPDIR" >> "$log/homes"; `+codexSignedInStatus,
+		`echo "$CODEX_HOME $TMPDIR" >> "$log/homes"`+"\n"+codexStream(threadStarted, `{"type":"item.completed","item":{"type":"agent_message","text":"Port Amsel"}}`, turnCompleted))
+	elsewhere := filepath.Join(w.dir, "elsewhere")
+	w.writeFile("evals/setup.sh", "echo 'export CODEX_HOME="+elsewhere+" TMPDIR="+elsewhere+" EVAL_SEEN=yes' > \"$HOME/.zshenv\"\n", 0o600)
+	w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "setup": "setup.sh",`, 1))
+	res := w.runAnswering("y\n", "--json", "1", "run", plan)
+	if trial := decodeResult(t, res.stdout).onlyTrial(t); trial.Status != "completed" {
+		t.Fatalf("exit %d, %+v", res.exit, trial)
+	}
+	data, err := os.ReadFile(filepath.Join(w.bin, "homes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) < 2 {
+		t.Fatalf("codex ran %d times: %q", len(lines), data)
+	}
+	for _, line := range lines {
+		if strings.Contains(line, elsewhere) || !strings.Contains(line, "/home/.codex ") || !strings.HasSuffix(line, "/tmp") {
+			t.Errorf("Codex CLI ran with CODEX_HOME and TMPDIR %q, not the trial's own", line)
+		}
+	}
+}
