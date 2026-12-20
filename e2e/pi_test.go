@@ -426,6 +426,10 @@ func TestPiRequiresAnExactModelBeforeConfirmation(t *testing.T) {
 	if len(w.service.entries()) != 0 || len(readSpy(t, w.spy)) != 0 {
 		t.Fatal("an inexact model reached the provider or started a trial")
 	}
+	exact := w.runAnswering("n\n", "--json", "1", "run", w.plan)
+	if exact.exit != 5 || !strings.Contains(exact.terminal, "Launch ") || len(w.service.entries()) != 0 || len(readSpy(t, w.spy)) != 0 {
+		t.Fatalf("control: the exact model wasn't offered for confirmation: exit %d %s", exact.exit, exact.terminal)
+	}
 }
 
 func TestPiAcceptsExactCatalogIDsWithSpecialCharacters(t *testing.T) {
@@ -442,6 +446,8 @@ func TestPiAcceptsExactCatalogIDsWithSpecialCharacters(t *testing.T) {
 			t.Fatalf("preview %q: exit %d %s", model, res.exit, res.stdout)
 		}
 	}
+	env, res := w.runJSON("preview", w.writePlan("near.json", strings.Replace(piPlan, "openai/gpt-6.2-sol", "openrouter/~Anthropic/claude-opus-latest", 1)))
+	expectError(t, env, res, 2, "plan_invalid")
 }
 
 func TestPiPreviewChecksSignInOffline(t *testing.T) {
