@@ -11,17 +11,10 @@ type Event struct {
 func (e Event) Encode() map[string]any {
 	event := map[string]any{"type": "usage"}
 	missing := []string{}
-	put := func(name string, known bool, value func() any) {
-		if known {
-			event[name] = value()
-		} else {
-			missing = append(missing, name)
-		}
-	}
-	put("inputTokens", e.InputTokens != nil, func() any { return *e.InputTokens })
-	put("outputTokens", e.OutputTokens != nil, func() any { return *e.OutputTokens })
-	put("cost", e.Cost != nil, func() any { return *e.Cost })
-	put("estimated", e.Estimated != nil, func() any { return *e.Estimated })
+	put(event, &missing, "inputTokens", e.InputTokens)
+	put(event, &missing, "outputTokens", e.OutputTokens)
+	put(event, &missing, "cost", e.Cost)
+	put(event, &missing, "estimated", e.Estimated)
 	if len(missing) > 0 {
 		event["missing"] = missing
 	}
@@ -29,4 +22,12 @@ func (e Event) Encode() map[string]any {
 		event["details"] = e.Details
 	}
 	return event
+}
+
+func put[T any](event map[string]any, missing *[]string, name string, value *T) {
+	if value == nil {
+		*missing = append(*missing, name)
+		return
+	}
+	event[name] = *value
 }
