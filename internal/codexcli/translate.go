@@ -17,6 +17,7 @@ type translator struct {
 
 	threadID  string
 	answer    *string
+	ambiguous bool
 	usage     *streamUsage
 	turnEnded bool
 	failure   string
@@ -82,17 +83,33 @@ func (t *translator) line(raw []byte) {
 		}
 		t.threadID = ev.ThreadID
 	case "item.completed":
-		if ev.Item != nil && ev.Item.Type == "agent_message" && ev.Item.Text != nil {
-			text := *ev.Item.Text
-			t.answer = &text
+		if t.turnEnded || ev.Item == nil || ev.Item.Type != "agent_message" {
+			break
 		}
+		if ev.Item.Text == nil {
+			t.ambiguous = true
+		}
+		if t.ambiguous {
+			t.answer = nil
+			break
+		}
+		text := *ev.Item.Text
+		t.answer = &text
 	case "turn.completed":
+		if t.turnEnded {
+			t.streamErr = errors.New("the Codex CLI stream ended its turn twice")
+			return
+		}
 		if ev.Usage == nil {
 			t.streamErr = errors.New("a completed Codex CLI turn reported no usage")
 			return
 		}
 		t.usage, t.turnEnded = ev.Usage, true
 	case "turn.failed":
+		if t.turnEnded {
+			t.streamErr = errors.New("the Codex CLI stream ended its turn twice")
+			return
+		}
 		t.turnEnded = true
 		t.failure = "Codex CLI reported that the turn failed"
 		if ev.Error != nil && ev.Error.Message != "" {
