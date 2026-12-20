@@ -217,19 +217,33 @@ func TestCodexTelemetryStorageFailureStopsTheBatch(t *testing.T) {
 
 func TestCodexOversizedTelemetryIsSavedButRejected(t *testing.T) {
 	t.Parallel()
-	stream := postTelemetry + `
-{ dd if=/dev/zero bs=1048576 count=64 2>/dev/null; printf x; } | curl -sS -X POST -T - -o /dev/null -w '%{http_code}' "$endpoint" > "$log/status"
-` + codexStream(threadStarted, turnCompleted)
-	w, plan := offlineCodex(t, codexSignedInStatus, stream)
-	res := w.runAnswering("y\n", "--json", "1", "run", plan)
-	r := decodeResult(t, res.stdout)
-	status, err := os.ReadFile(filepath.Join(w.bin, "status"))
-	if err != nil || string(status) != "413" || res.exit != 3 || r.onlyTrial(t).Status != "incomplete" {
-		t.Fatalf("HTTP %q, %v, exit %d: %s", status, err, res.exit, res.stdout)
-	}
-	info, err := os.Stat(filepath.Join(r.Folder, "attempts/1/telemetry-0001.json"))
-	if err != nil || info.Size() != 64<<20+1 {
-		t.Errorf("oversized evidence: %v, %v", info, err)
+	const batch = `{"resourceLogs":[]}`
+	for _, tc := range []struct {
+		name   string
+		body   string
+		status string
+		exit   int
+		trial  string
+	}{
+		{name: "largest accepted batch (control)", body: fmt.Sprintf(`{ head -c %d /dev/zero | tr '\0' ' '; printf '%%s' '%s'; }`, 64<<20-len(batch), batch), status: "200", exit: 0, trial: "completed"},
+		{name: "one byte over", body: `{ dd if=/dev/zero bs=1048576 count=64 2>/dev/null; printf x; }`, status: "413", exit: 3, trial: "incomplete"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			stream := postTelemetry + tc.body + ` | curl -sS -X POST -T - -o /dev/null -w '%{http_code}' "$endpoint" > "$log/status"` + "\n" +
+				codexStream(threadStarted, `{"type":"item.completed","item":{"type":"agent_message","text":"Port Amsel"}}`, turnCompleted)
+			w, plan := offlineCodex(t, codexSignedInStatus, stream)
+			res := w.runAnswering("y\n", "--json", "1", "run", plan)
+			r := decodeResult(t, res.stdout)
+			status, err := os.ReadFile(filepath.Join(w.bin, "status"))
+			if err != nil || string(status) != tc.status || res.exit != tc.exit || r.onlyTrial(t).Status != tc.trial {
+				t.Fatalf("HTTP %q, %v, exit %d; want %s, exit %d, %s: %s", status, err, res.exit, tc.status, tc.exit, tc.trial, res.stdout)
+			}
+			info, err := os.Stat(filepath.Join(r.Folder, "attempts/1/telemetry-0001.json"))
+			if want := int64(64<<20 + 1); tc.status == "413" && (err != nil || info.Size() != want) {
+				t.Errorf("oversized evidence: %v, %v", info, err)
+			}
+		})
 	}
 }
 
@@ -355,13 +369,27 @@ func TestCodexKeepsOnlyItsOwnSignInLink(t *testing.T) {
 
 func TestCodexKeepsProxyExclusionsAndAddsLoopback(t *testing.T) {
 	t.Parallel()
-	w, plan := offlineCodex(t, codexSignedInStatus, `printf '%s\n' "$NO_PROXY" "$no_proxy" "$HTTP_PROXY" > "$log/proxy"`+"\n"+codexStream(threadStarted, turnCompleted))
-	w.env["NO_PROXY"], w.env["no_proxy"] = "upper.invalid", "lower.invalid"
-	w.env["HTTP_PROXY"] = "http://127.0.0.1:1"
-	res := w.runAnswering("y\n", "--json", "1", "run", plan)
-	got, err := os.ReadFile(filepath.Join(w.bin, "proxy"))
-	if err != nil || string(got) != "127.0.0.1,upper.invalid,lower.invalid\n127.0.0.1,upper.invalid,lower.invalid\nhttp://127.0.0.1:1\n" {
-		t.Fatalf("proxy environment: %q, %v; exit %d: %s", got, err, res.exit, res.stdout)
+	for _, tc := range []struct {
+		name         string
+		upper, lower string
+		want         string
+	}{
+		{name: "both exclusions set", upper: "upper.invalid", lower: "lower.invalid", want: "127.0.0.1,upper.invalid,lower.invalid"},
+		{name: "no exclusions", want: "127.0.0.1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, plan := offlineCodex(t, codexSignedInStatus, `printf '%s\n' "$NO_PROXY" "$no_proxy" "$HTTP_PROXY" > "$log/proxy"`+"\n"+codexStream(threadStarted, turnCompleted))
+			if tc.upper != "" {
+				w.env["NO_PROXY"], w.env["no_proxy"] = tc.upper, tc.lower
+			}
+			w.env["HTTP_PROXY"] = "http://127.0.0.1:1"
+			res := w.runAnswering("y\n", "--json", "1", "run", plan)
+			got, err := os.ReadFile(filepath.Join(w.bin, "proxy"))
+			if want := tc.want + "\n" + tc.want + "\nhttp://127.0.0.1:1\n"; err != nil || string(got) != want {
+				t.Fatalf("proxy environment: %q, %v; want %q; exit %d: %s", got, err, want, res.exit, res.stdout)
+			}
+		})
 	}
 }
 
@@ -406,8 +434,8 @@ func TestACodexModelIsNeverReadAsAnOption(t *testing.T) {
 
 func TestASetupZshenvCantRedirectTheCodexHome(t *testing.T) {
 	t.Parallel()
-	w, plan := offlineCodex(t, `echo "$CODEX_HOME $TMPDIR" >> "$log/homes"; `+codexSignedInStatus,
-		`echo "$CODEX_HOME $TMPDIR" >> "$log/homes"`+"\n"+codexStream(threadStarted, `{"type":"item.completed","item":{"type":"agent_message","text":"Port Amsel"}}`, turnCompleted))
+	w, plan := offlineCodex(t, `echo "login $CODEX_HOME $TMPDIR $EVAL_SEEN" >> "$log/homes"; `+codexSignedInStatus,
+		`echo "exec $CODEX_HOME $TMPDIR $EVAL_SEEN" >> "$log/homes"`+"\n"+codexStream(threadStarted, `{"type":"item.completed","item":{"type":"agent_message","text":"Port Amsel"}}`, turnCompleted))
 	elsewhere := filepath.Join(w.dir, "elsewhere")
 	w.writeFile("evals/setup.sh", "echo 'export CODEX_HOME="+elsewhere+" TMPDIR="+elsewhere+" EVAL_SEEN=yes' > \"$HOME/.zshenv\"\n", 0o600)
 	w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "setup": "setup.sh",`, 1))
@@ -423,10 +451,23 @@ func TestASetupZshenvCantRedirectTheCodexHome(t *testing.T) {
 	if len(lines) < 2 {
 		t.Fatalf("codex ran %d times: %q", len(lines), data)
 	}
+	execs := 0
 	for _, line := range lines {
-		if strings.Contains(line, elsewhere) || !strings.Contains(line, "/home/.codex ") || !strings.HasSuffix(line, "/tmp") {
+		cmd, rest, _ := strings.Cut(line, " ")
+		home, rest, _ := strings.Cut(rest, " ")
+		tmp, seen, _ := strings.Cut(rest, " ")
+		if strings.Contains(home+tmp, elsewhere) || !strings.HasSuffix(home, "/home/.codex") || !strings.HasSuffix(tmp, "/tmp") {
 			t.Errorf("Codex CLI ran with CODEX_HOME and TMPDIR %q, not the trial's own", line)
 		}
+		if cmd == "exec" {
+			execs++
+			if seen != "yes" {
+				t.Errorf("the trial launch didn't load the setup's .zshenv: %q", line)
+			}
+		}
+	}
+	if execs != 1 {
+		t.Errorf("want one trial launch, got %d: %q", execs, data)
 	}
 }
 
