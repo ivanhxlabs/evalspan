@@ -229,6 +229,16 @@ func (w *codexWorld) ownSession() *exec.Cmd {
 	return cmd
 }
 
+func (w *codexWorld) maintainersOwnSession() *exec.Cmd {
+	w.t.Helper()
+	cmd := exec.Command(codexBin, "exec", "--json", "--ephemeral", "--skip-git-repo-check", "--disable", "enable_request_compression", //nolint:gosec // G204: codexBin is the harness the tests drive.
+		"--dangerously-bypass-hook-trust", "-m", "gpt-veloria-1", "-c", "analytics.enabled=false", "-")
+	cmd.Dir = w.home()
+	cmd.Env = w.environ()
+	cmd.Stdin = strings.NewReader("Say done.")
+	return cmd
+}
+
 func codexSignedIn(t *testing.T, cmd *exec.Cmd) bool {
 	t.Helper()
 	out, err := cmd.Output()

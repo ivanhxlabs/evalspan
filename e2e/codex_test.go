@@ -53,9 +53,8 @@ func TestACaseRunsOnCodexCLI(t *testing.T) {
 		}
 	}
 
-	env, _ := w.runJSON("adapter", "list")
-	if !strings.Contains(string(env.Data), `"name":"claude-code","program":"","args":[],"builtIn":true,"error":{"code":"harness_not_found"`) {
-		t.Errorf("this machine is meant to have no Claude Code, but adapter list says %s", env.Data)
+	if claude := w.builtIn("claude-code"); claude.Error == nil || claude.Error.Code != "harness_not_found" {
+		t.Errorf("this machine is meant to have no Claude Code, but adapter list says %+v", claude)
 	}
 	if _, err := os.Stat(filepath.Join(w.home(), ".claude")); !os.IsNotExist(err) {
 		t.Errorf("a Codex CLI trial created the maintainer's .claude: %v", err)
@@ -225,13 +224,18 @@ func TestNothingOfTheMaintainersReachesACodexTrial(t *testing.T) {
 	}
 
 	control := newCodexWorld(t, false, "--reply", "Port Amsel")
-	control.plantPersonalSettings()
-	if !codexSignedIn(t, control.ownSession()) {
+	_, controlRan := control.plantPersonalSettings()
+	if !codexSignedIn(t, control.maintainersOwnSession()) {
 		t.Fatal("control: the maintainer's own session failed")
 	}
 	own := control.modelBodies()
-	if !strings.Contains(own, "MARK-user-instructions") {
-		t.Errorf("control: the maintainer's own session didn't send their AGENTS.md, so the trial's absence of it proves nothing")
+	for _, m := range []string{"MARK-user-instructions", "MARK-user-config"} {
+		if !strings.Contains(own, m) {
+			t.Errorf("control: the maintainer's own session didn't send %s, so its absence from the trial proves nothing", m)
+		}
+	}
+	if _, err := os.Stat(controlRan); err != nil {
+		t.Errorf("control: the maintainer's own hook didn't run, so its absence from the trial proves nothing: %v", err)
 	}
 }
 
@@ -344,14 +348,25 @@ func TestASimultaneousCodexRefreshLeavesTheMaintainerSignedIn(t *testing.T) {
 	if !codexSignedIn(t, w.ownSession()) {
 		t.Error("the maintainer isn't signed in afterwards")
 	}
-	var accepted bool
+	started, err := os.Stat(spy + ".started")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended, err := os.Stat(spy + ".ended")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !started.ModTime().Before(ownEnded) || !ownStarted.Before(ended.ModTime()) {
+		t.Fatalf("the trial (%s to %s) and the maintainer's session (%s to %s) didn't overlap", started.ModTime(), ended.ModTime(), ownStarted, ownEnded)
+	}
+	var refreshes int
 	for _, entry := range w.service.entries() {
-		if entry.Kind == "refresh" && entry.Accepted && !entry.Started.Before(released) && ownStarted.Before(entry.Time) && ownEnded.After(entry.Started) {
-			accepted = true
+		if entry.Kind == "refresh" && !entry.Started.Before(released) && entry.Started.Before(ended.ModTime()) && entry.Time.After(started.ModTime()) {
+			refreshes++
 		}
 	}
-	if !accepted {
-		t.Fatalf("no accepted refresh overlapped the trial and the maintainer's own session (%s to %s): %+v", released, ownEnded, w.service.entries())
+	if refreshes == 0 {
+		t.Fatalf("no refresh reached the fake service while the trial ran (%s to %s): %+v", started.ModTime(), ended.ModTime(), w.service.entries())
 	}
 }
 
@@ -456,4 +471,28 @@ func TestAdapterListShowsTheBuiltInCodexCLI(t *testing.T) {
 	if text := w.run("adapter", "list").stdout; !strings.Contains(text, "codex-cli (built-in)") || !strings.Contains(text, "harness: Codex CLI") {
 		t.Errorf("plain list:\n%s", text)
 	}
+
+	without := newSandbox(t)
+	if codex := (&codexWorld{sandbox: without}).builtIn("codex-cli"); codex.Error == nil || codex.Error.Code != "harness_not_found" || codex.Describe != nil {
+		t.Errorf("control: without Codex CLI installed, codex-cli is listed as %+v", codex)
+	}
+}
+
+func (w *codexWorld) builtIn(name string) listed {
+	w.t.Helper()
+	env, res := w.runJSON("adapter", "list")
+	if res.exit != 0 {
+		w.t.Fatalf("list: exit %d\n%s", res.exit, res.stdout)
+	}
+	var data struct {
+		Adapters []listed `json:"adapters"`
+	}
+	decodeData(w.t, env, &data)
+	for _, a := range data.Adapters {
+		if a.Name == name && a.BuiltIn {
+			return a
+		}
+	}
+	w.t.Fatalf("adapter list has no built-in %s: %s", name, env.Data)
+	return listed{}
 }
