@@ -16,6 +16,7 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/adapter"
 	"github.com/ivanhxlabs/evalspan/internal/batch"
 	"github.com/ivanhxlabs/evalspan/internal/check"
+	"github.com/ivanhxlabs/evalspan/internal/codexcli"
 	"github.com/ivanhxlabs/evalspan/internal/harness"
 	"github.com/ivanhxlabs/evalspan/internal/home"
 	"github.com/ivanhxlabs/evalspan/internal/plan"
@@ -149,13 +150,13 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 		}
 		for _, cs := range p.Cases {
 			if cs.Env != nil {
-				e := invalid("case_field_not_built", "case %s sets \"env\", which only the built-in claude-code and pi adapters support in this EvalSpan yet, and target %q uses adapter %q", cs.Ref(), t.Name, t.Adapter)
+				e := invalid("case_field_not_built", "case %s sets \"env\", which only the built-in adapters support in this EvalSpan yet, and target %q uses adapter %q", cs.Ref(), t.Name, t.Adapter)
 				e.Details = map[string]any{"name": "env", "case": cs.Ref(), "target": t.Name}
 				return nil, e
 			}
 		}
 		if t.Effort != "" {
-			e := invalid("plan_setting_not_built", "target %q sets \"effort\", which only the built-in claude-code and pi adapters support in this EvalSpan yet", t.Name)
+			e := invalid("plan_setting_not_built", "target %q sets \"effort\", which only the built-in adapters support in this EvalSpan yet", t.Name)
 			e.Details = map[string]any{"name": "effort"}
 			return nil, e
 		}
@@ -245,7 +246,7 @@ func harnessError(t plan.Target, spec harness.Spec, err error) *Error {
 	e.Details = map[string]any{"target": t.Name, "adapter": t.Adapter}
 	if p.Code == "harness_signed_out" {
 		e.Exit = exitRefused
-		e.NextAction = "Sign in to " + spec.Label + " yourself with " + spec.Binary + ", then preview again. EvalSpan never signs in for you."
+		e.NextAction = "Sign in to " + spec.Label + " yourself with " + spec.SignIn() + ", then preview again. EvalSpan never signs in for you."
 	}
 	return e
 }
@@ -327,9 +328,9 @@ func runCommand(c commandContext) int {
 }
 
 func builtInLauncher(h *harness.Harness, t plan.Target, confirmed harness.SignIn) batch.BuiltIn {
-	return func(ctx context.Context, cs plan.Case, folders *trial.Folders, harnessOutput, events io.Writer, runWithSnapshot batch.RunWithSnapshot) (err error) {
+	return func(ctx context.Context, cs plan.Case, folders *trial.Folders, evidence batch.Evidence, events io.Writer, runWithSnapshot batch.RunWithSnapshot) (err error) {
 		session, err := h.Prepare(ctx, harness.Request{Prompt: cs.Prompt, Model: t.Model, Effort: t.Effort, Env: cs.Env,
-			Folders: folders, HarnessOutput: harnessOutput})
+			Folders: folders, HarnessOutput: evidence.HarnessOutput, Save: evidence.Extra})
 		if err != nil {
 			if _, ok := errors.AsType[*harness.Problem](err); ok {
 				return &batch.SetupFailure{Message: err.Error()}
@@ -438,7 +439,17 @@ func formatPreview(p previewData) string {
 		}
 	}
 	fmt.Fprintf(&b, "\nLaunches: %d trial(s), %d judge vote(s), %d in total\n", p.Launches.Trials, p.Launches.Judge, p.Launches.Total)
-	b.WriteString("Tools granted: none\n")
+	var shellTargets []string
+	for _, target := range p.Targets {
+		if target.Adapter == codexcli.Name {
+			shellTargets = append(shellTargets, terminalText(target.Name))
+		}
+	}
+	if len(shellTargets) == 0 {
+		b.WriteString("Tools granted: none\n")
+	} else {
+		fmt.Fprintf(&b, "Tools granted: shell commands in the Codex CLI sandbox (targets: %s)\n", strings.Join(shellTargets, ", "))
+	}
 	scripts := 0
 	for _, cs := range p.Cases {
 		if cs.Setup != nil {

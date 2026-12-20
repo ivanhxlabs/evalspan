@@ -189,3 +189,13 @@ func (f *Folders) VerifiedHome() (*os.Root, error) {
 }
 
 func (f *Folders) Work() *os.Root { return f.work }
+
+func (f *Folders) MakeTemp() (string, error) {
+	if err := f.verify(); err != nil {
+		return "", err
+	}
+	if err := f.root.Mkdir("tmp", 0o700); err != nil {
+		return "", err
+	}
+	return filepath.Join(f.Root, "tmp"), nil
+}

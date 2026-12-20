@@ -158,6 +158,37 @@ type resultTrial struct {
 	Findings      []resultFinding `json:"findings"`
 }
 
+type builtInTrial struct {
+	resultTrial
+	Effort       *string `json:"effort"`
+	EffortSource *string `json:"effortSource"`
+	Usage        *struct {
+		InputTokens  *int64   `json:"inputTokens"`
+		OutputTokens *int64   `json:"outputTokens"`
+		Cost         *float64 `json:"cost"`
+		Estimated    *bool    `json:"estimated"`
+	} `json:"usage"`
+}
+
+func (s *sandbox) runBuiltIn(planPath string) (confirmedOutput, builtInTrial) {
+	s.t.Helper()
+	res := s.runAnswering("y\n", "--json", "1", "run", planPath)
+	env := parseEnvelope(s.t, res.commandOutput)
+	if !env.OK {
+		s.t.Fatalf("run failed: exit %d\n%s\n%s", res.exit, res.stdout, res.stderr)
+	}
+	var data struct {
+		Evaluations []struct {
+			Trials []builtInTrial `json:"trials"`
+		} `json:"evaluations"`
+	}
+	decodeData(s.t, env, &data)
+	if len(data.Evaluations) != 1 || len(data.Evaluations[0].Trials) != 1 {
+		s.t.Fatalf("want one trial, got %s", env.Data)
+	}
+	return res, data.Evaluations[0].Trials[0]
+}
+
 type resultFinding struct {
 	Check    string `json:"check"`
 	Expected string `json:"expected"`

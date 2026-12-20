@@ -10,6 +10,7 @@ import (
 
 	"github.com/ivanhxlabs/evalspan/internal/adapter"
 	"github.com/ivanhxlabs/evalspan/internal/claudecode"
+	"github.com/ivanhxlabs/evalspan/internal/codexcli"
 	"github.com/ivanhxlabs/evalspan/internal/harness"
 	"github.com/ivanhxlabs/evalspan/internal/home"
 	"github.com/ivanhxlabs/evalspan/internal/pi"
@@ -28,7 +29,7 @@ type adapterEntry struct {
 	Error    *errorBody           `json:"error,omitempty"`
 }
 
-var builtIns = []harness.Spec{claudecode.Spec, pi.Spec}
+var builtIns = []harness.Spec{claudecode.Spec, pi.Spec, codexcli.Spec}
 
 func builtIn(name string) (harness.Spec, bool) {
 	for _, spec := range builtIns {

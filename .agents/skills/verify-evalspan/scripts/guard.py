@@ -55,7 +55,7 @@ elif action == 'tmp':
     if open(marker).read() != run + '\n':
         fail('temporary directory does not belong to this run; refusing cleanup')
     print(tmp)
-elif action in ('ready', 'spy'):
+elif action in ('ready', 'spy', 'codex-spy'):
     process()
     ready = base + '/ready'
     owned_file(ready)
@@ -83,7 +83,18 @@ elif action in ('ready', 'spy'):
     owned_file(data['ca'])
     if subprocess.run(['/usr/bin/openssl', 'x509', '-in', data['ca'], '-noout'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
         fail('invalid fake-model CA certificate')
-    if action == 'spy':
+    if action == 'codex-spy':
+        if os.getenv('HTTPS_PROXY') != data['proxy'] or os.getenv('CODEX_CA_CERTIFICATE') != data['ca']:
+            fail('unsafe Codex environment')
+        for name, value in os.environ.items():
+            key = name.upper()
+            if value and key in ('OPENAI_API_KEY', 'CODEX_API_KEY', 'OPENAI_BASE_URL', 'CODEX_REFRESH_TOKEN_URL_OVERRIDE'):
+                fail('unsafe Codex routing variable: ' + name)
+            if key in ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY') and value != data['proxy']:
+                fail('conflicting Codex proxy: ' + name)
+            if key == 'NO_PROXY' and value and any(h.strip() not in ('127.0.0.1', 'localhost') for h in value.split(',')):
+                fail('unsafe Codex NO_PROXY: ' + value)
+    elif action == 'spy':
         if os.getenv('HTTPS_PROXY') != data['proxy'] or os.getenv('NODE_EXTRA_CA_CERTS') != data['ca']:
             fail('unsafe harness environment')
         for name, value in os.environ.items():

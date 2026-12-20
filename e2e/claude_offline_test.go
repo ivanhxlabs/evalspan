@@ -46,7 +46,7 @@ func TestClaudeRequiresTheConfirmedSignIn(t *testing.T) {
 		`{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"pro","apiProvider":"bedrock"}`,
 	} {
 		w, plan := offlineClaude(t, `if test -e "$log/checked"; then echo '`+next+`'; else touch "$log/checked"; `+signedIn+`; fi`, goodResult, "")
-		res, trial := w.runClaude(plan)
+		res, trial := w.runBuiltIn(plan)
 		if res.exit != 3 || trial.Status != "setup error" || !strings.Contains(res.terminal, "provider: firstParty") {
 			t.Fatalf("changed sign-in: exit %d, %+v", res.exit, trial)
 		}
@@ -61,7 +61,7 @@ func TestClaudeOnlyCountsFilesCreatedAfterSignIn(t *testing.T) {
 	w, plan := offlineClaude(t, `touch preflight; `+signedIn, `touch prompted; `+goodResult, "")
 	w.writeSuite("evals/geo.json", suiteWith("", `{"name":"auth","type":"file_exists","path":"preflight"},
 		{"name":"prompt","type":"file_exists","path":"prompted"}`))
-	res, trial := w.runClaude(plan)
+	res, trial := w.runBuiltIn(plan)
 	if res.exit != 1 || trial.Findings[0].Outcome != "failed" || trial.Findings[1].Outcome != "passed" {
 		t.Fatalf("exit %d, trial %+v", res.exit, trial)
 	}
@@ -73,7 +73,7 @@ func TestClaudeOversizedFinalResultInvalidatesEarlierAnswer(t *testing.T) {
 printf '{"type":"result","is_error":true,"result":"'
 dd if=/dev/zero bs=1048576 count=64 2>/dev/null | tr '\000' x
 echo '"}'`, "")
-	res, trial := w.runClaude(plan)
+	res, trial := w.runBuiltIn(plan)
 	if res.exit != 3 || trial.Status != "incomplete" || trial.Answer != nil || trial.Findings[0].Outcome != "inconclusive" || trial.Problem == "" {
 		t.Fatalf("exit %d, trial %+v", res.exit, trial)
 	}
@@ -90,7 +90,7 @@ func TestClaudeSettingsComeFromInitialization(t *testing.T) {
 	} {
 		w, plan := offlineClaude(t, signedIn, `echo '{"type":"system","subtype":"init","tools":`+tc.tools+`,"skills":[],"permissionMode":"plan"}'
 `+goodResult, "")
-		res, trial := w.runClaude(plan)
+		res, trial := w.runBuiltIn(plan)
 		if res.exit != tc.exit || tc.exit == 3 && trial.Status != "adapter error" {
 			t.Errorf("tools %s: exit %d, trial %+v", tc.tools, res.exit, trial)
 		}
@@ -110,7 +110,7 @@ func TestClaudeRepeatedResultsMustAgree(t *testing.T) {
 		{`{"is_error":false,"result":"Port Amsel","usage":{"input_tokens":1,"input_tokens":2}}`, "incomplete"},
 	} {
 		w, plan := offlineClaude(t, signedIn, goodResult+`; echo '{"type":"result",`+tc.last[1:]+`'`, "")
-		res, trial := w.runClaude(plan)
+		res, trial := w.runBuiltIn(plan)
 		if trial.Status != tc.status || (tc.status == "completed" && res.exit != 0) ||
 			(tc.status != "completed" && (res.exit != 3 || trial.Answer != nil || trial.Findings[0].Outcome != "inconclusive")) {
 			t.Errorf("%s: exit %d, trial %+v", tc.last, res.exit, trial)
@@ -123,7 +123,7 @@ func TestClaudeNeedsAnExplicitValidFinalSuccess(t *testing.T) {
 	for _, fields := range []string{``, `,"is_error":null`, `,"is_error":"false"`, `,"is_error":true,"usage":{"input_tokens":"bad"}`} {
 		w, plan := offlineClaude(t, signedIn, goodResult+`;
 echo '{"type":"result","result":"Port Amsel"`+fields+`}'`, "")
-		res, trial := w.runClaude(plan)
+		res, trial := w.runBuiltIn(plan)
 		if res.exit != 3 || trial.Answer != nil || trial.Findings[0].Outcome != "inconclusive" {
 			t.Errorf("%s: exit %d, trial %+v", fields, res.exit, trial)
 		}
@@ -239,7 +239,7 @@ func TestClaudeTmpIsShortPrivateAndRemoved(t *testing.T) {
 ls -ld "$CLAUDE_CODE_TMPDIR" | grep -q '^drwx------' || exit 1
 echo "$CLAUDE_CODE_TMPDIR" >> "$log/temps"; `
 	w, plan := offlineClaude(t, probe+signedIn, probe+goodResult, "")
-	res, trial := w.runClaude(plan)
+	res, trial := w.runBuiltIn(plan)
 	if res.exit != 0 {
 		t.Fatalf("exit %d, trial %+v", res.exit, trial)
 	}
@@ -279,7 +279,7 @@ func TestClaudeCountsCacheTokensOnlyWithKnownValidInput(t *testing.T) {
 		{`"input_tokens":9223372036854775807,"cache_read_input_tokens":1`, "adapter error", ""},
 	} {
 		w, plan := offlineClaude(t, signedIn, `echo '{"type":"result","is_error":false,"result":"Port Amsel","usage":{`+tc.usage+`}}'`, "")
-		res, trial := w.runClaude(plan)
+		res, trial := w.runBuiltIn(plan)
 		if trial.Status != tc.status || tc.input != "" && (trial.Usage == nil || asJSON(trial.Usage.InputTokens) != tc.input) {
 			t.Errorf("usage %s: %s", tc.usage, res.stdout)
 		}
@@ -291,7 +291,7 @@ func TestClaudeKeepsUsageWhenModelsConflict(t *testing.T) {
 	w, plan := offlineClaude(t, signedIn, `echo '{"type":"assistant","message":{"model":"a"}}'
 echo '{"type":"assistant","message":{"model":"b"}}'
 echo '{"type":"result","is_error":false,"result":"Port Amsel","usage":{"input_tokens":8,"output_tokens":2},"total_cost_usd":0.01}'`, "")
-	res, trial := w.runClaude(plan)
+	res, trial := w.runBuiltIn(plan)
 	u := trial.Usage
 	if res.exit != 3 || trial.Status != "adapter error" || u == nil || u.Cost == nil || *u.Cost != 0.01 || u.InputTokens == nil || *u.InputTokens != 8 || u.OutputTokens == nil || *u.OutputTokens != 2 {
 		t.Fatalf("exit %d, trial %+v, usage %+v", res.exit, trial, u)
@@ -318,7 +318,7 @@ ln -s "$(readlink "$HOME/.claude")" "$log/other/.claude"
 mv "$HOME" "$HOME.old"
 ln -s "$log/other" "$HOME"
 `+goodResult, "")
-	res, trial := w.runClaude(plan)
+	res, trial := w.runBuiltIn(plan)
 	if res.exit != 3 || trial.Status != "adapter error" {
 		t.Fatalf("replaced home: exit %d, %+v", res.exit, trial)
 	}
@@ -332,7 +332,7 @@ func TestClaudeReportsBothExecutionAndCleanupFailures(t *testing.T) {
 	w, plan := offlineClaude(t, signedIn, `rm "$HOME/.claude"; mkdir "$HOME/.claude"
 echo '{"type":"result","is_error":true,"result":"MARK-failed"}'
 exit 1`, "")
-	res, trial := w.runClaude(plan)
+	res, trial := w.runBuiltIn(plan)
 	data, err := os.ReadFile(filepath.Join(w.bin, "prompts"))
 	home := strings.TrimSpace(string(data))
 	if res.exit != 3 || err != nil || home == "" || !strings.Contains(trial.Problem, home+"/.claude") || !strings.Contains(trial.Problem, "MARK-failed") {
@@ -348,7 +348,7 @@ func TestClaudeDescendantCannotKeepTheTrialOpen(t *testing.T) {
 			w, plan := offlineClaude(t, signedIn, `(sleep 0.6; touch "$log/survived"; sleep 15) &
 `+goodResult+`; exit `+code, "")
 			start := time.Now()
-			res, trial := w.runClaude(plan)
+			res, trial := w.runBuiltIn(plan)
 			assertTrialRemoved(t, w)
 			if res.exit != 3 || trial.Answer != nil || trial.Status != "incomplete" || time.Since(start) > 10*time.Second ||
 				code != "0" && !strings.Contains(trial.Problem, "exit status "+code) {
@@ -378,7 +378,7 @@ func TestClaudeNeverPromptsWithoutAnInitialWorkspace(t *testing.T) {
 				t.Skip("root can read a directory even with mode 000")
 			}
 			w, plan := offlineClaude(t, tc.auth, goodResult, "")
-			res, trial := w.runClaude(plan)
+			res, trial := w.runBuiltIn(plan)
 			log, err := os.ReadFile(filepath.Join(w.bin, "prompts"))
 			if err != nil && !os.IsNotExist(err) {
 				t.Fatal(err)

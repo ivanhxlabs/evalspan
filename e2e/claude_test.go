@@ -18,7 +18,7 @@ func TestACaseRunsOnClaudeCode(t *testing.T) {
 	w := newClaudeWorld(t, false, "--reply", "The capital of Veloria is Port Amsel.", "--input-tokens", "11", "--output-tokens", "5")
 	planPath := w.writePlan("plan.json", claudePlan(w.writeSuite("evals/geo.json", claudeSuite), `, "effort": "low"`))
 
-	res, trial := w.runClaude(planPath)
+	res, trial := w.runBuiltIn(planPath)
 	if res.exit != 0 || trial.Status != "completed" {
 		t.Fatalf("exit %d, trial %+v\n%s", res.exit, trial, res.stderr)
 	}
@@ -54,7 +54,7 @@ func TestACaseRunsOnClaudeCode(t *testing.T) {
 
 	control := newClaudeWorld(t, false, "--reply", "The capital of Veloria is Lindmark.")
 	planPath = control.writePlan("plan.json", claudePlan(control.writeSuite("evals/geo.json", claudeSuite), ""))
-	res, trial = control.runClaude(planPath)
+	res, trial = control.runBuiltIn(planPath)
 	if res.exit != 1 || trial.Findings[0].Outcome != "failed" || trial.Effort != nil {
 		t.Errorf("control: exit %d, trial %+v", res.exit, trial)
 	}
@@ -74,8 +74,8 @@ func TestTheTrialHomeHasAShortRandomNameInTheTemporaryFolder(t *testing.T) {
 	w := newClaudeWorld(t, false, "--reply", "Port Amsel")
 	spy := w.spyOnClaude()
 	planPath := w.writePlan("plan.json", claudePlan(w.writeSuite("evals/geo.json", claudeSuite), ""))
-	w.runClaude(planPath)
-	w.runClaude(planPath)
+	w.runBuiltIn(planPath)
+	w.runBuiltIn(planPath)
 
 	tmp, err := filepath.EvalSymlinks(w.env["TMPDIR"])
 	if err != nil {
@@ -117,7 +117,7 @@ func TestATemporaryFolderThatNamesTheEvaluationIsNotUsed(t *testing.T) {
 	}
 	w.env["TMPDIR"] = named
 	planPath := w.writePlan("plan.json", claudePlan(w.writeSuite("evals/geo.json", claudeSuite), ""))
-	res, trial := w.runClaude(planPath)
+	res, trial := w.runBuiltIn(planPath)
 	if res.exit != 0 {
 		t.Fatalf("exit %d, %+v", res.exit, trial)
 	}
@@ -141,7 +141,7 @@ func TestSignInIsLinkedForTheTrialAndUnlinkedAfterwards(t *testing.T) {
 	spy := w.spyOnClaude()
 	before := w.credentials()
 	planPath := w.writePlan("plan.json", claudePlan(w.writeSuite("evals/geo.json", claudeSuite), ""))
-	res, trial := w.runClaude(planPath)
+	res, trial := w.runBuiltIn(planPath)
 	if res.exit != 0 || trial.Status != "completed" {
 		t.Fatalf("exit %d, trial %+v", res.exit, trial)
 	}
@@ -209,7 +209,7 @@ func TestSetupThatCreatesASignInPathStopsTheLaunch(t *testing.T) {
 			w.writeFile("evals/setup.sh", tc.script, 0o600)
 			suite := strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "setup": "setup.sh",`, 1)
 			planPath := w.writePlan("plan.json", claudePlan(w.writeSuite("evals/geo.json", suite), ""))
-			res, trial := w.runClaude(planPath)
+			res, trial := w.runBuiltIn(planPath)
 			if res.exit != tc.exit || trial.Status != tc.status {
 				t.Fatalf("exit %d, trial %+v", res.exit, trial)
 			}
@@ -325,7 +325,7 @@ func TestNothingOfTheMaintainersReachesTheTrial(t *testing.T) {
 	w := newClaudeWorld(t, false, "--reply", "Port Amsel")
 	marks, ran := w.plantPersonalSettings()
 	planPath := w.writePlan("plan.json", claudePlan(w.writeSuite("evals/geo.json", claudeSuite), ""))
-	res, trial := w.runClaude(planPath)
+	res, trial := w.runBuiltIn(planPath)
 	if res.exit != 0 {
 		t.Fatalf("exit %d, %+v", res.exit, trial)
 	}
@@ -356,7 +356,7 @@ func TestOnlyAllowlistedVariablesAndTheCasesEvalValuesArrive(t *testing.T) {
 	w.env["LC_ALL"] = "C"
 	suite := strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "env": {"EVAL_REGION": "north", "EVAL_EMPTY": ""},`, 1)
 	planPath := w.writePlan("plan.json", claudePlan(w.writeSuite("evals/geo.json", suite), ""))
-	res, trial := w.runClaude(planPath)
+	res, trial := w.runBuiltIn(planPath)
 	if res.exit != 0 {
 		t.Fatalf("exit %d, %+v", res.exit, trial)
 	}
@@ -426,7 +426,7 @@ func TestClaudeCodeStartsFromTheTrialsZshEnvironment(t *testing.T) {
 			w.writeFile("evals/setup.sh", tc.setup, 0o600)
 			suite := strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "setup": "setup.sh",`, 1)
 			planPath := w.writePlan("plan.json", claudePlan(w.writeSuite("evals/geo.json", suite), ""))
-			res, trial := w.runClaude(planPath)
+			res, trial := w.runBuiltIn(planPath)
 			if res.exit != 0 {
 				t.Fatalf("exit %d, %+v", res.exit, trial)
 			}
@@ -521,7 +521,7 @@ func TestAReportedModelThatDiffersFromThePlanIsShown(t *testing.T) {
 			t.Parallel()
 			w := newClaudeWorld(t, false, "--reply", "Port Amsel", "--reply-model", tc.served)
 			planPath := w.writePlan("plan.json", claudePlan(w.writeSuite("evals/geo.json", claudeSuite), ""))
-			res, trial := w.runClaude(planPath)
+			res, trial := w.runBuiltIn(planPath)
 			want := tc.served
 			if want == "" {
 				want = "claude-veloria-1"
@@ -616,7 +616,7 @@ func TestAModelThatNeverAnsweredIsNotReported(t *testing.T) {
 	t.Parallel()
 	w := newClaudeWorld(t, false, "--refuse-model-calls")
 	planPath := w.writePlan("plan.json", claudePlan(w.writeSuite("evals/geo.json", claudeSuite), ""))
-	res, trial := w.runClaude(planPath)
+	res, trial := w.runBuiltIn(planPath)
 	if res.exit != 3 || trial.Status != "incomplete" {
 		t.Fatalf("exit %d, trial %+v", res.exit, trial)
 	}
@@ -640,7 +640,7 @@ func TestHarnessStderrStaysOutOfTheResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	planPath := w.writePlan("plan.json", claudePlan(w.writeSuite("evals/geo.json", claudeSuite), ""))
-	res, trial := w.runClaude(planPath)
+	res, trial := w.runBuiltIn(planPath)
 	if res.exit != 3 || trial.Status != "incomplete" || trial.Problem == "" {
 		t.Fatalf("exit %d, trial %+v", res.exit, trial)
 	}
@@ -714,7 +714,7 @@ func TestALinkTheTrialReplacedIsLeftAlone(t *testing.T) {
 				t.Fatal(err)
 			}
 			planPath := w.writePlan("plan.json", claudePlan(w.writeSuite("evals/geo.json", claudeSuite), ""))
-			res, trial := w.runClaude(planPath)
+			res, trial := w.runBuiltIn(planPath)
 			data, err := os.ReadFile(record)
 			if err != nil {
 				t.Fatal(err)
@@ -789,7 +789,7 @@ func TestAKnownTokenCountIsKeptWhenTheOtherIsMissing(t *testing.T) {
 		`{"type":"result","subtype":"success","is_error":false,"result":"Port Amsel","terminal_reason":"completed","usage":{"output_tokens":5}}`,
 	)
 	planPath := w.writePlan("plan.json", claudePlan(w.writeSuite("evals/geo.json", claudeSuite), ""))
-	res, trial := w.runClaude(planPath)
+	res, trial := w.runBuiltIn(planPath)
 	if res.exit != 0 || trial.Status != "completed" {
 		t.Fatalf("exit %d, trial %+v", res.exit, trial)
 	}
@@ -822,7 +822,7 @@ func TestAnUnreadableStreamLineMeansTheOutputWasNotCaptured(t *testing.T) {
 				`{"type":"result","subtype":"success","is_error":false,"result":"Port Amsel","terminal_reason":"completed","usage":{"input_tokens":1,"output_tokens":1},"total_cost_usd":0}`,
 			)
 			planPath := w.writePlan("plan.json", claudePlan(w.writeSuite("evals/geo.json", claudeSuite), ""))
-			res, trial := w.runClaude(planPath)
+			res, trial := w.runBuiltIn(planPath)
 			if res.exit != tc.exit || trial.Status != tc.status {
 				t.Errorf("exit %d, trial %+v", res.exit, trial)
 			}
@@ -880,7 +880,7 @@ func TestAdapterListShowsTheBuiltInClaudeCode(t *testing.T) {
 	}
 	data.Adapters = nil
 	decodeData(t, env, &data)
-	if len(data.Adapters) != 2 || data.Adapters[0].Name != "claude-code" || data.Adapters[1].Name != "pi" {
+	if len(data.Adapters) != 3 || data.Adapters[0].Name != "claude-code" || data.Adapters[1].Name != "pi" || data.Adapters[2].Name != "codex-cli" {
 		t.Errorf("control: list = %s", env.Data)
 	}
 	for _, a := range data.Adapters {
@@ -899,7 +899,7 @@ func TestALaterFailedResultLeavesNoAnswer(t *testing.T) {
 		`{"type":"result","subtype":"error_during_execution","is_error":true,"result":"it broke","terminal_reason":"api_error","usage":{"input_tokens":1,"output_tokens":1},"total_cost_usd":0}`,
 	)
 	planPath := w.writePlan("plan.json", claudePlan(w.writeSuite("evals/geo.json", claudeSuite), ""))
-	res, trial := w.runClaude(planPath)
+	res, trial := w.runBuiltIn(planPath)
 	if res.exit != 3 || trial.Answer != nil || trial.Findings[0].Outcome != "inconclusive" {
 		t.Errorf("exit %d, answer %v, finding %+v", res.exit, trial.Answer, trial.Findings[0])
 	}
@@ -910,7 +910,7 @@ func TestCaseEnvironmentValuesAreNeverSaved(t *testing.T) {
 	w := newClaudeWorld(t, false, "--reply", "Port Amsel")
 	suite := strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "env": {"EVAL_TOKEN": "MARK-env-value"},`, 1)
 	planPath := w.writePlan("plan.json", claudePlan(w.writeSuite("evals/geo.json", suite), ""))
-	res, trial := w.runClaude(planPath)
+	res, trial := w.runBuiltIn(planPath)
 	if res.exit != 0 {
 		t.Fatalf("exit %d, %+v", res.exit, trial)
 	}
@@ -959,7 +959,7 @@ func TestASetupScriptThatLeavesAProcessRunningStillLaunches(t *testing.T) {
 			suite := strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "setup": "setup.sh",`, 1)
 			planPath := w.writePlan("plan.json", claudePlan(w.writeSuite("evals/geo.json", suite), ""))
 			start := time.Now()
-			res, trial := w.runClaude(planPath)
+			res, trial := w.runBuiltIn(planPath)
 			if res.exit != 0 || trial.Status != "completed" {
 				t.Fatalf("exit %d, trial %+v", res.exit, trial)
 			}
@@ -976,7 +976,7 @@ func TestATrialWritesIntoTheMaintainersOwnClaudeFolder(t *testing.T) {
 	backups := filepath.Join(w.home(), ".claude", "backups")
 	w.writeHome(".claude/backups/.claude.json.backup.1700000000000", `{"maintainer": "own"}`)
 	planPath := w.writePlan("plan.json", claudePlan(w.writeSuite("evals/geo.json", claudeSuite), ""))
-	if res, trial := w.runClaude(planPath); res.exit != 0 {
+	if res, trial := w.runBuiltIn(planPath); res.exit != 0 {
 		t.Fatalf("exit %d, trial %+v", res.exit, trial)
 	}
 	entries, err := os.ReadDir(backups)

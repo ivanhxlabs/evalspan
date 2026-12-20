@@ -90,6 +90,7 @@ type serviceEntry struct {
 	Started    time.Time       `json:"started"`
 	Authorized bool            `json:"authorized"`
 	Accepted   bool            `json:"accepted"`
+	Error      string          `json:"error"`
 	Path       string          `json:"path"`
 	Host       string          `json:"host"`
 	Body       json.RawMessage `json:"body"`
@@ -170,8 +171,6 @@ func neutralTemp(t *testing.T) string {
 	return real
 }
 
-func (w *claudeWorld) home() string { return w.env["HOME"] }
-
 func (w *claudeWorld) signIn(expired bool) {
 	w.t.Helper()
 	expires := int64(4102444800000)
@@ -215,18 +214,6 @@ func (w *claudeWorld) security(args ...string) string {
 		w.t.Fatalf("security %s: %v\n%s", args[0], err, out)
 	}
 	return string(out)
-}
-
-func (w *claudeWorld) writeHome(rel, content string) string {
-	w.t.Helper()
-	p := filepath.Join(w.home(), rel)
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		w.t.Fatal(err)
-	}
-	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
-		w.t.Fatal(err)
-	}
-	return p
 }
 
 func (w *claudeWorld) credentials() string {
@@ -294,39 +281,6 @@ func claudePlan(suite string, extra string) string {
   "suites": {"geo": {"format": "evalspan", "file": "` + suite + `"}},
   "targets": {"claude": {"adapter": "claude-code", "model": "claude-veloria-1"` + extra + `}}
 }`
-}
-
-type claudeTrial struct {
-	resultTrial
-	Effort       *string `json:"effort"`
-	EffortSource *string `json:"effortSource"`
-	Usage        *struct {
-		InputTokens  *int64   `json:"inputTokens"`
-		OutputTokens *int64   `json:"outputTokens"`
-		Cost         *float64 `json:"cost"`
-		Estimated    *bool    `json:"estimated"`
-	} `json:"usage"`
-}
-
-func (w *claudeWorld) runClaude(planPath string) (confirmedOutput, claudeTrial) {
-	w.t.Helper()
-	res := w.runAnswering("y\n", "--json", "1", "run", planPath)
-	env := parseEnvelope(w.t, res.commandOutput)
-	if !env.OK {
-		w.t.Fatalf("run failed: exit %d\n%s\n%s", res.exit, res.stdout, res.stderr)
-	}
-	var data struct {
-		Evaluations []struct {
-			Trials []claudeTrial `json:"trials"`
-		} `json:"evaluations"`
-	}
-	if err := json.Unmarshal(env.Data, &data); err != nil {
-		w.t.Fatal(err)
-	}
-	if len(data.Evaluations) != 1 || len(data.Evaluations[0].Trials) != 1 {
-		w.t.Fatalf("want one trial, got %s", env.Data)
-	}
-	return res, data.Evaluations[0].Trials[0]
 }
 
 func (w *claudeWorld) lastModelCall() map[string]any {

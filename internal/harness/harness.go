@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -34,6 +36,16 @@ type Spec struct {
 	ParseStatus                         func(string, []byte) (SignIn, error)
 	Args                                func(Request) (args []string, stdin string)
 	NewStream                           func(version, effort string, events io.Writer) Stream
+	VersionPattern                      *regexp.Regexp
+	SignInCommand                       string
+	UnreadableStatus                    string
+	LinkTarget                          func(rel string, getenv func(string) string) (string, error)
+	OwnDirs                             []string
+	HomeVars                            map[string]string
+	TrialTemp                           bool
+	BypassLoopbackProxy                 bool
+	StatusOnStderr                      bool
+	Prelaunch                           func(req Request, stream Stream) (args []string, stop func() error, err error)
 }
 
 type Stream interface {
@@ -57,6 +69,8 @@ type Request struct {
 	Env           map[string]string
 	Folders       *trial.Folders
 	HarnessOutput io.Writer
+	Save          func(name string, src io.Reader) error
+	Extra         []string
 }
 
 type Problem struct {
@@ -115,12 +129,23 @@ func (s Spec) Find(getenv func(string) string) (*Harness, error) {
 		return nil, &Problem{Code: "harness_unusable", Message: fmt.Sprintf("%s --version failed: %v", s.Binary, err)}
 	}
 	out := strings.TrimSpace(string(version.Bytes()))
-	m := versionPattern.FindStringSubmatch(out)
+	pattern := versionPattern
+	if s.VersionPattern != nil {
+		pattern = s.VersionPattern
+	}
+	m := pattern.FindStringSubmatch(out)
 	if m == nil {
 		return nil, &Problem{Code: "harness_unusable", Message: fmt.Sprintf("%s --version printed %.80q, not a version", s.Binary, out)}
 	}
 	h.Version = m[1]
 	return h, nil
+}
+
+func (s Spec) SignIn() string {
+	if s.SignInCommand != "" {
+		return s.SignInCommand
+	}
+	return s.Binary
 }
 
 func (h *Harness) baseEnv(home string) []string {
@@ -201,6 +226,54 @@ func (l homeLink) remove() error {
 	return l.parent.Remove(name)
 }
 
+func (t *trialHome) own(rel string) error {
+	if err := t.root.MkdirAll(filepath.Dir(rel), 0o700); err != nil {
+		return err
+	}
+	if err := t.root.Mkdir(rel, 0o700); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return pathTaken(rel)
+		}
+		return err
+	}
+	return nil
+}
+
+func (t *trialHome) clearExceptLinks(rel string) error {
+	path := filepath.Join(t.dir, rel)
+	var dir *os.Root
+	keep := map[string]bool{}
+	for _, l := range t.links {
+		if filepath.Dir(l.path) != path {
+			continue
+		}
+		dir = l.parent
+		if err := fileio.VerifyDirectory(path, dir); err != nil {
+			return err
+		}
+		name := filepath.Base(l.path)
+		if target, err := dir.Readlink(name); err != nil || target != l.target {
+			return errors.Join(fmt.Errorf("%s isn't the link EvalSpan made any more", l.path), err)
+		}
+		keep[name] = true
+	}
+	if dir == nil {
+		return fmt.Errorf("no sign-in link was created in %s", path)
+	}
+	entries, err := fs.ReadDir(dir.FS(), ".")
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if !keep[entry.Name()] {
+			if err := dir.RemoveAll(entry.Name()); err != nil {
+				return err
+			}
+		}
+	}
+	return fileio.VerifyDirectory(path, dir)
+}
+
 func (t *trialHome) unlink() error {
 	var errs []error
 	for _, l := range t.links {
@@ -213,6 +286,7 @@ type Prepared struct {
 	h          *Harness
 	home       *trialHome
 	privateTmp string
+	trialTmp   string
 	req        Request
 	SignIn     SignIn
 	removed    bool
@@ -238,8 +312,24 @@ func (h *Harness) Prepare(ctx context.Context, req Request) (*Prepared, error) {
 			return fail(err)
 		}
 	}
+	if h.TrialTemp {
+		if p.trialTmp, err = req.Folders.MakeTemp(); err != nil {
+			return fail(err)
+		}
+	}
+	for _, rel := range h.OwnDirs {
+		if err := home.own(rel); err != nil {
+			return fail(err)
+		}
+	}
 	for _, rel := range h.Links {
-		if err := home.link(rel, realHome+"/"+rel); err != nil {
+		target := realHome + "/" + rel
+		if h.LinkTarget != nil {
+			if target, err = h.LinkTarget(rel, h.Getenv); err != nil {
+				return fail(err)
+			}
+		}
+		if err := home.link(rel, target); err != nil {
 			return fail(err)
 		}
 	}
@@ -249,10 +339,15 @@ func (h *Harness) Prepare(ctx context.Context, req Request) (*Prepared, error) {
 	}
 	p.SignIn = signIn
 	if !signIn.LoggedIn {
-		return fail(&Problem{Code: "harness_signed_out", Message: h.Label + " reports that it isn't signed in from the trial home. Sign in with " + h.Binary + ", then run again"})
+		return fail(&Problem{Code: "harness_signed_out", Message: h.Label + " reports that it isn't signed in from the trial home. Sign in with " + h.SignIn() + ", then run again"})
+	}
+	for _, rel := range h.OwnDirs {
+		if err := home.clearExceptLinks(rel); err != nil {
+			return fail(&Problem{Code: "signin_path_taken", Message: fmt.Sprintf("%s in the trial home couldn't be reset to only the sign-in link after the sign-in check: %v", rel, err)})
+		}
 	}
 	if h.CheckModel != nil {
-		if err := h.CheckModel(req.Model, func(args ...string) ([]byte, error) { return p.probe(ctx, args...) }); err != nil {
+		if err := h.CheckModel(req.Model, func(args ...string) ([]byte, error) { return p.capture(ctx, false, args...) }); err != nil {
 			return fail(err)
 		}
 	}
@@ -269,7 +364,7 @@ func (h *Harness) CheckSignIn(ctx context.Context, folders *trial.Folders, model
 
 func (p *Prepared) env() []string {
 	env := p.h.baseEnv(p.home.dir)
-	env = append(env, "TMPDIR="+p.req.Folders.Root, "SHELL="+p.h.Zsh)
+	env = append(env, "TMPDIR="+p.tmpdir(), "SHELL="+p.h.Zsh)
 	if p.privateTmp != "" {
 		env = append(env, p.h.PrivateTempVar+"="+p.privateTmp)
 	}
@@ -279,8 +374,23 @@ func (p *Prepared) env() []string {
 	return env
 }
 
+func (p *Prepared) tmpdir() string {
+	if p.trialTmp != "" {
+		return p.trialTmp
+	}
+	return p.req.Folders.Root
+}
+
 func (p *Prepared) launch(ctx context.Context, args ...string) *exec.Cmd {
-	all := append([]string{"-c", `unset PI_CODING_AGENT_DIR CLAUDE_CONFIG_DIR EVALSPAN_HOME && export HOME="$1" && shift && exec "$@"`, "launch", p.home.dir, p.h.Program}, args...)
+	script := `unset PI_CODING_AGENT_DIR CLAUDE_CONFIG_DIR EVALSPAN_HOME && export HOME="$1" TMPDIR="$2"`
+	names := slices.Sorted(maps.Keys(p.h.HomeVars))
+	for _, name := range names {
+		script += " " + name + `="$1/` + p.h.HomeVars[name] + `"`
+	}
+	if p.h.BypassLoopbackProxy {
+		script += ` && export NO_PROXY="127.0.0.1${NO_PROXY:+,$NO_PROXY}${no_proxy:+,$no_proxy}" && export no_proxy="$NO_PROXY"`
+	}
+	all := append([]string{"-c", script + ` && shift 2 && exec "$@"`, "launch", p.home.dir, p.tmpdir(), p.h.Program}, args...)
 	cmd := exec.CommandContext(ctx, p.h.Zsh, all...) //nolint:gosec // G204: the trial starts the selected harness from the trial's shell environment.
 	cmd.Dir = p.req.Folders.Workspace
 	cmd.Env = p.env()
@@ -290,7 +400,7 @@ func (p *Prepared) launch(ctx context.Context, args ...string) *exec.Cmd {
 	return cmd
 }
 
-func (p *Prepared) probe(parent context.Context, args ...string) ([]byte, error) {
+func (p *Prepared) capture(parent context.Context, stderr bool, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(parent, statusTimeout)
 	defer cancel()
 	cmd := p.launch(ctx, args...)
@@ -298,6 +408,9 @@ func (p *Prepared) probe(parent context.Context, args ...string) ([]byte, error)
 	out := &capture.Buffer{Limit: maxCommandOutput, OnTruncate: cancel}
 	cmd.Stdout = out
 	cmd.Stderr = io.Discard
+	if stderr {
+		cmd.Stdout, cmd.Stderr = io.Discard, out
+	}
 	err := cmd.Run()
 	if parent.Err() != nil {
 		return nil, parent.Err()
@@ -314,7 +427,7 @@ func (p *Prepared) probe(parent context.Context, args ...string) ([]byte, error)
 func (p *Prepared) status(ctx context.Context) (SignIn, error) {
 	args := p.h.StatusArgs(p.req.Model)
 	name := p.h.Binary + " " + strings.Join(args, " ")
-	out, err := p.probe(ctx, args...)
+	out, err := p.capture(ctx, p.h.StatusOnStderr, args...)
 	if err != nil {
 		if _, ok := errors.AsType[*exec.ExitError](err); !ok {
 			return SignIn{}, err
@@ -329,7 +442,11 @@ func (p *Prepared) status(ctx context.Context) (SignIn, error) {
 		if errors.As(err, &exitErr) {
 			return SignIn{}, &Problem{Code: "harness_signed_out", Message: fmt.Sprintf("%s exited with status %d from the trial home", name, exitErr.ExitCode())}
 		}
-		return SignIn{}, &Problem{Code: "harness_signed_out", Message: name + " didn't report whether it is signed in"}
+		code := "harness_signed_out"
+		if p.h.UnreadableStatus != "" {
+			code = p.h.UnreadableStatus
+		}
+		return SignIn{}, &Problem{Code: code, Message: name + " didn't report whether it is signed in"}
 	}
 	s.LoggedIn = s.LoggedIn && err == nil
 	return s, nil
@@ -351,19 +468,27 @@ func (p *Prepared) Close() error {
 }
 
 func (p *Prepared) Run(ctx context.Context, events io.Writer) error {
+	tr := p.h.NewStream(p.h.Version, p.req.Effort, events)
+	stop := func() error { return nil }
+	if p.h.Prelaunch != nil {
+		extra, stopPrelaunch, err := p.h.Prelaunch(p.req, tr)
+		if err != nil {
+			return err
+		}
+		p.req.Extra, stop = extra, stopPrelaunch
+	}
 	args, stdin := p.h.Args(p.req)
 	cmd := p.launch(ctx, args...)
 	cmd.Stdin = strings.NewReader(stdin)
 	reader, writer, err := os.Pipe()
 	if err != nil {
-		return err
+		return errors.Join(err, stop())
 	}
 	cmd.Stdout = writer
 	if err := cmd.Start(); err != nil {
-		return errors.Join(err, writer.Close(), reader.Close())
+		return errors.Join(err, writer.Close(), reader.Close(), stop())
 	}
 	closeErr := writer.Close()
-	tr := p.h.NewStream(p.h.Version, p.req.Effort, events)
 	scanned := make(chan error, 1)
 	go func() {
 		stream := io.TeeReader(reader, p.req.HarnessOutput)
@@ -394,5 +519,6 @@ func (p *Prepared) Run(ctx context.Context, events io.Writer) error {
 	if deadlineErr == nil {
 		scanErr = errors.Join(scanErr, reader.Close())
 	}
+	scanErr = errors.Join(scanErr, stop())
 	return tr.Finish(ctx.Err(), scanErr, waitErr)
 }

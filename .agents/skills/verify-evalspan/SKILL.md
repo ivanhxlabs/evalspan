@@ -1,13 +1,13 @@
 ---
 name: verify-evalspan
-description: Drive the real `evalspan` CLI (Go executable from cmd/evalspan) in a disposable sandbox and capture stdout, stderr, exit codes, what the terminal showed, the saved registry and batch folders, and what the fake model service received as proof. Use when you need to show that an EvalSpan command behaves as the spec says (adapter register, list, remove, preview, run with its confirmation, show, the built-in claude-code and pi adapters and their trial homes, --json 1 output, EVALSPAN_HOME handling), before claiming a CLI change works, or when reproducing a reported CLI bug.
+description: Drive the real `evalspan` CLI (Go executable from cmd/evalspan) in a disposable sandbox and capture stdout, stderr, exit codes, what the terminal showed, the saved registry and batch folders, and what the fake model service received as proof. Use when you need to show that an EvalSpan command behaves as the spec says (adapter register, list, remove, preview, run with its confirmation, show, the built-in claude-code, pi and codex-cli adapters and their trial homes, --json 1 output, EVALSPAN_HOME handling), before claiming a CLI change works, or when reproducing a reported CLI bug.
 ---
 
 # Verify EvalSpan
 
-EvalSpan is a Go command-line tool. Its only user surface today is the `evalspan` executable: `adapter list`, `adapter register NAME PROGRAM [ARG...]`, `adapter remove NAME`, `preview PLAN`, `run PLAN` (asks on the terminal), `show ID`, `--json 1` and `--help`. A plan target can name the built-in `claude-code` or `pi` adapter. No server, dashboard or TUI exists yet. `resume`, `stop`, `delete`, the `codex-cli` built-in adapter and the dashboard are in [the spec](../../../docs/first-release-spec.md) but aren't built; don't try to verify them.
+EvalSpan is a Go command-line tool. Its only user surface today is the `evalspan` executable: `adapter list`, `adapter register NAME PROGRAM [ARG...]`, `adapter remove NAME`, `preview PLAN`, `run PLAN` (asks on the terminal), `show ID`, `--json 1` and `--help`. A plan target can name the built-in `claude-code`, `pi` or `codex-cli` adapter. No server, dashboard or TUI exists yet. `resume`, `stop`, `delete` and the dashboard are in [the spec](../../../docs/first-release-spec.md) but aren't built; don't try to verify them.
 
-A second executable, `scripted-adapter` (cmd/scripted-adapter), replays a JSON fixture in place of a harness: `describe` prints the fixture's reply, and `run` reads EvalSpan's request on stdin and prints the fixture's events. It is the fake for every registered-adapter path. A third, `fake-model` (cmd/fake-model), is the fake model service EvalSpan ships: run the installed harness offline against it through `verify.sh claude` ([Claude Code](features/claude-code.md)) or `verify.sh pi` ([Pi](features/pi.md)). Never register a real harness (pi, Codex CLI, Claude Code), sign one in for real, or run anything that reaches a real model; AGENTS.md requires explicit permission for that.
+A second executable, `scripted-adapter` (cmd/scripted-adapter), replays a JSON fixture in place of a harness: `describe` prints the fixture's reply, and `run` reads EvalSpan's request on stdin and prints the fixture's events. It is the fake for every registered-adapter path. A third, `fake-model` (cmd/fake-model), is the fake model service EvalSpan ships: run the installed harness offline against it through `verify.sh claude` ([Claude Code](features/claude-code.md)), `verify.sh pi` ([Pi](features/pi.md)) or `verify.sh codex` ([Codex CLI](features/codex-cli.md)). Never register a real harness (pi, Codex CLI, Claude Code), sign one in for real, or run anything that reaches a real model; AGENTS.md requires explicit permission for that.
 
 Everything goes through [`scripts/verify.sh`](scripts/verify.sh) (executable, run it from the repo root). Each run lives in its own directory under `/tmp/evalspan-verify/<id>/` (override with `EVALSPAN_VERIFY_ROOT`, which must be outside any Git repository), so parallel runs never share state and the maintainer's `~/.evalspan` is never touched.
 
@@ -103,6 +103,14 @@ Starts the fake model service in the background, gives `$RUN/sandbox/home` a fak
 ## Pi
 
 `verify.sh pi "$RUN" --reply "Port Amsel"` starts the guarded fake service in a fresh run, installs only Pi and Node on the sandbox harness PATH and creates an invented OpenAI sign-in. Follow [features/pi.md](features/pi.md) for the plan, isolation probes, fake request log and concurrent refresh.
+
+## Codex CLI
+
+```sh
+.agents/skills/verify-evalspan/scripts/verify.sh codex "$RUN" --reply "The capital of Veloria is Port Amsel."
+```
+
+Starts the fake model service in the background, writes a fake ChatGPT sign-in for it to `$RUN/sandbox/home/.codex/auth.json`, and puts a spy in front of the installed `codex` (or `CODEX_BIN`) on the sandbox PATH, with no `claude` there. From then on every step's environment also has `USER=maintainer`, `HTTPS_PROXY` and `CODEX_CA_CERTIFICATE` pointing at the fake service. It records requests in `$RUN/evidence/fake-model.log`, and the spy records each launch in `$RUN/evidence/codex-spy.log`. Each harness needs its own run: start a new one with `verify.sh launch` before switching between Claude Code, Pi and Codex CLI. Recipes are in [features/codex-cli.md](features/codex-cli.md).
 
 ## Cleanup
 

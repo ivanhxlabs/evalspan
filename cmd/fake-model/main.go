@@ -27,6 +27,9 @@ func run(args []string, stop <-chan os.Signal, stdout, stderr io.Writer) int {
 	outputTokens := flags.Int("output-tokens", 5, "output tokens every reply reports")
 	refreshDelay := flags.Duration("refresh-delay", 0, "how long a sign-in refresh takes")
 	refuseModel := flags.Bool("refuse-model-calls", false, "answer every model call as unauthorized")
+	command := flags.String("command", "", "shell command Codex CLI is asked to run once before it answers")
+	codexAuth := flags.String("codex-auth", "", "file to write a Codex CLI sign-in for this service to")
+	codexExpired := flags.Bool("codex-expired", false, "make the Codex CLI sign-in's access token expired")
 	logPath := flags.String("log", "", "file that records every request, one JSON object per line")
 	caPath := flags.String("ca", "", "file to write the throwaway certificate authority to (required)")
 	readyPath := flags.String("ready", "", "file to write the ready line to, as well as stdout")
@@ -34,13 +37,14 @@ func run(args []string, stop <-chan os.Signal, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if *caPath == "" || flags.NArg() != 0 {
-		fmt.Fprintln(stderr, "usage: fake-model --ca FILE [--ready FILE] [--log FILE] [--reply TEXT] [--reply-model MODEL] [--refresh-delay DURATION]") //nolint:errcheck // Best effort: usage goes to stderr.
+		fmt.Fprintln(stderr, "usage: fake-model --ca FILE [--ready FILE] [--log FILE] [--reply TEXT] [--reply-model MODEL] [--refresh-delay DURATION] [--codex-auth FILE]") //nolint:errcheck // Best effort: usage goes to stderr.
 		return 2
 	}
 	cfg := fakemodel.Config{
 		Reply:        fakemodel.Reply{Text: *text, Model: *model, InputTokens: *inputTokens, OutputTokens: *outputTokens},
 		RefreshDelay: *refreshDelay,
 		RefuseModel:  *refuseModel,
+		Command:      *command,
 	}
 	if *logPath != "" {
 		f, err := os.OpenFile(*logPath, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
@@ -60,6 +64,13 @@ func run(args []string, stop <-chan os.Signal, stdout, stderr io.Writer) int {
 	if err := os.WriteFile(*caPath, svc.CAPEM, 0o600); err != nil {
 		fmt.Fprintln(stderr, "fake-model:", err) //nolint:errcheck // Best effort: diagnostics go to stderr.
 		return 1
+	}
+	if *codexAuth != "" {
+		auth, _ := json.Marshal(svc.CodexAuth(*codexExpired))
+		if err := os.WriteFile(*codexAuth, auth, 0o600); err != nil {
+			fmt.Fprintln(stderr, "fake-model:", err) //nolint:errcheck // Best effort: diagnostics go to stderr.
+			return 1
+		}
 	}
 	ready, _ := json.Marshal(map[string]any{
 		"proxy": svc.ProxyURL(), "ca": *caPath, "hosts": fakemodel.Hosts,

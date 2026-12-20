@@ -308,7 +308,7 @@ func TestPiResultsFollowWhatItsStreamReports(t *testing.T) {
 			w.replay(tc.lines...)
 			res := w.runAnswering("y\n", "--json", "1", "run", w.plan)
 			var data struct {
-				Evaluations []struct{ Trials []claudeTrial }
+				Evaluations []struct{ Trials []builtInTrial }
 			}
 			decodeData(t, parseEnvelope(t, res.commandOutput), &data)
 			got := data.Evaluations[0].Trials[0]
@@ -365,7 +365,7 @@ func TestPiCountsCompactionUsage(t *testing.T) {
 			w.replay(lines...)
 			res := w.runAnswering("y\n", "--json", "1", "run", w.plan)
 			var data struct {
-				Evaluations []struct{ Trials []claudeTrial }
+				Evaluations []struct{ Trials []builtInTrial }
 			}
 			decodeData(t, parseEnvelope(t, res.commandOutput), &data)
 			got := data.Evaluations[0].Trials[0]
@@ -440,7 +440,7 @@ func TestPiRunsWithoutClaudeCode(t *testing.T) {
 			t.Fatalf("exit %d: %s %s", res.exit, res.stdout, res.stderr)
 		}
 		var data struct {
-			Evaluations []struct{ Trials []claudeTrial }
+			Evaluations []struct{ Trials []builtInTrial }
 		}
 		decodeData(t, parseEnvelope(t, res.commandOutput), &data)
 		got := data.Evaluations[0].Trials[0]

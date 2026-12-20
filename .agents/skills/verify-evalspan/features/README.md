@@ -8,7 +8,7 @@ This directory is the maintained source for verifying what a maintainer can do w
 - `EVALSPAN_HOME=$RUN/sandbox/evalspan-home` does not exist yet, so no adapters are registered.
 - `$RUN/fixtures/answer.json` replays one attempt for `run`, and `$RUN/sandbox/work` holds `plan.json` and `evals/geo.json` (see run.md).
 - `$RUN/fixtures/replay.json` holds the valid describe reply (`scripted 0.3.1`, `Replay Harness 7.2.0`, capabilities `answer, requests, results`, setting `effort (low, high)`, short model names `swift, steady`).
-- Never drive the maintainer's own `~/.evalspan`, register a real harness as an adapter, or sign a harness in for real. Use installed harnesses only against the guarded fake service via `verify.sh claude` or `verify.sh pi`.
+- Never drive the maintainer's own `~/.evalspan`, register a real harness as an adapter, or sign a harness in for real. Use installed harnesses only against the guarded fake service via `verify.sh claude`, `verify.sh pi` or `verify.sh codex`.
 
 ## Driving conventions
 
@@ -39,7 +39,8 @@ Each feature file starts with an H1 and one paragraph on what the maintainer see
 - [Usage and cost](./usage.md): zero, missing and unknown cost, totals and estimate labels across events, overflow, the incomplete-usage warning and saved usage that `show` refuses or still opens.
 - [Run a case on Claude Code](./claude-code.md): the built-in `claude-code` adapter, trial homes, sign-in links and status, personal settings off, the environment allowlist, a simultaneous refresh and a different reported model. Uses `verify.sh claude` and the fake model service.
 - [Run a case on Pi](./pi.md): preview, sign-in, provider and model, usage, trial isolation, concurrent refresh and operation without Claude Code.
+- [Run a case on Codex CLI](./codex-cli.md): the built-in `codex-cli` adapter, its own `CODEX_HOME` with only a sign-in link, personal configuration and login shells off, a simultaneous refresh, the sign-in in the preview and a machine without Claude Code. Uses `verify.sh codex` and the fake model service.
 - [Go CI coverage](./go-ci.md): local selection and nightly reporting controls, the CLI setup timeout and offline sign-in refresh. Hosted job sets, timings and notifications require Actions evidence.
 - [Case files, setup scripts and file checks](./case-files.md): `files`, `destinations`, `setup`, the setup scripts in the preview, `file_exists`, `regex` on a file and the strict case rules.
 
-Not built yet, so not mapped: `resume`, `stop`, `delete`, `regrade`, the `codex-cli` built-in adapter, the Claude Code sandbox and launch check, the dashboard and the companion skill (see docs/first-release-spec.md). Add a file here when one ships.
+Not built yet, so not mapped: `resume`, `stop`, `delete`, `regrade`, the Claude Code and Codex CLI sandboxes and launch checks, the dashboard and the companion skill (see docs/first-release-spec.md). Add a file here when one ships.

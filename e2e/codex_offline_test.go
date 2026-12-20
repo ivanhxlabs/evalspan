@@ -1,0 +1,508 @@
+package e2e
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+const codexSignedInStatus = `echo "Logged in using ChatGPT" >&2`
+
+func offlineCodex(t *testing.T, status, stream string) (*codexWorld, string) {
+	t.Helper()
+	if _, err := os.Stat("/bin/zsh"); os.IsNotExist(err) {
+		if _, err := os.Stat("/usr/bin/zsh"); os.IsNotExist(err) {
+			t.Skip("zsh isn't installed")
+		}
+	}
+	s := newSandbox(t)
+	w := &codexWorld{sandbox: s, bin: filepath.Join(s.dir, "bin")}
+	w.env["TMPDIR"] = neutralTemp(t)
+	w.env["PATH"] = w.bin + ":/usr/bin:/bin"
+	w.writeHome(".codex/auth.json", `{"auth_mode":"chatgpt"}`)
+	w.writeFile("bin/codex", `#!/bin/sh
+log=${0%/*}
+case "$1" in
+--version) echo codex-cli 0.177.4 ;;
+login) `+status+` ;;
+exec) echo "$HOME" >> "$log/prompts"
+    cat >/dev/null
+    `+stream+` ;;
+*) exit 2 ;;
+esac
+`, 0o700)
+	return w, w.writePlan("plan.json", codexPlan(w.writeSuite("evals/geo.json", claudeSuite), ""))
+}
+
+func codexStream(lines ...string) string {
+	var b strings.Builder
+	for _, l := range lines {
+		b.WriteString("echo '" + l + "'\n")
+	}
+	return b.String()
+}
+
+const (
+	threadStarted = `{"type":"thread.started","thread_id":"t-1"}`
+	turnCompleted = `{"type":"turn.completed","usage":{"input_tokens":3,"output_tokens":2}}`
+)
+
+func TestCodexAnswerRules(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		lines  []string
+		answer string
+	}{
+		{name: "last message before the turn ends (control)", answer: "Port Amsel",
+			lines: []string{threadStarted, `{"type":"item.completed","item":{"type":"agent_message","text":"Thinking"}}`, `{"type":"item.completed","item":{"type":"agent_message","text":"Port Amsel"}}`, turnCompleted}},
+		{name: "a completed item without an item invalidates the answer",
+			lines: []string{threadStarted, `{"type":"item.completed","item":{"type":"agent_message","text":"Port Amsel"}}`, `{"type":"item.completed"}`, turnCompleted}},
+		{name: "a completed item without a type invalidates the answer",
+			lines: []string{threadStarted, `{"type":"item.completed","item":{"type":"agent_message","text":"Port Amsel"}}`, `{"type":"item.completed","item":{"text":"Other"}}`, turnCompleted}},
+		{name: "a completed command leaves the answer alone", answer: "Port Amsel",
+			lines: []string{threadStarted, `{"type":"item.completed","item":{"type":"agent_message","text":"Port Amsel"}}`, `{"type":"item.completed","item":{"type":"command_execution"}}`, turnCompleted}},
+		{name: "a message without text makes the answer unknown",
+			lines: []string{threadStarted, `{"type":"item.completed","item":{"type":"agent_message","text":"Port Amsel"}}`, `{"type":"item.completed","item":{"type":"agent_message"}}`, turnCompleted}},
+		{name: "a later message can't resolve a textless one",
+			lines: []string{threadStarted, `{"type":"item.completed","item":{"type":"agent_message"}}`, `{"type":"item.completed","item":{"type":"agent_message","text":"Port Amsel"}}`, turnCompleted}},
+		{name: "a message after the turn ended isn't the answer", answer: "Lindmark",
+			lines: []string{threadStarted, `{"type":"item.completed","item":{"type":"agent_message","text":"Lindmark"}}`, turnCompleted, `{"type":"item.completed","item":{"type":"agent_message","text":"Port Amsel"}}`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, plan := offlineCodex(t, codexSignedInStatus, codexStream(tc.lines...))
+			res := w.runAnswering("y\n", "--json", "1", "run", plan)
+			trial := decodeResult(t, res.stdout).onlyTrial(t)
+			got := ""
+			if trial.Answer != nil {
+				got = *trial.Answer
+			}
+			if tc.answer == "" && (trial.Answer != nil || trial.Findings[0].Outcome != "inconclusive") {
+				t.Errorf("an ambiguous answer was graded: %+v", trial)
+			}
+			if got != tc.answer {
+				t.Errorf("answer = %q, want %q (exit %d, %+v)", got, tc.answer, res.exit, trial)
+			}
+		})
+	}
+}
+
+const postTelemetry = `endpoint=$(printf '%s\n' "$@" | sed -n 's/^otel.exporter={otlp-http={endpoint="\([^"]*\)".*/\1/p')
+post() { curl -s -o /dev/null -X POST -H 'Content-Type: application/json' --data-binary "$1" "$endpoint"; }
+`
+
+func startRecord(model, effort string) string {
+	return `{"resourceLogs":[{"scopeLogs":[{"logRecords":[{"attributes":[` +
+		`{"key":"event.name","value":{"stringValue":"codex.conversation_starts"}},` +
+		`{"key":"conversation.id","value":{"stringValue":"t-1"}},` +
+		`{"key":"model","value":{"stringValue":"` + model + `"}},` +
+		`{"key":"reasoning_effort","value":{"stringValue":"` + effort + `"}}]}]}]}]}`
+}
+
+func TestCodexModelComesFromOneStartEvent(t *testing.T) {
+	t.Parallel()
+	withAttribute := func(key, value string) string {
+		return strings.Replace(startRecord("gpt-veloria-1", "low"), `"attributes":[`, `"attributes":[{"key":"`+key+`","value":{"stringValue":"`+value+`"}},`, 1)
+	}
+	for _, tc := range []struct {
+		name   string
+		posts  []string
+		model  string
+		status string
+	}{
+		{name: "one start event (control)", posts: []string{startRecord("gpt-veloria-1", "low")}, model: "gpt-veloria-1", status: "completed"},
+		{name: "conflicting effort attributes", posts: []string{withAttribute("reasoning_effort", "high")}, status: "adapter error"},
+		{name: "matching model attributes", posts: []string{withAttribute("model", "gpt-veloria-1")}, model: "gpt-veloria-1", status: "completed"},
+		{name: "the same start event twice", posts: []string{startRecord("gpt-veloria-1", "low"), startRecord("gpt-veloria-1", "low")}, model: "gpt-veloria-1", status: "completed"},
+		{name: "conflicting model attributes", posts: []string{withAttribute("model", "other")}, status: "adapter error"},
+		{name: "start events that disagree", posts: []string{startRecord("gpt-veloria-1", "low"), startRecord("gpt-other-9", "low")}, status: "adapter error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			stream := postTelemetry
+			for _, p := range tc.posts {
+				stream += "post '" + p + "'\n"
+			}
+			stream += codexStream(threadStarted, `{"type":"item.completed","item":{"type":"agent_message","text":"Port Amsel"}}`, turnCompleted)
+			w, plan := offlineCodex(t, codexSignedInStatus, stream)
+			res := w.runAnswering("y\n", "--json", "1", "run", plan)
+			trial := decodeResult(t, res.stdout).onlyTrial(t)
+			got := ""
+			if trial.ReportedModel != nil {
+				got = *trial.ReportedModel
+			}
+			if got != tc.model || trial.Status != tc.status {
+				t.Errorf("model %q, status %q; want %q, %q (%+v)", got, trial.Status, tc.model, tc.status, trial)
+			}
+		})
+	}
+}
+
+func TestCodexTelemetryIsSavedUnchanged(t *testing.T) {
+	t.Parallel()
+	batch := "{\n  \"resourceLogs\": []\n}"
+	stream := postTelemetry + "post '" + batch + "'\npost 'not json'\n" + codexStream(threadStarted, `{"type":"item.completed","item":{"type":"agent_message","text":"Port Amsel"}}`, turnCompleted)
+	w, plan := offlineCodex(t, codexSignedInStatus, stream)
+	res := w.runAnswering("y\n", "--json", "1", "run", plan)
+	r := decodeResult(t, res.stdout)
+	trial := r.onlyTrial(t)
+	for name, want := range map[string]string{"telemetry-0001.json": batch, "telemetry-0002.json": "not json"} {
+		saved, err := os.ReadFile(filepath.Join(r.Folder, "attempts/1", name))
+		if err != nil || string(saved) != want {
+			t.Errorf("%s = %q, %v; want the batch exactly as received, %q", name, saved, err, want)
+		}
+	}
+	if trial.Status != "incomplete" || res.exit != 3 {
+		t.Errorf("unreadable telemetry didn't leave the trial incomplete: exit %d, %+v", res.exit, trial)
+	}
+}
+
+func TestCodexInvalidTelemetryKeepsStreamUsage(t *testing.T) {
+	t.Parallel()
+	for _, body := range []string{`null`, `{}`, `{"other":1}`, `{"resourceLogs":null}`, `{"resourceLogs":[{}]}`, `{"resourceLogs":[{"scopeLogs":[null]}]}`, `not json`} {
+		t.Run(body, func(t *testing.T) {
+			t.Parallel()
+			stream := postTelemetry + `curl -sS -o /dev/null -w '%{http_code}' --data-binary '` + body + `' "$endpoint" > "$log/status"` + "\n" + codexStream(threadStarted, turnCompleted)
+			w, plan := offlineCodex(t, codexSignedInStatus, stream)
+			res, trial := w.runBuiltIn(plan)
+			status, err := os.ReadFile(filepath.Join(w.bin, "status"))
+			if err != nil || string(status) != "400" || res.exit != 3 || trial.Status != "incomplete" {
+				t.Fatalf("HTTP %q, %v; exit %d: %+v", status, err, res.exit, trial)
+			}
+			u := trial.Usage
+			if u == nil || u.InputTokens == nil || *u.InputTokens != 3 || u.OutputTokens == nil || *u.OutputTokens != 2 || !strings.Contains(trial.Problem, incompleteUsage) {
+				t.Errorf("expected reported counts with an incomplete usage warning, got %+v: %s", u, trial.Problem)
+			}
+		})
+	}
+}
+
+func TestCodexTelemetryClosesEachBatchUnderALowFileLimit(t *testing.T) {
+	t.Parallel()
+	const batch = `{"resourceLogs":[]}`
+	stream := postTelemetry + `
+for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+    for j in 1 2 3 4; do post '` + batch + `' & done
+    wait
+done
+` + codexStream(threadStarted, `{"type":"item.completed","item":{"type":"agent_message","text":"Port Amsel"}}`, turnCompleted)
+	w, plan := offlineCodex(t, codexSignedInStatus, stream)
+	res := w.answerProgram("y\n", nil, "/bin/sh", "-c", `ulimit -n 48 && exec "$@"`, "launch", evalspanBin, "--json", "1", "run", plan)
+	r := decodeResult(t, res.stdout)
+	if res.exit != 0 || r.onlyTrial(t).Status != "completed" {
+		t.Fatalf("exit %d: %s%s", res.exit, res.stdout, res.stderr)
+	}
+	for i := 1; i <= 60; i++ {
+		data, err := os.ReadFile(filepath.Join(r.Folder, "attempts/1", fmt.Sprintf("telemetry-%04d.json", i)))
+		if err != nil || string(data) != batch {
+			t.Fatalf("batch %d: %q, %v", i, data, err)
+		}
+	}
+}
+
+func TestCodexTelemetryStorageFailureStopsTheBatch(t *testing.T) {
+	t.Parallel()
+	stream := postTelemetry + `dd if=/dev/zero bs=1024 count=512 2>/dev/null | curl -sS -X POST -T - -o /dev/null "$endpoint"` + "\n" + codexStream(threadStarted, turnCompleted)
+	w, plan := offlineCodex(t, codexSignedInStatus, stream)
+	res := w.answerProgram("y\n", nil, "/bin/sh", "-c", `ulimit -f 128 && exec "$@"`, "limit", evalspanBin, "--json", "1", "run", plan)
+	expectError(t, parseEnvelope(t, res.commandOutput), res.commandOutput, 6, "batch_unwritable")
+}
+
+func TestCodexOversizedTelemetryIsSavedButRejected(t *testing.T) {
+	t.Parallel()
+	const batch = `{"resourceLogs":[]}`
+	for _, tc := range []struct {
+		name   string
+		body   string
+		status string
+		exit   int
+		trial  string
+	}{
+		{name: "largest accepted batch (control)", body: fmt.Sprintf(`{ head -c %d /dev/zero | tr '\0' ' '; printf '%%s' '%s'; }`, 64<<20-len(batch), batch), status: "200", exit: 0, trial: "completed"},
+		{name: "one byte over", body: `{ dd if=/dev/zero bs=1048576 count=64 2>/dev/null; printf x; }`, status: "413", exit: 3, trial: "incomplete"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			stream := postTelemetry + tc.body + ` | curl -sS -X POST -T - -o /dev/null -w '%{http_code}' "$endpoint" > "$log/status"` + "\n" +
+				codexStream(threadStarted, `{"type":"item.completed","item":{"type":"agent_message","text":"Port Amsel"}}`, turnCompleted)
+			w, plan := offlineCodex(t, codexSignedInStatus, stream)
+			res := w.runAnswering("y\n", "--json", "1", "run", plan)
+			r := decodeResult(t, res.stdout)
+			status, err := os.ReadFile(filepath.Join(w.bin, "status"))
+			if err != nil || string(status) != tc.status || res.exit != tc.exit || r.onlyTrial(t).Status != tc.trial {
+				t.Fatalf("HTTP %q, %v, exit %d; want %s, exit %d, %s: %s", status, err, res.exit, tc.status, tc.exit, tc.trial, res.stdout)
+			}
+			info, err := os.Stat(filepath.Join(r.Folder, "attempts/1/telemetry-0001.json"))
+			if want := int64(64<<20 + 1); tc.status == "413" && (err != nil || info.Size() != want) {
+				t.Errorf("oversized evidence: %v, %v", info, err)
+			}
+		})
+	}
+}
+
+func TestCodexStopsWithAStalledTelemetryBody(t *testing.T) {
+	t.Parallel()
+	stream := postTelemetry + `
+printf '%s' "$endpoint" > "$log/endpoint"
+while [ ! -e "$log/sent" ]; do sleep 0.02; done
+` + codexStream(threadStarted, turnCompleted)
+	w, plan := offlineCodex(t, codexSignedInStatus, stream)
+	res := w.answerProgramWithin(9*time.Second, "y\n", func(ctx context.Context) error {
+		var endpoint []byte
+		for len(endpoint) == 0 {
+			var err error
+			endpoint, err = os.ReadFile(filepath.Join(w.bin, "endpoint"))
+			if err != nil && !os.IsNotExist(err) {
+				return err
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(20 * time.Millisecond):
+			}
+		}
+		addr := strings.TrimSuffix(strings.TrimPrefix(string(endpoint), "http://"), "/v1/logs")
+		conn, err := net.DialTimeout("tcp", addr, time.Second)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = conn.Close() }()
+		if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			return err
+		}
+		if _, err := fmt.Fprint(conn, "POST /v1/logs HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\nExpect: 100-continue\r\n\r\nx"); err != nil {
+			return err
+		}
+		line, err := bufio.NewReader(conn).ReadString('\n')
+		if err != nil {
+			return err
+		}
+		if !strings.HasPrefix(line, "HTTP/1.1 100 ") {
+			return fmt.Errorf("receiver didn't start reading: %q", line)
+		}
+		if err := os.WriteFile(filepath.Join(w.bin, "sent"), nil, 0o600); err != nil {
+			return err
+		}
+		<-ctx.Done()
+		return nil
+	}, evalspanBin, "--json", "1", "run", plan)
+	if res.exit != 3 || decodeResult(t, res.stdout).onlyTrial(t).Status != "incomplete" {
+		t.Errorf("exit %d: %s", res.exit, res.stdout)
+	}
+}
+
+func TestCodexSignInPathIsNotCleanedLexically(t *testing.T) {
+	t.Parallel()
+	w, plan := offlineCodex(t, `if [ -r "$CODEX_HOME/auth.json" ]; then echo "Logged in using ChatGPT" >&2; else echo "Not logged in" >&2; exit 1; fi`, "")
+	w.writeFile("elsewhere/codex/placeholder", "", 0o600)
+	if err := os.MkdirAll(filepath.Join(w.dir, "other"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(w.dir, "elsewhere", "codex"), filepath.Join(w.dir, "other", "link")); err != nil {
+		t.Fatal(err)
+	}
+	w.writeFile("other/auth.json", `{"auth_mode":"chatgpt"}`, 0o600)
+	w.env["CODEX_HOME"] = filepath.Join(w.dir, "other")
+	if res := w.run("preview", plan); res.exit != 0 {
+		t.Fatalf("control: CODEX_HOME holding auth.json, preview exit %d\n%s%s", res.exit, res.stdout, res.stderr)
+	}
+	w.env["CODEX_HOME"] = w.dir + "/other/link/.."
+	env, res := w.runJSON("preview", plan)
+	expectError(t, env, res, 5, "harness_signed_out")
+}
+
+func TestCodexStatusIsReadFromItsStderrOnly(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		status string
+		code   string
+	}{
+		{name: "stderr says signed in (control)", status: `echo "Logged in using ChatGPT" >&2`},
+		{name: "only stdout says signed in", status: `echo "Logged in using ChatGPT"; echo "Not logged in" >&2`, code: "harness_signed_out"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, plan := offlineCodex(t, tc.status, "")
+			env, res := w.runJSON("preview", plan)
+			if tc.code == "" {
+				if res.exit != 0 || !env.OK {
+					t.Errorf("preview exit %d\n%s%s", res.exit, res.stdout, res.stderr)
+				}
+			} else {
+				expectError(t, env, res, 5, tc.code)
+			}
+			if _, err := os.Stat(filepath.Join(w.bin, "prompts")); !os.IsNotExist(err) {
+				t.Errorf("preview launched a Codex CLI turn: %v", err)
+			}
+		})
+	}
+}
+
+func TestCodexKeepsOnlyItsOwnSignInLink(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		status string
+		ran    bool
+	}{
+		{name: "status leaves the link alone (control)", status: codexSignedInStatus, ran: true},
+		{name: "status replaces the directory", status: `if [ -e "$log/checked" ]; then mv "$CODEX_HOME" "$CODEX_HOME.old" && mkdir "$CODEX_HOME" && echo '{}' > "$CODEX_HOME/auth.json" || exit 1; fi; touch "$log/checked"; ` + codexSignedInStatus},
+		{name: "status replaces the link", status: `if [ -e "$log/checked" ]; then rm "$CODEX_HOME/auth.json"; echo '{}' > "$CODEX_HOME/auth.json"; fi; touch "$log/checked"; ` + codexSignedInStatus},
+		{name: "status points the link elsewhere", status: `if [ -e "$log/checked" ]; then ln -sf /dev/null "$CODEX_HOME/auth.json"; fi; touch "$log/checked"; ` + codexSignedInStatus},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, plan := offlineCodex(t, tc.status, codexStream(threadStarted, `{"type":"item.completed","item":{"type":"agent_message","text":"Port Amsel"}}`, turnCompleted))
+			res := w.runAnswering("y\n", "--json", "1", "run", plan)
+			r := decodeResult(t, res.stdout)
+			trial := r.onlyTrial(t)
+			_, err := os.Stat(filepath.Join(w.bin, "prompts"))
+			if ran := err == nil; ran != tc.ran {
+				t.Errorf("codex exec ran: %v, want %v (exit %d, %+v)", ran, tc.ran, res.exit, trial)
+			}
+			if !tc.ran && trial.Status != "setup error" {
+				t.Errorf("trial %+v, want a setup error", trial)
+			}
+		})
+	}
+}
+
+func TestCodexKeepsProxyExclusionsAndAddsLoopback(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		upper, lower string
+		want         string
+	}{
+		{name: "both exclusions set", upper: "upper.invalid", lower: "lower.invalid", want: "127.0.0.1,upper.invalid,lower.invalid"},
+		{name: "no exclusions", want: "127.0.0.1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, plan := offlineCodex(t, codexSignedInStatus, `printf '%s\n' "$NO_PROXY" "$no_proxy" "$HTTP_PROXY" > "$log/proxy"`+"\n"+codexStream(threadStarted, turnCompleted))
+			if tc.upper != "" {
+				w.env["NO_PROXY"], w.env["no_proxy"] = tc.upper, tc.lower
+			}
+			w.env["HTTP_PROXY"] = "http://127.0.0.1:1"
+			res := w.runAnswering("y\n", "--json", "1", "run", plan)
+			got, err := os.ReadFile(filepath.Join(w.bin, "proxy"))
+			if want := tc.want + "\n" + tc.want + "\nhttp://127.0.0.1:1\n"; err != nil || string(got) != want {
+				t.Fatalf("proxy environment: %q, %v; want %q; exit %d: %s", got, err, want, res.exit, res.stdout)
+			}
+		})
+	}
+}
+
+func TestPreviewNamesOnlyCodexTargetsWithShellAccess(t *testing.T) {
+	t.Parallel()
+	w, _ := offlineCodex(t, codexSignedInStatus, "")
+	w.newReplayAdapter("replay", answerEvents("Port Amsel"), "", 0).register("replay")
+	base := planFor("evals/geo.json", "replay")
+	mixed := strings.Replace(base, `"targets": {`, `"targets": {"shell": {"adapter":"codex-cli","model":"gpt-veloria-1"},`, 1)
+	for _, tc := range []struct{ plan, tools string }{
+		{base, "Tools granted: none"},
+		{mixed, "Tools granted: shell commands in the Codex CLI sandbox (targets: shell)"},
+	} {
+		res := w.run("preview", w.writePlan("plan.json", tc.plan))
+		if res.exit != 0 || !strings.Contains(res.stdout, tc.tools+"\n") || strings.Count(res.stdout, "Tools granted:") != 1 {
+			t.Errorf("want %q, got exit %d: %s%s", tc.tools, res.exit, res.stdout, res.stderr)
+		}
+	}
+}
+
+func TestACodexModelIsNeverReadAsAnOption(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		model string
+		exit  int
+	}{
+		{model: "gpt-veloria-1", exit: 0},
+		{model: "--dangerously-bypass-hook-trust", exit: 2},
+		{model: "-c", exit: 2},
+	} {
+		w, _ := offlineCodex(t, codexSignedInStatus, "")
+		plan := w.writePlan("plan.json", strings.Replace(codexPlan("evals/geo.json", ""), "gpt-veloria-1", tc.model, 1))
+		env, res := w.runJSON("preview", plan)
+		if res.exit != tc.exit {
+			t.Errorf("model %q: preview exit %d, want %d\n%s", tc.model, res.exit, tc.exit, res.stdout)
+		}
+		if tc.exit == 2 && (env.Error == nil || env.Error.Code != "plan_invalid") {
+			t.Errorf("model %q: error = %+v", tc.model, env.Error)
+		}
+	}
+}
+
+func TestASetupZshenvCantRedirectTheCodexHome(t *testing.T) {
+	t.Parallel()
+	w, plan := offlineCodex(t, `echo "login $CODEX_HOME $TMPDIR $EVAL_SEEN" >> "$log/homes"; `+codexSignedInStatus,
+		`echo "exec $CODEX_HOME $TMPDIR $EVAL_SEEN" >> "$log/homes"`+"\n"+codexStream(threadStarted, `{"type":"item.completed","item":{"type":"agent_message","text":"Port Amsel"}}`, turnCompleted))
+	elsewhere := filepath.Join(w.dir, "elsewhere")
+	w.writeFile("evals/setup.sh", "echo 'export CODEX_HOME="+elsewhere+" TMPDIR="+elsewhere+" EVAL_SEEN=yes' > \"$HOME/.zshenv\"\n", 0o600)
+	w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "setup": "setup.sh",`, 1))
+	res := w.runAnswering("y\n", "--json", "1", "run", plan)
+	if trial := decodeResult(t, res.stdout).onlyTrial(t); trial.Status != "completed" {
+		t.Fatalf("exit %d, %+v", res.exit, trial)
+	}
+	data, err := os.ReadFile(filepath.Join(w.bin, "homes"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) < 2 {
+		t.Fatalf("codex ran %d times: %q", len(lines), data)
+	}
+	execs := 0
+	for _, line := range lines {
+		cmd, rest, _ := strings.Cut(line, " ")
+		home, rest, _ := strings.Cut(rest, " ")
+		tmp, seen, _ := strings.Cut(rest, " ")
+		if strings.Contains(home+tmp, elsewhere) || !strings.HasSuffix(home, "/home/.codex") || !strings.HasSuffix(tmp, "/tmp") {
+			t.Errorf("Codex CLI ran with CODEX_HOME and TMPDIR %q, not the trial's own", line)
+		}
+		if cmd == "exec" {
+			execs++
+			if seen != "yes" {
+				t.Errorf("the trial launch didn't load the setup's .zshenv: %q", line)
+			}
+		}
+	}
+	if execs != 1 {
+		t.Errorf("want one trial launch, got %d: %q", execs, data)
+	}
+}
+
+func TestUnrecognizedCodexStatusIsAStatusFailureNotASignOut(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		status string
+		exit   int
+		code   string
+	}{
+		{name: "recognized sign-in (control)", status: codexSignedInStatus, exit: 0},
+		{name: "unrecognized wording, exit 0", status: `echo "Signed in with a ChatGPT account" >&2`, exit: 2, code: "harness_status_failed"},
+		{name: "unrecognized wording, exit 1", status: `echo "Signed in with a ChatGPT account" >&2; exit 1`, exit: 5, code: "harness_signed_out"},
+		{name: "not logged in", status: `echo "Not logged in" >&2; exit 1`, exit: 5, code: "harness_signed_out"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, plan := offlineCodex(t, tc.status, "")
+			env, res := w.runJSON("preview", plan)
+			if tc.code == "" {
+				if res.exit != 0 || !env.OK {
+					t.Errorf("preview exit %d\n%s", res.exit, res.stdout)
+				}
+				return
+			}
+			expectError(t, env, res, tc.exit, tc.code)
+		})
+	}
+}

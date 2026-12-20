@@ -13,6 +13,7 @@
 #   verify.sh claude  RUN [FAKE-MODEL ARG..]
 #                                          sign the sandbox in to the installed Claude Code
 #                                          with a fake token and start the fake model service
+#   verify.sh codex   RUN [FAKE-MODEL ARG..]  install a guarded Codex CLI spy and fake sign-in
 #   verify.sh cleanup RUN                  remove the sandbox and binaries, keep evidence
 set -euo pipefail
 
@@ -61,15 +62,16 @@ need_run() {
 }
 
 sandbox_env() {
-  local run=$1 config=$1/claude.env
+  local run=$1 config=$1/claude.env ca=NODE_EXTRA_CA_CERTS
   if [ -f "$run/pi.env" ]; then config=$run/pi.env; fi
+  if [ -f "$run/codex.env" ]; then config=$run/codex.env ca=CODEX_CA_CERTIFICATE; fi
   if [ -f "$config" ]; then
     echo "PATH=$run/bin:$run/harness-bin:/usr/bin:/bin"
     local ready proxy tmp expected
     ready=$(/usr/bin/python3 -I "$GUARD" "$run" ready) || die "fake model is not safe; harness disabled"
     proxy=$(printf '%s\n' "$ready" | sed -n '1p')
     tmp=$(/usr/bin/python3 -I "$GUARD" "$run" tmp) || die "unsafe fake model temporary directory"
-    expected=$(printf 'USER=maintainer\nHTTPS_PROXY=%s\nNODE_EXTRA_CA_CERTS=%s\nTMPDIR=%s' "$proxy" "$run/fake-model/ca.pem" "$tmp")
+    expected=$(printf 'USER=maintainer\nHTTPS_PROXY=%s\n%s=%s\nTMPDIR=%s' "$proxy" "$ca" "$run/fake-model/ca.pem" "$tmp")
     [ ! -L "$config" ] && [ "$(cat "$config")" = "$expected" ] || die "invalid fake model environment; harness disabled"
     printf '%s\n' "$expected"
   else
@@ -166,12 +168,15 @@ cmd_doctor() {
   check "scripted-adapter binary is executable" '[ -x "$run/bin/scripted-adapter" ]'
   check "fake-model binary is executable" '[ -x "$run/bin/fake-model" ]'
   local harness
-  for harness in claude pi; do
+  for harness in claude pi codex; do
     if [ -f "$run/$harness.env" ]; then
       check "fake model service is running" '/usr/bin/python3 -I "$GUARD" "$run" ready >/dev/null'
       check "$harness spy is on the sandbox PATH" '[ -x "$run/harness-bin/$harness" ]'
     fi
   done
+  if [ -f "$run/codex.env" ]; then
+    check "the sandbox has no claude" '! in_sandbox "$run" /bin/sh -c "command -v claude" >/dev/null'
+  fi
   want=$(source_rev); got=$(sed -n 's/^SOURCE_REV=//p' "$run/run.env")
   check "binaries match the checkout ($got)" '[ "$want" = "$got" ]'
   [ "$want" = "$got" ] || echo "     checkout is now $want; run launch again"
@@ -301,10 +306,13 @@ cmd_harness() {
     node=$(command -v node) || die 'Pi needs Node'
     node=$(cd "$(dirname "$node")" && pwd -P)/$(basename "$node")
     "$node" --use-env-proxy --version >/dev/null || die 'Pi needs Node with --use-env-proxy'
-    [ ! -e "$run/claude.env" ] || die 'use a fresh run for Pi'
+    [ ! -e "$run/claude.env" ] && [ ! -e "$run/codex.env" ] || die 'use a fresh run for Pi'
+  elif [ "$harness" = codex ]; then
+    real=${CODEX_BIN:-$(command -v codex || true)}
+    [ ! -e "$run/claude.env" ] && [ ! -e "$run/pi.env" ] || die 'use a fresh run for Codex CLI'
   else
     real=${CLAUDE_BIN:-$(command -v claude || true)}
-    [ ! -e "$run/pi.env" ] || die 'use a fresh run for Claude Code'
+    [ ! -e "$run/pi.env" ] && [ ! -e "$run/codex.env" ] || die 'use a fresh run for Claude Code'
   fi
   [ -n "$real" ] || die "$harness isn't on PATH"
   real=$(cd "$(dirname "$real")" && pwd -P)/$(basename "$real")
@@ -321,7 +329,17 @@ cmd_harness() {
     [ ! -L "$run/fake-model/$item" ] || die "unsafe fake-model file: $item"
   done
   rm -f "$run/fake-model/ready"
-  "$run/bin/fake-model" --ca "$run/fake-model/ca.pem" --log "$run/evidence/fake-model.log" --ready "$run/fake-model/ready" "$@" \
+  local extra=()
+  if [ "$harness" = codex ]; then
+    for path in "$run/sandbox/home/.codex" "$run/sandbox/home/.codex/auth.json"; do
+      [ ! -L "$path" ] || die "unsafe Codex path: $path"
+    done
+    mkdir -p "$run/sandbox/home/.codex"
+    chmod 700 "$run/sandbox/home/.codex"
+    extra=(--codex-auth "$run/sandbox/home/.codex/auth.json")
+    [ "${EXPIRED:-}" = 1 ] && extra+=(--codex-expired)
+  fi
+  "$run/bin/fake-model" --ca "$run/fake-model/ca.pem" --log "$run/evidence/fake-model.log" --ready "$run/fake-model/ready" ${extra[@]+"${extra[@]}"} "$@" \
     >/dev/null 2>"$run/fake-model/stderr" </dev/null &
   local pid=$! proxy access refresh ready tmp
   echo "$pid" >"$run/fake-model/pid"
@@ -346,12 +364,16 @@ cmd_harness() {
   echo "$tmp" >"$run/fake-model/tmpdir"
   home=$run/sandbox/home
   expires=4102444800000; [ "${EXPIRED:-}" = 1 ] && expires=1000
+  local ca=NODE_EXTRA_CA_CERTS
   if [ "$harness" = pi ]; then
     install_pi_spy "$run" "$real" "$node" "$access" "$refresh" "$expires"
+  elif [ "$harness" = codex ]; then
+    install_codex_spy "$run" "$real"
+    ca=CODEX_CA_CERTIFICATE
   else
     install_claude_spy "$run" "$real" "$home" "$access" "$refresh" "$expires"
   fi
-  printf 'USER=maintainer\nHTTPS_PROXY=%s\nNODE_EXTRA_CA_CERTS=%s\nTMPDIR=%s\n' "$proxy" "$run/fake-model/ca.pem" "$tmp" >"$run/$harness.env"
+  printf 'USER=maintainer\nHTTPS_PROXY=%s\n%s=%s\nTMPDIR=%s\n' "$proxy" "$ca" "$run/fake-model/ca.pem" "$tmp" >"$run/$harness.env"
   sandbox_env "$run" >/dev/null || die 'fake model validation failed; harness disabled'
   echo "verify: $harness at $real, behind $run/harness-bin/$harness"
   echo "verify: fake model service at $proxy, log $run/evidence/fake-model.log"
@@ -396,6 +418,36 @@ fi
 exec '$real' "\$@"
 SPY
   chmod 700 "$run/harness-bin/pi"
+}
+
+# install_codex_spy RUN REAL: an API key sign-in replaces the fake ChatGPT
+# one when APIKEY=1. The spy records each launch's arguments, working folder,
+# what CODEX_HOME holds and its environment to $RUN/evidence/codex-spy.log.
+install_codex_spy() {
+  local run=$1 real=$2 home=$1/sandbox/home
+  [ ! -L "$run/harness-bin/codex" ] || die "unsafe Codex spy path"
+  if [ "${APIKEY:-}" = 1 ]; then
+    printf '%s\n' '{"auth_mode":"apikey","OPENAI_API_KEY":"sk-proj-fakeABCDEFGHIJKLMNOP"}' >"$home/.codex/auth.json"
+    chmod 600 "$home/.codex/auth.json"
+  fi
+  cat >"$run/harness-bin/codex" <<SPY
+#!/bin/sh
+/usr/bin/python3 -I '$GUARD' '$run' codex-spy || exit 1
+{
+  echo "--- launch"
+  echo "args: \$*"
+  echo "cwd: \$(pwd -P)"
+  if [ -n "\$CODEX_HOME" ]; then
+    for f in "\$CODEX_HOME"/* "\$CODEX_HOME"/.[!.]*; do
+      [ -e "\$f" ] || [ -L "\$f" ] || continue
+      if [ -L "\$f" ]; then echo "home: \${f##*/} -> \$(readlink "\$f")"; else echo "home: \${f##*/}"; fi
+    done
+  fi
+  env | sort | sed 's/^/env: /'
+} >> '$run/evidence/codex-spy.log'
+exec '$real' "\$@"
+SPY
+  chmod 700 "$run/harness-bin/codex"
 }
 
 install_claude_spy() {
@@ -462,7 +514,7 @@ cmd_cleanup() {
     [ ! -L "$run/$item" ] || die "unsafe cleanup path: $item"
     [ ! -e "$run/$item" ] || [ -O "$run/$item" ] || die "cleanup path is not owned: $item"
   done
-  rm -f "$run/claude.env" "$run/pi.env"
+  rm -f "$run/claude.env" "$run/pi.env" "$run/codex.env"
   stop_fake_model "$run"
   # Only what launch created; evidence and fixtures stay.
   chmod -R u+rwx "$run/sandbox" 2>/dev/null || true
@@ -477,7 +529,7 @@ case "${1:-}" in
   run) shift; cmd_run "$@" ;;
   exec) shift; cmd_exec "$@" ;;
   answer) shift; cmd_answer "$@" ;;
-  claude|pi) cmd_harness "$@" ;;
+  claude|pi|codex) cmd_harness "$@" ;;
   cleanup) shift; cmd_cleanup "$@" ;;
-  *) sed -n '2,13p' "$0" >&2; exit 2 ;;
+  *) sed -n '2,17p' "$0" >&2; exit 2 ;;
 esac

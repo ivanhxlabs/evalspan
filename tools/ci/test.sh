@@ -7,15 +7,16 @@ export EVALSPAN_SCRIPTED_ADAPTER="$RUNNER_TEMP/bin/scripted-adapter"
 export EVALSPAN_FAKE_MODEL="$RUNNER_TEMP/bin/fake-model"
 export EVALSPAN_CLAUDE_BIN="$RUNNER_TEMP/harnesses/bin/claude"
 export EVALSPAN_PI_BIN="$RUNNER_TEMP/harnesses/bin/pi"
+export EVALSPAN_CODEX_BIN="$RUNNER_TEMP/harnesses/bin/codex"
 
-for exe in "$EVALSPAN_BIN" "$EVALSPAN_SCRIPTED_ADAPTER" "$EVALSPAN_FAKE_MODEL" "$EVALSPAN_CLAUDE_BIN" "$EVALSPAN_PI_BIN"; do
+for exe in "$EVALSPAN_BIN" "$EVALSPAN_SCRIPTED_ADAPTER" "$EVALSPAN_FAKE_MODEL" "$EVALSPAN_CLAUDE_BIN" "$EVALSPAN_PI_BIN" "$EVALSPAN_CODEX_BIN"; do
 	if [ ! -x "$exe" ]; then
 		echo "missing executable: $exe" >&2
 		exit 1
 	fi
 done
 if [ ! -x /bin/zsh ] && [ ! -x /usr/bin/zsh ]; then
-	echo 'offline Claude Code and Pi tests need zsh' >&2
+	echo 'offline Claude Code, Pi and Codex CLI tests need zsh' >&2
 	exit 1
 fi
 
