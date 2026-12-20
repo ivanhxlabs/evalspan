@@ -34,6 +34,13 @@ func expectAbsent(t *testing.T, path string) {
 	}
 }
 
+func expectNotSavedProblem(t *testing.T, trial resultTrial, path string) {
+	t.Helper()
+	if !strings.Contains(trial.Problem, path) || !strings.Contains(trial.Problem, "64 MiB") {
+		t.Errorf("problem %q doesn't name %s and the 64 MiB limit", trial.Problem, path)
+	}
+}
+
 func TestDeletedFilesAreRecorded(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -71,8 +78,9 @@ func TestOversizedChangedFilesAreNotSaved(t *testing.T) {
 		if string(trial.NotSaved) != `["out/big.bin"]` || string(trial.Created) != `["out/big.bin","out/exact.bin"]` {
 			t.Errorf("notSaved %s, created %s", trial.NotSaved, trial.Created)
 		}
-		if !strings.Contains(trial.Problem, "out/big.bin") || !strings.Contains(trial.Problem, "64 MiB") || strings.Contains(trial.Problem, "exact.bin") {
-			t.Errorf("problem %q", trial.Problem)
+		expectNotSavedProblem(t, trial, "out/big.bin")
+		if strings.Contains(trial.Problem, "exact.bin") {
+			t.Errorf("problem %q names the file at the limit", trial.Problem)
 		}
 		if len(trial.Findings) != 1 || trial.Findings[0].Outcome != "passed" {
 			t.Errorf("findings %+v", trial.Findings)
@@ -92,9 +100,7 @@ func TestOversizedChangedFilesAreNotSaved(t *testing.T) {
 		if string(trial.NotSaved) != `["prepared.txt"]` || string(trial.Created) != `[]` || string(trial.Deleted) != `[]` {
 			t.Errorf("notSaved %s, created %s, deleted %s", trial.NotSaved, trial.Created, trial.Deleted)
 		}
-		if !strings.Contains(trial.Problem, "prepared.txt") || !strings.Contains(trial.Problem, "64 MiB") {
-			t.Errorf("problem %q", trial.Problem)
-		}
+		expectNotSavedProblem(t, trial, "prepared.txt")
 		expectAbsent(t, filepath.Join(saved, "prepared.txt"))
 	})
 }
@@ -102,23 +108,19 @@ func TestOversizedChangedFilesAreNotSaved(t *testing.T) {
 func TestChangeListsAreNullWhenTheWorkspaceCantBeListed(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		writes map[string]string
-		want   string
+		name                       string
+		writes                     map[string]string
+		created, deleted, notSaved string
 	}{
-		{"unreadable folder", map[string]string{"remove:prepared.txt": "", "out/report.md": "done", "unreadable:locked": ""}, "null"},
-		{"readable workspace", map[string]string{"remove:prepared.txt": "", "out/report.md": "done"}, ""},
+		{"unreadable folder", map[string]string{"remove:prepared.txt": "", "out/report.md": "done", "unreadable:locked": ""}, "null", "null", "null"},
+		{"readable workspace", map[string]string{"remove:prepared.txt": "", "out/report.md": "done"}, `["out/report.md"]`, `["prepared.txt"]`, `[]`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			trial, _ := runChanging(t, "", tc.writes)
-			got := []string{string(trial.Created), string(trial.Deleted), string(trial.NotSaved)}
-			want := []string{`["out/report.md"]`, `["prepared.txt"]`, `[]`}
-			if tc.want == "null" {
-				want = []string{"null", "null", "null"}
-			}
-			if strings.Join(got, " ") != strings.Join(want, " ") {
-				t.Errorf("created, deleted, notSaved = %v; want %v", got, want)
+			if string(trial.Created) != tc.created || string(trial.Deleted) != tc.deleted || string(trial.NotSaved) != tc.notSaved {
+				t.Errorf("created %s, deleted %s, notSaved %s; want %s, %s, %s",
+					trial.Created, trial.Deleted, trial.NotSaved, tc.created, tc.deleted, tc.notSaved)
 			}
 		})
 	}
