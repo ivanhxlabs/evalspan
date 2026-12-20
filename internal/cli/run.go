@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"os"
 	"os/signal"
@@ -140,7 +139,7 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 			if err != nil {
 				return nil, harnessError(t, spec, err)
 			}
-			prep.builtIn[t.Name] = builtInLauncher(installed, t, signIn)
+			prep.builtIn[t.Name] = prepareBuiltIn(installed, t, signIn)
 			target.Harness = &adapter.Version{Name: spec.Label, Version: installed.Version}
 			target.Program = installed.Program
 			target.Warning = spec.Warning
@@ -327,21 +326,21 @@ func runCommand(c commandContext) int {
 	return result.ExitCode
 }
 
-func builtInLauncher(h *harness.Harness, t plan.Target, confirmed harness.SignIn) batch.BuiltIn {
-	return func(ctx context.Context, cs plan.Case, folders *trial.Folders, evidence batch.Evidence, events io.Writer, runWithSnapshot batch.RunWithSnapshot) (err error) {
+func prepareBuiltIn(h *harness.Harness, t plan.Target, confirmed harness.SignIn) batch.BuiltIn {
+	return func(ctx context.Context, cs plan.Case, folders *trial.Folders, evidence batch.Evidence) (batch.Session, error) {
 		session, err := h.Prepare(ctx, harness.Request{Prompt: cs.Prompt, Model: t.Model, Effort: t.Effort, Env: cs.Env,
 			Folders: folders, HarnessOutput: evidence.HarnessOutput, Save: evidence.Extra})
 		if err != nil {
 			if _, ok := errors.AsType[*harness.Problem](err); ok {
-				return &batch.SetupFailure{Message: err.Error()}
+				return nil, &batch.SetupFailure{Message: err.Error()}
 			}
-			return &batch.SetupFailure{Message: fmt.Sprintf("the trial home couldn't be prepared: %v", err)}
+			return nil, &batch.SetupFailure{Message: fmt.Sprintf("the trial home couldn't be prepared: %v", err)}
 		}
-		defer func() { err = errors.Join(err, session.Close()) }()
 		if session.SignIn != confirmed {
-			return &batch.SetupFailure{Message: h.Label + "'s sign-in method, billing type or provider changed after confirmation. Preview again before launching"}
+			changed := &batch.SetupFailure{Message: h.Label + "'s sign-in method, billing type or provider changed after confirmation. Preview again before launching"}
+			return nil, errors.Join(changed, session.Close())
 		}
-		return runWithSnapshot(func() error { return session.Run(ctx, events) })
+		return session, nil
 	}
 }
 

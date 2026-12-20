@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -234,6 +235,72 @@ func TestCannotLaunchWithoutPublishingTheBatchID(t *testing.T) {
 	res := s.runInTerminal("y\n", "/bin/sh", "-c", `exec "$@" 2</dev/null`, "run", evalspanBin, "--json", "1", "run", plan)
 	if res.exit != 6 || !strings.Contains(res.stdout, `"code":"batch_id_unwritable"`) || replay.runs() != 0 {
 		t.Errorf("exit %d, launches %d, terminal %s", res.exit, replay.runs(), res.stdout)
+	}
+}
+
+func TestARegisteredAdapterChangedAfterThePreviewIsNeverLaunched(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name           string
+		replaceArgs    bool
+		replaceProgram bool
+		runs           int
+	}{
+		{name: "removed"},
+		{name: "arguments replaced", replaceArgs: true},
+		{name: "program replaced", replaceProgram: true},
+		{name: "kept (control)", runs: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s, replay, planPath := workspaceSetup(t)
+			commands := [][]string{{evalspanBin, "adapter", "remove", "replay"}}
+			var replacement *replayAdapter
+			var register []string
+			switch {
+			case tc.replaceArgs:
+				replacement = s.newReplayAdapter("replacement", answerEvents("Port Amsel"), "", 0)
+				register = replacement.command()
+			case tc.replaceProgram:
+				register = replay.command()
+				register[0] = s.writeFile("replacement", "#!/bin/sh\nexec "+shellQuote(scriptedAdapterBin)+" \"$@\"\n", 0o700)
+			case tc.runs == 1:
+				commands = [][]string{{evalspanBin, "adapter", "list"}}
+			}
+			if register != nil {
+				commands = append(commands, append([]string{evalspanBin, "adapter", "register", "replay"}, register...))
+			}
+			script := "set -e\nexport EVALSPAN_HOME=" + shellQuote(s.env["EVALSPAN_HOME"]) + "\n"
+			for _, command := range commands {
+				for _, arg := range command {
+					script += shellQuote(arg) + " "
+				}
+				script += ">/dev/null\n"
+			}
+			s.writeFile("evals/setup.sh", script, 0o600)
+			s.writeSuite("evals/geo.json", suiteWith(`"setup": "setup.sh",`, ""))
+			s.writePlan("plan.json", planFor("evals/geo.json", "replay"))
+			r, res := runConfirmed(t, s, planPath)
+			trial := r.onlyTrial(t)
+			if register != nil {
+				entry := s.list()["replay"]
+				if entry.Program != register[0] || !slices.Equal(entry.Args, register[1:]) {
+					t.Fatalf("registered %q %q, want %q", entry.Program, entry.Args, register)
+				}
+			}
+			if got := replay.runs(); got != tc.runs {
+				t.Fatalf("replay log recorded %d runs, want %d: %+v", got, tc.runs, trial)
+			}
+			if replacement != nil && replacement.runs() != 0 {
+				t.Fatalf("replacement launched: %+v", trial)
+			}
+			if tc.runs == 0 && (res.exit != 3 || trial.Status != "adapter error") {
+				t.Errorf("exit %d, trial %+v", res.exit, trial)
+			}
+			if tc.runs == 1 && (res.exit != 0 || trial.Status != "completed") {
+				t.Errorf("exit %d, trial %+v", res.exit, trial)
+			}
+		})
 	}
 }
 

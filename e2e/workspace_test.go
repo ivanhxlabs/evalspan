@@ -466,6 +466,21 @@ func TestFileExistsCountsOnlyFilesCreatedDuringTheTrial(t *testing.T) {
 	}
 }
 
+func TestOnlyTheAdapterLaunchCountsAsCreatingAFile(t *testing.T) {
+	t.Parallel()
+	s, replay, planPath := workspaceSetup(t)
+	replay.recordWorkspace(answerEvents("Port Amsel"), map[string]string{"prompted": ""})
+	s.writeFile("evals/setup.sh", "touch preflight\n", 0o600)
+	s.writeSuite("evals/geo.json", suiteWith(`"setup": "setup.sh",`, `{"name":"setup","type":"file_exists","path":"preflight"},
+		{"name":"prompt","type":"file_exists","path":"prompted"}`))
+	s.writePlan("plan.json", planFor("evals/geo.json", "replay"))
+	r, res := runConfirmed(t, s, planPath)
+	trial := r.onlyTrial(t)
+	if res.exit != 1 || trial.Findings[0].Outcome != "failed" || trial.Findings[1].Outcome != "passed" || string(trial.Created) != `["prompted"]` {
+		t.Fatalf("exit %d, created %s, findings %+v", res.exit, trial.Created, trial.Findings)
+	}
+}
+
 func TestFileChecksCantBeDecidedWhenTheWorkspaceCantBeCompared(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -485,17 +500,11 @@ func TestFileChecksCantBeDecidedWhenTheWorkspaceCantBeCompared(t *testing.T) {
 				{"name": "reads", "type": "regex", "pattern": "done", "target": {"source": "file", "path": "out/report.md"}},
 				{"name": "answer", "type": "regex", "pattern": "Port Amsel"}`))
 			s.writePlan("plan.json", planFor("evals/geo.json", "replay"))
-			res := s.runAnswering("y\n", "--json", "1", "run", planPath)
-			var r struct {
-				Evaluations []struct {
-					Trials []struct {
-						Created  json.RawMessage `json:"created"`
-						Findings []resultFinding `json:"findings"`
-					} `json:"trials"`
-				} `json:"evaluations"`
+			r, _ := runConfirmed(t, s, planPath)
+			trial := r.onlyTrial(t)
+			if trial.Status != "completed" {
+				t.Errorf("a workspace that can't be compared after launch left the trial %s, want completed", trial.Status)
 			}
-			decodeData(t, parseEnvelope(t, res.commandOutput), &r)
-			trial := r.Evaluations[0].Trials[0]
 			if string(trial.Created) != tc.created || trial.Findings[0].Outcome != tc.outcome || trial.Findings[1].Outcome != tc.outcome {
 				t.Errorf("created %s, findings %+v; want %s and %s", trial.Created, trial.Findings, tc.created, tc.outcome)
 			}
