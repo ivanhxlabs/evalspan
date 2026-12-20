@@ -38,6 +38,7 @@ type Spec struct {
 	NewStream                           func(version, effort string, events io.Writer) Stream
 	VersionPattern                      *regexp.Regexp
 	SignInCommand                       string
+	UnreadableStatus                    string
 	LinkTarget                          func(rel string, getenv func(string) string) (string, error)
 	OwnDirs                             []string
 	HomeVars                            map[string]string
@@ -450,7 +451,11 @@ func (p *Prepared) status(ctx context.Context) (SignIn, error) {
 		if errors.As(err, &exitErr) {
 			return SignIn{}, &Problem{Code: "harness_signed_out", Message: fmt.Sprintf("%s exited with status %d from the trial home", name, exitErr.ExitCode())}
 		}
-		return SignIn{}, &Problem{Code: "harness_signed_out", Message: name + " didn't report whether it is signed in"}
+		code := "harness_signed_out"
+		if p.h.UnreadableStatus != "" {
+			code = p.h.UnreadableStatus
+		}
+		return SignIn{}, &Problem{Code: code, Message: name + " didn't report whether it is signed in"}
 	}
 	s.LoggedIn = s.LoggedIn && err == nil
 	return s, nil

@@ -259,3 +259,31 @@ func TestASetupZshenvCantRedirectTheCodexHome(t *testing.T) {
 		}
 	}
 }
+
+func TestUnrecognizedCodexStatusIsAStatusFailureNotASignOut(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		status string
+		exit   int
+		code   string
+	}{
+		{name: "recognized sign-in (control)", status: codexSignedInStatus, exit: 0},
+		{name: "unrecognized wording, exit 0", status: `echo "Signed in with a ChatGPT account" >&2`, exit: 2, code: "harness_status_failed"},
+		{name: "unrecognized wording, exit 1", status: `echo "Signed in with a ChatGPT account" >&2; exit 1`, exit: 5, code: "harness_signed_out"},
+		{name: "not logged in", status: `echo "Not logged in" >&2; exit 1`, exit: 5, code: "harness_signed_out"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, plan := offlineCodex(t, tc.status, "")
+			env, res := w.runJSON("preview", plan)
+			if tc.code == "" {
+				if res.exit != 0 || !env.OK {
+					t.Errorf("preview exit %d\n%s", res.exit, res.stdout)
+				}
+				return
+			}
+			expectError(t, env, res, tc.exit, tc.code)
+		})
+	}
+}
