@@ -17,6 +17,7 @@ type translator struct {
 	writeErr  error
 	streamErr error
 	messages  []message
+	all       []message
 	settled   bool
 	aborted   bool
 }
@@ -87,6 +88,7 @@ func (t *translator) Line(raw []byte) {
 			return
 		}
 		t.messages, t.settled = record.Messages, false
+		t.all = append(t.all, record.Messages...)
 	case "agent_settled":
 		t.settled, t.aborted = true, record.Aborted
 	}
@@ -94,23 +96,23 @@ func (t *translator) Line(raw []byte) {
 
 func (t *translator) Finish(ctxErr, scanErr, waitErr error) error {
 	var last *message
-	model := ""
 	for i := range t.messages {
-		m := &t.messages[i]
-		if m.Role != "assistant" {
-			continue
+		if t.messages[i].Role == "assistant" {
+			last = &t.messages[i]
 		}
-		if reported := m.reportedModel(); reported != "" {
+	}
+	model := ""
+	for _, m := range t.all {
+		if reported := m.reportedModel(); m.Role == "assistant" && reported != "" {
 			if model != "" && model != reported {
 				return fmt.Errorf("conflicting Pi assistant models %s and %s", model, reported)
 			}
 			model = reported
 		}
-		last = m
 	}
 	if last != nil {
 		t.settings(*last, model)
-		for _, m := range t.messages {
+		for _, m := range t.all {
 			if m.Role == "assistant" {
 				if err := t.usage(m.Usage); err != nil {
 					return err
@@ -147,13 +149,14 @@ func (t *translator) Finish(ctxErr, scanErr, waitErr error) error {
 
 func finalText(content json.RawMessage) (string, error) {
 	var parts []struct {
-		Type string  `json:"type"`
-		Text *string `json:"text"`
+		Type          string  `json:"type"`
+		Text          *string `json:"text"`
+		TextSignature string  `json:"textSignature"`
 	}
 	if err := json.Unmarshal(content, &parts); err != nil {
 		return "", errors.New("the final reply from Pi is unreadable")
 	}
-	var texts []string
+	byPhase := map[string][]string{}
 	for _, p := range parts {
 		if p.Type != "text" {
 			continue
@@ -161,12 +164,33 @@ func finalText(content json.RawMessage) (string, error) {
 		if p.Text == nil {
 			return "", errors.New("a text part of Pi's final reply has no text")
 		}
-		texts = append(texts, *p.Text)
+		phase := textPhase(p.TextSignature)
+		byPhase[phase] = append(byPhase[phase], *p.Text)
 	}
-	if len(texts) == 0 {
-		return "", errors.New("the final reply from Pi has no text")
+	texts := byPhase["final_answer"]
+	if texts == nil {
+		texts = byPhase[""]
 	}
-	return strings.TrimSpace(strings.Join(texts, "")), nil
+	answer := strings.TrimSpace(strings.Join(texts, ""))
+	if answer == "" {
+		return "", errors.New("the final reply from Pi has no answer text")
+	}
+	return answer, nil
+}
+
+func textPhase(signature string) string {
+	var parsed struct {
+		V     int    `json:"v"`
+		ID    string `json:"id"`
+		Phase string `json:"phase"`
+	}
+	if !strings.HasPrefix(signature, "{") || json.Unmarshal([]byte(signature), &parsed) != nil || parsed.V != 1 || parsed.ID == "" {
+		return ""
+	}
+	if parsed.Phase == "commentary" || parsed.Phase == "final_answer" {
+		return parsed.Phase
+	}
+	return ""
 }
 
 func (t *translator) settings(last message, model string) {

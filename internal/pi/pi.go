@@ -28,8 +28,8 @@ var efforts = []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"
 var fullModel = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*/[a-zA-Z0-9][a-zA-Z0-9_./:-]*$`)
 
 func validateModel(model string) error {
-	_, suffix, colon := strings.Cut(model[strings.LastIndex(model, "/")+1:], ":")
-	if !fullModel.MatchString(model) || colon && slices.Contains(efforts, suffix) {
+	colon := strings.LastIndex(model, ":")
+	if !fullModel.MatchString(model) || colon >= 0 && slices.Contains(efforts, model[colon+1:]) {
 		return errors.New("use a full provider/model name for Pi, for example openai/gpt-6.2-sol")
 	}
 	return nil
@@ -54,10 +54,14 @@ func parseStatus(model string, data []byte) (harness.SignIn, error) {
 		Status   string `json:"status"`
 		Provider string `json:"provider"`
 		AuthType string `json:"authType"`
+		Reason   string `json:"reason"`
 	}
 	if err := strictjson.DecodeOpen(data, &reported); err != nil {
 		return harness.SignIn{}, err
 	}
 	provider, _, _ := strings.Cut(model, "/")
+	if reported.Reason == "provider_not_found" {
+		return harness.SignIn{}, &harness.Problem{Code: "plan_invalid", Message: "Pi doesn't know provider " + provider + "; run pi --list-models to see its provider IDs"}
+	}
 	return harness.SignIn{LoggedIn: reported.Status == "ready" && reported.Provider == provider, Method: reported.AuthType, APIProvider: reported.Provider, Billing: "billing type not reported"}, nil
 }

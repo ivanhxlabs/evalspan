@@ -304,6 +304,9 @@ func (p *Prepared) status(parent context.Context) (SignIn, error) {
 		return SignIn{}, &Problem{Code: "harness_status_failed", Message: name + " didn't answer within " + statusTimeout.String()}
 	}
 	s, parseErr := p.h.ParseStatus(p.req.Model, out.Bytes())
+	if p, ok := errors.AsType[*Problem](parseErr); ok {
+		return SignIn{}, p
+	}
 	if parseErr != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) {

@@ -267,16 +267,19 @@ func TestPiResultsFollowWhatItsStreamReports(t *testing.T) {
 	for _, tc := range []struct {
 		name, status, answer, model string
 		lines                       []string
-		usage                       bool
+		input                       int64
 	}{
-		{name: "completed (control)", status: "completed", answer: "Port Amsel", model: "openai/gpt-6.2-sol", usage: true, lines: []string{end(good), settled}},
+		{name: "completed (control)", status: "completed", answer: "Port Amsel", model: "openai/gpt-6.2-sol", input: 4, lines: []string{end(good), settled}},
 		{name: "conflicting models", status: "adapter error", lines: []string{end(piReply("gpt-other", "", "toolUse", `{"type":"text","text":"x"}`), good), settled}},
-		{name: "text part without text", status: "incomplete", model: "openai/gpt-6.2-sol", usage: true, lines: []string{end(piReply("gpt-6.2-sol", "", "stop", `{"type":"text"},{"type":"text","text":"Port Amsel"}`)), settled}},
-		{name: "a retry ends the agent again", status: "completed", answer: "Port Amsel", model: "openai/gpt-6.2-sol", usage: true, lines: []string{end(piReply("gpt-6.2-sol", "", "error", "")), end(good), settled}},
-		{name: "text parts joined as Pi prints them", status: "completed", answer: "Port Amsel", model: "openai/gpt-6.2-sol", usage: true, lines: []string{end(piReply("gpt-6.2-sol", "", "stop", `{"type":"text","text":"\nPort "},{"type":"thinking","thinking":"x"},{"type":"text","text":"Amsel\n"}`)), settled}},
-		{name: "output stops before Pi settles", status: "incomplete", model: "openai/gpt-6.2-sol", usage: true, lines: []string{end(good)}},
-		{name: "stopped at the length limit", status: "incomplete", model: "openai/gpt-6.2-sol", usage: true, lines: []string{end(piReply("gpt-6.2-sol", "", "length", `{"type":"text","text":"Port"}`)), settled}},
-		{name: "the provider answered with another model", status: "set aside", answer: "Port Amsel", model: "openai/gpt-other", usage: true, lines: []string{end(piReply("gpt-6.2-sol", "gpt-other", "stop", `{"type":"text","text":"Port Amsel"}`)), settled}},
+		{name: "text part without text", status: "incomplete", model: "openai/gpt-6.2-sol", input: 4, lines: []string{end(piReply("gpt-6.2-sol", "", "stop", `{"type":"text"},{"type":"text","text":"Port Amsel"}`)), settled}},
+		{name: "a retry ends the agent again", status: "completed", answer: "Port Amsel", model: "openai/gpt-6.2-sol", input: 8, lines: []string{end(piReply("gpt-6.2-sol", "", "error", "")), end(good), settled}},
+		{name: "text parts joined as Pi prints them", status: "completed", answer: "Port Amsel", model: "openai/gpt-6.2-sol", input: 4, lines: []string{end(piReply("gpt-6.2-sol", "", "stop", `{"type":"text","text":"\nPort "},{"type":"thinking","thinking":"x"},{"type":"text","text":"Amsel\n"}`)), settled}},
+		{name: "commentary isn't the answer", status: "completed", answer: "No", model: "openai/gpt-6.2-sol", input: 4, lines: []string{end(piReply("gpt-6.2-sol", "", "stop", `{"type":"text","text":"Yes? Checking.","textSignature":"{\"v\":1,\"id\":\"a\",\"phase\":\"commentary\"}"},{"type":"text","text":"No","textSignature":"{\"v\":1,\"id\":\"b\",\"phase\":\"final_answer\"}"}`)), settled}},
+		{name: "only commentary", status: "incomplete", model: "openai/gpt-6.2-sol", input: 4, lines: []string{end(piReply("gpt-6.2-sol", "", "stop", `{"type":"text","text":"Checking.","textSignature":"{\"v\":1,\"id\":\"a\",\"phase\":\"commentary\"}"}`)), settled}},
+		{name: "whitespace-only text", status: "incomplete", model: "openai/gpt-6.2-sol", input: 4, lines: []string{end(piReply("gpt-6.2-sol", "", "stop", `{"type":"text","text":" \n"}`)), settled}},
+		{name: "output stops before Pi settles", status: "incomplete", model: "openai/gpt-6.2-sol", input: 4, lines: []string{end(good)}},
+		{name: "stopped at the length limit", status: "incomplete", model: "openai/gpt-6.2-sol", input: 4, lines: []string{end(piReply("gpt-6.2-sol", "", "length", `{"type":"text","text":"Port"}`)), settled}},
+		{name: "the provider answered with another model", status: "set aside", answer: "Port Amsel", model: "openai/gpt-other", input: 4, lines: []string{end(piReply("gpt-6.2-sol", "gpt-other", "stop", `{"type":"text","text":"Port Amsel"}`)), settled}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -295,9 +298,12 @@ func TestPiResultsFollowWhatItsStreamReports(t *testing.T) {
 			if got.ReportedModel != nil {
 				model = *got.ReportedModel
 			}
-			usage := got.Usage != nil && got.Usage.InputTokens != nil && *got.Usage.InputTokens >= 4
-			if got.Status != tc.status || answer != tc.answer || model != tc.model || usage != tc.usage {
-				t.Errorf("status %q, answer %q, model %q, usage %v: %s", got.Status, answer, model, usage, res.stdout)
+			var input int64
+			if got.Usage != nil && got.Usage.InputTokens != nil {
+				input = *got.Usage.InputTokens
+			}
+			if got.Status != tc.status || answer != tc.answer || model != tc.model || input != tc.input {
+				t.Errorf("status %q, answer %q, model %q, input tokens %d: %s", got.Status, answer, model, input, res.stdout)
 			}
 		})
 	}
@@ -340,14 +346,16 @@ func TestPiPreviewChecksSignInOffline(t *testing.T) {
 	t.Parallel()
 	w := newPiWorld(t)
 	w.signIn(1000)
-	for _, bad := range []string{"gpt-6.2-sol", "openai/--approve", "/gpt-6.2-sol", "openai/", "openai/gpt-6.2-sol:high", "openai/gpt-6.2-sol:off"} {
+	for _, bad := range []string{"gpt-6.2-sol", "openai/--approve", "/gpt-6.2-sol", "openai/", "openai/gpt-6.2-sol:high", "openai/gpt-6.2-sol:off", "amazon-bedrock/amazon.nova-lite-v1:0:high"} {
 		env, res := w.runJSON("preview", w.writePlan("bad.json", strings.Replace(piPlan, "openai/gpt-6.2-sol", bad, 1)))
 		expectError(t, env, res, 2, "plan_invalid")
 	}
 	if env, res := w.runJSON("preview", w.writePlan("colon.json", strings.Replace(piPlan, "openai/gpt-6.2-sol", "amazon-bedrock/amazon.nova-lite-v1:0", 1))); env.Error != nil && env.Error.Code == "plan_invalid" {
 		t.Errorf("an exact model ID with a version after a colon was refused: %s", res.stdout)
 	}
-	env, res := w.runJSON("preview", w.plan)
+	env, res := w.runJSON("preview", w.writePlan("case.json", strings.Replace(piPlan, "openai/", "OpenAI/", 1)))
+	expectError(t, env, res, 2, "plan_invalid")
+	env, res = w.runJSON("preview", w.plan)
 	var data struct {
 		Targets []struct {
 			Harness struct{ Name, Version string }
