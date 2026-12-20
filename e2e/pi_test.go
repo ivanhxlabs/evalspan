@@ -273,6 +273,7 @@ func TestPiResultsFollowWhatItsStreamReports(t *testing.T) {
 		{name: "conflicting models", status: "adapter error", lines: []string{end(piReply("gpt-other", "", "toolUse", `{"type":"text","text":"x"}`), good), settled}},
 		{name: "text part without text", status: "incomplete", model: "openai/gpt-6.2-sol", usage: true, lines: []string{end(piReply("gpt-6.2-sol", "", "stop", `{"type":"text"},{"type":"text","text":"Port Amsel"}`)), settled}},
 		{name: "a retry ends the agent again", status: "completed", answer: "Port Amsel", model: "openai/gpt-6.2-sol", usage: true, lines: []string{end(piReply("gpt-6.2-sol", "", "error", "")), end(good), settled}},
+		{name: "text parts joined as Pi prints them", status: "completed", answer: "Port Amsel", model: "openai/gpt-6.2-sol", usage: true, lines: []string{end(piReply("gpt-6.2-sol", "", "stop", `{"type":"text","text":"\nPort "},{"type":"thinking","thinking":"x"},{"type":"text","text":"Amsel\n"}`)), settled}},
 		{name: "output stops before Pi settles", status: "incomplete", model: "openai/gpt-6.2-sol", usage: true, lines: []string{end(good)}},
 		{name: "stopped at the length limit", status: "incomplete", model: "openai/gpt-6.2-sol", usage: true, lines: []string{end(piReply("gpt-6.2-sol", "", "length", `{"type":"text","text":"Port"}`)), settled}},
 		{name: "the provider answered with another model", status: "set aside", answer: "Port Amsel", model: "openai/gpt-other", usage: true, lines: []string{end(piReply("gpt-6.2-sol", "gpt-other", "stop", `{"type":"text","text":"Port Amsel"}`)), settled}},

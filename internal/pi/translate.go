@@ -166,7 +166,7 @@ func finalText(content json.RawMessage) (string, error) {
 	if len(texts) == 0 {
 		return "", errors.New("the final reply from Pi has no text")
 	}
-	return strings.Join(texts, "\n"), nil
+	return strings.TrimSpace(strings.Join(texts, "")), nil
 }
 
 func (t *translator) settings(last message, model string) {
