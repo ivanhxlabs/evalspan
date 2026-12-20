@@ -126,6 +126,10 @@ func TestChangeListsAreNullWhenTheWorkspaceCantBeListed(t *testing.T) {
 	}
 }
 
+func chflags(flag, path string) error {
+	return exec.Command("chflags", flag, path).Run() //nolint:gosec // G204: the path is a copy inside this test's own sandbox.
+}
+
 func TestAnOversizedCopyThatCantBeRemovedStopsTheBatch(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS != "darwin" {
@@ -145,7 +149,7 @@ func TestAnOversizedCopyThatCantBeRemovedStopsTheBatch(t *testing.T) {
 				return
 			default:
 			}
-			if copies, _ := filepath.Glob(pattern); len(copies) == 1 && exec.Command("chflags", "uappnd", copies[0]).Run() == nil {
+			if copies, _ := filepath.Glob(pattern); len(copies) == 1 && chflags("uappnd", copies[0]) == nil {
 				flagged <- copies[0]
 				return
 			}
@@ -153,7 +157,7 @@ func TestAnOversizedCopyThatCantBeRemovedStopsTheBatch(t *testing.T) {
 	}()
 	t.Cleanup(func() {
 		if copies, _ := filepath.Glob(pattern); len(copies) == 1 {
-			_ = exec.Command("chflags", "nouappnd", copies[0]).Run()
+			_ = chflags("nouappnd", copies[0])
 		}
 	})
 
