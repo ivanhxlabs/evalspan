@@ -1,0 +1,377 @@
+package harness
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/ivanhxlabs/evalspan/internal/adapter"
+	"github.com/ivanhxlabs/evalspan/internal/capture"
+	"github.com/ivanhxlabs/evalspan/internal/fileio"
+	"github.com/ivanhxlabs/evalspan/internal/trial"
+)
+
+type Spec struct {
+	Name, AdapterVersion, Label, Binary string
+	Efforts, ShortModelNames            []string
+	Links, Inherit, Environment         []string
+	PrivateTempVar                      string
+	Warning                             string
+	ValidateModel                       func(string) error
+	StatusArgs                          func(string) []string
+	ParseStatus                         func(string, []byte) (SignIn, error)
+	Args                                func(Request) []string
+	NewStream                           func(version, effort string, events io.Writer) Stream
+}
+
+type Stream interface {
+	Line([]byte)
+	Finish(ctxErr, scanErr, waitErr error) error
+}
+
+const statusTimeout = 30 * time.Second
+
+const maxCommandOutput = 1 << 20
+
+var allowedEnv = []string{
+	"PATH", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "LC_COLLATE", "LC_NUMERIC", "LC_TIME", "TZ", "TERM",
+	"HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR",
+}
+
+type Request struct {
+	Prompt        string
+	Model         string
+	Effort        string
+	Env           map[string]string
+	Folders       *trial.Folders
+	HarnessOutput io.Writer
+}
+
+type Problem struct {
+	Code    string
+	Message string
+}
+
+func (p *Problem) Error() string { return p.Message }
+
+type SignIn struct {
+	LoggedIn    bool   `json:"loggedIn"`
+	Method      string `json:"method,omitempty"`
+	Billing     string `json:"billing"`
+	APIProvider string `json:"apiProvider,omitempty"`
+}
+
+type Harness struct {
+	Spec
+	Program string
+	Version string
+	Zsh     string
+	Getenv  func(string) string
+}
+
+var versionPattern = regexp.MustCompile(`^(\d+\.\d+\.\d+)`)
+
+func (s Spec) Find(getenv func(string) string) (*Harness, error) {
+	program, err := adapter.ResolveProgram(s.Binary, getenv)
+	if err != nil {
+		return nil, &Problem{Code: "harness_not_found", Message: s.Label + " isn't installed: no " + s.Binary + " on PATH"}
+	}
+	zsh := ""
+	for _, candidate := range []string{"/bin/zsh", "/usr/bin/zsh"} {
+		if unix.Access(candidate, unix.X_OK) == nil {
+			zsh = candidate
+			break
+		}
+	}
+	if zsh == "" {
+		return nil, &Problem{Code: "zsh_not_found", Message: "zsh isn't installed at /bin/zsh or /usr/bin/zsh, and a trial starts " + s.Label + " from the trial home's zsh environment"}
+	}
+	h := &Harness{Spec: s, Program: program, Getenv: getenv, Zsh: zsh}
+	ctx, cancel := context.WithTimeout(context.Background(), statusTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, program, "--version") //nolint:gosec // G204: the harness was resolved on the maintainer's PATH.
+	cmd.Env = h.baseEnv(getenv("HOME"))
+	cmd.Dir = "/"
+	cmd.WaitDelay = 2 * time.Second
+	version := &capture.Buffer{Limit: maxCommandOutput, OnTruncate: cancel}
+	cmd.Stdout = version
+	err = cmd.Run()
+	switch {
+	case version.Truncated:
+		return nil, &Problem{Code: "harness_unusable", Message: fmt.Sprintf("%s --version printed more than %d bytes", s.Binary, maxCommandOutput)}
+	case err != nil:
+		return nil, &Problem{Code: "harness_unusable", Message: fmt.Sprintf("%s --version failed: %v", s.Binary, err)}
+	}
+	out := strings.TrimSpace(string(version.Bytes()))
+	m := versionPattern.FindStringSubmatch(out)
+	if m == nil {
+		return nil, &Problem{Code: "harness_unusable", Message: fmt.Sprintf("%s --version printed %.80q, not a version", s.Binary, out)}
+	}
+	h.Version = m[1]
+	return h, nil
+}
+
+func (h *Harness) baseEnv(home string) []string {
+	env := append([]string{"HOME=" + home}, h.Environment...)
+	for _, k := range append(allowedEnv, h.Inherit...) {
+		if v := h.Getenv(k); v != "" {
+			env = append(env, k+"="+v)
+		}
+	}
+	return env
+}
+
+type trialHome struct {
+	dir   string
+	root  *os.Root
+	links []homeLink
+}
+
+type homeLink struct {
+	parent *os.Root
+	path   string
+	target string
+}
+
+func (t *trialHome) link(rel, target string) error {
+	dir, name := filepath.Dir(rel), filepath.Base(rel)
+	var prefix string
+	for _, part := range strings.Split(dir, "/") {
+		if part == "." {
+			continue
+		}
+		prefix = filepath.Join(prefix, part)
+		if err := t.root.Mkdir(prefix, 0o700); errors.Is(err, fs.ErrExist) {
+			info, err := t.root.Lstat(prefix)
+			if err != nil {
+				return err
+			}
+			if !info.IsDir() {
+				return pathTaken(prefix)
+			}
+		} else if err != nil {
+			return err
+		}
+	}
+	parent, err := t.root.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	if err := fileio.VerifyDirectory(filepath.Join(t.dir, dir), parent); err != nil {
+		return errors.Join(err, parent.Close())
+	}
+	if err := parent.Symlink(target, name); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			err = pathTaken(rel)
+		}
+		return errors.Join(err, parent.Close())
+	}
+	t.links = append(t.links, homeLink{parent: parent, path: filepath.Join(t.dir, rel), target: target})
+	return nil
+}
+
+func pathTaken(rel string) *Problem {
+	return &Problem{Code: "signin_path_taken", Message: fmt.Sprintf("the case's setup already created %s in the trial home, so the sign-in wasn't linked and the harness wasn't started", rel)}
+}
+
+func (l homeLink) remove() error {
+	if err := fileio.VerifyDirectory(filepath.Dir(l.path), l.parent); err != nil {
+		return err
+	}
+	name := filepath.Base(l.path)
+	target, err := l.parent.Readlink(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil || target != l.target {
+		return errors.Join(fmt.Errorf("%s isn't the link EvalSpan made any more, so it was left alone", l.path), err)
+	}
+	return l.parent.Remove(name)
+}
+
+func (t *trialHome) unlink() error {
+	var errs []error
+	for _, l := range t.links {
+		errs = append(errs, l.remove(), l.parent.Close())
+	}
+	return errors.Join(errs...)
+}
+
+type Prepared struct {
+	h          *Harness
+	home       *trialHome
+	privateTmp string
+	req        Request
+	SignIn     SignIn
+	removed    bool
+}
+
+func (h *Harness) Prepare(ctx context.Context, req Request) (*Prepared, error) {
+	realHome := h.Getenv("HOME")
+	if !strings.HasPrefix(realHome, "/") {
+		return nil, &Problem{Code: "home_unset", Message: "HOME isn't an absolute path, so the maintainer's sign-in can't be found"}
+	}
+	root, err := req.Folders.VerifiedHome()
+	if err != nil {
+		return nil, err
+	}
+	home := &trialHome{dir: req.Folders.Home, root: root}
+	p := &Prepared{h: h, home: home, req: req}
+	fail := func(err error) (*Prepared, error) {
+		return nil, errors.Join(err, p.Close())
+	}
+	if h.PrivateTempVar != "" {
+		p.privateTmp, err = os.MkdirTemp("/tmp", "cc-")
+		if err != nil {
+			return fail(err)
+		}
+	}
+	for _, rel := range h.Links {
+		if err := home.link(rel, realHome+"/"+rel); err != nil {
+			return fail(err)
+		}
+	}
+	signIn, err := p.status(ctx)
+	if err != nil {
+		return fail(err)
+	}
+	p.SignIn = signIn
+	if !signIn.LoggedIn {
+		return fail(&Problem{Code: "harness_signed_out", Message: h.Label + " reports that it isn't signed in from the trial home. Sign in with " + h.Binary + ", then run again"})
+	}
+	return p, nil
+}
+
+func (h *Harness) CheckSignIn(ctx context.Context, folders *trial.Folders, model string) (SignIn, error) {
+	p, err := h.Prepare(ctx, Request{Folders: folders, Model: model})
+	if err != nil {
+		return SignIn{}, err
+	}
+	return p.SignIn, p.Close()
+}
+
+func (p *Prepared) env() []string {
+	env := p.h.baseEnv(p.home.dir)
+	env = append(env, "TMPDIR="+p.req.Folders.Root, "SHELL="+p.h.Zsh)
+	if p.privateTmp != "" {
+		env = append(env, p.h.PrivateTempVar+"="+p.privateTmp)
+	}
+	for k, v := range p.req.Env {
+		env = append(env, k+"="+v)
+	}
+	return env
+}
+
+func (p *Prepared) launch(ctx context.Context, args ...string) *exec.Cmd {
+	all := append([]string{"-c", `unset PI_CODING_AGENT_DIR CLAUDE_CONFIG_DIR EVALSPAN_HOME && export HOME="$1" && shift && exec "$@"`, "launch", p.home.dir, p.h.Program}, args...)
+	cmd := exec.CommandContext(ctx, p.h.Zsh, all...) //nolint:gosec // G204: the trial starts the selected harness from the trial's shell environment.
+	cmd.Dir = p.req.Folders.Workspace
+	cmd.Env = p.env()
+	cmd.SysProcAttr = &unix.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return unix.Kill(-cmd.Process.Pid, unix.SIGKILL) }
+	cmd.WaitDelay = 2 * time.Second
+	return cmd
+}
+
+func (p *Prepared) status(parent context.Context) (SignIn, error) {
+	ctx, cancel := context.WithTimeout(parent, statusTimeout)
+	defer cancel()
+	args := p.h.StatusArgs(p.req.Model)
+	cmd := p.launch(ctx, args...)
+	name := p.h.Binary + " " + strings.Join(args, " ")
+	out := &capture.Buffer{Limit: maxCommandOutput, OnTruncate: cancel}
+	cmd.Stdout = out
+	cmd.Stderr = io.Discard
+	err := cmd.Run()
+	if parent.Err() != nil {
+		return SignIn{}, parent.Err()
+	}
+	if out.Truncated {
+		return SignIn{}, &Problem{Code: "harness_signed_out", Message: fmt.Sprintf("%s printed more than %d bytes", name, maxCommandOutput)}
+	}
+	if ctx.Err() != nil {
+		return SignIn{}, &Problem{Code: "harness_status_failed", Message: name + " didn't answer within " + statusTimeout.String()}
+	}
+	s, parseErr := p.h.ParseStatus(p.req.Model, out.Bytes())
+	if parseErr != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			return SignIn{}, &Problem{Code: "harness_signed_out", Message: fmt.Sprintf("%s exited with status %d from the trial home", name, exitErr.ExitCode())}
+		}
+		return SignIn{}, &Problem{Code: "harness_signed_out", Message: name + " didn't report whether it is signed in"}
+	}
+	s.LoggedIn = s.LoggedIn && err == nil
+	return s, nil
+}
+
+func (p *Prepared) Close() error {
+	if p.removed {
+		return nil
+	}
+	p.removed = true
+	err := p.home.unlink()
+	if err != nil {
+		err = fmt.Errorf("couldn't clean up trial home %s: %w", p.home.dir, err)
+	}
+	if p.privateTmp != "" {
+		err = errors.Join(err, os.RemoveAll(p.privateTmp))
+	}
+	return err
+}
+
+func (p *Prepared) Run(ctx context.Context, events io.Writer) error {
+	cmd := p.launch(ctx, p.h.Args(p.req)...)
+	cmd.Stdin = strings.NewReader(p.req.Prompt)
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	cmd.Stdout = writer
+	if err := cmd.Start(); err != nil {
+		return errors.Join(err, writer.Close(), reader.Close())
+	}
+	closeErr := writer.Close()
+	tr := p.h.NewStream(p.h.Version, p.req.Effort, events)
+	scanned := make(chan error, 1)
+	go func() {
+		stream := io.TeeReader(reader, p.req.HarnessOutput)
+		sc := bufio.NewScanner(stream)
+		sc.Buffer(make([]byte, 0, 64<<10), 64<<20)
+		for sc.Scan() {
+			tr.Line(sc.Bytes())
+		}
+		err := sc.Err()
+		if errors.Is(err, bufio.ErrTooLong) {
+			_, drainErr := io.Copy(io.Discard, stream)
+			err = errors.Join(err, drainErr)
+		}
+		scanned <- err
+	}()
+	waitErr := cmd.Wait()
+	var groupErr error
+	if err := cmd.Cancel(); err == nil {
+		groupErr = errors.New("the " + p.h.Label + " process group still had members after exit")
+	} else if !errors.Is(err, unix.ESRCH) {
+		groupErr = fmt.Errorf("terminate %s process group: %w", p.h.Label, err)
+	}
+	deadlineErr := reader.SetReadDeadline(time.Now().Add(cmd.WaitDelay))
+	if deadlineErr != nil {
+		deadlineErr = errors.Join(deadlineErr, reader.Close())
+	}
+	scanErr := errors.Join(closeErr, groupErr, deadlineErr, <-scanned)
+	if deadlineErr == nil {
+		scanErr = errors.Join(scanErr, reader.Close())
+	}
+	return tr.Finish(ctx.Err(), scanErr, waitErr)
+}

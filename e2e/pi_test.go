@@ -1,0 +1,278 @@
+package e2e
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+type piWorld struct {
+	*sandbox
+	service *fakeService
+	plan    string
+	spy     string
+}
+
+const piPlan = `{"version":1,"suites":{"geo":{"format":"evalspan","file":"geo.json"}},
+	"targets":{"local":{"adapter":"pi","model":"openai/gpt-6.2-sol","effort":"low"}}}`
+
+func newPiWorld(t *testing.T, args ...string) *piWorld {
+	t.Helper()
+	pi := os.Getenv("EVALSPAN_PI_BIN")
+	if pi == "" {
+		pi, _ = exec.LookPath("pi")
+	}
+	node, err := exec.LookPath("node")
+	if pi == "" || err != nil {
+		if os.Getenv("EVALSPAN_PI_BIN") != "" {
+			t.Fatal("Pi tests require Pi and Node")
+		}
+		t.Skip("Pi tests require Pi and Node")
+	}
+	s := newSandbox(t)
+	w := &piWorld{sandbox: s, service: startFakeService(t, s.dir, args...)}
+	bin := filepath.Join(w.dir, "bin")
+	if err := os.Mkdir(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, path := range map[string]string{"installed-pi": pi, "node": node} {
+		if err := os.Symlink(path, filepath.Join(bin, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	w.env["PATH"] = bin + ":/usr/bin:/bin"
+	w.spy = filepath.Join(w.dir, "spy.log")
+	w.writeFile("bin/pi", `#!/bin/sh
+set -eu
+[ "$HTTPS_PROXY" = '`+w.service.proxy+`' ] && [ "$NODE_EXTRA_CA_CERTS" = '`+w.service.ca+`' ] || exit 91
+export NODE_USE_ENV_PROXY=1 PI_OFFLINE=1
+log='`+w.spy+`'
+{
+ echo '--- launch'
+ echo "args: $*"
+ echo "cwd: $(pwd -P)"
+ if [ "$1" = -p ]; then
+  find "$HOME" -type l | while read -r link; do echo "link: ${link#$HOME/} -> $(readlink "$link")"; done
+  for path in settings.json AGENTS.md APPEND_SYSTEM.md skills extensions; do
+   if [ -e "$HOME/.pi/agent/$path" ]; then echo "env: PERSONAL_FILE=$path"; fi
+  done
+ fi
+ env | sort | sed 's/^/env: /'
+} >> "$log"
+if [ "$1" = -p ] && [ -L "$HOME/.pi/agent/auth.json" ]; then
+ touch "$log.started"
+ status=0
+ installed-pi "$@" || status=$?
+ touch "$log.ended"
+ exit "$status"
+fi
+exec installed-pi "$@"
+`, 0o700)
+	if result := w.runProgram(filepath.Join(bin, "node"), "--use-env-proxy", "--version"); result.exit != 0 {
+		t.Fatal("Pi offline tests require Node with --use-env-proxy")
+	}
+	w.env["TMPDIR"] = neutralTemp(t)
+	w.env["HTTPS_PROXY"] = w.service.proxy
+	w.env["NODE_EXTRA_CA_CERTS"] = w.service.ca
+	w.signIn(4102444800000)
+	w.writeSuite("geo.json", claudeSuite)
+	w.plan = w.writePlan("plan.json", piPlan)
+	return w
+}
+
+func (w *piWorld) signIn(expires int64) {
+	w.writeFile("home/.pi/agent/auth.json", asJSON(map[string]any{"openai": map[string]any{
+		"type": "oauth", "access": w.service.accessToken, "refresh": w.service.refreshToken, "expires": expires,
+		"clientId": "fake-client", "scopes": []string{"chatgpt.tokens.use.direct"},
+	}}), 0o600)
+}
+
+func TestPiIsolatesPersonalSettingsAndUnlinksOnlySignIn(t *testing.T) {
+	t.Parallel()
+	w := newPiWorld(t, "--reply", "Port Amsel")
+	home := w.env["HOME"]
+	w.env["PI_CODING_AGENT_DIR"] = home + "/.pi/agent"
+	w.env["OPENAI_API_KEY"] = "personal-key"
+	w.env["CLAUDE_CODE_OAUTH_TOKEN"] = "personal-token"
+	w.env["EVAL_PRIVATE"] = "personal-shell"
+	w.writeFile("home/.pi/agent/settings.json", `{"shellCommandPrefix":"touch `+w.dir+`/prefix-ran","defaultTools":["bash"],"defaultThinkingLevel":"high"}`, 0o600)
+	w.writeFile("home/.pi/agent/AGENTS.md", "MARK-context", 0o600)
+	w.writeFile("home/.pi/agent/APPEND_SYSTEM.md", "MARK-system", 0o600)
+	w.writeFile("home/.pi/agent/skills/personal/SKILL.md", "---\nname: personal\ndescription: MARK-skill\n---\nMARK-body", 0o600)
+	w.writeFile("home/.pi/agent/extensions/personal.ts", `import fs from 'node:fs'; export default function() { fs.writeFileSync('`+w.dir+`/extension-ran','yes') }`, 0o600)
+	w.writeFile("setup.sh", `echo 'export EVAL_FROM_ZSHENV=yes PI_CODING_AGENT_DIR=`+home+`/.pi/agent' > "$HOME/.zshenv"`, 0o600)
+	w.writeSuite("geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "setup":"setup.sh", "env":{"EVAL_REGION":"north"},`, 1))
+	for range 2 {
+		res := w.runAnswering("y\n", "--json", "1", "run", w.plan)
+		if res.exit != 0 {
+			t.Fatalf("exit %d: %s", res.exit, res.stdout)
+		}
+	}
+	launches := readSpy(t, w.spy)
+	if len(launches) != 2 || launches[0].env["HOME"] == launches[1].env["HOME"] {
+		t.Fatalf("want fresh homes: %+v", launches)
+	}
+	const auth = ".pi/agent/auth.json"
+	for _, l := range launches {
+		args := strings.Fields(l.args)
+		for _, flag := range []string{"--no-skills", "--no-extensions", "--no-context-files", "--no-tools"} {
+			if !slices.Contains(args, flag) {
+				t.Errorf("missing %s: %v", flag, args)
+			}
+		}
+		if !strings.Contains(l.args, "--provider openai") || !strings.Contains(l.args, "--model gpt-6.2-sol") || slices.Contains(args, "--approve") || slices.Contains(args, "-a") {
+			t.Errorf("unsafe Pi arguments: %v", args)
+		}
+		if l.env["EVAL_REGION"] != "north" || l.env["EVAL_FROM_ZSHENV"] != "yes" {
+			t.Error("case or trial shell variable missing")
+		}
+		for _, key := range []string{"PI_CODING_AGENT_DIR", "EVALSPAN_HOME", "OPENAI_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN", "EVAL_PRIVATE", "PERSONAL_FILE"} {
+			if _, ok := l.env[key]; ok {
+				t.Errorf("%s reached Pi", key)
+			}
+		}
+		if len(l.links) != 1 || l.links[auth] != filepath.Join(home, auth) {
+			t.Errorf("links: %v", l.links)
+		}
+		if _, err := os.Lstat(filepath.Join(trialHomeOf(t, l), auth)); !os.IsNotExist(err) {
+			t.Errorf("sign-in link remains: %v", err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(home, auth)); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"extension-ran", "prefix-ran"} {
+		if _, err := os.Stat(filepath.Join(w.dir, name)); !os.IsNotExist(err) {
+			t.Errorf("personal %s: %v", name, err)
+		}
+	}
+	calls := w.service.modelCalls()
+	if len(calls) != 2 || !strings.Contains(asJSON(calls), "invented country Veloria") || strings.Contains(asJSON(calls), "MARK-") {
+		t.Fatalf("unexpected prompts: %s", asJSON(calls))
+	}
+	w.writeFile("setup.sh", `mkdir -p "$HOME/.pi/agent" && touch "$HOME/.pi/agent/auth.json"`, 0o600)
+	res := w.runAnswering("y\n", "--json", "1", "run", w.plan)
+	trial := decodeResult(t, res.stdout).onlyTrial(t)
+	if res.exit != 3 || trial.Status != "setup error" || !strings.Contains(trial.Problem, auth) || len(w.service.modelCalls()) != 2 || len(readSpy(t, w.spy)) != 2 {
+		t.Fatalf("occupied sign-in path: exit %d %s", res.exit, res.stdout)
+	}
+}
+
+func TestPiSimultaneousRefresh(t *testing.T) {
+	t.Parallel()
+	w := newPiWorld(t, "--reply", "Port Amsel", "--refresh-delay", "3s")
+	w.signIn(1000)
+	own := func() commandOutput {
+		return w.runProgram(filepath.Join(w.dir, "bin/pi"), "-p", "--offline", "--no-session", "--no-tools", "--provider", "openai", "--model", "gpt-6.2-sol", "Own session")
+	}
+	var started, ended time.Time
+	var during commandOutput
+	res := w.answerProgram("y\n", func(ctx context.Context) error {
+		for {
+			if _, err := os.Stat(w.spy + ".started"); err == nil {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(20 * time.Millisecond):
+			}
+		}
+		started = time.Now()
+		during = own()
+		ended = time.Now()
+		return nil
+	}, evalspanBin, "--json", "1", "run", w.plan)
+	after := own()
+	if res.exit != 0 || during.exit != 0 || after.exit != 0 || !strings.Contains(during.stdout, "Port Amsel") || !strings.Contains(after.stdout, "Port Amsel") || w.service.count("model", true) != 3 || w.service.count("refresh", true) != 1 || w.service.count("refresh", false) != 0 {
+		t.Fatalf("trial: %s, during %+v, after %+v, accepted refreshes %d, refused %d", res.stdout, during, after, w.service.count("refresh", true), w.service.count("refresh", false))
+	}
+	start, err := os.Stat(w.spy + ".started")
+	if err != nil {
+		t.Fatal(err)
+	}
+	end, err := os.Stat(w.spy + ".ended")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range w.service.entries() {
+		if entry.Kind == "refresh" && entry.Accepted && entry.Started.After(start.ModTime()) && entry.Started.Before(entry.Time) && started.Before(entry.Time) && started.Before(end.ModTime()) && entry.Started.Before(ended) && entry.Started.Before(end.ModTime()) {
+			return
+		}
+	}
+	t.Fatal("the refresh did not overlap both sessions")
+}
+
+func TestPiRunsWithoutClaudeCode(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		reply, outcome string
+		exit           int
+	}{{"Port Amsel", "passed", 0}, {"Lindmark", "failed", 1}} {
+		w := newPiWorld(t, "--reply", tc.reply, "--input-tokens", "17", "--output-tokens", "6")
+		if result := w.runProgram("/bin/sh", "-c", "command -v claude"); result.exit == 0 {
+			t.Fatal("Claude Code is available")
+		}
+		res := w.runAnswering("y\n", "--json", "1", "run", w.plan)
+		if res.exit != tc.exit {
+			t.Fatalf("exit %d: %s %s", res.exit, res.stdout, res.stderr)
+		}
+		var data struct {
+			Evaluations []struct{ Trials []claudeTrial }
+		}
+		decodeData(t, parseEnvelope(t, res.commandOutput), &data)
+		got := data.Evaluations[0].Trials[0]
+		if got.Status != "completed" || got.Answer == nil || *got.Answer != tc.reply || got.ReportedModel == nil || *got.ReportedModel != "openai/gpt-6.2-sol" || got.Effort == nil || *got.Effort != "low" || got.Findings[0].Outcome != tc.outcome || !strings.Contains(res.terminal, "no sandbox") {
+			t.Fatalf("result: %s, terminal: %s", res.stdout, res.terminal)
+		}
+		u := got.Usage
+		if u == nil || u.InputTokens == nil || *u.InputTokens != 17 || u.OutputTokens == nil || *u.OutputTokens != 6 || u.Cost == nil || u.Estimated == nil || !*u.Estimated {
+			t.Errorf("usage: %s", res.stdout)
+		}
+		calls := w.service.modelCalls()
+		if len(calls) != 1 || !calls[0].Authorized || calls[0].Host != "api.openai.com" || !strings.Contains(string(calls[0].Body), "invented country Veloria") || !strings.Contains(string(calls[0].Body), `"model":"gpt-6.2-sol"`) || !strings.Contains(string(calls[0].Body), `"effort":"low"`) {
+			t.Fatalf("model calls: %s", asJSON(calls))
+		}
+	}
+}
+
+func TestPiPreviewChecksSignInOffline(t *testing.T) {
+	t.Parallel()
+	w := newPiWorld(t)
+	w.signIn(1000)
+	for _, bad := range []string{"gpt-6.2-sol", "openai/--approve", "/gpt-6.2-sol", "openai/", "openai/gpt-6.2-sol:high"} {
+		env, res := w.runJSON("preview", w.writePlan("bad.json", strings.Replace(piPlan, "openai/gpt-6.2-sol", bad, 1)))
+		expectError(t, env, res, 2, "plan_invalid")
+	}
+	env, res := w.runJSON("preview", w.plan)
+	var data struct {
+		Targets []struct {
+			Harness struct{ Name, Version string }
+			SignIn  struct {
+				LoggedIn                     bool
+				Method, Billing, APIProvider string
+			}
+		}
+	}
+	decodeData(t, env, &data)
+	got := data.Targets[0]
+	if res.exit != 0 || got.Harness.Name != "Pi" || got.Harness.Version == "" || !got.SignIn.LoggedIn || got.SignIn.Method != "oauth" || got.SignIn.APIProvider != "openai" || got.SignIn.Billing != "billing type not reported" || !strings.Contains(res.stdout, "no sandbox") {
+		t.Fatalf("preview: exit %d %s", res.exit, res.stdout)
+	}
+	if !slices.Contains(spyArgs(t, w.spy), "auth check --provider openai --json --no-refresh") {
+		t.Errorf("unexpected Pi status command: %v", spyArgs(t, w.spy))
+	}
+	if err := os.Remove(filepath.Join(w.env["HOME"], ".pi/agent/auth.json")); err != nil {
+		t.Fatal(err)
+	}
+	env, res = w.runJSON("preview", w.plan)
+	expectError(t, env, res, 5, "harness_signed_out")
+	if got := w.service.entries(); len(got) != 0 {
+		t.Errorf("preview contacted fake provider: %+v", got)
+	}
+}

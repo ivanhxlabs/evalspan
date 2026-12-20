@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 
+	"github.com/ivanhxlabs/evalspan/internal/harness"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
 
@@ -59,8 +60,10 @@ func (r *streamResult) costBasis() string {
 	return basis
 }
 
-func newTranslator(harnessVersion, effort string, out io.Writer) *translator {
-	return &translator{out: out, harnessVersion: harnessVersion, effort: effort}
+func newTranslator(harnessVersion, effort string, out io.Writer) harness.Stream {
+	t := &translator{out: out, harnessVersion: harnessVersion, effort: effort}
+	t.start()
+	return t
 }
 
 func (t *translator) emit(v map[string]any) {
@@ -83,7 +86,7 @@ func (t *translator) start() {
 	})
 }
 
-func (t *translator) line(raw []byte) {
+func (t *translator) Line(raw []byte) {
 	if t.streamErr != nil {
 		return
 	}
@@ -164,6 +167,11 @@ func (t *translator) sendSettings() {
 		s["missing"] = missing
 	}
 	t.emit(s)
+}
+
+func (t *translator) Finish(ctxErr, scanErr, waitErr error) error {
+	t.finish(ctxErr, scanErr, waitErr)
+	return t.err
 }
 
 func (t *translator) finish(ctxErr, scanErr, waitErr error) {
