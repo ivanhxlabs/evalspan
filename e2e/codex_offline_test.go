@@ -143,3 +143,93 @@ func TestCodexTelemetryIsSavedUnchanged(t *testing.T) {
 		t.Errorf("unreadable telemetry didn't leave the trial incomplete: exit %d, %+v", res.exit, trial)
 	}
 }
+
+func TestCodexSignInPathIsNotCleanedLexically(t *testing.T) {
+	t.Parallel()
+	w, plan := offlineCodex(t, `if [ -r "$CODEX_HOME/auth.json" ]; then echo "Logged in using ChatGPT" >&2; else echo "Not logged in" >&2; exit 1; fi`, "")
+	w.writeFile("elsewhere/codex/placeholder", "", 0o600)
+	if err := os.MkdirAll(filepath.Join(w.dir, "other"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(w.dir, "elsewhere", "codex"), filepath.Join(w.dir, "other", "link")); err != nil {
+		t.Fatal(err)
+	}
+	w.writeFile("other/auth.json", `{"auth_mode":"chatgpt"}`, 0o600)
+	w.env["CODEX_HOME"] = filepath.Join(w.dir, "other")
+	if res := w.run("preview", plan); res.exit != 0 {
+		t.Fatalf("control: CODEX_HOME holding auth.json, preview exit %d\n%s%s", res.exit, res.stdout, res.stderr)
+	}
+	w.env["CODEX_HOME"] = w.dir + "/other/link/.."
+	env, res := w.runJSON("preview", plan)
+	expectError(t, env, res, 5, "harness_signed_out")
+}
+
+func TestCodexStatusIsReadFromItsStderrOnly(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		status string
+		exit   int
+	}{
+		{name: "stderr says signed in (control)", status: `echo "Logged in using ChatGPT" >&2`, exit: 0},
+		{name: "only stdout says signed in", status: `echo "Logged in using ChatGPT"; echo "Not logged in" >&2`, exit: 5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, plan := offlineCodex(t, tc.status, "")
+			if res := w.run("preview", plan); res.exit != tc.exit {
+				t.Errorf("preview exit %d, want %d\n%s%s", res.exit, tc.exit, res.stdout, res.stderr)
+			}
+		})
+	}
+}
+
+func TestCodexKeepsOnlyItsOwnSignInLink(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		status string
+		ran    bool
+	}{
+		{name: "status leaves the link alone (control)", status: codexSignedInStatus, ran: true},
+		{name: "status replaces the link", status: `if [ -e "$log/checked" ]; then rm "$CODEX_HOME/auth.json"; echo '{}' > "$CODEX_HOME/auth.json"; fi; touch "$log/checked"; ` + codexSignedInStatus},
+		{name: "status points the link elsewhere", status: `if [ -e "$log/checked" ]; then ln -sf /dev/null "$CODEX_HOME/auth.json"; fi; touch "$log/checked"; ` + codexSignedInStatus},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, plan := offlineCodex(t, tc.status, codexStream(threadStarted, `{"type":"item.completed","item":{"type":"agent_message","text":"Port Amsel"}}`, turnCompleted))
+			res := w.runAnswering("y\n", "--json", "1", "run", plan)
+			r := decodeResult(t, res.stdout)
+			trial := r.onlyTrial(t)
+			_, err := os.Stat(filepath.Join(w.bin, "prompts"))
+			if ran := err == nil; ran != tc.ran {
+				t.Errorf("codex exec ran: %v, want %v (exit %d, %+v)", ran, tc.ran, res.exit, trial)
+			}
+			if !tc.ran && trial.Status != "setup error" {
+				t.Errorf("trial %+v, want a setup error", trial)
+			}
+		})
+	}
+}
+
+func TestACodexModelIsNeverReadAsAnOption(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		model string
+		exit  int
+	}{
+		{model: "gpt-veloria-1", exit: 0},
+		{model: "--dangerously-bypass-hook-trust", exit: 2},
+		{model: "-c", exit: 2},
+	} {
+		w, _ := offlineCodex(t, codexSignedInStatus, "")
+		plan := w.writePlan("plan.json", strings.Replace(codexPlan("evals/geo.json", ""), "gpt-veloria-1", tc.model, 1))
+		env, res := w.runJSON("preview", plan)
+		if res.exit != tc.exit {
+			t.Errorf("model %q: preview exit %d, want %d\n%s", tc.model, res.exit, tc.exit, res.stdout)
+		}
+		if tc.exit == 2 && (env.Error == nil || env.Error.Code != "plan_invalid") {
+			t.Errorf("model %q: error = %+v", tc.model, env.Error)
+		}
+	}
+}

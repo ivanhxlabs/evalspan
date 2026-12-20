@@ -124,23 +124,33 @@ func (t *Home) ClearExceptLinks(rel string) error {
 		return err
 	}
 	for _, entry := range entries {
-		if t.linked(filepath.Join(t.Dir, rel, entry.Name())) {
+		if l, ok := t.link(filepath.Join(t.Dir, rel, entry.Name())); ok {
+			if target, err := l.parent.Readlink(entry.Name()); err != nil || target != l.target {
+				return errors.Join(fmt.Errorf("%s isn't the link EvalSpan made any more", l.path), err)
+			}
 			continue
 		}
 		if err := dir.RemoveAll(entry.Name()); err != nil {
 			return err
 		}
 	}
+	for _, l := range t.links {
+		if filepath.Dir(l.path) == filepath.Join(t.Dir, rel) {
+			if _, err := l.parent.Readlink(filepath.Base(l.path)); err != nil {
+				return fmt.Errorf("%s is gone: %w", l.path, err)
+			}
+		}
+	}
 	return nil
 }
 
-func (t *Home) linked(path string) bool {
+func (t *Home) link(path string) (homeLink, bool) {
 	for _, l := range t.links {
 		if l.path == path {
-			return true
+			return l, true
 		}
 	}
-	return false
+	return homeLink{}, false
 }
 
 func (t *Home) Link(rel, target string) error {

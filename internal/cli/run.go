@@ -214,6 +214,11 @@ func checkBuiltInTarget(t plan.Target, b builtInAdapter) *Error {
 	if e := checkShortName(t, b.shortNames); e != nil {
 		return e
 	}
+	if strings.HasPrefix(t.Model, "-") {
+		e := invalid("plan_invalid", "target %q uses model %q; a model name can't start with -, because %s would read it as an option", t.Name, t.Model, b.harness)
+		e.Details = map[string]any{"target": t.Name, "model": t.Model}
+		return e
+	}
 	if t.Effort != "" && !slices.Contains(b.efforts, t.Effort) {
 		e := invalid("plan_invalid", "target %q sets effort %q; %s accepts %s", t.Name, t.Effort, b.harness, strings.Join(b.efforts, ", "))
 		e.Details = map[string]any{"target": t.Name, "effort": t.Effort}

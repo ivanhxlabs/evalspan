@@ -76,13 +76,13 @@ func (h *Harness) signInFile() (string, error) {
 		if !filepath.IsAbs(dir) {
 			return "", &harness.Problem{Code: "home_unset", Message: "CODEX_HOME isn't an absolute path, so the maintainer's Codex CLI sign-in can't be found"}
 		}
-		return filepath.Join(dir, "auth.json"), nil
+		return strings.TrimRight(dir, "/") + "/auth.json", nil
 	}
 	home := h.Getenv("HOME")
 	if !filepath.IsAbs(home) {
 		return "", &harness.Problem{Code: "home_unset", Message: "HOME isn't an absolute path, so the maintainer's Codex CLI sign-in can't be found"}
 	}
-	return filepath.Join(home, ".codex", "auth.json"), nil
+	return strings.TrimRight(home, "/") + "/.codex/auth.json", nil
 }
 
 type Prepared struct {
@@ -125,7 +125,7 @@ func (h *Harness) Prepare(ctx context.Context, req Request) (*Prepared, error) {
 		return fail(&harness.Problem{Code: "harness_signed_out", Message: "Codex CLI reports that it isn't signed in from the trial home. Sign in with codex login, then run again"})
 	}
 	if err := p.home.ClearExceptLinks(".codex"); err != nil {
-		return fail(err)
+		return fail(&harness.Problem{Code: "signin_path_taken", Message: fmt.Sprintf("the trial's CODEX_HOME couldn't be reset to only the sign-in link after codex login status: %v", err)})
 	}
 	return p, nil
 }
@@ -160,7 +160,7 @@ func (p *Prepared) status(parent context.Context) (harness.SignIn, error) {
 	defer cancel()
 	cmd := harness.Launch(ctx, p.h.Zsh, p.req.Folders.Workspace, p.env(), p.h.Program, "login", "status", "-c", `cli_auth_credentials_store="file"`)
 	out := &capture.Buffer{Limit: harness.MaxCommandOutput, OnTruncate: cancel}
-	cmd.Stdout = out
+	cmd.Stdout = io.Discard
 	cmd.Stderr = out
 	err := cmd.Run()
 	if parent.Err() != nil {
