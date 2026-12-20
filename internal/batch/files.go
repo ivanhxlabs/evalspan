@@ -36,8 +36,11 @@ func saveChangedFile(attempt *home.Folder, src io.Reader, path string) (err erro
 	}
 	n, err := io.Copy(out, io.LimitReader(src, trial.MaxChangedFile+1))
 	err = errors.Join(err, out.Close())
-	if err == nil && n > trial.MaxChangedFile {
-		return errors.Join(trial.ErrTooLarge, dir.RemoveFile(path))
+	if err != nil || n <= trial.MaxChangedFile {
+		return err
 	}
-	return err
+	if err := dir.RemoveFile(path); err != nil {
+		return err
+	}
+	return trial.ErrTooLarge
 }

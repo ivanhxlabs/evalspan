@@ -3,7 +3,9 @@ package e2e
 import (
 	"bytes"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -119,5 +121,50 @@ func TestChangeListsAreNullWhenTheWorkspaceCantBeListed(t *testing.T) {
 				t.Errorf("created, deleted, notSaved = %v; want %v", got, want)
 			}
 		})
+	}
+}
+
+func TestAnOversizedCopyThatCantBeRemovedStopsTheBatch(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS != "darwin" {
+		t.Skip("needs the macOS append-only file flag, which an unprivileged user can set")
+	}
+	s, replay, plan := workspaceSetup(t)
+	replay.recordWorkspace(answerEvents("Port Amsel"), map[string]string{"bytes:big.bin": strconv.Itoa(changedFileLimit + 1)})
+	s.writeSuite("evals/geo.json", suiteWith("", ""))
+	s.writePlan("plan.json", planFor("evals/geo.json", "replay"))
+	pattern := filepath.Join(s.env["EVALSPAN_HOME"], "batches/*/attempts/1/changed-files/big.bin")
+	done := make(chan struct{})
+	flagged := make(chan string, 1)
+	go func() {
+		for {
+			select {
+			case <-done:
+				return
+			default:
+			}
+			if copies, _ := filepath.Glob(pattern); len(copies) == 1 && exec.Command("chflags", "uappnd", copies[0]).Run() == nil {
+				flagged <- copies[0]
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		if copies, _ := filepath.Glob(pattern); len(copies) == 1 {
+			_ = exec.Command("chflags", "nouappnd", copies[0]).Run()
+		}
+	})
+
+	res := s.runAnswering("y\n", "--json", "1", "run", plan)
+	close(done)
+	select {
+	case <-flagged:
+	default:
+		t.Fatal("the partial copy wasn't seen in time to protect it")
+	}
+	env := parseEnvelope(t, res.commandOutput)
+	expectError(t, env, res.commandOutput, 6, "batch_unwritable")
+	if env.Data != nil {
+		t.Errorf("a trial result was reported: %s", res.stdout)
 	}
 }
