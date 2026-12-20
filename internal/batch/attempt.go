@@ -43,7 +43,7 @@ type BuiltIn func(ctx context.Context, c plan.Case, folders *trial.Folders, evid
 
 type Evidence struct {
 	HarnessOutput io.Writer
-	Extra         func(name string) io.Writer
+	Extra         func(name string, src io.Reader) error
 }
 
 type RunWithSnapshot func(harness func() error) error
@@ -154,24 +154,28 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		ctx, cancel := context.WithTimeout(parent, attemptTimeout)
 		defer cancel()
 		raw := &evidenceWriter{file: output, cancel: cancel}
-		var extras []*evidenceWriter
-		extra := func(name string) io.Writer {
-			file, err := attempt.CreateFile(name)
-			w := &evidenceWriter{file: file, cancel: cancel, err: err}
-			if err != nil {
-				cancel()
+		var extraErr error
+		extra := func(name string, src io.Reader) error {
+			if extraErr != nil {
+				return extraErr
 			}
-			extras = append(extras, w)
-			return w
+			file, err := attempt.CreateFile(name)
+			if err != nil {
+				extraErr = err
+				cancel()
+				return err
+			}
+			w := &evidenceWriter{file: file, cancel: cancel}
+			_, copyErr := io.Copy(w, src)
+			extraErr = errors.Join(w.err, file.Close())
+			if extraErr != nil {
+				cancel()
+				return extraErr
+			}
+			return copyErr
 		}
 		builtInErr = l.BuiltIn(ctx, l.Case, folders, Evidence{HarnessOutput: raw, Extra: extra}, captured, runWithSnapshot)
-		saveErr := errors.Join(raw.err, output.Close())
-		for _, w := range extras {
-			saveErr = errors.Join(saveErr, w.err)
-			if w.file != nil {
-				saveErr = errors.Join(saveErr, w.file.Close())
-			}
-		}
+		saveErr := errors.Join(raw.err, output.Close(), extraErr)
 		if saveErr != nil {
 			return t, errors.Join(parent.Err(), builtInErr, fmt.Errorf("saving harness output: %w", saveErr))
 		}

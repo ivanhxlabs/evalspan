@@ -1,7 +1,6 @@
 package fakemodel
 
 import (
-	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -109,7 +108,11 @@ func (s *Service) openAIRefresh(body []byte) (int, string, []byte) {
 	}
 	n := s.openAIGeneration
 	s.mu.Unlock()
-	if !s.record(map[string]any{"kind": "refresh", "accepted": ok, "started": started.Format(time.RFC3339Nano)}) {
+	entry := map[string]any{"kind": "refresh", "accepted": ok, "started": started.Format(time.RFC3339Nano)}
+	if !ok {
+		entry["error"] = "refresh_token_reused"
+	}
+	if !s.record(entry) {
 		return jsonReply(http.StatusInternalServerError, unrecorded)
 	}
 	if !ok {
@@ -162,13 +165,10 @@ func (s *Service) responses(host string, r *http.Request, body []byte) (int, str
 		{"type": "response.output_item.done", "output_index": 0, "item": item},
 		{"type": "response.completed", "response": map[string]any{"id": "resp_fake", "status": "completed", "output": []any{item}, "usage": usage}},
 	}
-	var b bytes.Buffer
 	for i, e := range events {
 		e["sequence_number"] = i
-		data, _ := json.Marshal(e)
-		fmt.Fprintf(&b, "event: %s\ndata: %s\n\n", e["type"], data)
 	}
-	return http.StatusOK, "text/event-stream", b.Bytes()
+	return eventStream(events)
 }
 
 func offers(tools []struct {

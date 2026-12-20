@@ -37,6 +37,13 @@ func newSandbox(t *testing.T) *sandbox {
 	return s
 }
 
+func (s *sandbox) home() string { return s.env["HOME"] }
+
+func (s *sandbox) writeHome(rel, content string) string {
+	s.t.Helper()
+	return s.writeFile(filepath.Join("home", rel), content, 0o600)
+}
+
 func (s *sandbox) environ() []string {
 	var env []string
 	for k, v := range s.env {

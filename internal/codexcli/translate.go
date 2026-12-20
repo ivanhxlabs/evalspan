@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/ivanhxlabs/evalspan/internal/harness"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
@@ -16,14 +17,15 @@ type translator struct {
 	harnessVersion string
 	err            error
 
-	threadID  string
-	answer    *string
-	ambiguous bool
-	usage     *streamUsage
-	turnEnded bool
-	failure   string
-	streamErr error
-	telemetry []record
+	threadID     string
+	answer       *string
+	ambiguous    bool
+	usage        *streamUsage
+	turnEnded    bool
+	failure      string
+	streamErr    error
+	telemetry    []startRecord
+	telemetryErr error
 }
 
 type streamUsage struct {
@@ -87,7 +89,11 @@ func (t *translator) Line(raw []byte) {
 		}
 		t.threadID = ev.ThreadID
 	case "item.completed":
-		if t.turnEnded || ev.Item == nil || ev.Item.Type != "agent_message" {
+		if ev.Item == nil || strings.TrimSpace(ev.Item.Type) == "" {
+			t.streamErr = errors.New("a completed Codex CLI item has no item type")
+			return
+		}
+		if t.turnEnded || ev.Item.Type != "agent_message" {
 			break
 		}
 		if ev.Item.Text == nil {
@@ -122,30 +128,30 @@ func (t *translator) Line(raw []byte) {
 	}
 }
 
-func (t *translator) startEvent(telemetry []record) (record, error) {
-	var started record
-	for _, r := range telemetry {
-		if r["event.name"] != "codex.conversation_starts" || t.threadID == "" || r["conversation.id"] != t.threadID {
+func (t *translator) startEvent() (startRecord, error) {
+	var started startRecord
+	for _, r := range t.telemetry {
+		if t.threadID == "" || r.thread != t.threadID {
 			continue
 		}
-		if started != nil && (started["model"] != r["model"] || started["reasoning_effort"] != r["reasoning_effort"]) {
-			return nil, fmt.Errorf("conflicting Codex CLI start events name both %s and %s", started["model"], r["model"])
+		if started.thread != "" && started != r {
+			return startRecord{}, errors.New("conflicting models or efforts in Codex CLI start events")
 		}
 		started = r
 	}
 	return started, nil
 }
 
-func (t *translator) sendSettings(started record) {
+func (t *translator) sendSettings(started startRecord) {
 	s := map[string]any{"type": "settings"}
 	missing := []string{"tools", "skills", "permissionMode", "invokedSkills"}
-	if m := started["model"]; m != "" {
+	if m := started.model; m != "" {
 		s["model"] = m
 		s["details"] = map[string]any{"modelSource": "the model Codex CLI requested, from its telemetry start event"}
 	} else {
 		missing = append(missing, "model")
 	}
-	if e := started["reasoning_effort"]; e != "" {
+	if e := started.effort; e != "" {
 		s["effort"] = e
 	} else {
 		missing = append(missing, "effort")
@@ -160,13 +166,12 @@ func (t *translator) Finish(ctxErr, scanErr, waitErr error) error {
 }
 
 func (t *translator) finish(ctxErr, scanErr, waitErr error) {
-	started, conflict := t.startEvent(t.telemetry)
-	t.sendSettings(started)
-	if conflict != nil {
-		t.err = errors.Join(t.err, conflict)
-		return
+	started, conflict := t.startEvent()
+	if errors.Is(t.telemetryErr, errAttributeConflict) {
+		started, conflict = startRecord{}, t.telemetryErr
 	}
-	captured := t.turnEnded && t.streamErr == nil && scanErr == nil && ctxErr == nil
+	t.sendSettings(started)
+	captured := t.turnEnded && t.streamErr == nil && scanErr == nil && ctxErr == nil && t.telemetryErr == nil && conflict == nil
 	if captured && t.failure == "" && t.answer != nil {
 		t.emit(map[string]any{"type": "message", "agent": "caller", "text": *t.answer, "final": true})
 	}
@@ -186,14 +191,18 @@ func (t *translator) finish(ctxErr, scanErr, waitErr error) {
 		u["missing"] = missing
 		t.emit(u)
 	}
+	if conflict != nil {
+		t.err = errors.Join(t.err, conflict)
+		return
+	}
 	end := map[string]any{"type": "end", "blindSpots": []string{}}
 	switch {
 	case errors.Is(ctxErr, context.Canceled):
 		end["status"], end["reason"], end["captured"] = "stopped", "the attempt was interrupted", false
 	case ctxErr != nil:
 		end["status"], end["reason"], end["captured"] = "stopped", "the attempt reached its time limit", false
-	case scanErr != nil:
-		end["status"], end["reason"], end["captured"] = "failed", fmt.Sprintf("the output couldn't be read: %v", errors.Join(scanErr, waitErr)), false
+	case scanErr != nil || t.telemetryErr != nil:
+		end["status"], end["reason"], end["captured"] = "failed", fmt.Sprintf("the output couldn't be read: %v", errors.Join(scanErr, t.telemetryErr, waitErr)), false
 	case t.streamErr != nil:
 		end["status"], end["reason"], end["captured"] = "failed", t.streamErr.Error(), false
 	case !t.turnEnded:

@@ -16,6 +16,7 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/adapter"
 	"github.com/ivanhxlabs/evalspan/internal/batch"
 	"github.com/ivanhxlabs/evalspan/internal/check"
+	"github.com/ivanhxlabs/evalspan/internal/codexcli"
 	"github.com/ivanhxlabs/evalspan/internal/harness"
 	"github.com/ivanhxlabs/evalspan/internal/home"
 	"github.com/ivanhxlabs/evalspan/internal/plan"
@@ -438,7 +439,17 @@ func formatPreview(p previewData) string {
 		}
 	}
 	fmt.Fprintf(&b, "\nLaunches: %d trial(s), %d judge vote(s), %d in total\n", p.Launches.Trials, p.Launches.Judge, p.Launches.Total)
-	b.WriteString("Tools granted: none\n")
+	var shellTargets []string
+	for _, target := range p.Targets {
+		if target.Adapter == codexcli.Name {
+			shellTargets = append(shellTargets, terminalText(target.Name))
+		}
+	}
+	if len(shellTargets) == 0 {
+		b.WriteString("Tools granted: none\n")
+	} else {
+		fmt.Fprintf(&b, "Tools granted: shell commands in the Codex CLI sandbox (targets: %s)\n", strings.Join(shellTargets, ", "))
+	}
 	scripts := 0
 	for _, cs := range p.Cases {
 		if cs.Setup != nil {

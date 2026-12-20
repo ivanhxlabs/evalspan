@@ -20,25 +20,26 @@ var Disabled = []string{"hooks", "apps", "plugins", "remote_plugin", "memories",
 
 var Spec = harness.Spec{
 	Name: Name, AdapterVersion: AdapterVersion, Label: "Codex CLI", Binary: "codex",
-	Efforts:          []string{"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"},
-	ShortModelNames:  []string{},
-	Links:            []string{".codex/auth.json"},
-	OwnDirs:          []string{".codex"},
-	HomeVars:         map[string]string{"CODEX_HOME": ".codex"},
-	Inherit:          []string{"CODEX_CA_CERTIFICATE"},
-	TrialTemp:        true,
-	StatusOnStderr:   true,
-	SignInCommand:    "codex login",
-	UnreadableStatus: "harness_status_failed",
-	VersionPattern:   regexp.MustCompile(`^codex-cli (\d+\.\d+\.\d+)`),
-	Warning:          "Codex CLI has no tool allowlist, so its model can always run commands in its sandbox. Signed-in Codex CLI telemetry holds the account ID and email, and the saved evidence keeps both.",
-	ValidateModel:    validateModel,
-	LinkTarget:       linkTarget,
-	StatusArgs:       func(string) []string { return []string{"login", "status", "-c", `cli_auth_credentials_store="file"`} },
-	ParseStatus:      parseStatus,
-	Args:             args,
-	NewStream:        newTranslator,
-	Prelaunch:        prelaunch,
+	Efforts:             []string{"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"},
+	ShortModelNames:     []string{},
+	Links:               []string{".codex/auth.json"},
+	OwnDirs:             []string{".codex"},
+	HomeVars:            map[string]string{"CODEX_HOME": ".codex"},
+	Inherit:             []string{"CODEX_CA_CERTIFICATE"},
+	TrialTemp:           true,
+	BypassLoopbackProxy: true,
+	StatusOnStderr:      true,
+	SignInCommand:       "codex login",
+	UnreadableStatus:    "harness_status_failed",
+	VersionPattern:      regexp.MustCompile(`^codex-cli (\d+\.\d+\.\d+)`),
+	Warning:             "Codex CLI has no tool allowlist, so its model can always run commands in its sandbox. Signed-in Codex CLI telemetry holds the account ID and email, and the saved evidence keeps both. The reported model is the one Codex CLI requested, not confirmation of which model answered.",
+	ValidateModel:       validateModel,
+	LinkTarget:          linkTarget,
+	StatusArgs:          func(string) []string { return []string{"login", "status", "-c", `cli_auth_credentials_store="file"`} },
+	ParseStatus:         parseStatus,
+	Args:                args,
+	NewStream:           newTranslator,
+	Prelaunch:           prelaunch,
 }
 
 func validateModel(model string) error {
@@ -117,8 +118,8 @@ func prelaunch(req harness.Request, stream harness.Stream) ([]string, func() err
 		return nil, nil, err
 	}
 	stop := func() error {
-		records, err := r.stop()
-		tr.telemetry = records
+		err := r.stop()
+		tr.telemetry, tr.telemetryErr = r.starts, r.err
 		return err
 	}
 	return []string{`otel.exporter={otlp-http={endpoint="` + r.endpoint() + `",protocol="json"}}`}, stop, nil

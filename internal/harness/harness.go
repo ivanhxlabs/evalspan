@@ -43,6 +43,7 @@ type Spec struct {
 	OwnDirs                             []string
 	HomeVars                            map[string]string
 	TrialTemp                           bool
+	BypassLoopbackProxy                 bool
 	StatusOnStderr                      bool
 	Prelaunch                           func(req Request, stream Stream) (args []string, stop func() error, err error)
 }
@@ -68,7 +69,7 @@ type Request struct {
 	Env           map[string]string
 	Folders       *trial.Folders
 	HarnessOutput io.Writer
-	Save          func(name string) io.Writer
+	Save          func(name string, src io.Reader) error
 	Extra         []string
 }
 
@@ -239,47 +240,38 @@ func (t *trialHome) own(rel string) error {
 }
 
 func (t *trialHome) clearExceptLinks(rel string) error {
-	dir, err := t.root.OpenRoot(rel)
-	if err != nil {
-		return err
+	path := filepath.Join(t.dir, rel)
+	var dir *os.Root
+	keep := map[string]bool{}
+	for _, l := range t.links {
+		if filepath.Dir(l.path) != path {
+			continue
+		}
+		dir = l.parent
+		if err := fileio.VerifyDirectory(path, dir); err != nil {
+			return err
+		}
+		name := filepath.Base(l.path)
+		if target, err := dir.Readlink(name); err != nil || target != l.target {
+			return errors.Join(fmt.Errorf("%s isn't the link EvalSpan made any more", l.path), err)
+		}
+		keep[name] = true
 	}
-	defer func() { _ = dir.Close() }()
-	if err := fileio.VerifyDirectory(filepath.Join(t.dir, rel), dir); err != nil {
-		return err
+	if dir == nil {
+		return fmt.Errorf("no sign-in link was created in %s", path)
 	}
 	entries, err := fs.ReadDir(dir.FS(), ".")
 	if err != nil {
 		return err
 	}
-	kept := map[string]bool{}
 	for _, entry := range entries {
-		path := filepath.Join(t.dir, rel, entry.Name())
-		if l, ok := t.linkAt(path); ok {
-			if target, err := l.parent.Readlink(entry.Name()); err != nil || target != l.target {
-				return errors.Join(fmt.Errorf("%s isn't the link EvalSpan made any more", l.path), err)
+		if !keep[entry.Name()] {
+			if err := dir.RemoveAll(entry.Name()); err != nil {
+				return err
 			}
-			kept[path] = true
-			continue
-		}
-		if err := dir.RemoveAll(entry.Name()); err != nil {
-			return err
 		}
 	}
-	for _, l := range t.links {
-		if filepath.Dir(l.path) == filepath.Join(t.dir, rel) && !kept[l.path] {
-			return fmt.Errorf("%s is gone", l.path)
-		}
-	}
-	return nil
-}
-
-func (t *trialHome) linkAt(path string) (homeLink, bool) {
-	for _, l := range t.links {
-		if l.path == path {
-			return l, true
-		}
-	}
-	return homeLink{}, false
+	return fileio.VerifyDirectory(path, dir)
 }
 
 func (t *trialHome) unlink() error {
@@ -355,7 +347,7 @@ func (h *Harness) Prepare(ctx context.Context, req Request) (*Prepared, error) {
 		}
 	}
 	if h.CheckModel != nil {
-		if err := h.CheckModel(req.Model, func(args ...string) ([]byte, error) { return p.probe(ctx, args...) }); err != nil {
+		if err := h.CheckModel(req.Model, func(args ...string) ([]byte, error) { return p.capture(ctx, false, args...) }); err != nil {
 			return fail(err)
 		}
 	}
@@ -395,6 +387,9 @@ func (p *Prepared) launch(ctx context.Context, args ...string) *exec.Cmd {
 	for _, name := range names {
 		script += " " + name + `="$1/` + p.h.HomeVars[name] + `"`
 	}
+	if p.h.BypassLoopbackProxy {
+		script += ` && export NO_PROXY="127.0.0.1${NO_PROXY:+,$NO_PROXY}${no_proxy:+,$no_proxy}" && export no_proxy="$NO_PROXY"`
+	}
 	all := append([]string{"-c", script + ` && shift 2 && exec "$@"`, "launch", p.home.dir, p.tmpdir(), p.h.Program}, args...)
 	cmd := exec.CommandContext(ctx, p.h.Zsh, all...) //nolint:gosec // G204: the trial starts the selected harness from the trial's shell environment.
 	cmd.Dir = p.req.Folders.Workspace
@@ -403,10 +398,6 @@ func (p *Prepared) launch(ctx context.Context, args ...string) *exec.Cmd {
 	cmd.Cancel = func() error { return unix.Kill(-cmd.Process.Pid, unix.SIGKILL) }
 	cmd.WaitDelay = 2 * time.Second
 	return cmd
-}
-
-func (p *Prepared) probe(parent context.Context, args ...string) ([]byte, error) {
-	return p.capture(parent, false, args...)
 }
 
 func (p *Prepared) capture(parent context.Context, stderr bool, args ...string) ([]byte, error) {
@@ -491,7 +482,7 @@ func (p *Prepared) Run(ctx context.Context, events io.Writer) error {
 	cmd.Stdin = strings.NewReader(stdin)
 	reader, writer, err := os.Pipe()
 	if err != nil {
-		return err
+		return errors.Join(err, stop())
 	}
 	cmd.Stdout = writer
 	if err := cmd.Start(); err != nil {

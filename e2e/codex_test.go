@@ -12,9 +12,12 @@ import (
 func TestACaseRunsOnCodexCLI(t *testing.T) {
 	t.Parallel()
 	w := newCodexWorld(t, false, "--reply", "The capital of Veloria is Port Amsel.", "--input-tokens", "11", "--output-tokens", "5")
+	w.env["HTTP_PROXY"] = w.service.proxy
+	w.env["NO_PROXY"] = "upper.invalid"
+	w.env["no_proxy"] = "lower.invalid"
 	planPath := w.writePlan("plan.json", codexPlan(w.writeSuite("evals/geo.json", claudeSuite), `, "effort": "low"`))
 
-	res, trial := w.runCodex(planPath)
+	res, trial := w.runBuiltIn(planPath)
 	if res.exit != 0 || trial.Status != "completed" {
 		t.Fatalf("exit %d, trial %+v\n%s", res.exit, trial, res.stderr)
 	}
@@ -62,7 +65,7 @@ func TestACaseRunsOnCodexCLI(t *testing.T) {
 
 	control := newCodexWorld(t, false, "--reply", "The capital of Veloria is Lindmark.")
 	planPath = control.writePlan("plan.json", codexPlan(control.writeSuite("evals/geo.json", claudeSuite), ""))
-	res, trial = control.runCodex(planPath)
+	res, trial = control.runBuiltIn(planPath)
 	if res.exit != 1 || trial.Findings[0].Outcome != "failed" {
 		t.Errorf("control: exit %d, trial %+v", res.exit, trial)
 	}
@@ -78,7 +81,7 @@ func TestTheCodexTrialHasItsOwnCodexHomeOutsideTMPDIR(t *testing.T) {
 		t.Fatal(err)
 	}
 	planPath := w.writePlan("plan.json", codexPlan(w.writeSuite("evals/geo.json", claudeSuite), ""))
-	res, trial := w.runCodex(planPath)
+	res, trial := w.runBuiltIn(planPath)
 	if res.exit != 0 || trial.Status != "completed" {
 		t.Fatalf("exit %d, trial %+v", res.exit, trial)
 	}
@@ -154,7 +157,7 @@ func TestSetupThatCreatesTheCodexHomeStopsTheLaunch(t *testing.T) {
 			w.writeFile("evals/setup.sh", tc.script, 0o600)
 			suite := strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "setup": "setup.sh",`, 1)
 			planPath := w.writePlan("plan.json", codexPlan(w.writeSuite("evals/geo.json", suite), ""))
-			res, trial := w.runCodex(planPath)
+			res, trial := w.runBuiltIn(planPath)
 			if res.exit != tc.exit || trial.Status != tc.status {
 				t.Fatalf("exit %d, trial %+v", res.exit, trial)
 			}
@@ -192,7 +195,7 @@ func TestNothingOfTheMaintainersReachesACodexTrial(t *testing.T) {
 	spy := w.spyOnCodex()
 	marks, ran := w.plantPersonalSettings()
 	planPath := w.writePlan("plan.json", codexPlan(w.writeSuite("evals/geo.json", claudeSuite), ""))
-	res, trial := w.runCodex(planPath)
+	res, trial := w.runBuiltIn(planPath)
 	if res.exit != 0 {
 		t.Fatalf("exit %d, %+v", res.exit, trial)
 	}
@@ -249,7 +252,7 @@ func TestOnlyAllowlistedVariablesReachACodexTrial(t *testing.T) {
 	w.env["EVAL_FROM_SHELL"] = "MARK-env-shell-eval"
 	suite := strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "env": {"EVAL_REGION": "north"},`, 1)
 	planPath := w.writePlan("plan.json", codexPlan(w.writeSuite("evals/geo.json", suite), ""))
-	res, trial := w.runCodex(planPath)
+	res, trial := w.runBuiltIn(planPath)
 	if res.exit != 0 {
 		t.Fatalf("exit %d, %+v", res.exit, trial)
 	}
@@ -280,7 +283,7 @@ func TestLoginShellsAreOffInACodexTrial(t *testing.T) {
 	w.writeFile("evals/setup.sh", setup, 0o600)
 	suite := strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "setup": "setup.sh",`, 1)
 	planPath := w.writePlan("plan.json", codexPlan(w.writeSuite("evals/geo.json", suite), ""))
-	res, trial := w.runCodex(planPath)
+	res, trial := w.runBuiltIn(planPath)
 	if res.exit != 0 {
 		t.Fatalf("exit %d, %+v", res.exit, trial)
 	}
@@ -347,9 +350,6 @@ func TestASimultaneousCodexRefreshLeavesTheMaintainerSignedIn(t *testing.T) {
 	if !ownOK {
 		t.Error("the maintainer's own session failed while the trial refreshed")
 	}
-	if !codexSignedIn(t, w.ownSession()) {
-		t.Error("the maintainer isn't signed in afterwards")
-	}
 	started, err := os.Stat(spy + ".started")
 	if err != nil {
 		t.Fatal(err)
@@ -361,14 +361,29 @@ func TestASimultaneousCodexRefreshLeavesTheMaintainerSignedIn(t *testing.T) {
 	if !started.ModTime().Before(ownEnded) || !ownStarted.Before(ended.ModTime()) {
 		t.Fatalf("the trial (%s to %s) and the maintainer's session (%s to %s) didn't overlap", started.ModTime(), ended.ModTime(), ownStarted, ownEnded)
 	}
-	var refreshes int
+	var refreshes []serviceEntry
 	for _, entry := range w.service.entries() {
-		if entry.Kind == "refresh" && !entry.Started.Before(released) && entry.Started.Before(ended.ModTime()) && entry.Time.After(started.ModTime()) {
-			refreshes++
+		if entry.Kind == "refresh" && !entry.Started.Before(released) {
+			if !entry.Accepted && entry.Error != "refresh_token_reused" {
+				t.Fatalf("unexpected refresh failure: %+v", entry)
+			}
+			refreshes = append(refreshes, entry)
 		}
 	}
-	if refreshes == 0 {
-		t.Fatalf("no refresh reached the fake service while the trial ran (%s to %s): %+v", started.ModTime(), ended.ModTime(), w.service.entries())
+	if len(refreshes) != 2 {
+		t.Fatalf("want two concurrent refresh requests, got %+v", refreshes)
+	}
+	a, b := refreshes[0], refreshes[1]
+	first := max(a.Started.UnixNano(), b.Started.UnixNano(), started.ModTime().UnixNano(), ownStarted.UnixNano())
+	last := min(a.Time.UnixNano(), b.Time.UnixNano(), ended.ModTime().UnixNano(), ownEnded.UnixNano())
+	if first >= last || a.Accepted == b.Accepted {
+		t.Fatalf("want overlapping refreshes with exactly one rotation of the shared single-use token: %+v", refreshes)
+	}
+	if w.service.count("model", true) != 2 {
+		t.Fatal("both concurrent sessions must send an authorized model request")
+	}
+	if !codexSignedIn(t, w.ownSession()) || w.service.count("model", true) != 3 || w.service.count("refresh", false) != 1 || w.service.count("refresh", true) != 1 {
+		t.Error("the maintainer couldn't use the refreshed sign-in without another refresh")
 	}
 }
 
@@ -413,14 +428,14 @@ func TestThePreviewShowsTheSignInCodexCLIReports(t *testing.T) {
 			if got.Harness.Name != "Codex CLI" || got.Harness.Version == "" {
 				t.Errorf("harness = %+v", got.Harness)
 			}
-			if !strings.Contains(got.Warning, "no tool allowlist") || !strings.Contains(got.Warning, "account ID and email") {
+			if !strings.Contains(got.Warning, "the one Codex CLI requested") || !strings.Contains(got.Warning, "no tool allowlist") || !strings.Contains(got.Warning, "account ID and email") {
 				t.Errorf("the preview's warning doesn't say Codex CLI always has a shell and that telemetry keeps the account ID and email: %q", got.Warning)
 			}
 			plain := w.run("preview", planPath).stdout
 			if !strings.Contains(plain, "sign-in: "+tc.method+", billing type not reported") || !strings.Contains(plain, "warning: Codex CLI has no tool allowlist") {
 				t.Errorf("plain preview:\n%s", plain)
 			}
-			if !strings.Contains(plain, "account ID and email") || !strings.Contains(string(env.Data), "account ID and email") {
+			if !strings.Contains(plain, "the one Codex CLI requested") || !strings.Contains(plain, "account ID and email") || !strings.Contains(string(env.Data), "account ID and email") {
 				t.Errorf("the preview doesn't warn that saved Codex CLI telemetry keeps the account ID and email:\n%s", plain)
 			}
 			if n := len(w.service.modelCalls()); n != 0 {

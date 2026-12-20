@@ -62,21 +62,7 @@ func newCodexWorld(t *testing.T, expired bool, serviceArgs ...string) *codexWorl
 	return w
 }
 
-func (w *codexWorld) home() string { return w.env["HOME"] }
-
 func (w *codexWorld) authFile() string { return filepath.Join(w.home(), ".codex", "auth.json") }
-
-func (w *codexWorld) writeHome(rel, content string) string {
-	w.t.Helper()
-	p := filepath.Join(w.home(), rel)
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		w.t.Fatal(err)
-	}
-	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
-		w.t.Fatal(err)
-	}
-	return p
-}
 
 func codexPlan(suite, extra string) string {
 	return `{
@@ -84,27 +70,6 @@ func codexPlan(suite, extra string) string {
   "suites": {"geo": {"format": "evalspan", "file": "` + suite + `"}},
   "targets": {"codex": {"adapter": "codex-cli", "model": "gpt-veloria-1"` + extra + `}}
 }`
-}
-
-func (w *codexWorld) runCodex(planPath string) (confirmedOutput, claudeTrial) {
-	w.t.Helper()
-	res := w.runAnswering("y\n", "--json", "1", "run", planPath)
-	env := parseEnvelope(w.t, res.commandOutput)
-	if !env.OK {
-		w.t.Fatalf("run failed: exit %d\n%s\n%s", res.exit, res.stdout, res.stderr)
-	}
-	var data struct {
-		Evaluations []struct {
-			Trials []claudeTrial `json:"trials"`
-		} `json:"evaluations"`
-	}
-	if err := json.Unmarshal(env.Data, &data); err != nil {
-		w.t.Fatal(err)
-	}
-	if len(data.Evaluations) != 1 || len(data.Evaluations[0].Trials) != 1 {
-		w.t.Fatalf("want one trial, got %s", env.Data)
-	}
-	return res, data.Evaluations[0].Trials[0]
 }
 
 func (w *codexWorld) modelBodies() string {
@@ -131,11 +96,14 @@ func (w *codexWorld) commandOutputs() []string {
 		}
 		for _, item := range body.Input {
 			if item.Type == "function_call_output" {
-				var text string
-				if json.Unmarshal(item.Output, &text) != nil {
-					text = string(item.Output)
+				var text *string
+				if err := json.Unmarshal(item.Output, &text); err != nil {
+					w.t.Fatalf("decoding command output: %v", err)
 				}
-				outputs = append(outputs, text)
+				if text == nil {
+					w.t.Fatal("null command output")
+				}
+				outputs = append(outputs, *text)
 			}
 		}
 	}

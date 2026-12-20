@@ -1,10 +1,15 @@
 package e2e
 
 import (
+	"bufio"
+	"context"
+	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 const codexSignedInStatus = `echo "Logged in using ChatGPT" >&2`
@@ -57,6 +62,12 @@ func TestCodexAnswerRules(t *testing.T) {
 	}{
 		{name: "last message before the turn ends (control)", answer: "Port Amsel",
 			lines: []string{threadStarted, `{"type":"item.completed","item":{"type":"agent_message","text":"Thinking"}}`, `{"type":"item.completed","item":{"type":"agent_message","text":"Port Amsel"}}`, turnCompleted}},
+		{name: "a completed item without an item invalidates the answer",
+			lines: []string{threadStarted, `{"type":"item.completed","item":{"type":"agent_message","text":"Port Amsel"}}`, `{"type":"item.completed"}`, turnCompleted}},
+		{name: "a completed item without a type invalidates the answer",
+			lines: []string{threadStarted, `{"type":"item.completed","item":{"type":"agent_message","text":"Port Amsel"}}`, `{"type":"item.completed","item":{"text":"Other"}}`, turnCompleted}},
+		{name: "a completed command leaves the answer alone", answer: "Port Amsel",
+			lines: []string{threadStarted, `{"type":"item.completed","item":{"type":"agent_message","text":"Port Amsel"}}`, `{"type":"item.completed","item":{"type":"command_execution"}}`, turnCompleted}},
 		{name: "a message without text makes the answer unknown",
 			lines: []string{threadStarted, `{"type":"item.completed","item":{"type":"agent_message","text":"Port Amsel"}}`, `{"type":"item.completed","item":{"type":"agent_message"}}`, turnCompleted}},
 		{name: "a later message can't resolve a textless one",
@@ -72,6 +83,9 @@ func TestCodexAnswerRules(t *testing.T) {
 			got := ""
 			if trial.Answer != nil {
 				got = *trial.Answer
+			}
+			if tc.answer == "" && (trial.Answer != nil || trial.Findings[0].Outcome != "inconclusive") {
+				t.Errorf("an ambiguous answer was graded: %+v", trial)
 			}
 			if got != tc.answer {
 				t.Errorf("answer = %q, want %q (exit %d, %+v)", got, tc.answer, res.exit, trial)
@@ -94,6 +108,9 @@ func startRecord(model, effort string) string {
 
 func TestCodexModelComesFromOneStartEvent(t *testing.T) {
 	t.Parallel()
+	withAttribute := func(key, value string) string {
+		return strings.Replace(startRecord("gpt-veloria-1", "low"), `"attributes":[`, `"attributes":[{"key":"`+key+`","value":{"stringValue":"`+value+`"}},`, 1)
+	}
 	for _, tc := range []struct {
 		name   string
 		posts  []string
@@ -101,7 +118,10 @@ func TestCodexModelComesFromOneStartEvent(t *testing.T) {
 		status string
 	}{
 		{name: "one start event (control)", posts: []string{startRecord("gpt-veloria-1", "low")}, model: "gpt-veloria-1", status: "completed"},
+		{name: "conflicting effort attributes", posts: []string{withAttribute("reasoning_effort", "high")}, status: "adapter error"},
+		{name: "matching model attributes", posts: []string{withAttribute("model", "gpt-veloria-1")}, model: "gpt-veloria-1", status: "completed"},
 		{name: "the same start event twice", posts: []string{startRecord("gpt-veloria-1", "low"), startRecord("gpt-veloria-1", "low")}, model: "gpt-veloria-1", status: "completed"},
+		{name: "conflicting model attributes", posts: []string{withAttribute("model", "other")}, status: "adapter error"},
 		{name: "start events that disagree", posts: []string{startRecord("gpt-veloria-1", "low"), startRecord("gpt-other-9", "low")}, status: "adapter error"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -141,6 +161,126 @@ func TestCodexTelemetryIsSavedUnchanged(t *testing.T) {
 	}
 	if trial.Status != "incomplete" || res.exit != 3 {
 		t.Errorf("unreadable telemetry didn't leave the trial incomplete: exit %d, %+v", res.exit, trial)
+	}
+}
+
+func TestCodexInvalidTelemetryKeepsStreamUsage(t *testing.T) {
+	t.Parallel()
+	for _, body := range []string{`null`, `{}`, `{"other":1}`, `{"resourceLogs":null}`, `{"resourceLogs":[{}]}`, `{"resourceLogs":[{"scopeLogs":[null]}]}`, `not json`} {
+		t.Run(body, func(t *testing.T) {
+			t.Parallel()
+			stream := postTelemetry + `curl -sS -o /dev/null -w '%{http_code}' --data-binary '` + body + `' "$endpoint" > "$log/status"` + "\n" + codexStream(threadStarted, turnCompleted)
+			w, plan := offlineCodex(t, codexSignedInStatus, stream)
+			res, trial := w.runBuiltIn(plan)
+			status, err := os.ReadFile(filepath.Join(w.bin, "status"))
+			if err != nil || string(status) != "400" || res.exit != 3 || trial.Status != "incomplete" {
+				t.Fatalf("HTTP %q, %v; exit %d: %+v", status, err, res.exit, trial)
+			}
+			u := trial.Usage
+			if u == nil || u.InputTokens == nil || *u.InputTokens != 3 || u.OutputTokens == nil || *u.OutputTokens != 2 || !strings.Contains(trial.Problem, incompleteUsage) {
+				t.Errorf("expected reported counts with an incomplete usage warning, got %+v: %s", u, trial.Problem)
+			}
+		})
+	}
+}
+
+func TestCodexTelemetryClosesEachBatchUnderALowFileLimit(t *testing.T) {
+	t.Parallel()
+	const batch = `{"resourceLogs":[]}`
+	stream := postTelemetry + `
+for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+    for j in 1 2 3 4; do post '` + batch + `' & done
+    wait
+done
+` + codexStream(threadStarted, `{"type":"item.completed","item":{"type":"agent_message","text":"Port Amsel"}}`, turnCompleted)
+	w, plan := offlineCodex(t, codexSignedInStatus, stream)
+	res := w.answerProgram("y\n", nil, "/bin/sh", "-c", `ulimit -n 48 && exec "$@"`, "launch", evalspanBin, "--json", "1", "run", plan)
+	r := decodeResult(t, res.stdout)
+	if res.exit != 0 || r.onlyTrial(t).Status != "completed" {
+		t.Fatalf("exit %d: %s%s", res.exit, res.stdout, res.stderr)
+	}
+	for i := 1; i <= 60; i++ {
+		data, err := os.ReadFile(filepath.Join(r.Folder, "attempts/1", fmt.Sprintf("telemetry-%04d.json", i)))
+		if err != nil || string(data) != batch {
+			t.Fatalf("batch %d: %q, %v", i, data, err)
+		}
+	}
+}
+
+func TestCodexTelemetryStorageFailureStopsTheBatch(t *testing.T) {
+	t.Parallel()
+	stream := postTelemetry + `dd if=/dev/zero bs=1024 count=512 2>/dev/null | curl -sS -X POST -T - -o /dev/null "$endpoint"` + "\n" + codexStream(threadStarted, turnCompleted)
+	w, plan := offlineCodex(t, codexSignedInStatus, stream)
+	res := w.answerProgram("y\n", nil, "/bin/sh", "-c", `ulimit -f 128 && exec "$@"`, "limit", evalspanBin, "--json", "1", "run", plan)
+	expectError(t, parseEnvelope(t, res.commandOutput), res.commandOutput, 6, "batch_unwritable")
+}
+
+func TestCodexOversizedTelemetryIsSavedButRejected(t *testing.T) {
+	t.Parallel()
+	stream := postTelemetry + `
+{ dd if=/dev/zero bs=1048576 count=64 2>/dev/null; printf x; } | curl -sS -X POST -T - -o /dev/null -w '%{http_code}' "$endpoint" > "$log/status"
+` + codexStream(threadStarted, turnCompleted)
+	w, plan := offlineCodex(t, codexSignedInStatus, stream)
+	res := w.runAnswering("y\n", "--json", "1", "run", plan)
+	r := decodeResult(t, res.stdout)
+	status, err := os.ReadFile(filepath.Join(w.bin, "status"))
+	if err != nil || string(status) != "413" || res.exit != 3 || r.onlyTrial(t).Status != "incomplete" {
+		t.Fatalf("HTTP %q, %v, exit %d: %s", status, err, res.exit, res.stdout)
+	}
+	info, err := os.Stat(filepath.Join(r.Folder, "attempts/1/telemetry-0001.json"))
+	if err != nil || info.Size() != 64<<20+1 {
+		t.Errorf("oversized evidence: %v, %v", info, err)
+	}
+}
+
+func TestCodexStopsWithAStalledTelemetryBody(t *testing.T) {
+	t.Parallel()
+	stream := postTelemetry + `
+printf '%s' "$endpoint" > "$log/endpoint"
+while [ ! -e "$log/sent" ]; do sleep 0.02; done
+` + codexStream(threadStarted, turnCompleted)
+	w, plan := offlineCodex(t, codexSignedInStatus, stream)
+	res := w.answerProgramWithin(9*time.Second, "y\n", func(ctx context.Context) error {
+		var endpoint []byte
+		for len(endpoint) == 0 {
+			var err error
+			endpoint, err = os.ReadFile(filepath.Join(w.bin, "endpoint"))
+			if err != nil && !os.IsNotExist(err) {
+				return err
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(20 * time.Millisecond):
+			}
+		}
+		addr := strings.TrimSuffix(strings.TrimPrefix(string(endpoint), "http://"), "/v1/logs")
+		conn, err := net.DialTimeout("tcp", addr, time.Second)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = conn.Close() }()
+		if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			return err
+		}
+		if _, err := fmt.Fprint(conn, "POST /v1/logs HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\nExpect: 100-continue\r\n\r\nx"); err != nil {
+			return err
+		}
+		line, err := bufio.NewReader(conn).ReadString('\n')
+		if err != nil {
+			return err
+		}
+		if !strings.HasPrefix(line, "HTTP/1.1 100 ") {
+			return fmt.Errorf("receiver didn't start reading: %q", line)
+		}
+		if err := os.WriteFile(filepath.Join(w.bin, "sent"), nil, 0o600); err != nil {
+			return err
+		}
+		<-ctx.Done()
+		return nil
+	}, evalspanBin, "--json", "1", "run", plan)
+	if res.exit != 3 || decodeResult(t, res.stdout).onlyTrial(t).Status != "incomplete" {
+		t.Errorf("exit %d: %s", res.exit, res.stdout)
 	}
 }
 
@@ -192,6 +332,7 @@ func TestCodexKeepsOnlyItsOwnSignInLink(t *testing.T) {
 		ran    bool
 	}{
 		{name: "status leaves the link alone (control)", status: codexSignedInStatus, ran: true},
+		{name: "status replaces the directory", status: `if [ -e "$log/checked" ]; then mv "$CODEX_HOME" "$CODEX_HOME.old" && mkdir "$CODEX_HOME" && echo '{}' > "$CODEX_HOME/auth.json" || exit 1; fi; touch "$log/checked"; ` + codexSignedInStatus},
 		{name: "status replaces the link", status: `if [ -e "$log/checked" ]; then rm "$CODEX_HOME/auth.json"; echo '{}' > "$CODEX_HOME/auth.json"; fi; touch "$log/checked"; ` + codexSignedInStatus},
 		{name: "status points the link elsewhere", status: `if [ -e "$log/checked" ]; then ln -sf /dev/null "$CODEX_HOME/auth.json"; fi; touch "$log/checked"; ` + codexSignedInStatus},
 	} {
@@ -209,6 +350,35 @@ func TestCodexKeepsOnlyItsOwnSignInLink(t *testing.T) {
 				t.Errorf("trial %+v, want a setup error", trial)
 			}
 		})
+	}
+}
+
+func TestCodexKeepsProxyExclusionsAndAddsLoopback(t *testing.T) {
+	t.Parallel()
+	w, plan := offlineCodex(t, codexSignedInStatus, `printf '%s\n' "$NO_PROXY" "$no_proxy" "$HTTP_PROXY" > "$log/proxy"`+"\n"+codexStream(threadStarted, turnCompleted))
+	w.env["NO_PROXY"], w.env["no_proxy"] = "upper.invalid", "lower.invalid"
+	w.env["HTTP_PROXY"] = "http://127.0.0.1:1"
+	res := w.runAnswering("y\n", "--json", "1", "run", plan)
+	got, err := os.ReadFile(filepath.Join(w.bin, "proxy"))
+	if err != nil || string(got) != "127.0.0.1,upper.invalid,lower.invalid\n127.0.0.1,upper.invalid,lower.invalid\nhttp://127.0.0.1:1\n" {
+		t.Fatalf("proxy environment: %q, %v; exit %d: %s", got, err, res.exit, res.stdout)
+	}
+}
+
+func TestPreviewNamesOnlyCodexTargetsWithShellAccess(t *testing.T) {
+	t.Parallel()
+	w, _ := offlineCodex(t, codexSignedInStatus, "")
+	w.newReplayAdapter("replay", answerEvents("Port Amsel"), "", 0).register("replay")
+	base := planFor("evals/geo.json", "replay")
+	mixed := strings.Replace(base, `"targets": {`, `"targets": {"shell": {"adapter":"codex-cli","model":"gpt-veloria-1"},`, 1)
+	for _, tc := range []struct{ plan, tools string }{
+		{base, "Tools granted: none"},
+		{mixed, "Tools granted: shell commands in the Codex CLI sandbox (targets: shell)"},
+	} {
+		res := w.run("preview", w.writePlan("plan.json", tc.plan))
+		if res.exit != 0 || !strings.Contains(res.stdout, tc.tools+"\n") || strings.Count(res.stdout, "Tools granted:") != 1 {
+			t.Errorf("want %q, got exit %d: %s%s", tc.tools, res.exit, res.stdout, res.stderr)
+		}
 	}
 }
 
