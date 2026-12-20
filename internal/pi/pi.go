@@ -3,6 +3,7 @@ package pi
 import (
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/ivanhxlabs/evalspan/internal/harness"
@@ -14,7 +15,7 @@ const AdapterVersion = "0.1.0"
 
 var Spec = harness.Spec{
 	Name: Name, AdapterVersion: AdapterVersion, Label: "Pi", Binary: "pi",
-	Efforts: []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"}, ShortModelNames: []string{},
+	Efforts: efforts, ShortModelNames: []string{},
 	Links:         []string{".pi/agent/auth.json"},
 	Environment:   []string{"PI_OFFLINE=1", "PI_SKIP_VERSION_CHECK=1", "NODE_USE_ENV_PROXY=1"},
 	Warning:       "Pi has no sandbox and can't deny reads. Undeclared commands can use your sign-in, and a script that reads a protected file without naming it can go unnoticed.",
@@ -22,10 +23,13 @@ var Spec = harness.Spec{
 	Args: args, NewStream: newTranslator,
 }
 
-var fullModel = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*/[a-zA-Z0-9][a-zA-Z0-9_./-]*$`)
+var efforts = []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"}
+
+var fullModel = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]*/[a-zA-Z0-9][a-zA-Z0-9_./:-]*$`)
 
 func validateModel(model string) error {
-	if !fullModel.MatchString(model) {
+	_, suffix, colon := strings.Cut(model[strings.LastIndex(model, "/")+1:], ":")
+	if !fullModel.MatchString(model) || colon && slices.Contains(efforts, suffix) {
 		return errors.New("use a full provider/model name for Pi, for example openai/gpt-6.2-sol")
 	}
 	return nil

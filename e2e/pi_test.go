@@ -155,11 +155,46 @@ func TestPiIsolatesPersonalSettingsAndUnlinksOnlySignIn(t *testing.T) {
 	if len(calls) != 2 || !strings.Contains(asJSON(calls), "invented country Veloria") || strings.Contains(asJSON(calls), "MARK-") {
 		t.Fatalf("unexpected prompts: %s", asJSON(calls))
 	}
+	w.writeFile("home/.pi/agent/extensions/personal.ts", "export default function() {}", 0o600)
+	if own := w.runProgram(filepath.Join(w.dir, "bin/pi"), "-p", "--offline", "--no-session", "--provider", "openai", "--model", "gpt-6.2-sol", "Own session"); own.exit != 0 {
+		t.Fatalf("control: the maintainer's own Pi failed: %+v", own)
+	}
+	calls = w.service.modelCalls()
+	if len(calls) != 3 || !strings.Contains(string(calls[2].Body), "MARK-context") || !strings.Contains(string(calls[2].Body), "MARK-system") || !strings.Contains(string(calls[2].Body), "MARK-skill") {
+		t.Fatalf("control: the maintainer's own Pi didn't see the planted settings: %.600s", asJSON(calls))
+	}
 	w.writeFile("setup.sh", `mkdir -p "$HOME/.pi/agent" && touch "$HOME/.pi/agent/auth.json"`, 0o600)
 	res := w.runAnswering("y\n", "--json", "1", "run", w.plan)
 	trial := decodeResult(t, res.stdout).onlyTrial(t)
-	if res.exit != 3 || trial.Status != "setup error" || !strings.Contains(trial.Problem, auth) || len(w.service.modelCalls()) != 2 || len(readSpy(t, w.spy)) != 2 {
+	if res.exit != 3 || trial.Status != "setup error" || !strings.Contains(trial.Problem, auth) || len(w.service.modelCalls()) != 3 || len(readSpy(t, w.spy)) != 3 {
 		t.Fatalf("occupied sign-in path: exit %d %s", res.exit, res.stdout)
+	}
+}
+
+func TestCopiedPiSignInsThatRefreshTogetherSignTheMaintainerOut(t *testing.T) {
+	t.Parallel()
+	w := newPiWorld(t, "--reply", "Port Amsel", "--refresh-delay", "2s")
+	w.signIn(1000)
+	auth, err := os.ReadFile(filepath.Join(w.env["HOME"], ".pi/agent/auth.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	copied := w.writeFile("copy/.pi/agent/auth.json", string(auth), 0o600)
+	session := func(home string) *exec.Cmd {
+		cmd := exec.Command(filepath.Join(w.dir, "bin/pi"), "-p", "--offline", "--no-session", "--no-tools", "--provider", "openai", "--model", "gpt-6.2-sol", "Own session") //nolint:gosec // G204: the test's own Pi spy.
+		cmd.Env = append(w.environ(), "HOME="+home)
+		cmd.Dir = w.dir
+		return cmd
+	}
+	copy := session(filepath.Dir(filepath.Dir(filepath.Dir(copied))))
+	if err := copy.Start(); err != nil {
+		t.Fatal(err)
+	}
+	ownErr := session(w.env["HOME"]).Run()
+	copyErr := copy.Wait()
+	after := session(w.env["HOME"]).Run()
+	if ownErr == nil && copyErr == nil && after == nil || w.service.count("refresh", false) == 0 {
+		t.Fatalf("copies racing to refresh: own %v, copy %v, after %v, refused %d", ownErr, copyErr, after, w.service.count("refresh", false))
 	}
 }
 
@@ -304,9 +339,12 @@ func TestPiPreviewChecksSignInOffline(t *testing.T) {
 	t.Parallel()
 	w := newPiWorld(t)
 	w.signIn(1000)
-	for _, bad := range []string{"gpt-6.2-sol", "openai/--approve", "/gpt-6.2-sol", "openai/", "openai/gpt-6.2-sol:high"} {
+	for _, bad := range []string{"gpt-6.2-sol", "openai/--approve", "/gpt-6.2-sol", "openai/", "openai/gpt-6.2-sol:high", "openai/gpt-6.2-sol:off"} {
 		env, res := w.runJSON("preview", w.writePlan("bad.json", strings.Replace(piPlan, "openai/gpt-6.2-sol", bad, 1)))
 		expectError(t, env, res, 2, "plan_invalid")
+	}
+	if env, res := w.runJSON("preview", w.writePlan("colon.json", strings.Replace(piPlan, "openai/gpt-6.2-sol", "amazon-bedrock/amazon.nova-lite-v1:0", 1))); env.Error != nil && env.Error.Code == "plan_invalid" {
+		t.Errorf("an exact model ID with a version after a colon was refused: %s", res.stdout)
 	}
 	env, res := w.runJSON("preview", w.plan)
 	var data struct {
