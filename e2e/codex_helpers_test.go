@@ -231,7 +231,7 @@ func (w *codexWorld) ownSession() *exec.Cmd {
 
 func (w *codexWorld) maintainersOwnSession() *exec.Cmd {
 	w.t.Helper()
-	cmd := exec.Command(codexBin, "exec", "--json", "--ephemeral", "--skip-git-repo-check", "--disable", "enable_request_compression", //nolint:gosec // G204: codexBin is the harness the tests drive.
+	cmd := exec.Command(codexBin, "exec", "--json", "--ephemeral", "--skip-git-repo-check", "--disable", "enable_request_compression",
 		"--dangerously-bypass-hook-trust", "-m", "gpt-veloria-1", "-c", "analytics.enabled=false", "-")
 	cmd.Dir = w.home()
 	cmd.Env = w.environ()
