@@ -59,21 +59,10 @@ func TestClaudeRequiresTheConfirmedSignIn(t *testing.T) {
 			if res.exit != tc.exit || trial.Status != tc.status || !strings.Contains(res.terminal, "provider: firstParty") {
 				t.Fatalf("exit %d, %+v", res.exit, trial)
 			}
-			log, err := os.ReadFile(filepath.Join(w.bin, "prompts"))
-			if err != nil && !os.IsNotExist(err) {
-				t.Fatal(err)
-			}
-			if n := strings.Count(string(log), "\n"); n != tc.prompts {
-				t.Fatalf("%d prompt launches, want %d", n, tc.prompts)
-			}
-			home := readTrimmed(t, filepath.Join(w.bin, "home"))
 			if tc.status == "setup error" && !strings.Contains(trial.Problem, "changed after confirmation") {
 				t.Errorf("problem %q doesn't name the changed sign-in", trial.Problem)
 			}
-			if tc.breakLink != "" && !strings.Contains(trial.Problem, home+"/.claude") {
-				t.Errorf("problem %q doesn't report the cleanup failure", trial.Problem)
-			}
-			assertSignInKept(t, kept, home)
+			assertPromptsAndCleanup(t, w, kept, tc.prompts, tc.breakLink != "", trial.Problem)
 		})
 	}
 }
@@ -94,8 +83,19 @@ func keepSignIn(w *claudeWorld) []string {
 	}
 }
 
-func assertSignInKept(t *testing.T, kept []string, trialHome string) {
+func assertPromptsAndCleanup(t *testing.T, w *claudeWorld, kept []string, wantPrompts int, cleanupFails bool, problem string) {
 	t.Helper()
+	log, err := os.ReadFile(filepath.Join(w.bin, "prompts"))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(log), "\n"); n != wantPrompts {
+		t.Fatalf("%d prompt launches, want %d", n, wantPrompts)
+	}
+	trialHome := readTrimmed(t, filepath.Join(w.bin, "home"))
+	if cleanupFails && !strings.Contains(problem, trialHome+"/.claude") {
+		t.Errorf("problem %q doesn't report the cleanup failure", problem)
+	}
 	for _, path := range kept {
 		if data, err := os.ReadFile(path); err != nil || string(data) != "maintainer\n" {
 			t.Errorf("the maintainer's sign-in at %s changed: %q, %v", path, data, err)
@@ -445,21 +445,13 @@ func TestClaudeNeverPromptsWithoutAnInitialWorkspace(t *testing.T) {
 			w, plan := offlineClaude(t, tc.auth, goodResult, "")
 			kept := keepSignIn(w)
 			res, trial := w.runBuiltIn(plan)
-			log, err := os.ReadFile(filepath.Join(w.bin, "prompts"))
-			if err != nil && !os.IsNotExist(err) {
-				t.Fatal(err)
-			}
-			if prompts := strings.Count(string(log), "\n"); res.exit != tc.exit || trial.Status != tc.status || prompts != tc.prompts {
-				t.Fatalf("exit %d, %d prompts, trial %+v", res.exit, prompts, trial)
+			if res.exit != tc.exit || trial.Status != tc.status {
+				t.Fatalf("exit %d, trial %+v", res.exit, trial)
 			}
 			if tc.prompts == 0 && (trial.Findings[0].Outcome != "inconclusive" || !strings.Contains(trial.Problem, "listed before the trial")) {
 				t.Errorf("findings %+v, problem %q", trial.Findings, trial.Problem)
 			}
-			home := readTrimmed(t, filepath.Join(w.bin, "home"))
-			if tc.cleanupFails && !strings.Contains(trial.Problem, home+"/.claude") {
-				t.Errorf("problem %q doesn't report the cleanup failure", trial.Problem)
-			}
-			assertSignInKept(t, kept, home)
+			assertPromptsAndCleanup(t, w, kept, tc.prompts, tc.cleanupFails, trial.Problem)
 		})
 	}
 }

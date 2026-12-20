@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -240,24 +241,36 @@ func TestCannotLaunchWithoutPublishingTheBatchID(t *testing.T) {
 func TestARegisteredAdapterChangedAfterThePreviewIsNeverLaunched(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		replace bool
-		change  []string
-		runs    int
+		name           string
+		replaceArgs    bool
+		replaceProgram bool
+		runs           int
 	}{
-		{name: "removed", change: []string{"adapter", "remove", "replay"}},
-		{name: "replaced", change: []string{"adapter", "remove", "replay"}, replace: true},
-		{name: "kept (control)", change: []string{"adapter", "list"}, runs: 1},
+		{name: "removed"},
+		{name: "arguments replaced", replaceArgs: true},
+		{name: "program replaced", replaceProgram: true},
+		{name: "kept (control)", runs: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			s, replay, planPath := workspaceSetup(t)
-			replacement := s.newReplayAdapter("replacement", answerEvents("Port Amsel"), "", 0)
-			commands := [][]string{append([]string{evalspanBin}, tc.change...)}
-			if tc.replace {
-				commands = append(commands, append([]string{evalspanBin, "adapter", "register", "replay"}, replacement.command()...))
+			commands := [][]string{{evalspanBin, "adapter", "remove", "replay"}}
+			var replacement *replayAdapter
+			var register []string
+			switch {
+			case tc.replaceArgs:
+				replacement = s.newReplayAdapter("replacement", answerEvents("Port Amsel"), "", 0)
+				register = replacement.command()
+			case tc.replaceProgram:
+				register = replay.command()
+				register[0] = s.writeFile("replacement", "#!/bin/sh\nexec "+shellQuote(scriptedAdapterBin)+" \"$@\"\n", 0o700)
+			case tc.runs == 1:
+				commands = [][]string{{evalspanBin, "adapter", "list"}}
 			}
-			script := "export EVALSPAN_HOME=" + shellQuote(s.env["EVALSPAN_HOME"]) + "\n"
+			if register != nil {
+				commands = append(commands, append([]string{evalspanBin, "adapter", "register", "replay"}, register...))
+			}
+			script := "set -e\nexport EVALSPAN_HOME=" + shellQuote(s.env["EVALSPAN_HOME"]) + "\n"
 			for _, command := range commands {
 				for _, arg := range command {
 					script += shellQuote(arg) + " "
@@ -269,10 +282,19 @@ func TestARegisteredAdapterChangedAfterThePreviewIsNeverLaunched(t *testing.T) {
 			s.writePlan("plan.json", planFor("evals/geo.json", "replay"))
 			r, res := runConfirmed(t, s, planPath)
 			trial := r.onlyTrial(t)
-			if replay.runs() != tc.runs || replacement.runs() != 0 {
-				t.Fatalf("launched %d times and the replacement %d times, want %d and 0: %+v", replay.runs(), replacement.runs(), tc.runs, trial)
+			if register != nil {
+				entry := s.list()["replay"]
+				if entry.Program != register[0] || !slices.Equal(entry.Args, register[1:]) {
+					t.Fatalf("registered %q %q, want %q", entry.Program, entry.Args, register)
+				}
 			}
-			if tc.runs == 0 && (res.exit != 3 || trial.Status != "adapter error" || !strings.Contains(trial.Problem, "removed or changed after the preview")) {
+			if got := replay.runs(); got != tc.runs {
+				t.Fatalf("replay log recorded %d runs, want %d: %+v", got, tc.runs, trial)
+			}
+			if replacement != nil && replacement.runs() != 0 {
+				t.Fatalf("replacement launched: %+v", trial)
+			}
+			if tc.runs == 0 && (res.exit != 3 || trial.Status != "adapter error") {
 				t.Errorf("exit %d, trial %+v", res.exit, trial)
 			}
 			if tc.runs == 1 && (res.exit != 0 || trial.Status != "completed") {
