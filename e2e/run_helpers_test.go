@@ -152,6 +152,9 @@ type resultTrial struct {
 	Events        map[string]int  `json:"events"`
 	Usage         json.RawMessage `json:"usage"`
 	CostUnknown   *string         `json:"costUnknown"`
+	Created       json.RawMessage `json:"created"`
+	Deleted       json.RawMessage `json:"deleted"`
+	NotSaved      json.RawMessage `json:"notSaved"`
 	Findings      []resultFinding `json:"findings"`
 }
 

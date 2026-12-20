@@ -264,7 +264,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	if snapshot == nil {
 		listErr = &trial.WorkspaceError{Err: errors.New("it was never recorded before the trial")}
 	} else {
-		created, err := snapshot.Changes(func(path string, contents io.Reader) error {
+		changes, err := snapshot.Changes(func(path string, contents io.Reader) error {
 			return saveChangedFile(attempt, contents, path)
 		})
 		if _, unreadable := errors.AsType[*trial.WorkspaceError](err); unreadable {
@@ -272,8 +272,11 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		} else if err != nil {
 			return t, fmt.Errorf("can't save %w", err)
 		} else {
-			t.Created = &created
-			evidence.Workspace = &check.Workspace{Root: folders.Work(), Created: created}
+			t.Created, t.Deleted, t.NotSaved = &changes.Created, &changes.Deleted, &changes.NotSaved
+			evidence.Workspace = &check.Workspace{Root: folders.Work(), Created: changes.Created}
+			for _, p := range changes.NotSaved {
+				problems = append(problems, fmt.Sprintf("changed file %s not saved: %v", p, trial.ErrTooLarge))
+			}
 		}
 	}
 	if listErr != nil {

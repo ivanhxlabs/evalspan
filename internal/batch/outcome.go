@@ -57,6 +57,8 @@ type Trial struct {
 	CostUnknown   *string        `json:"costUnknown" added:"122"`
 	Events        map[string]int `json:"events"`
 	Created       *[]string      `json:"created"`
+	Deleted       *[]string      `json:"deleted"`
+	NotSaved      *[]string      `json:"notSaved"`
 	Findings      []Finding      `json:"findings"`
 }
 
@@ -190,7 +192,7 @@ func (r Result) validate(id string) error {
 					return fmt.Errorf("unexpected end at attempt %d", attempt)
 				}
 			case SetupError:
-				if t.Created != nil || len(t.Events) != 0 {
+				if t.Created != nil || t.Deleted != nil || t.NotSaved != nil || len(t.Events) != 0 {
 					return fmt.Errorf("unexpected trial evidence after setup failure at attempt %d", attempt)
 				}
 			case AdapterError, SetAside:
@@ -201,13 +203,12 @@ func (r Result) validate(id string) error {
 			if wrongModel != (t.Status == SetAside) || (t.Status != Completed && t.Problem == "") {
 				return fmt.Errorf("inconsistent status at attempt %d", attempt)
 			}
-			if t.Created != nil {
-				previous := ""
-				for _, name := range *t.Created {
-					if !fs.ValidPath(name) || name == "." || name <= previous {
-						return fmt.Errorf("invalid created file list at attempt %d", attempt)
-					}
-					previous = name
+			if (t.Created == nil) != (t.Deleted == nil) || (t.Created == nil) != (t.NotSaved == nil) {
+				return fmt.Errorf("inconsistent workspace change lists at attempt %d", attempt)
+			}
+			for _, list := range []*[]string{t.Created, t.Deleted, t.NotSaved} {
+				if list != nil && !validPathList(*list) {
+					return fmt.Errorf("invalid workspace change list at attempt %d", attempt)
 				}
 			}
 			checks := map[string]bool{}
@@ -229,4 +230,15 @@ func (r Result) validate(id string) error {
 		return errors.New("summary doesn't match the saved trials")
 	}
 	return nil
+}
+
+func validPathList(names []string) bool {
+	previous := ""
+	for _, name := range names {
+		if !fs.ValidPath(name) || name == "." || name <= previous {
+			return false
+		}
+		previous = name
+	}
+	return true
 }

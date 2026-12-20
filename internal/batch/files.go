@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/ivanhxlabs/evalspan/internal/home"
+	"github.com/ivanhxlabs/evalspan/internal/trial"
 )
 
 func saveChangedFile(attempt *home.Folder, src io.Reader, path string) (err error) {
@@ -33,6 +34,10 @@ func saveChangedFile(attempt *home.Folder, src io.Reader, path string) (err erro
 	if err != nil {
 		return err
 	}
-	_, err = io.Copy(out, src)
-	return errors.Join(err, out.Close())
+	n, err := io.Copy(out, io.LimitReader(src, trial.MaxChangedFile+1))
+	err = errors.Join(err, out.Close())
+	if err == nil && n > trial.MaxChangedFile {
+		return errors.Join(trial.ErrTooLarge, dir.RemoveFile(path))
+	}
+	return err
 }

@@ -344,6 +344,16 @@ func (f *Folder) CreateFile(name string) (*os.File, error) {
 	return f.openForWriting(name, unix.O_EXCL)
 }
 
+func (f *Folder) RemoveFile(name string) error {
+	if err := f.check(); err != nil {
+		return err
+	}
+	if err := unix.Unlinkat(f.fd(), name, 0); err != nil {
+		return &os.PathError{Op: "remove", Path: f.Path(name), Err: err}
+	}
+	return nil
+}
+
 func (f *Folder) ReadFile(name string) ([]byte, error) {
 	file, err := f.OpenFile(name)
 	if err != nil {

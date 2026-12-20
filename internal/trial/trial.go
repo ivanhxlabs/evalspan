@@ -75,37 +75,57 @@ func (f *Folders) digest(path string) ([sha256.Size]byte, error) {
 	return [sha256.Size]byte(h.Sum(nil)), errors.Join(err, file.Close())
 }
 
-func (o *Snapshot) Changes(keep func(path string, contents io.Reader) error) (created []string, err error) {
+const MaxChangedFile = 64 << 20
+
+var ErrTooLarge = fmt.Errorf("over %d MiB", MaxChangedFile>>20)
+
+type Changes struct {
+	Created  []string
+	Deleted  []string
+	NotSaved []string
+}
+
+func (o *Snapshot) Changes(keep func(path string, contents io.Reader) error) (Changes, error) {
 	files, err := o.f.list()
 	if err != nil {
-		return nil, &WorkspaceError{Err: err}
+		return Changes{}, &WorkspaceError{Err: err}
 	}
-	created = []string{}
+	c := Changes{Created: []string{}, Deleted: []string{}, NotSaved: []string{}}
 	var changed []string
 	for _, p := range files {
 		if before, exists := o.before[p]; exists {
 			after, err := o.f.digest(p)
 			if err != nil {
-				return nil, &WorkspaceError{Err: err}
+				return Changes{}, &WorkspaceError{Err: err}
 			}
 			if before == after {
 				continue
 			}
 		} else {
-			created = append(created, p)
+			c.Created = append(c.Created, p)
 		}
 		changed = append(changed, p)
 	}
+	for p := range o.before {
+		if _, found := slices.BinarySearch(files, p); !found {
+			c.Deleted = append(c.Deleted, p)
+		}
+	}
+	slices.Sort(c.Deleted)
 	for _, p := range changed {
 		file, err := fileio.OpenRegular(o.f.work, p)
 		if err != nil {
-			return nil, &WorkspaceError{Err: err}
+			return Changes{}, &WorkspaceError{Err: err}
 		}
-		if err := errors.Join(keep(p, file), file.Close()); err != nil {
-			return nil, fmt.Errorf("changed file %q: %w", p, err)
+		err = errors.Join(keep(p, file), file.Close())
+		switch {
+		case errors.Is(err, ErrTooLarge):
+			c.NotSaved = append(c.NotSaved, p)
+		case err != nil:
+			return Changes{}, fmt.Errorf("changed file %q: %w", p, err)
 		}
 	}
-	return created, nil
+	return c, nil
 }
 
 func (f *Folders) list() ([]string, error) {

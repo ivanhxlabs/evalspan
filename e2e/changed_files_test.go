@@ -1,0 +1,123 @@
+package e2e
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+const changedFileLimit = 64 << 20
+
+func runChanging(t *testing.T, checks string, writes map[string]string) (resultTrial, string) {
+	t.Helper()
+	s, replay, planPath := workspaceSetup(t)
+	replay.recordWorkspace(answerEvents("Port Amsel"), writes)
+	s.writeFile("evals/setup.sh", "printf 'from setup\\n' > prepared.txt\nmkdir -p kept && printf 'kept\\n' > kept/a.txt\n", 0o600)
+	s.writeSuite("evals/geo.json", suiteWith(`"files": ["fixtures/notes.txt"], "setup": "setup.sh",`, checks))
+	s.writePlan("plan.json", planFor("evals/geo.json", "replay"))
+	r, res := runConfirmed(t, s, planPath)
+	if res.exit == 2 || res.exit >= 5 {
+		t.Fatalf("run: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
+	}
+	return r.onlyTrial(t), filepath.Join(r.Folder, "attempts/1/changed-files")
+}
+
+func expectAbsent(t *testing.T, path string) {
+	t.Helper()
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Errorf("%s was saved: %v", path, err)
+	}
+}
+
+func TestDeletedFilesAreRecorded(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		writes  map[string]string
+		deleted string
+	}{
+		{"removed", map[string]string{"remove:prepared.txt": ""}, `["prepared.txt"]`},
+		{"replaced by a link", map[string]string{"remove:prepared.txt": "", "link:prepared.txt": "fixtures/notes.txt"}, `["prepared.txt"]`},
+		{"input and folder removed", map[string]string{"remove:fixtures/notes.txt": "", "remove:kept/a.txt": "", "remove:kept": ""}, `["fixtures/notes.txt","kept/a.txt"]`},
+		{"left alone", map[string]string{"out/report.md": "done"}, `[]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			trial, saved := runChanging(t, "", tc.writes)
+			if trial.Status != "completed" || string(trial.Deleted) != tc.deleted {
+				t.Errorf("status %s, deleted %s; want %s", trial.Status, trial.Deleted, tc.deleted)
+			}
+			if string(trial.NotSaved) != "[]" {
+				t.Errorf("notSaved %s", trial.NotSaved)
+			}
+			expectAbsent(t, filepath.Join(saved, "prepared.txt"))
+		})
+	}
+}
+
+func TestOversizedChangedFilesAreNotSaved(t *testing.T) {
+	t.Parallel()
+	over := strconv.Itoa(changedFileLimit + 1)
+	exact := strconv.Itoa(changedFileLimit)
+	checks := `{"name": "made", "type": "file_exists", "path": "out/big.bin"}`
+	t.Run("new file just over the limit", func(t *testing.T) {
+		t.Parallel()
+		trial, saved := runChanging(t, checks, map[string]string{"bytes:out/big.bin": over, "bytes:out/exact.bin": exact})
+		if string(trial.NotSaved) != `["out/big.bin"]` || string(trial.Created) != `["out/big.bin","out/exact.bin"]` {
+			t.Errorf("notSaved %s, created %s", trial.NotSaved, trial.Created)
+		}
+		if !strings.Contains(trial.Problem, "out/big.bin") || !strings.Contains(trial.Problem, "64 MiB") || strings.Contains(trial.Problem, "exact.bin") {
+			t.Errorf("problem %q", trial.Problem)
+		}
+		if len(trial.Findings) != 1 || trial.Findings[0].Outcome != "passed" {
+			t.Errorf("findings %+v", trial.Findings)
+		}
+		expectAbsent(t, filepath.Join(saved, "out/big.bin"))
+		data, err := os.ReadFile(filepath.Join(saved, "out/exact.bin"))
+		if err != nil || len(data) != changedFileLimit || !bytes.Equal(data, make([]byte, changedFileLimit)) {
+			t.Errorf("exact file saved with %d bytes, %v", len(data), err)
+		}
+		if entries, err := os.ReadDir(filepath.Join(saved, "out")); err != nil || len(entries) != 1 {
+			t.Errorf("out holds %v, %v; want only exact.bin", entries, err)
+		}
+	})
+	t.Run("rewrite of an existing file over the limit", func(t *testing.T) {
+		t.Parallel()
+		trial, saved := runChanging(t, "", map[string]string{"bytes:prepared.txt": over})
+		if string(trial.NotSaved) != `["prepared.txt"]` || string(trial.Created) != `[]` || string(trial.Deleted) != `[]` {
+			t.Errorf("notSaved %s, created %s, deleted %s", trial.NotSaved, trial.Created, trial.Deleted)
+		}
+		if !strings.Contains(trial.Problem, "prepared.txt") || !strings.Contains(trial.Problem, "64 MiB") {
+			t.Errorf("problem %q", trial.Problem)
+		}
+		expectAbsent(t, filepath.Join(saved, "prepared.txt"))
+	})
+}
+
+func TestChangeListsAreNullWhenTheWorkspaceCantBeListed(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		writes map[string]string
+		want   string
+	}{
+		{"unreadable folder", map[string]string{"remove:prepared.txt": "", "out/report.md": "done", "unreadable:locked": ""}, "null"},
+		{"readable workspace", map[string]string{"remove:prepared.txt": "", "out/report.md": "done"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			trial, _ := runChanging(t, "", tc.writes)
+			got := []string{string(trial.Created), string(trial.Deleted), string(trial.NotSaved)}
+			want := []string{`["out/report.md"]`, `["prepared.txt"]`, `[]`}
+			if tc.want == "null" {
+				want = []string{"null", "null", "null"}
+			}
+			if strings.Join(got, " ") != strings.Join(want, " ") {
+				t.Errorf("created, deleted, notSaved = %v; want %v", got, want)
+			}
+		})
+	}
+}
