@@ -274,7 +274,7 @@ func TestOnlyAllowlistedVariablesReachACodexTrial(t *testing.T) {
 func TestLoginShellsAreOffInACodexTrial(t *testing.T) {
 	t.Parallel()
 	const command = `echo "zshenv=$EVAL_FROM_ZSHENV zprofile=$EVAL_FROM_ZPROFILE"`
-	setup := "echo 'export EVAL_FROM_ZSHENV=loaded' > \"$HOME/.zshenv\"\necho 'export EVAL_FROM_ZPROFILE=loaded' > \"$HOME/.zprofile\"\n"
+	setup := "echo 'export EVAL_FROM_ZSHENV=loaded' > \"$HOME/.zshenv\"\nfor f in .zprofile .bash_profile .profile; do echo 'export EVAL_FROM_ZPROFILE=loaded' > \"$HOME/$f\"; done\n"
 	w := newCodexWorld(t, false, "--reply", "Port Amsel", "--command", command)
 	spy := w.spyOnCodex()
 	w.writeFile("evals/setup.sh", setup, 0o600)
@@ -295,7 +295,9 @@ func TestLoginShellsAreOffInACodexTrial(t *testing.T) {
 
 	control := newCodexWorld(t, false, "--reply", "Port Amsel", "--command", command)
 	control.writeFile("home/.zshenv", "export EVAL_FROM_ZSHENV=loaded\n", 0o600)
-	control.writeFile("home/.zprofile", "export EVAL_FROM_ZPROFILE=loaded\n", 0o600)
+	for _, f := range []string{".zprofile", ".bash_profile", ".profile"} {
+		control.writeFile("home/"+f, "export EVAL_FROM_ZPROFILE=loaded\n", 0o600)
+	}
 	own := control.ownSession()
 	own.Args = append(own.Args[:len(own.Args)-1], "-c", "allow_login_shell=true", "-")
 	own.Env = append(own.Env, "SHELL=/bin/zsh")
@@ -303,7 +305,7 @@ func TestLoginShellsAreOffInACodexTrial(t *testing.T) {
 		t.Fatal("control: the login-shell session failed")
 	}
 	if got := strings.Join(control.commandOutputs(), "\n"); !strings.Contains(got, "zprofile=loaded") {
-		t.Errorf("control: a login shell didn't load .zprofile, so its absence in the trial proves nothing: %q", got)
+		t.Errorf("control: a login shell didn't load its profile, so its absence in the trial proves nothing: %q", got)
 	}
 }
 
