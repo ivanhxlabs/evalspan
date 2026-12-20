@@ -1,0 +1,176 @@
+package codexcli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+
+	"github.com/ivanhxlabs/evalspan/internal/strictjson"
+)
+
+type translator struct {
+	out            io.Writer
+	harnessVersion string
+	err            error
+
+	threadID  string
+	answer    *string
+	usage     *streamUsage
+	turnEnded bool
+	failure   string
+	streamErr error
+}
+
+type streamUsage struct {
+	InputTokens  *int64 `json:"input_tokens"`
+	OutputTokens *int64 `json:"output_tokens"`
+}
+
+func newTranslator(harnessVersion string, out io.Writer) *translator {
+	return &translator{out: out, harnessVersion: harnessVersion}
+}
+
+func (t *translator) emit(v map[string]any) {
+	if t.err != nil {
+		return
+	}
+	data, err := json.Marshal(v)
+	if err != nil {
+		t.err = err
+		return
+	}
+	_, t.err = t.out.Write(append(data, '\n'))
+}
+
+func (t *translator) start() {
+	t.emit(map[string]any{
+		"type": "start", "contract": 1,
+		"adapter": map[string]string{"name": Name, "version": AdapterVersion},
+		"harness": map[string]string{"name": HarnessName, "version": t.harnessVersion},
+	})
+}
+
+func (t *translator) line(raw []byte) {
+	if t.streamErr != nil {
+		return
+	}
+	var ev struct {
+		Type     string `json:"type"`
+		ThreadID string `json:"thread_id"`
+		Item     *struct {
+			Type string  `json:"type"`
+			Text *string `json:"text"`
+		} `json:"item"`
+		Usage *streamUsage `json:"usage"`
+		Error *struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := strictjson.DecodeOpen(raw, &ev); err != nil {
+		t.streamErr = fmt.Errorf("invalid Codex CLI stream record: %w", err)
+		return
+	}
+	switch ev.Type {
+	case "":
+		t.streamErr = errors.New("a Codex CLI stream record has no type")
+	case "thread.started":
+		if t.threadID != "" || ev.ThreadID == "" {
+			t.streamErr = errors.New("the Codex CLI stream started its thread twice or without an ID")
+			return
+		}
+		t.threadID = ev.ThreadID
+	case "item.completed":
+		if ev.Item != nil && ev.Item.Type == "agent_message" && ev.Item.Text != nil {
+			text := *ev.Item.Text
+			t.answer = &text
+		}
+	case "turn.completed":
+		if ev.Usage == nil {
+			t.streamErr = errors.New("a completed Codex CLI turn reported no usage")
+			return
+		}
+		t.usage, t.turnEnded = ev.Usage, true
+	case "turn.failed":
+		t.turnEnded = true
+		t.failure = "Codex CLI reported that the turn failed"
+		if ev.Error != nil && ev.Error.Message != "" {
+			t.failure += ": " + ev.Error.Message
+		}
+	}
+}
+
+func (t *translator) sendSettings(telemetry []record) {
+	s := map[string]any{"type": "settings"}
+	missing := []string{"tools", "skills", "permissionMode", "invokedSkills"}
+	var started record
+	for _, r := range telemetry {
+		if r["event.name"] == "codex.conversation_starts" && t.threadID != "" && r["conversation.id"] == t.threadID {
+			started = r
+			break
+		}
+	}
+	if m := started["model"]; m != "" {
+		s["model"] = m
+		s["details"] = map[string]any{"modelSource": "the model Codex CLI requested, from its telemetry start event"}
+	} else {
+		missing = append(missing, "model")
+	}
+	if e := started["reasoning_effort"]; e != "" {
+		s["effort"] = e
+	} else {
+		missing = append(missing, "effort")
+	}
+	s["missing"] = missing
+	t.emit(s)
+}
+
+func (t *translator) finish(ctxErr, scanErr, waitErr error, telemetry []record, telemetryErr error) {
+	t.sendSettings(telemetry)
+	scanErr = errors.Join(scanErr, telemetryErr)
+	captured := t.turnEnded && t.streamErr == nil && scanErr == nil && ctxErr == nil
+	if captured && t.failure == "" && t.answer != nil {
+		t.emit(map[string]any{"type": "message", "agent": "caller", "text": *t.answer, "final": true})
+	}
+	if t.usage != nil && t.streamErr == nil && scanErr == nil {
+		u := map[string]any{"type": "usage", "details": map[string]any{"costSource": "Codex CLI doesn't report a cost"}}
+		missing := []string{"cost", "estimated"}
+		if t.usage.InputTokens != nil {
+			u["inputTokens"] = *t.usage.InputTokens
+		} else {
+			missing = append(missing, "inputTokens")
+		}
+		if t.usage.OutputTokens != nil {
+			u["outputTokens"] = *t.usage.OutputTokens
+		} else {
+			missing = append(missing, "outputTokens")
+		}
+		u["missing"] = missing
+		t.emit(u)
+	}
+	end := map[string]any{"type": "end", "blindSpots": []string{}}
+	switch {
+	case errors.Is(ctxErr, context.Canceled):
+		end["status"], end["reason"], end["captured"] = "stopped", "the attempt was interrupted", false
+	case ctxErr != nil:
+		end["status"], end["reason"], end["captured"] = "stopped", "the attempt reached its time limit", false
+	case scanErr != nil:
+		end["status"], end["reason"], end["captured"] = "failed", fmt.Sprintf("the output couldn't be read: %v", errors.Join(scanErr, waitErr)), false
+	case t.streamErr != nil:
+		end["status"], end["reason"], end["captured"] = "failed", t.streamErr.Error(), false
+	case !t.turnEnded:
+		reason := "Codex CLI ended without finishing its turn"
+		if waitErr != nil {
+			reason = fmt.Sprintf("%s: %v", reason, waitErr)
+		}
+		end["status"], end["reason"], end["captured"] = "failed", reason, false
+	case t.failure != "":
+		end["status"], end["reason"], end["captured"] = "failed", t.failure, true
+	case waitErr != nil:
+		end["status"], end["reason"], end["captured"] = "failed", fmt.Sprintf("Codex CLI exited with an error after its turn: %v", waitErr), true
+	default:
+		end["status"], end["reason"], end["captured"] = "completed", "completed", true
+	}
+	t.emit(end)
+}

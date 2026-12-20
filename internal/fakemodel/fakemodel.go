@@ -27,7 +27,7 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
 
-var Hosts = []string{"api.anthropic.com", "platform.claude.com", "console.anthropic.com", "claude.ai", "claude.com"}
+var Hosts = []string{"api.anthropic.com", "platform.claude.com", "console.anthropic.com", "claude.ai", "claude.com", "chatgpt.com", "auth.openai.com"}
 
 type Reply struct {
 	Text         string
@@ -40,6 +40,7 @@ type Config struct {
 	Reply        Reply
 	RefreshDelay time.Duration
 	RefuseModel  bool
+	Command      string
 	Log          io.Writer
 }
 
@@ -50,10 +51,11 @@ type Service struct {
 	tls      *tls.Config
 	CAPEM    []byte
 
-	mu         sync.Mutex
-	generation int
-	logMu      sync.Mutex
-	logFailed  bool
+	mu               sync.Mutex
+	generation       int
+	openAIGeneration int
+	logMu            sync.Mutex
+	logFailed        bool
 }
 
 func Start(cfg Config) (*Service, error) {
@@ -65,7 +67,7 @@ func Start(cfg Config) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Service{cfg: cfg, listener: l, done: make(chan error, 1), CAPEM: caPEM, generation: 1,
+	s := &Service{cfg: cfg, listener: l, done: make(chan error, 1), CAPEM: caPEM, generation: 1, openAIGeneration: 1,
 		tls: &tls.Config{Certificates: []tls.Certificate{leaf}, MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"}}}
 	go func() { s.done <- s.serve() }()
 	return s, nil
@@ -199,6 +201,9 @@ func (s *Service) proxy(conn net.Conn) {
 }
 
 func (s *Service) handle(host string, r *http.Request, body []byte) (int, string, []byte) {
+	if host == "chatgpt.com" || host == "auth.openai.com" {
+		return s.handleOpenAI(host, r, body)
+	}
 	switch {
 	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/oauth/token"):
 		mediaType, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";")

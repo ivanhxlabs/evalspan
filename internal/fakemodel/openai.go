@@ -1,0 +1,189 @@
+package fakemodel
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/ivanhxlabs/evalspan/internal/strictjson"
+)
+
+const (
+	openAIAccount = "fake-account"
+	openAIEmail   = "dev@example.com"
+	farFuture     = 4102444800
+)
+
+func jwt(claims map[string]any) string {
+	part := func(v any) string {
+		data, _ := json.Marshal(v)
+		return base64.RawURLEncoding.EncodeToString(data)
+	}
+	return part(map[string]string{"alg": "none", "typ": "JWT"}) + "." + part(claims) + "." + part("sig")
+}
+
+func openAIClaims(exp int64, extra map[string]any) map[string]any {
+	claims := map[string]any{"exp": exp, "https://api.openai.com/auth": map[string]any{
+		"chatgpt_plan_type": "pro", "chatgpt_user_id": "fake-user", "chatgpt_account_id": openAIAccount,
+	}}
+	for k, v := range extra {
+		claims[k] = v
+	}
+	return claims
+}
+
+func openAIAccessToken(n int, exp int64) string {
+	return jwt(openAIClaims(exp, map[string]any{"gen": n}))
+}
+
+func openAIRefreshToken(n int) string { return fmt.Sprintf("fake-codex-refresh-%d", n) }
+
+func openAITokens(n int, exp int64) map[string]any {
+	return map[string]any{
+		"id_token":     jwt(openAIClaims(exp, map[string]any{"email": openAIEmail})),
+		"access_token": openAIAccessToken(n, exp), "refresh_token": openAIRefreshToken(n),
+	}
+}
+
+func (s *Service) CodexAuth(expired bool) map[string]any {
+	s.mu.Lock()
+	n := s.openAIGeneration
+	s.mu.Unlock()
+	exp, last := int64(farFuture), "2099-01-01T00:00:00Z"
+	if expired {
+		exp, last = 1000, "2026-01-01T00:00:00Z"
+	}
+	tokens := openAITokens(n, exp)
+	tokens["account_id"] = openAIAccount
+	return map[string]any{"auth_mode": "chatgpt", "OPENAI_API_KEY": nil, "tokens": tokens, "last_refresh": last}
+}
+
+func (s *Service) handleOpenAI(host string, r *http.Request, body []byte) (int, string, []byte) {
+	switch {
+	case host == "auth.openai.com" && r.Method == http.MethodPost && r.URL.Path == "/oauth/token":
+		return s.openAIRefresh(body)
+	case host == "chatgpt.com" && r.Method == http.MethodGet && r.URL.Path == "/backend-api/wham/accounts/check":
+		s.record(map[string]any{"kind": "other", "host": host, "method": r.Method, "path": r.URL.Path})
+		return jsonReply(http.StatusOK, map[string]any{
+			"accounts":         []any{map[string]any{"id": openAIAccount, "workspace_backend_origin": "NO_CONSTRAINT", "account_routing_override": "NO_CONSTRAINT", "plan_type": "pro", "structure": "personal"}},
+			"account_ordering": []string{openAIAccount}, "default_account_id": openAIAccount,
+		})
+	case host == "chatgpt.com" && r.URL.Path == "/backend-api/codex/responses" && strings.EqualFold(r.Header.Get("Upgrade"), "websocket"):
+		s.record(map[string]any{"kind": "other", "host": host, "method": r.Method, "path": r.URL.Path, "websocket": true})
+		return jsonReply(http.StatusUpgradeRequired, map[string]any{"error": map[string]any{"message": "the fake model service answers over HTTPS only"}})
+	case host == "chatgpt.com" && r.Method == http.MethodPost && r.URL.Path == "/backend-api/codex/responses":
+		return s.responses(host, r, body)
+	default:
+		s.record(map[string]any{"kind": "other", "host": host, "method": r.Method, "path": r.URL.Path})
+		return jsonReply(http.StatusNotFound, map[string]any{"error": map[string]any{"message": "not served by the fake model service"}})
+	}
+}
+
+func (s *Service) openAIRefresh(body []byte) (int, string, []byte) {
+	started := time.Now().UTC()
+	var req struct {
+		RefreshToken string `json:"refresh_token"`
+	}
+	if err := strictjson.DecodeOpen(body, &req); err != nil || req.RefreshToken == "" {
+		if !s.record(map[string]any{"kind": "refresh", "accepted": false, "started": started.Format(time.RFC3339Nano), "error": "invalid_request"}) {
+			return jsonReply(http.StatusInternalServerError, unrecorded)
+		}
+		return jsonReply(http.StatusBadRequest, map[string]any{"error": map[string]any{"code": "invalid_request"}})
+	}
+	time.Sleep(s.cfg.RefreshDelay)
+	s.mu.Lock()
+	ok := req.RefreshToken == openAIRefreshToken(s.openAIGeneration)
+	if ok {
+		s.openAIGeneration++
+	}
+	n := s.openAIGeneration
+	s.mu.Unlock()
+	if !s.record(map[string]any{"kind": "refresh", "accepted": ok, "started": started.Format(time.RFC3339Nano)}) {
+		return jsonReply(http.StatusInternalServerError, unrecorded)
+	}
+	if !ok {
+		return jsonReply(http.StatusUnauthorized, map[string]any{"error": map[string]any{"code": "refresh_token_reused", "message": "Refresh token already used or unknown"}})
+	}
+	return jsonReply(http.StatusOK, openAITokens(n, farFuture))
+}
+
+func (s *Service) responses(host string, r *http.Request, body []byte) (int, string, []byte) {
+	s.mu.Lock()
+	authorized := r.Header.Get("Authorization") == "Bearer "+openAIAccessToken(s.openAIGeneration, farFuture)
+	s.mu.Unlock()
+	var req struct {
+		Model *string           `json:"model"`
+		Input []json.RawMessage `json:"input"`
+		Tools []struct {
+			Type string `json:"type"`
+			Name string `json:"name"`
+		} `json:"tools"`
+	}
+	decodeErr := json.Unmarshal(body, &req)
+	entry := map[string]any{"kind": "model", "host": host, "authorized": authorized}
+	if json.Valid(body) {
+		entry["body"] = json.RawMessage(body)
+	} else if r.Header.Get("Content-Encoding") != "" {
+		entry["encoding"] = r.Header.Get("Content-Encoding")
+	}
+	if !s.record(entry) {
+		return jsonReply(http.StatusInternalServerError, unrecorded)
+	}
+	if decodeErr != nil || req.Model == nil {
+		return jsonReply(http.StatusBadRequest, map[string]any{"error": map[string]any{"message": "request body must be a JSON object with a model"}})
+	}
+	if !authorized || s.cfg.RefuseModel {
+		return jsonReply(http.StatusUnauthorized, map[string]any{"error": map[string]any{"code": "invalid_token", "message": "invalid or expired token"}})
+	}
+	reply := s.cfg.Reply
+	var item map[string]any
+	if command := s.cfg.Command; command != "" && !hasToolOutput(req.Input) && offers(req.Tools, "exec_command") {
+		args, _ := json.Marshal(map[string]string{"cmd": command})
+		item = map[string]any{"type": "function_call", "id": "fc_fake", "call_id": "call_fake", "status": "completed", "name": "exec_command", "arguments": string(args)}
+	} else {
+		item = map[string]any{"type": "message", "id": "msg_fake", "role": "assistant", "status": "completed",
+			"content": []any{map[string]any{"type": "output_text", "text": reply.Text, "annotations": []any{}}}}
+	}
+	usage := map[string]any{"input_tokens": reply.InputTokens, "output_tokens": reply.OutputTokens, "total_tokens": reply.InputTokens + reply.OutputTokens,
+		"input_tokens_details": map[string]any{"cached_tokens": 0}, "output_tokens_details": map[string]any{"reasoning_tokens": 0}}
+	events := []map[string]any{
+		{"type": "response.created", "response": map[string]any{"id": "resp_fake", "status": "in_progress"}},
+		{"type": "response.output_item.done", "output_index": 0, "item": item},
+		{"type": "response.completed", "response": map[string]any{"id": "resp_fake", "status": "completed", "output": []any{item}, "usage": usage}},
+	}
+	var b bytes.Buffer
+	for i, e := range events {
+		e["sequence_number"] = i
+		data, _ := json.Marshal(e)
+		fmt.Fprintf(&b, "event: %s\ndata: %s\n\n", e["type"], data)
+	}
+	return http.StatusOK, "text/event-stream", b.Bytes()
+}
+
+func offers(tools []struct {
+	Type string `json:"type"`
+	Name string `json:"name"`
+}, name string) bool {
+	for _, t := range tools {
+		if t.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func hasToolOutput(input []json.RawMessage) bool {
+	for _, raw := range input {
+		var item struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(raw, &item) == nil && strings.HasSuffix(item.Type, "_output") {
+			return true
+		}
+	}
+	return false
+}

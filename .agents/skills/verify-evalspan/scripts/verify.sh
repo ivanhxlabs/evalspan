@@ -12,6 +12,9 @@
 #   verify.sh claude  RUN [FAKE-MODEL ARG..]
 #                                          sign the sandbox in to the installed Claude Code
 #                                          with a fake token and start the fake model service
+#   verify.sh codex   RUN [FAKE-MODEL ARG..]
+#                                          sign the sandbox in to the installed Codex CLI
+#                                          with a fake token and start the fake model service
 #   verify.sh cleanup RUN                  remove the sandbox and binaries, keep evidence
 set -euo pipefail
 
@@ -61,7 +64,16 @@ need_run() {
 
 sandbox_env() {
   local run=$1
-  if [ -f "$run/claude.env" ]; then
+  if [ -f "$run/codex.env" ]; then
+    echo "PATH=$run/bin:$run/harness-bin:/usr/bin:/bin"
+    local ready proxy tmp expected
+    ready=$(/usr/bin/python3 -I "$GUARD" "$run" ready) || die "fake model is not safe; Codex disabled"
+    proxy=$(printf '%s\n' "$ready" | sed -n '1p')
+    tmp=$(/usr/bin/python3 -I "$GUARD" "$run" tmp) || die "unsafe fake model temporary directory"
+    expected=$(printf 'USER=maintainer\nHTTPS_PROXY=%s\nCODEX_CA_CERTIFICATE=%s\nTMPDIR=%s' "$proxy" "$run/fake-model/ca.pem" "$tmp")
+    [ ! -L "$run/codex.env" ] && [ "$(cat "$run/codex.env")" = "$expected" ] || die "invalid Codex environment; Codex disabled"
+    printf '%s\n' "$expected"
+  elif [ -f "$run/claude.env" ]; then
     echo "PATH=$run/bin:$run/harness-bin:/usr/bin:/bin"
     local ready proxy tmp expected
     ready=$(/usr/bin/python3 -I "$GUARD" "$run" ready) || die "fake model is not safe; Claude disabled"
@@ -76,7 +88,7 @@ sandbox_env() {
   echo "LANG=C"
   echo "HOME=$run/sandbox/home"
   echo "EVALSPAN_HOME=$run/sandbox/evalspan-home"
-  [ -f "$run/claude.env" ] || echo "TMPDIR=$run/sandbox/tmp"
+  [ -f "$run/claude.env" ] || [ -f "$run/codex.env" ] || echo "TMPDIR=$run/sandbox/tmp"
 }
 
 # in_sandbox RUN PROGRAM ARG..: run with only the sandbox environment.
@@ -166,6 +178,11 @@ cmd_doctor() {
   if [ -f "$run/claude.env" ]; then
     check "fake model service is running" '/usr/bin/python3 -I "$GUARD" "$run" ready >/dev/null'
     check "claude spy is on the sandbox PATH" '[ -x "$run/harness-bin/claude" ]'
+  fi
+  if [ -f "$run/codex.env" ]; then
+    check "fake model service is running" '/usr/bin/python3 -I "$GUARD" "$run" ready >/dev/null'
+    check "codex spy is on the sandbox PATH" '[ -x "$run/harness-bin/codex" ]'
+    check "the sandbox has no claude" '! in_sandbox "$run" /bin/sh -c "command -v claude" >/dev/null'
   fi
   want=$(source_rev); got=$(sed -n 's/^SOURCE_REV=//p' "$run/run.env")
   check "binaries match the checkout ($got)" '[ "$want" = "$got" ]'
@@ -306,7 +323,7 @@ cmd_claude() {
     case "$target" in /*) real=$target ;; *) real=$(dirname "$real")/$target ;; esac
   done
   [ ! -L "$run/fake-model" ] && [ ! -L "$run/harness-bin" ] || die "unsafe fake-model or harness directory"
-  rm -f "$run/claude.env"
+  rm -f "$run/claude.env" "$run/codex.env" "$run/harness-bin/codex"
   stop_fake_model "$run"
   mkdir -p "$run/harness-bin" "$run/fake-model"
   [ -O "$run/fake-model" ] && [ -O "$run/harness-bin" ] || die "fake-model directories must be owned"
@@ -382,6 +399,90 @@ SPY
   echo "verify: sandbox home signed in with a fake token$( [ "${EXPIRED:-}" = 1 ] && echo ' that has expired')"
 }
 
+# cmd_codex RUN [FAKE-MODEL ARG..]: start the fake model service with the
+# given arguments (--reply TEXT, --command CMD, --refresh-delay 2s), write a
+# fake ChatGPT sign-in for it to the sandbox's ~/.codex/auth.json (EXPIRED=1
+# makes its access token expired; APIKEY=1 writes an API key sign-in
+# instead), and put the installed codex behind a spy on the sandbox PATH. The
+# sandbox has no claude, so this also stands for a machine without Claude
+# Code. The spy appends each launch's arguments, working folder, CODEX_HOME
+# entries and environment to $RUN/evidence/codex-spy.log.
+cmd_codex() {
+  local run real home
+  run=$(need_run "${1:-}"); shift
+  [ -d "$run/sandbox" ] || die "$run was cleaned up; run launch for a new run"
+  real=${CODEX_BIN:-$(command -v codex || true)}
+  [ -n "$real" ] || die "codex isn't on PATH; install Codex CLI or set CODEX_BIN"
+  real=$(cd "$(dirname "$real")" && pwd -P)/$(basename "$real")
+  while [ -L "$real" ]; do
+    local target; target=$(readlink "$real")
+    case "$target" in /*) real=$target ;; *) real=$(dirname "$real")/$target ;; esac
+  done
+  [ ! -L "$run/fake-model" ] && [ ! -L "$run/harness-bin" ] || die "unsafe fake-model or harness directory"
+  rm -f "$run/claude.env" "$run/codex.env" "$run/harness-bin/claude"
+  stop_fake_model "$run"
+  mkdir -p "$run/harness-bin" "$run/fake-model"
+  [ -O "$run/fake-model" ] && [ -O "$run/harness-bin" ] || die "fake-model directories must be owned"
+  for item in ca.pem ready pid tmpdir stderr; do
+    [ ! -L "$run/fake-model/$item" ] || die "unsafe fake-model file: $item"
+  done
+  home=$run/sandbox/home
+  mkdir -p "$home/.codex"
+  chmod 700 "$home/.codex"
+  [ ! -L "$home/.codex/auth.json" ] || die "unsafe sandbox sign-in file"
+  local auth=(--codex-auth "$home/.codex/auth.json")
+  [ "${EXPIRED:-}" = 1 ] && auth+=(--codex-expired)
+  rm -f "$run/fake-model/ready"
+  "$run/bin/fake-model" --ca "$run/fake-model/ca.pem" --log "$run/evidence/fake-model.log" --ready "$run/fake-model/ready" "${auth[@]}" "$@" \
+    >/dev/null 2>"$run/fake-model/stderr" </dev/null &
+  local pid=$! proxy ready tmp
+  echo "$pid" >"$run/fake-model/pid"
+  for _ in $(seq 50); do
+    if [ -s "$run/fake-model/ready" ] || ! kill -0 "$pid" 2>/dev/null; then break; fi
+    sleep 0.1
+  done
+  if [ ! -s "$run/fake-model/ready" ] || ! ready=$(/usr/bin/python3 -I "$GUARD" "$run" ready); then
+    if kill -0 "$pid" 2>/dev/null; then
+      stop_fake_model "$run"
+    fi
+    local status=0
+    wait "$pid" || status=$?
+    rm -f "$run/fake-model/pid" "$run/fake-model/ready"
+    die "fake model startup failed (exit $status); Codex disabled; see $run/fake-model/stderr"
+  fi
+  proxy=$(printf '%s\n' "$ready" | sed -n '1p')
+  if [ "${APIKEY:-}" = 1 ]; then
+    printf '%s\n' '{"auth_mode":"apikey","OPENAI_API_KEY":"sk-proj-fakeABCDEFGHIJKLMNOP"}' >"$home/.codex/auth.json"
+    chmod 600 "$home/.codex/auth.json"
+  fi
+  tmp=$(mktemp -d /tmp/t.XXXXXX)
+  printf '%s\n' "$run" >"$tmp/.verify-run"
+  echo "$tmp" >"$run/fake-model/tmpdir"
+  cat >"$run/harness-bin/codex" <<SPY
+#!/bin/sh
+/usr/bin/python3 -I '$GUARD' '$run' codex-spy || exit 1
+{
+  echo "--- launch"
+  echo "args: \$*"
+  echo "cwd: \$(pwd -P)"
+  if [ -n "\$CODEX_HOME" ]; then
+    for f in "\$CODEX_HOME"/* "\$CODEX_HOME"/.[!.]*; do
+      [ -e "\$f" ] || [ -L "\$f" ] || continue
+      if [ -L "\$f" ]; then echo "home: \${f##*/} -> \$(readlink "\$f")"; else echo "home: \${f##*/}"; fi
+    done
+  fi
+  env | sort | sed 's/^/env: /'
+} >> '$run/evidence/codex-spy.log'
+exec '$real' "\$@"
+SPY
+  chmod 700 "$run/harness-bin/codex"
+  printf 'USER=maintainer\nHTTPS_PROXY=%s\nCODEX_CA_CERTIFICATE=%s\nTMPDIR=%s\n' "$proxy" "$run/fake-model/ca.pem" "$tmp" >"$run/codex.env"
+  sandbox_env "$run" >/dev/null || die "fake model validation failed; Codex disabled"
+  echo "verify: Codex CLI at $real, behind $run/harness-bin/codex"
+  echo "verify: fake model service at $proxy, log $run/evidence/fake-model.log"
+  echo "verify: sandbox home signed in with a fake $( [ "${APIKEY:-}" = 1 ] && echo 'API key' || echo 'ChatGPT token')$( [ "${EXPIRED:-}" = 1 ] && echo ' that has expired')"
+}
+
 stop_fake_model() {
   local run=$1 pid tmp
   if [ -e "$run/fake-model/pid" ] || [ -L "$run/fake-model/pid" ]; then
@@ -406,7 +507,7 @@ cmd_cleanup() {
     [ ! -L "$run/$item" ] || die "unsafe cleanup path: $item"
     [ ! -e "$run/$item" ] || [ -O "$run/$item" ] || die "cleanup path is not owned: $item"
   done
-  rm -f "$run/claude.env"
+  rm -f "$run/claude.env" "$run/codex.env"
   stop_fake_model "$run"
   # Only what launch created; evidence and fixtures stay.
   chmod -R u+rwx "$run/sandbox" 2>/dev/null || true
@@ -422,6 +523,7 @@ case "${1:-}" in
   exec) shift; cmd_exec "$@" ;;
   answer) shift; cmd_answer "$@" ;;
   claude) shift; cmd_claude "$@" ;;
+  codex) shift; cmd_codex "$@" ;;
   cleanup) shift; cmd_cleanup "$@" ;;
-  *) sed -n '2,13p' "$0" >&2; exit 2 ;;
+  *) sed -n '2,16p' "$0" >&2; exit 2 ;;
 esac

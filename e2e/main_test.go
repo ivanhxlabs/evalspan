@@ -13,6 +13,7 @@ var (
 	scriptedAdapterBin string
 	fakeModelBin       string
 	claudeBin          string
+	codexBin           string
 )
 
 func TestMain(m *testing.M) {
@@ -26,6 +27,10 @@ func run(m *testing.M) int {
 	claudeBin = os.Getenv("EVALSPAN_CLAUDE_BIN")
 	if claudeBin == "" {
 		claudeBin, _ = exec.LookPath("claude")
+	}
+	codexBin = os.Getenv("EVALSPAN_CODEX_BIN")
+	if codexBin == "" {
+		codexBin, _ = exec.LookPath("codex")
 	}
 	if evalspanBin == "" || scriptedAdapterBin == "" || fakeModelBin == "" {
 		dir, err := os.MkdirTemp("", "evalspan-e2e-bin-")
@@ -64,8 +69,11 @@ func run(m *testing.M) int {
 		}
 		*p = abs
 	}
-	if claudeBin != "" {
-		real, err := filepath.EvalSymlinks(claudeBin)
+	for _, bin := range []*string{&claudeBin, &codexBin} {
+		if *bin == "" {
+			continue
+		}
+		real, err := filepath.EvalSymlinks(*bin)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			return 1
@@ -75,7 +83,7 @@ func run(m *testing.M) int {
 			fmt.Fprintln(os.Stderr, err)
 			return 1
 		}
-		claudeBin = abs
+		*bin = abs
 	}
 	return m.Run()
 }
