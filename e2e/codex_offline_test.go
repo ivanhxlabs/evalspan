@@ -95,7 +95,7 @@ func TestCodexAnswerRules(t *testing.T) {
 }
 
 const postTelemetry = `endpoint=$(printf '%s\n' "$@" | sed -n 's/^otel.exporter={otlp-http={endpoint="\([^"]*\)".*/\1/p')
-post() { curl -s -o /dev/null -X POST -H 'Content-Type: application/json' --data-binary "$1" "$endpoint"; }
+post() { curl -sS -o /dev/null -X POST -H 'Content-Type: application/json' --data-binary "$@" "$endpoint"; }
 `
 
 func startRecord(model, effort string) string {
@@ -507,8 +507,10 @@ func TestUnrecognizedCodexStatusIsAStatusFailureNotASignOut(t *testing.T) {
 	}
 }
 
-func codexUsageStream(telemetry, turnUsage string) string {
-	return postTelemetry + "post '" + telemetry + "'\n" + codexStream(threadStarted, `{"type":"item.completed","item":{"type":"agent_message","text":"Port Amsel"}}`, `{"type":"turn.completed","usage":`+turnUsage+`}`)
+func codexUsageStream(telemetry, wantHTTP, turnUsage string) string {
+	return postTelemetry + `status=$(post '` + telemetry + `' -w '%{http_code}') || exit 1
+[ "$status" = ` + wantHTTP + ` ] || { echo "unexpected telemetry HTTP status: $status" >&2; exit 1; }
+` + codexStream(threadStarted, `{"type":"item.completed","item":{"type":"agent_message","text":"Port Amsel"}}`, `{"type":"turn.completed","usage":`+turnUsage+`}`)
 }
 
 func TestCodexUsageKeepsEachKnownTokenCount(t *testing.T) {
@@ -523,7 +525,7 @@ func TestCodexUsageKeepsEachKnownTokenCount(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			w, plan := offlineCodex(t, codexSignedInStatus, codexUsageStream(startRecord("gpt-veloria-1", "low"), tc.usage))
+			w, plan := offlineCodex(t, codexSignedInStatus, codexUsageStream(startRecord("gpt-veloria-1", "low"), "200", tc.usage))
 			tc.check(t, w.runAndShowBuiltIn(plan))
 		})
 	}
@@ -533,14 +535,14 @@ func TestCodexKeepsUsageFromAnIncompleteStream(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		keptUsageCase
-		telemetry string
+		telemetry, wantHTTP string
 	}{
-		{keptUsageCase{"complete (control)", "completed", false}, startRecord("gpt-veloria-1", "low")},
-		{keptUsageCase{"invalid telemetry", "incomplete", true}, "not json"},
+		{keptUsageCase{"complete (control)", "completed", false}, startRecord("gpt-veloria-1", "low"), "200"},
+		{keptUsageCase{"invalid telemetry", "incomplete", true}, "not json", "400"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			w, plan := offlineCodex(t, codexSignedInStatus, codexUsageStream(tc.telemetry, `{"input_tokens":3,"output_tokens":2}`))
+			w, plan := offlineCodex(t, codexSignedInStatus, codexUsageStream(tc.telemetry, tc.wantHTTP, `{"input_tokens":3,"output_tokens":2}`))
 			tc.check(t, w.runAndShowBuiltIn(plan), `{"inputTokens":3,"outputTokens":2,"cost":null,"estimated":null}`, false)
 		})
 	}

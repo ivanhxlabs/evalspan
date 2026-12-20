@@ -483,8 +483,8 @@ func TestAUsageEventMustListEachFieldItLeavesOut(t *testing.T) {
 		{"valid in another order (control)", usageEvent(`"outputTokens":7,"estimated":false,"missing":["cost","inputTokens"]`), ""},
 		{"input left out, unlisted", usageEvent(`"outputTokens":7,"estimated":false,"missing":["cost"]`), `"inputTokens"`},
 		{"estimated left out, unlisted", usageEvent(`"inputTokens":12,"outputTokens":7,"missing":["cost"]`), `"estimated"`},
-		{"cost sent and listed", usageEvent(`"inputTokens":12,"outputTokens":7,"cost":0,"estimated":false,"missing":["cost"]`), "also lists it as missing"},
-		{"output sent and listed", usageEvent(`"inputTokens":12,"outputTokens":7,"cost":0,"estimated":false,"missing":["outputTokens"]`), "also lists it as missing"},
+		{"cost sent and listed", usageEvent(`"inputTokens":12,"outputTokens":7,"cost":0,"estimated":false,"missing":["cost"]`), `"cost"`},
+		{"output sent and listed", usageEvent(`"inputTokens":12,"outputTokens":7,"cost":0,"estimated":false,"missing":["outputTokens"]`), `"outputTokens"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

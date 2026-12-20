@@ -565,19 +565,19 @@ func TestClaudeUsageKeepsEachKnownValue(t *testing.T) {
 
 func TestClaudeKeepsUsageFromAnIncompleteStream(t *testing.T) {
 	t.Parallel()
-	result := `echo '{"type":"result","is_error":false,"result":"Port Amsel","usage":{"input_tokens":8,"output_tokens":2},"total_cost_usd":0.01}'`
 	for _, tc := range []struct {
 		keptUsageCase
-		stream string
+		secondModel string
 	}{
-		{keptUsageCase{"complete (control)", "completed", false}, result},
-		{keptUsageCase{"conflicting models", "adapter error", true}, `echo '{"type":"assistant","message":{"model":"a"}}'
-echo '{"type":"assistant","message":{"model":"b"}}'
-` + result},
+		{keptUsageCase{"complete (control)", "completed", false}, "claude-veloria-1"},
+		{keptUsageCase{"conflicting models", "adapter error", true}, "claude-veloria-2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			w, plan := offlineClaude(t, signedIn, tc.stream, "")
+			stream := `echo '{"type":"assistant","message":{"model":"claude-veloria-1"}}'
+echo '{"type":"assistant","message":{"model":"` + tc.secondModel + `"}}'
+echo '{"type":"result","is_error":false,"result":"Port Amsel","usage":{"input_tokens":8,"output_tokens":2},"total_cost_usd":0.01}'`
+			w, plan := offlineClaude(t, signedIn, stream, "")
 			tc.check(t, w.runAndShowBuiltIn(plan), `{"inputTokens":8,"outputTokens":2,"cost":0.01,"estimated":true}`, true)
 		})
 	}
