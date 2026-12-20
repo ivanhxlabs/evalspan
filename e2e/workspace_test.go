@@ -500,18 +500,8 @@ func TestFileChecksCantBeDecidedWhenTheWorkspaceCantBeCompared(t *testing.T) {
 				{"name": "reads", "type": "regex", "pattern": "done", "target": {"source": "file", "path": "out/report.md"}},
 				{"name": "answer", "type": "regex", "pattern": "Port Amsel"}`))
 			s.writePlan("plan.json", planFor("evals/geo.json", "replay"))
-			res := s.runAnswering("y\n", "--json", "1", "run", planPath)
-			var r struct {
-				Evaluations []struct {
-					Trials []struct {
-						Status   string          `json:"status"`
-						Created  json.RawMessage `json:"created"`
-						Findings []resultFinding `json:"findings"`
-					} `json:"trials"`
-				} `json:"evaluations"`
-			}
-			decodeData(t, parseEnvelope(t, res.commandOutput), &r)
-			trial := r.Evaluations[0].Trials[0]
+			r, _ := runConfirmed(t, s, planPath)
+			trial := r.onlyTrial(t)
 			if trial.Status != "completed" {
 				t.Errorf("a workspace that can't be compared after launch left the trial %s, want completed", trial.Status)
 			}
