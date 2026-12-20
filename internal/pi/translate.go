@@ -17,6 +17,7 @@ type translator struct {
 	writeErr  error
 	streamErr error
 	messages  []message
+	settled   bool
 	aborted   bool
 }
 
@@ -24,11 +25,23 @@ type message struct {
 	Role                  string          `json:"role"`
 	Provider              string          `json:"provider"`
 	Model                 string          `json:"model"`
+	ResponseModel         string          `json:"responseModel"`
 	ThinkingLevel         string          `json:"thinkingLevel"`
 	ProviderThinkingLevel string          `json:"providerThinkingLevel"`
 	StopReason            string          `json:"stopReason"`
 	Content               json.RawMessage `json:"content"`
 	Usage                 *usage          `json:"usage"`
+}
+
+func (m message) reportedModel() string {
+	model := m.ResponseModel
+	if model == "" {
+		model = m.Model
+	}
+	if m.Provider == "" || model == "" {
+		return ""
+	}
+	return m.Provider + "/" + model
 }
 
 type usage struct {
@@ -69,63 +82,98 @@ func (t *translator) Line(raw []byte) {
 	}
 	switch record.Type {
 	case "agent_end":
-		if t.messages != nil || len(record.Messages) == 0 {
-			t.streamErr = errors.New("expected one Pi agent_end with messages")
+		if len(record.Messages) == 0 {
+			t.streamErr = errors.New("a Pi agent_end has no messages")
 			return
 		}
-		t.messages = record.Messages
+		t.messages, t.settled = record.Messages, false
 	case "agent_settled":
-		t.aborted = record.Aborted
+		t.settled, t.aborted = true, record.Aborted
 	}
 }
 
 func (t *translator) Finish(ctxErr, scanErr, waitErr error) error {
+	var last *message
+	model := ""
+	for i := range t.messages {
+		m := &t.messages[i]
+		if m.Role != "assistant" {
+			continue
+		}
+		if reported := m.reportedModel(); reported != "" {
+			if model != "" && model != reported {
+				return fmt.Errorf("conflicting Pi assistant models %s and %s", model, reported)
+			}
+			model = reported
+		}
+		last = m
+	}
+	if last != nil {
+		t.settings(*last, model)
+		for _, m := range t.messages {
+			if m.Role == "assistant" {
+				if err := t.usage(m.Usage); err != nil {
+					return err
+				}
+			}
+		}
+	}
 	end := map[string]any{"type": "end", "blindSpots": []string{}, "captured": false, "status": "failed"}
 	switch {
 	case ctxErr != nil:
 		end["status"], end["reason"] = "stopped", ctxErr.Error()
 	case t.streamErr != nil || scanErr != nil || waitErr != nil:
 		end["reason"] = fmt.Sprintf("Pi output incomplete: %v", errors.Join(t.streamErr, scanErr, waitErr))
+	case last == nil:
+		end["reason"] = "Pi ended without an assistant reply"
+	case !t.settled:
+		end["reason"] = "Pi's output ended before it settled"
 	case t.aborted:
-		end["status"], end["reason"] = "stopped", "Pi aborted the trial"
-	case len(t.messages) == 0:
-		end["reason"] = "Pi ended without agent_end"
+		end["status"], end["reason"], end["captured"] = "stopped", "Pi aborted the trial", true
+	case last.StopReason != "stop":
+		end["reason"], end["captured"] = "Pi's reply ended with "+last.StopReason, true
 	default:
-		last := t.messages[len(t.messages)-1]
-		if last.Role != "assistant" || last.StopReason != "stop" {
-			end["reason"] = "Pi ended without a completed assistant reply"
+		answer, err := finalText(last.Content)
+		if err != nil {
+			end["reason"], end["captured"] = err.Error(), true
 			break
 		}
-		if err := t.reply(last); err != nil {
-			return err
-		}
+		t.emit(map[string]any{"type": "message", "agent": "caller", "text": answer, "final": true})
 		end["status"], end["reason"], end["captured"] = "completed", "completed", true
 	}
 	t.emit(end)
 	return t.writeErr
 }
 
-func (t *translator) reply(last message) error {
+func finalText(content json.RawMessage) (string, error) {
 	var parts []struct {
 		Type string  `json:"type"`
 		Text *string `json:"text"`
 	}
-	if err := json.Unmarshal(last.Content, &parts); err != nil {
-		return errors.New("invalid Pi assistant content")
+	if err := json.Unmarshal(content, &parts); err != nil {
+		return "", errors.New("Pi's final reply content is unreadable")
 	}
 	var texts []string
 	for _, p := range parts {
-		if p.Type == "text" && p.Text != nil {
-			texts = append(texts, *p.Text)
+		if p.Type != "text" {
+			continue
 		}
+		if p.Text == nil {
+			return "", errors.New("a text part of Pi's final reply has no text")
+		}
+		texts = append(texts, *p.Text)
 	}
 	if len(texts) == 0 {
-		return errors.New("no final answer text in Pi's reply")
+		return "", errors.New("Pi's final reply has no text")
 	}
+	return strings.Join(texts, "\n"), nil
+}
+
+func (t *translator) settings(last message, model string) {
 	settings := map[string]any{"type": "settings"}
 	missing := []string{"tools", "skills", "permissionMode", "invokedSkills"}
-	if last.Provider != "" && last.Model != "" {
-		settings["model"] = last.Provider + "/" + last.Model
+	if model != "" {
+		settings["model"] = model
 	} else {
 		missing = append(missing, "model")
 	}
@@ -140,19 +188,6 @@ func (t *translator) reply(last message) error {
 	}
 	settings["missing"] = missing
 	t.emit(settings)
-	for _, m := range t.messages {
-		if m.Role != "assistant" {
-			continue
-		}
-		if m.Model != last.Model || m.Provider != last.Provider {
-			return errors.New("conflicting Pi assistant models")
-		}
-		if err := t.usage(m.Usage); err != nil {
-			return err
-		}
-	}
-	t.emit(map[string]any{"type": "message", "agent": "caller", "text": strings.Join(texts, "\n"), "final": true})
-	return t.writeErr
 }
 
 func (t *translator) usage(u *usage) error {

@@ -208,6 +208,65 @@ func TestPiSimultaneousRefresh(t *testing.T) {
 	t.Fatal("the refresh did not overlap both sessions")
 }
 
+func (w *piWorld) replay(lines ...string) {
+	w.t.Helper()
+	stream := w.writeFile("stream.jsonl", strings.Join(lines, "\n")+"\n", 0o600)
+	w.writeFile("bin/pi", "#!/bin/sh\nif [ \"$1\" = -p ]; then cat >/dev/null; cat '"+stream+"'; exit 0; fi\nexec installed-pi \"$@\"\n", 0o700)
+}
+
+func piReply(model, response, stop, text string) string {
+	extra := ""
+	if response != "" {
+		extra = `,"responseModel":"` + response + `"`
+	}
+	return `{"role":"assistant","provider":"openai","model":"` + model + `"` + extra + `,"thinkingLevel":"low","stopReason":"` + stop + `","content":[` + text + `],"usage":{"input":3,"output":2,"cacheRead":1,"cacheWrite":0,"cost":{"total":0.5,"totalFromProvider":false}}}`
+}
+
+func TestPiResultsFollowWhatItsStreamReports(t *testing.T) {
+	t.Parallel()
+	good := piReply("gpt-6.2-sol", "", "stop", `{"type":"text","text":"Port Amsel"}`)
+	end := func(messages ...string) string {
+		return `{"type":"agent_end","messages":[` + strings.Join(messages, ",") + `]}`
+	}
+	settled := `{"type":"agent_settled","aborted":false}`
+	for _, tc := range []struct {
+		name, status, answer, model string
+		lines                       []string
+		usage                       bool
+	}{
+		{name: "completed (control)", status: "completed", answer: "Port Amsel", model: "openai/gpt-6.2-sol", usage: true, lines: []string{end(good), settled}},
+		{name: "conflicting models", status: "adapter error", lines: []string{end(piReply("gpt-other", "", "toolUse", `{"type":"text","text":"x"}`), good), settled}},
+		{name: "text part without text", status: "incomplete", model: "openai/gpt-6.2-sol", usage: true, lines: []string{end(piReply("gpt-6.2-sol", "", "stop", `{"type":"text"},{"type":"text","text":"Port Amsel"}`)), settled}},
+		{name: "a retry ends the agent again", status: "completed", answer: "Port Amsel", model: "openai/gpt-6.2-sol", usage: true, lines: []string{end(piReply("gpt-6.2-sol", "", "error", "")), end(good), settled}},
+		{name: "output stops before Pi settles", status: "incomplete", model: "openai/gpt-6.2-sol", usage: true, lines: []string{end(good)}},
+		{name: "stopped at the length limit", status: "incomplete", model: "openai/gpt-6.2-sol", usage: true, lines: []string{end(piReply("gpt-6.2-sol", "", "length", `{"type":"text","text":"Port"}`)), settled}},
+		{name: "the provider answered with another model", status: "set aside", answer: "Port Amsel", model: "openai/gpt-other", usage: true, lines: []string{end(piReply("gpt-6.2-sol", "gpt-other", "stop", `{"type":"text","text":"Port Amsel"}`)), settled}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := newPiWorld(t)
+			w.replay(tc.lines...)
+			res := w.runAnswering("y\n", "--json", "1", "run", w.plan)
+			var data struct {
+				Evaluations []struct{ Trials []claudeTrial }
+			}
+			decodeData(t, parseEnvelope(t, res.commandOutput), &data)
+			got := data.Evaluations[0].Trials[0]
+			answer, model := "", ""
+			if got.Answer != nil {
+				answer = *got.Answer
+			}
+			if got.ReportedModel != nil {
+				model = *got.ReportedModel
+			}
+			usage := got.Usage != nil && got.Usage.InputTokens != nil && *got.Usage.InputTokens >= 4
+			if got.Status != tc.status || answer != tc.answer || model != tc.model || usage != tc.usage {
+				t.Errorf("status %q, answer %q, model %q, usage %v: %s", got.Status, answer, model, usage, res.stdout)
+			}
+		})
+	}
+}
+
 func TestPiRunsWithoutClaudeCode(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
