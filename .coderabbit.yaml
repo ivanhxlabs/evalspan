@@ -91,11 +91,13 @@ reviews:
       - name: No live runs, credentials or provider calls
         mode: error
         instructions: |
-          Fail if the change adds code, a test or a workflow that launches a real harness against a real
-          provider, reads or stores sign-in or credential files, adds a provider API key or secret, or
-          needs network access, sign-in or quota for the automated tests to pass. Fakes, the scripted adapter,
-          the shipped fake model service, installing pinned tools in CI and checking documentation links are
-          allowed. Pass otherwise.
+          Fail if the change adds a test, fixture, CI script or workflow that launches a real harness against a
+          real provider, reads or stores a real sign-in or credential file, adds a provider API key or secret,
+          or needs network access, sign-in or quota for the automated tests to pass. Product code that a user
+          runs against their own harness is out of scope, such as a built-in adapter that checks sign-in or
+          links the maintainer's sign-in file into a trial home as the first-release spec requires; its tests
+          must still pass offline with fakes. Fakes, the scripted adapter, the shipped fake model service,
+          installing pinned tools in CI and checking documentation links are allowed. Pass otherwise.
       - name: Safe to publish
         mode: error
         instructions: |
