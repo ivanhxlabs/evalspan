@@ -44,7 +44,7 @@ type previewCase struct {
 	Name         string         `json:"name,omitempty"`
 	Prompt       string         `json:"prompt"`
 	Trials       int            `json:"trials"`
-	TrialsSource string         `json:"trialsSource"`
+	TrialsSource plan.Source    `json:"trialsSource"`
 	Inputs       []previewInput `json:"inputs"`
 	Setup        *previewSetup  `json:"setup"`
 	Checks       []check.Check  `json:"checks"`
@@ -66,16 +66,16 @@ type previewSetup struct {
 }
 
 type previewTarget struct {
-	Name    string            `json:"name"`
-	Adapter string            `json:"adapter"`
-	Model   string            `json:"model"`
-	Effort  string            `json:"effort,omitempty"`
-	Sources map[string]string `json:"sources"`
-	Harness *adapter.Version  `json:"harness"`
-	Program string            `json:"program"`
-	SignIn  *harness.SignIn   `json:"signIn,omitempty"`
-	Warning string            `json:"warning,omitempty"`
-	Denies  bool              `json:"deniesReads"`
+	Name    string                 `json:"name"`
+	Adapter string                 `json:"adapter"`
+	Model   string                 `json:"model"`
+	Effort  string                 `json:"effort,omitempty"`
+	Sources map[string]plan.Source `json:"sources"`
+	Harness *adapter.Version       `json:"harness"`
+	Program string                 `json:"program"`
+	SignIn  *harness.SignIn        `json:"signIn,omitempty"`
+	Warning string                 `json:"warning,omitempty"`
+	Denies  bool                   `json:"deniesReads"`
 	shell   *harness.Shell
 }
 
@@ -515,9 +515,9 @@ func formatPreview(p previewData) string {
 		if cs.Name != "" {
 			title += " (" + cs.Name + ")"
 		}
-		source := "default"
-		if cs.TrialsSource == "plan" || cs.TrialsSource == "case" {
-			source = "from " + cs.TrialsSource
+		source := string(plan.SourceDefault)
+		if cs.TrialsSource == plan.SourcePlan || cs.TrialsSource == plan.SourceCase {
+			source = "from " + string(cs.TrialsSource)
 		}
 		fmt.Fprintf(&b, "Case %s, %d trial(s) per target (%s)\n", terminalText(title), cs.Trials, source)
 		fmt.Fprintf(&b, "  prompt: %s\n", terminalText(cs.Prompt))

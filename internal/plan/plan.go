@@ -92,12 +92,22 @@ type Suite struct {
 	Source []byte `json:"-"`
 }
 
+type Source string
+
+const (
+	SourceTarget   Source = "target"
+	SourceDefaults Source = "defaults"
+	SourcePlan     Source = "plan"
+	SourceCase     Source = "case"
+	SourceDefault  Source = "default"
+)
+
 type Target struct {
 	Name    string            `json:"name"`
 	Adapter string            `json:"adapter"`
 	Model   string            `json:"model"`
 	Effort  string            `json:"effort"`
-	Sources map[string]string `json:"sources"`
+	Sources map[string]Source `json:"sources"`
 }
 
 func (p *Plan) TrialsFor(c Case) int {
@@ -107,14 +117,14 @@ func (p *Plan) TrialsFor(c Case) int {
 	return c.Runs
 }
 
-func (p *Plan) TrialsSource(c Case) string {
+func (p *Plan) TrialsSource(c Case) Source {
 	if p.Trials != nil {
-		return "plan"
+		return SourcePlan
 	}
 	if c.RunsSet {
-		return "case"
+		return SourceCase
 	}
-	return "default"
+	return SourceDefault
 }
 
 func (p *Plan) Select(cases, targets []string) error {
@@ -322,15 +332,15 @@ func Read(path string) (*Plan, error) {
 }
 
 func resolveTarget(name string, entry targetEntry, defaults *defaultsEntry) (Target, error) {
-	pick := func(field string, targetVal, defaultVal *string) (string, string, error) {
+	pick := func(field string, targetVal, defaultVal *string) (string, Source, error) {
 		if targetVal != nil {
 			if strings.TrimSpace(*targetVal) == "" {
 				return "", "", fmt.Errorf("target %q: %q can't be blank", name, field)
 			}
-			return *targetVal, "target", nil
+			return *targetVal, SourceTarget, nil
 		}
 		if defaults != nil && defaultVal != nil {
-			return *defaultVal, "defaults", nil
+			return *defaultVal, SourceDefaults, nil
 		}
 		return "", "", nil
 	}
@@ -356,7 +366,7 @@ func resolveTarget(name string, entry targetEntry, defaults *defaultsEntry) (Tar
 	if err != nil {
 		return Target{}, err
 	}
-	sources := map[string]string{"adapter": adapterSrc, "model": modelSrc}
+	sources := map[string]Source{"adapter": adapterSrc, "model": modelSrc}
 	if effortSrc != "" {
 		sources["effort"] = effortSrc
 	}
