@@ -273,9 +273,7 @@ func checkBuiltInTarget(t plan.Target, spec harness.Spec) *Error {
 		}
 	}
 	if t.Effort != "" && !slices.Contains(spec.Efforts, t.Effort) {
-		e := invalid("plan_invalid", "target %q sets effort %q; %s accepts %s", t.Name, t.Effort, spec.Label, strings.Join(spec.Efforts, ", "))
-		e.Details = map[string]any{"target": t.Name, "effort": t.Effort}
-		return e
+		return invalidEffort(t, fmt.Sprintf("; %s accepts %s", spec.Label, strings.Join(spec.Efforts, ", ")))
 	}
 	return nil
 }
@@ -298,13 +296,15 @@ func checkRegisteredEffort(t plan.Target, settings []adapter.Setting) *Error {
 			continue
 		}
 		if len(s.Values) > 0 && !slices.Contains(s.Values, t.Effort) {
-			e := invalid("plan_invalid", "target %q sets effort %q; adapter %q accepts %s", t.Name, t.Effort, t.Adapter, strings.Join(s.Values, ", "))
-			e.Details = map[string]any{"target": t.Name, "effort": t.Effort}
-			return e
+			return invalidEffort(t, fmt.Sprintf("; adapter %q accepts %s", t.Adapter, strings.Join(s.Values, ", ")))
 		}
 		return nil
 	}
-	e := invalid("plan_invalid", "target %q sets effort %q, which adapter %q doesn't accept", t.Name, t.Effort, t.Adapter)
+	return invalidEffort(t, fmt.Sprintf(", which adapter %q doesn't accept", t.Adapter))
+}
+
+func invalidEffort(t plan.Target, reason string) *Error {
+	e := invalid("plan_invalid", "target %q sets effort %q%s", t.Name, t.Effort, reason)
 	e.Details = map[string]any{"target": t.Name, "effort": t.Effort}
 	return e
 }
