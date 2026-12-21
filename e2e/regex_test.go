@@ -151,16 +151,32 @@ func TestRegexMatchesRegexEngineExperimentTableAsJavaScriptDoes(t *testing.T) {
 	planPath := s.writePlan("plan.json", plan)
 	s.writeSuite("evals/js.json", string(suiteJSON))
 
-	res := s.runAnswering("y\n", "--json", "1", "run", planPath)
+	r, res := runConfirmedWithin(t, s, planPath, 3*time.Minute)
 	if res.exit != 1 {
 		t.Fatalf("exit = %d, want 1\nstdout: %s\nstderr: %s", res.exit, res.stdout, res.stderr)
 	}
-	r := decodeResult(t, res.stdout)
-	if len(r.Evaluations) != 1 || len(r.Evaluations[0].Trials) != len(regexEnginePatternTable) {
-		t.Fatalf("got %d trials, want %d", len(r.Evaluations[0].Trials), len(regexEnginePatternTable))
+	if len(r.Evaluations) != 1 {
+		t.Fatalf("got %d evaluations, want 1", len(r.Evaluations))
+	}
+	trials := make(map[string]resultTrial)
+	for _, trial := range r.Evaluations[0].Trials {
+		if _, exists := trials[trial.Case]; exists {
+			t.Fatalf("duplicate trial for %s", trial.Case)
+		}
+		trials[trial.Case] = trial
+	}
+	if len(trials) != len(evals) {
+		t.Fatalf("got %d trials, want %d", len(trials), len(evals))
 	}
 	for i, row := range regexEnginePatternTable {
-		trial := r.Evaluations[0].Trials[i]
+		id := fmt.Sprintf("js:%d", evals[i].ID)
+		trial, ok := trials[id]
+		if !ok {
+			t.Fatalf("missing trial for %s", id)
+		}
+		if trial.Answer == nil || *trial.Answer != row.input {
+			t.Fatalf("%s: expected replay answer %q", id, row.input)
+		}
 		byName := map[string]resultFinding{}
 		for _, f := range trial.Findings {
 			byName[f.Check] = f
@@ -175,8 +191,11 @@ func TestRegexMatchesRegexEngineExperimentTableAsJavaScriptDoes(t *testing.T) {
 			if f.Outcome != wantOutcome {
 				t.Errorf("row %d (%s, /%s/%s on %q) %s: outcome %q (%s), want %q", i+1, row.name, row.pattern, row.flags, row.input, checkName, f.Outcome, f.Reason, wantOutcome)
 			}
+			if wantMatches == nil && f.Matches != nil {
+				t.Errorf("%s (%s) %s: unexpected match count %d", id, row.name, checkName, *f.Matches)
+			}
 			if wantMatches != nil && (f.Matches == nil || *f.Matches != *wantMatches) {
-				t.Errorf("row %d (%s) %s: matches %v, want %d", i+1, row.name, checkName, f.Matches, *wantMatches)
+				t.Errorf("%s (%s) %s: finding %+v, want %d matches", id, row.name, checkName, f, *wantMatches)
 			}
 		}
 		n := row.count
@@ -195,8 +214,8 @@ func TestRegexMatchesRegexEngineExperimentTableAsJavaScriptDoes(t *testing.T) {
 		t.Errorf("unexpected errors in counts: %+v", r.Counts)
 	}
 	showEnv, showRes := s.runJSON("show", r.Batch)
-	if showRes.exit != 0 || !showEnv.OK {
-		t.Fatalf("show %s: exit %d\n%s", r.Batch, showRes.exit, showRes.stdout)
+	if showRes.exit != 0 || !showEnv.OK || string(showEnv.Data) != string(r.rawData) {
+		t.Fatalf("show %s: exit %d, ok %v, data differs from run", r.Batch, showRes.exit, showEnv.OK)
 	}
 }
 
@@ -257,16 +276,10 @@ func TestRegexOnTheFinalAnswerMatchesAsJavaScriptDoes(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			s := newSandbox(t)
-			replay := s.newReplayAdapter("replay", answerEvents(tc.answer), "", 0)
-			replay.register("replay")
-			suite := strings.Replace(oneCaseSuite, `"pattern": "Port Amsel"`, tc.check, 1)
-			planPath := s.writePlan("plan.json", planFor(s.writeSuite("evals/geo.json", suite), "replay"))
-			res := s.runAnswering("y\n", "--json", "1", "run", planPath)
+			r, res := runRegexCheck(t, tc.answer, tc.check)
 			if res.exit != tc.exit {
 				t.Errorf("exit = %d, want %d\nstdout: %s\nstderr: %s", res.exit, tc.exit, res.stdout, res.stderr)
 			}
-			r := decodeResult(t, res.stdout)
 			if r.ExitCode != tc.exit {
 				t.Errorf("result exitCode = %d, want %d", r.ExitCode, tc.exit)
 			}
@@ -277,18 +290,23 @@ func TestRegexOnTheFinalAnswerMatchesAsJavaScriptDoes(t *testing.T) {
 	}
 }
 
-func runRegexCheck(t *testing.T, answer, check string) (runResult, confirmedOutput, *sandbox, string) {
+func regexPlan(t *testing.T, answer, check string) (*sandbox, string) {
 	t.Helper()
 	s := newSandbox(t)
 	replay := s.newReplayAdapter("replay", answerEvents(answer), "", 0)
 	replay.register("replay")
 	suite := strings.Replace(oneCaseSuite, `"pattern": "Port Amsel"`, check, 1)
 	planPath := s.writePlan("plan.json", planFor(s.writeSuite("evals/geo.json", suite), "replay"))
-	res := s.runAnswering("y\n", "--json", "1", "run", planPath)
-	return decodeResult(t, res.stdout), res, s, planPath
+	return s, planPath
 }
 
-func expectRegexGraderError(t *testing.T, r runResult, res confirmedOutput, wantReason string) {
+func runRegexCheck(t *testing.T, answer, check string) (runResult, confirmedOutput) {
+	t.Helper()
+	s, planPath := regexPlan(t, answer, check)
+	return runConfirmed(t, s, planPath)
+}
+
+func expectRegexGraderError(t *testing.T, r runResult, res confirmedOutput) {
 	t.Helper()
 	if res.exit != 3 || r.ExitCode != 3 || r.Outcome != "incomplete" {
 		t.Fatalf("exit %d / exitCode %d / outcome %q; want 3 / 3 / incomplete", res.exit, r.ExitCode, r.Outcome)
@@ -296,16 +314,28 @@ func expectRegexGraderError(t *testing.T, r runResult, res confirmedOutput, want
 	if r.Counts["graderErrors"] != 1 || r.Counts["failed"] != 0 || r.Counts["passed"] != 0 {
 		t.Errorf("counts = %+v, want 1 graderError and 0 passed/failed", r.Counts)
 	}
-	f := r.onlyTrial(t).Findings[0]
-	if f.Outcome != "grader error" || !strings.Contains(f.Reason, wantReason) {
-		t.Errorf("finding = %+v, want grader error mentioning %s", f, wantReason)
+	trial := r.onlyTrial(t)
+	if trial.Status != "completed" || len(trial.Findings) != 1 {
+		t.Fatalf("trial status %q with %d findings, want completed with one finding", trial.Status, len(trial.Findings))
+	}
+	f := trial.Findings[0]
+	if f.Check != "names-capital" || f.Outcome != "grader error" || f.Matches != nil {
+		t.Errorf("finding = %+v, want names-capital grader error without a match count", f)
 	}
 }
 
 func TestRegexTotalTimeLimitIsTenSecondsAcrossSearches(t *testing.T) {
 	t.Parallel()
-	checkShow := func(t *testing.T, s *sandbox, r runResult) {
+	checkTimeout := func(t *testing.T, answer, check string) {
 		t.Helper()
+		s, planPath := regexPlan(t, answer, check)
+		start := time.Now()
+		r, res := runConfirmed(t, s, planPath)
+		elapsed := time.Since(start)
+		expectRegexGraderError(t, r, res)
+		if elapsed < 9*time.Second || elapsed >= 25*time.Second {
+			t.Errorf("run took %v; expected one 10s matching budget plus CLI and adapter overhead", elapsed)
+		}
 		showEnv, showRes := s.runJSON("show", r.Batch)
 		if showRes.exit != 0 || !showEnv.OK || string(showEnv.Data) != string(r.rawData) {
 			t.Errorf("show --json 1: exit %d, ok %v, data differs from run", showRes.exit, showEnv.OK)
@@ -320,28 +350,27 @@ func TestRegexTotalTimeLimitIsTenSecondsAcrossSearches(t *testing.T) {
 		t.Run("single runaway search with "+match, func(t *testing.T) {
 			t.Parallel()
 			check := fmt.Sprintf(`"pattern": "^(a+)+$", "match": %q`, match)
-			r, res, s, _ := runRegexCheck(t, strings.Repeat("a", 40)+"b", check)
-			expectRegexGraderError(t, r, res, "10s")
-			checkShow(t, s, r)
+			checkTimeout(t, strings.Repeat("a", 40)+"b", check)
 		})
 	}
 
 	t.Run("same single-search pattern finishes on short answer", func(t *testing.T) {
 		t.Parallel()
-		r, res, _, _ := runRegexCheck(t, "aaaa", `"pattern": "^(a+)+$"`)
+		r, res := runRegexCheck(t, "aaaa", `"pattern": "^(a+)+$"`)
 		if res.exit != 0 || r.onlyTrial(t).Findings[0].Outcome != "passed" {
 			t.Errorf("exit %d, finding %+v, want passed", res.exit, r.onlyTrial(t).Findings[0])
 		}
-		r2, res2, _, _ := runRegexCheck(t, "aaaa", `"pattern": "^(a+)+$", "match": "not_contains"`)
+		r2, res2 := runRegexCheck(t, "aaaa", `"pattern": "^(a+)+$", "match": "not_contains"`)
 		if res2.exit != 1 || r2.onlyTrial(t).Findings[0].Outcome != "failed" {
 			t.Errorf("not_contains control: exit %d, finding %+v, want failed", res2.exit, r2.onlyTrial(t).Findings[0])
 		}
 	})
 
-	slowLine := strings.Repeat("a", 22) + "!z"
+	slowLine := strings.Repeat("a", 16) + "!z"
+	const lineCheck = `"pattern": "^(?:(a+)+b|.*z)$", "flags": "m", "match": "count:%d"`
 	t.Run("one search under the 10-second limit passes", func(t *testing.T) {
 		t.Parallel()
-		r, res, _, _ := runRegexCheck(t, slowLine, `"pattern": "^(?:(a+)+b|.*z)$", "flags": "m", "match": "count:1"`)
+		r, res := runRegexCheck(t, slowLine, fmt.Sprintf(lineCheck, 1))
 		f := r.onlyTrial(t).Findings[0]
 		if res.exit != 0 || f.Outcome != "passed" || f.Matches == nil || *f.Matches != 1 {
 			t.Errorf("exit %d, finding %+v, want passed with 1 match", res.exit, f)
@@ -350,18 +379,9 @@ func TestRegexTotalTimeLimitIsTenSecondsAcrossSearches(t *testing.T) {
 
 	t.Run("many searches share one 10-second budget", func(t *testing.T) {
 		t.Parallel()
-		lines := make([]string, 120)
-		for i := range lines {
-			lines[i] = slowLine
-		}
-		start := time.Now()
-		r, res, s, _ := runRegexCheck(t, strings.Join(lines, "\n"), `"pattern": "^(?:(a+)+b|.*z)$", "flags": "m", "match": "count:120"`)
-		elapsed := time.Since(start)
-		expectRegexGraderError(t, r, res, "10s")
-		if elapsed >= 25*time.Second {
-			t.Errorf("took %v; expected one shared 10s budget, not per-search timeouts", elapsed)
-		}
-		checkShow(t, s, r)
+		const lines = 8192
+		answer := strings.Repeat(slowLine+"\n", lines-1) + slowLine
+		checkTimeout(t, answer, fmt.Sprintf(lineCheck, lines))
 	})
 }
 
@@ -369,7 +389,7 @@ func TestRegexBacktrackingLimitIsTenMillion(t *testing.T) {
 	t.Parallel()
 	t.Run("over 100k default but under 10M passes", func(t *testing.T) {
 		t.Parallel()
-		r, res, _, _ := runRegexCheck(t, strings.Repeat("a", 200_000)+"c", `"pattern": "^(((((a)))))+c$"`)
+		r, res := runRegexCheck(t, strings.Repeat("a", 200_000)+"c", `"pattern": "^(((((a)))))+c$"`)
 		if res.exit != 0 || r.onlyTrial(t).Findings[0].Outcome != "passed" {
 			t.Errorf("exit %d, finding %+v, want passed", res.exit, r.onlyTrial(t).Findings[0])
 		}
@@ -377,16 +397,21 @@ func TestRegexBacktrackingLimitIsTenMillion(t *testing.T) {
 
 	t.Run("over 10M backtracking limit is a grader error with exit 3", func(t *testing.T) {
 		t.Parallel()
-		r, res, s, planPath := runRegexCheck(t, strings.Repeat("a", 500_000)+"c", `"pattern": "^(((((a)))))+c$"`)
-		expectRegexGraderError(t, r, res, "10000000")
+		s, planPath := regexPlan(t, strings.Repeat("a", 500_000)+"c", `"pattern": "^(((((a)))))+c$"`)
+		start := time.Now()
+		r, res := runConfirmed(t, s, planPath)
+		if elapsed := time.Since(start); elapsed >= 10*time.Second {
+			t.Errorf("run took %v; cannot distinguish the stack limit from a timeout", elapsed)
+		}
+		expectRegexGraderError(t, r, res)
 		s.showMatchesRun(r, res, planPath)
 	})
 
 	t.Run("not_contains over 10M is a grader error, never no match", func(t *testing.T) {
 		t.Parallel()
-		r, res, _, _ := runRegexCheck(t, strings.Repeat("a", 500_000)+"!", `"pattern": "^(((((a)))))+c$", "match": "not_contains"`)
-		expectRegexGraderError(t, r, res, "10000000")
-		ctrl, ctrlRes, _, _ := runRegexCheck(t, strings.Repeat("a", 200_000)+"!", `"pattern": "^(((((a)))))+c$", "match": "not_contains"`)
+		r, res := runRegexCheck(t, strings.Repeat("a", 500_000)+"!", `"pattern": "^(((((a)))))+c$", "match": "not_contains"`)
+		expectRegexGraderError(t, r, res)
+		ctrl, ctrlRes := runRegexCheck(t, strings.Repeat("a", 200_000)+"!", `"pattern": "^(((((a)))))+c$", "match": "not_contains"`)
 		if ctrlRes.exit != 0 || ctrl.onlyTrial(t).Findings[0].Outcome != "passed" {
 			t.Errorf("control: exit %d, finding %+v, want passed", ctrlRes.exit, ctrl.onlyTrial(t).Findings[0])
 		}
