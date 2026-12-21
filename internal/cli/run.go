@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"os/signal"
@@ -24,21 +25,29 @@ import (
 )
 
 type previewData struct {
-	Plan     string          `json:"plan"`
-	Cases    []previewCase   `json:"cases"`
-	Targets  []previewTarget `json:"targets"`
-	Launches previewLaunches `json:"launches"`
-	Denied   []string        `json:"denied"`
+	Plan     string           `json:"plan"`
+	Cases    []previewCase    `json:"cases"`
+	Targets  []previewTarget  `json:"targets"`
+	Pairings []previewPairing `json:"pairings"`
+	Launches previewLaunches  `json:"launches"`
+	Denied   []string         `json:"denied"`
+}
+
+type previewPairing struct {
+	Target string `json:"target"`
+	Case   string `json:"case"`
+	Trials int    `json:"trials"`
 }
 
 type previewCase struct {
-	Case   string         `json:"case"`
-	Name   string         `json:"name,omitempty"`
-	Prompt string         `json:"prompt"`
-	Trials int            `json:"trials"`
-	Inputs []previewInput `json:"inputs"`
-	Setup  *previewSetup  `json:"setup"`
-	Checks []check.Check  `json:"checks"`
+	Case         string         `json:"case"`
+	Name         string         `json:"name,omitempty"`
+	Prompt       string         `json:"prompt"`
+	Trials       int            `json:"trials"`
+	TrialsSource string         `json:"trialsSource"`
+	Inputs       []previewInput `json:"inputs"`
+	Setup        *previewSetup  `json:"setup"`
+	Checks       []check.Check  `json:"checks"`
 }
 
 type previewInput struct {
@@ -57,15 +66,16 @@ type previewSetup struct {
 }
 
 type previewTarget struct {
-	Name    string           `json:"name"`
-	Adapter string           `json:"adapter"`
-	Model   string           `json:"model"`
-	Effort  string           `json:"effort,omitempty"`
-	Harness *adapter.Version `json:"harness"`
-	Program string           `json:"program"`
-	SignIn  *harness.SignIn  `json:"signIn,omitempty"`
-	Warning string           `json:"warning,omitempty"`
-	Denies  bool             `json:"deniesReads"`
+	Name    string            `json:"name"`
+	Adapter string            `json:"adapter"`
+	Model   string            `json:"model"`
+	Effort  string            `json:"effort,omitempty"`
+	Sources map[string]string `json:"sources"`
+	Harness *adapter.Version  `json:"harness"`
+	Program string            `json:"program"`
+	SignIn  *harness.SignIn   `json:"signIn,omitempty"`
+	Warning string            `json:"warning,omitempty"`
+	Denies  bool              `json:"deniesReads"`
 	shell   *harness.Shell
 }
 
@@ -103,6 +113,9 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 	if err != nil {
 		return nil, planError(err)
 	}
+	if err := p.Select(c.cases, c.targets); err != nil {
+		return nil, planError(err)
+	}
 	for _, cs := range p.Cases {
 		if err := trial.CheckDestinations(cs, c.env.Getenv); err != nil {
 			if _, ok := errors.AsType[*trial.TempError](err); ok {
@@ -126,6 +139,7 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 		return nil, registryError(err)
 	}
 	preview := previewData{Plan: p.Path, Denied: []string{}}
+	described := map[string]adapter.Description{}
 	var deniedPaths []string
 	for _, t := range p.Targets {
 		if spec, ok := builtIn(t.Adapter); ok && spec.LaunchCheck != nil {
@@ -140,7 +154,7 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 		}
 	}
 	for _, t := range p.Targets {
-		target := previewTarget{Name: t.Name, Adapter: t.Adapter, Model: t.Model, Effort: t.Effort}
+		target := previewTarget{Name: t.Name, Adapter: t.Adapter, Model: t.Model, Effort: t.Effort, Sources: maps.Clone(t.Sources)}
 		if spec, ok := builtIn(t.Adapter); ok {
 			if e := checkBuiltInTarget(t, spec); e != nil {
 				return nil, e
@@ -182,11 +196,6 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 				return nil, e
 			}
 		}
-		if t.Effort != "" {
-			e := invalid("plan_setting_not_built", "target %q sets \"effort\", which only the built-in adapters support in this EvalSpan yet", t.Name)
-			e.Details = map[string]any{"name": "effort"}
-			return nil, e
-		}
 		if adapter.IsBuiltIn(t.Adapter) {
 			e := invalid("adapter_not_built", "target %q names built-in adapter %q, which isn't built in this EvalSpan yet", t.Name, t.Adapter)
 			e.Details = map[string]any{"target": t.Name, "adapter": t.Adapter}
@@ -201,18 +210,25 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 		}
 		prep.regs[t.Name] = reg
 		target.Program = strings.Join(append([]string{reg.Program}, quoteAll(reg.Args)...), " ")
-		desc, err := adapter.Describe(reg, folder, c.env.Getenv, c.env.Stderr)
-		if err != nil {
-			if errors.Is(err, adapter.ErrNotRegistered) {
-				return nil, notRegistered(t.Adapter)
+		desc, ok := described[t.Adapter]
+		if !ok {
+			desc, err = adapter.Describe(reg, folder, c.env.Getenv, c.env.Stderr)
+			if err != nil {
+				if errors.Is(err, adapter.ErrNotRegistered) {
+					return nil, notRegistered(t.Adapter)
+				}
+				var de *adapter.DescribeError
+				if !errors.As(err, &de) {
+					return nil, registryError(err)
+				}
+				return nil, describeError(err)
 			}
-			var de *adapter.DescribeError
-			if !errors.As(err, &de) {
-				return nil, registryError(err)
-			}
-			return nil, describeError(err)
+			described[t.Adapter] = desc
 		}
 		if e := checkShortName(t, *desc.ShortModelNames); e != nil {
+			return nil, e
+		}
+		if e := checkRegisteredEffort(t, *desc.Settings); e != nil {
 			return nil, e
 		}
 		harness := desc.Harness
@@ -220,7 +236,7 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 		preview.Targets = append(preview.Targets, target)
 	}
 	for _, cs := range p.Cases {
-		previewed := previewCase{Case: cs.Ref(), Name: cs.Name, Prompt: cs.Prompt, Trials: p.TrialsFor(cs), Inputs: []previewInput{}, Checks: cs.Checks}
+		previewed := previewCase{Case: cs.Ref(), Name: cs.Name, Prompt: cs.Prompt, Trials: p.TrialsFor(cs), TrialsSource: p.TrialsSource(cs), Inputs: []previewInput{}, Checks: cs.Checks}
 		for _, in := range cs.Inputs {
 			previewed.Inputs = append(previewed.Inputs, previewInput{Entry: in.Entry, Source: in.From, Destination: in.To})
 		}
@@ -232,6 +248,15 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 			return nil, invalid("plan_invalid", "the total number of trial launches exceeds %d", math.MaxInt)
 		}
 		preview.Launches.Trials += previewed.Trials * len(p.Targets)
+	}
+	for _, t := range p.Targets {
+		for _, cs := range p.Cases {
+			preview.Pairings = append(preview.Pairings, previewPairing{
+				Target: t.Name,
+				Case:   cs.Ref(),
+				Trials: p.TrialsFor(cs),
+			})
+		}
 	}
 	preview.Launches.Total = preview.Launches.Trials
 	prep.preview = preview
@@ -264,6 +289,26 @@ func checkShortName(t plan.Target, shortNames []string) *Error {
 	return e
 }
 
+func checkRegisteredEffort(t plan.Target, settings []adapter.Setting) *Error {
+	if t.Effort == "" {
+		return nil
+	}
+	for _, s := range settings {
+		if s.Name != "effort" {
+			continue
+		}
+		if len(s.Values) > 0 && !slices.Contains(s.Values, t.Effort) {
+			e := invalid("plan_invalid", "target %q sets effort %q; adapter %q accepts %s", t.Name, t.Effort, t.Adapter, strings.Join(s.Values, ", "))
+			e.Details = map[string]any{"target": t.Name, "effort": t.Effort}
+			return e
+		}
+		return nil
+	}
+	e := invalid("plan_invalid", "target %q sets effort %q, which adapter %q doesn't accept", t.Name, t.Effort, t.Adapter)
+	e.Details = map[string]any{"target": t.Name, "effort": t.Effort}
+	return e
+}
+
 func harnessError(t plan.Target, spec harness.Spec, err error) *Error {
 	var p *harness.Problem
 	if !errors.As(err, &p) {
@@ -291,7 +336,7 @@ func planError(err error) *Error {
 }
 
 func previewCommand(c commandContext) int {
-	pr, e := prepare(c, "evalspan preview PLAN")
+	pr, e := prepare(c, "evalspan preview PLAN [--case SUITE:ID]... [--target NAME]...")
 	if e != nil {
 		return c.fail(e)
 	}
@@ -300,7 +345,7 @@ func previewCommand(c commandContext) int {
 }
 
 func runCommand(c commandContext) int {
-	pr, e := prepare(c, "evalspan run PLAN")
+	pr, e := prepare(c, "evalspan run PLAN [--case SUITE:ID]... [--target NAME]...")
 	if e != nil {
 		return c.fail(e)
 	}
@@ -437,6 +482,17 @@ func formatPreview(p previewData) string {
 		if t.Effort != "" {
 			fmt.Fprintf(&b, "  effort: %s\n", terminalText(t.Effort))
 		}
+		if len(t.Sources) > 0 {
+			var parts []string
+			for _, field := range []string{"adapter", "model", "effort"} {
+				if src, ok := t.Sources[field]; ok {
+					parts = append(parts, fmt.Sprintf("%s (%s)", field, src))
+				}
+			}
+			if len(parts) > 0 {
+				fmt.Fprintf(&b, "  sources: %s\n", strings.Join(parts, ", "))
+			}
+		}
 		fmt.Fprintf(&b, "  harness: %s %s\n", terminalText(t.Harness.Name), terminalText(t.Harness.Version))
 		fmt.Fprintf(&b, "  program: %s\n", terminalText(t.Program))
 		if t.Warning != "" {
@@ -459,7 +515,11 @@ func formatPreview(p previewData) string {
 		if cs.Name != "" {
 			title += " (" + cs.Name + ")"
 		}
-		fmt.Fprintf(&b, "Case %s, %d trial(s) per target\n", terminalText(title), cs.Trials)
+		source := "default"
+		if cs.TrialsSource == "plan" || cs.TrialsSource == "case" {
+			source = "from " + cs.TrialsSource
+		}
+		fmt.Fprintf(&b, "Case %s, %d trial(s) per target (%s)\n", terminalText(title), cs.Trials, source)
 		fmt.Fprintf(&b, "  prompt: %s\n", terminalText(cs.Prompt))
 		for _, in := range cs.Inputs {
 			fmt.Fprintf(&b, "  input %s: copied to %s in the workspace\n", terminalText(in.Entry), terminalText(in.Destination))
@@ -470,6 +530,12 @@ func formatPreview(p previewData) string {
 		for _, ch := range cs.Checks {
 			info := ch.Info()
 			fmt.Fprintf(&b, "  check %s (%s, %s): %s\n", terminalText(info.Name), info.Type, info.Category, terminalText(info.Expected))
+		}
+	}
+	if len(p.Pairings) > 0 {
+		b.WriteString("\nPairings:\n")
+		for _, pair := range p.Pairings {
+			fmt.Fprintf(&b, "  %s on %s: %d trial(s)\n", terminalText(pair.Case), terminalText(pair.Target), pair.Trials)
 		}
 	}
 	fmt.Fprintf(&b, "\nLaunches: %d trial(s), %d judge vote(s), %d in total\n", p.Launches.Trials, p.Launches.Judge, p.Launches.Total)

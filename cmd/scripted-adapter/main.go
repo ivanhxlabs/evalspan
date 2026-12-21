@@ -22,6 +22,19 @@ import (
 type fixture struct {
 	Describe json.RawMessage `json:"describe"`
 	Run      *runFixture     `json:"run"`
+	Runs     []matchedRun    `json:"runs"`
+}
+
+type matchedRun struct {
+	When runMatch `json:"when"`
+	runFixture
+}
+
+type runMatch struct {
+	Case   string `json:"case"`
+	Trial  int    `json:"trial"`
+	Model  string `json:"model"`
+	Effort string `json:"effort"`
 }
 
 type runFixture struct {
@@ -38,6 +51,10 @@ type runFixture struct {
 }
 
 type runRequest struct {
+	Case          string `json:"case"`
+	Trial         int    `json:"trial"`
+	Model         string `json:"model"`
+	Effort        string `json:"effort"`
 	HarnessOutput string `json:"harnessOutput"`
 	Workspace     string `json:"workspace"`
 }
@@ -230,11 +247,32 @@ func (zeros) Read(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func replay(fx fixture, requestsPath string, stdin io.Reader, stdout, stderr io.Writer) int {
-	if fx.Run == nil {
-		diagnosticln(stderr, "the fixture has no run")
-		return 1
+func (m runMatch) matches(req runRequest) bool {
+	if m.Case != "" && m.Case != req.Case {
+		return false
 	}
+	if m.Trial != 0 && m.Trial != req.Trial {
+		return false
+	}
+	if m.Model != "" && m.Model != req.Model {
+		return false
+	}
+	if m.Effort != "" && m.Effort != req.Effort {
+		return false
+	}
+	return true
+}
+
+func selectRun(fx fixture, req runRequest) *runFixture {
+	for i := range fx.Runs {
+		if fx.Runs[i].When.matches(req) {
+			return &fx.Runs[i].runFixture
+		}
+	}
+	return fx.Run
+}
+
+func replay(fx fixture, requestsPath string, stdin io.Reader, stdout, stderr io.Writer) int {
 	data, err := io.ReadAll(stdin)
 	if err != nil {
 		diagnosticln(stderr, "read request:", err)
@@ -251,18 +289,23 @@ func replay(fx fixture, requestsPath string, stdin io.Reader, stdout, stderr io.
 		diagnosticln(stderr, "stdin isn't one JSON request:", err)
 		return 1
 	}
+	run := selectRun(fx, req)
+	if run == nil {
+		diagnosticln(stderr, "the fixture has no run")
+		return 1
+	}
 	if req.HarnessOutput == "" {
 		diagnosticln(stderr, "the request names no harness output path")
 		return 1
 	}
-	if _, err := io.WriteString(stderr, fx.Run.Stderr); err != nil {
+	if _, err := io.WriteString(stderr, run.Stderr); err != nil {
 		return 1
 	}
-	if err := recordAndWriteWorkspace(fx.Run, req.Workspace); err != nil {
+	if err := recordAndWriteWorkspace(run, req.Workspace); err != nil {
 		diagnosticln(stderr, err)
 		return 1
 	}
-	if target := fx.Run.ReplaceWorkspaceWithLinkTo; target != "" {
+	if target := run.ReplaceWorkspaceWithLinkTo; target != "" {
 		if err := os.Rename(req.Workspace, req.Workspace+".original"); err != nil {
 			diagnosticln(stderr, err)
 			return 1
@@ -272,35 +315,35 @@ func replay(fx fixture, requestsPath string, stdin io.Reader, stdout, stderr io.
 			return 1
 		}
 	}
-	if fx.Run.HardLinkLaunchLogTo != "" {
+	if run.HardLinkLaunchLogTo != "" {
 		launches := filepath.Join(filepath.Dir(filepath.Dir(filepath.Dir(req.HarnessOutput))), "launches.jsonl")
 		if err := os.Remove(launches); err != nil {
 			diagnosticln(stderr, err)
 			return 1
 		}
-		if err := os.Link(fx.Run.HardLinkLaunchLogTo, launches); err != nil {
+		if err := os.Link(run.HardLinkLaunchLogTo, launches); err != nil {
 			diagnosticln(stderr, err)
 			return 1
 		}
 	}
-	if fx.Run.ReplaceOutputWithLinkTo != "" || fx.Run.ReplaceOutputWithHardLinkTo != "" {
+	if run.ReplaceOutputWithLinkTo != "" || run.ReplaceOutputWithHardLinkTo != "" {
 		if err := os.Remove(req.HarnessOutput); err != nil {
 			diagnosticln(stderr, err)
 			return 1
 		}
-		link, target := os.Symlink, fx.Run.ReplaceOutputWithLinkTo
-		if fx.Run.ReplaceOutputWithHardLinkTo != "" {
-			link, target = os.Link, fx.Run.ReplaceOutputWithHardLinkTo
+		link, target := os.Symlink, run.ReplaceOutputWithLinkTo
+		if run.ReplaceOutputWithHardLinkTo != "" {
+			link, target = os.Link, run.ReplaceOutputWithHardLinkTo
 		}
 		if err := link(target, req.HarnessOutput); err != nil {
 			diagnosticln(stderr, err)
 			return 1
 		}
-	} else if err := os.WriteFile(req.HarnessOutput, []byte(fx.Run.HarnessOutput), 0o600); err != nil {
+	} else if err := os.WriteFile(req.HarnessOutput, []byte(run.HarnessOutput), 0o600); err != nil {
 		diagnosticln(stderr, "write harness output:", err)
 		return 1
 	}
-	for _, ev := range fx.Run.Events {
+	for _, ev := range run.Events {
 		var line []byte
 		if ev[0] == '"' {
 			var verbatim string
@@ -321,5 +364,5 @@ func replay(fx fixture, requestsPath string, stdin io.Reader, stdout, stderr io.
 			return 1
 		}
 	}
-	return fx.Run.Exit
+	return run.Exit
 }

@@ -32,13 +32,23 @@ type file struct {
 	Suites      *map[string]suiteEntry  `json:"suites"`
 	Targets     *map[string]targetEntry `json:"targets"`
 	Trials      *int                    `json:"trials"`
-	Defaults    json.RawMessage         `json:"defaults" built:"no"`
+	Defaults    *defaultsEntry          `json:"defaults"`
 	Judge       json.RawMessage         `json:"judge" built:"no"`
 	Comparisons json.RawMessage         `json:"comparisons" built:"no"`
 	Exceptions  json.RawMessage         `json:"exceptions" built:"no"`
 	Mappings    json.RawMessage         `json:"mappings" built:"no"`
 	Limits      json.RawMessage         `json:"limits" built:"no"`
 	Policy      *policyEntry            `json:"policy"`
+}
+
+type defaultsEntry struct {
+	Adapter      *string         `json:"adapter"`
+	Model        *string         `json:"model"`
+	Effort       *string         `json:"effort"`
+	Skills       json.RawMessage `json:"skills" built:"no"`
+	Agents       json.RawMessage `json:"agents" built:"no"`
+	ContextFiles json.RawMessage `json:"contextFiles" built:"no"`
+	TurnLimit    json.RawMessage `json:"turnLimit"`
 }
 
 type policyEntry struct {
@@ -55,12 +65,13 @@ type suiteEntry struct {
 }
 
 type targetEntry struct {
-	Adapter   *string         `json:"adapter"`
-	Model     *string         `json:"model"`
-	Effort    *string         `json:"effort"`
-	Skills    json.RawMessage `json:"skills" built:"no"`
-	Agents    json.RawMessage `json:"agents" built:"no"`
-	TurnLimit json.RawMessage `json:"turnLimit" built:"no"`
+	Adapter      *string         `json:"adapter"`
+	Model        *string         `json:"model"`
+	Effort       *string         `json:"effort"`
+	Skills       json.RawMessage `json:"skills" built:"no"`
+	Agents       json.RawMessage `json:"agents" built:"no"`
+	ContextFiles json.RawMessage `json:"contextFiles" built:"no"`
+	TurnLimit    json.RawMessage `json:"turnLimit" built:"no"`
 }
 
 type Plan struct {
@@ -82,10 +93,11 @@ type Suite struct {
 }
 
 type Target struct {
-	Name    string `json:"name"`
-	Adapter string `json:"adapter"`
-	Model   string `json:"model"`
-	Effort  string `json:"effort"`
+	Name    string            `json:"name"`
+	Adapter string            `json:"adapter"`
+	Model   string            `json:"model"`
+	Effort  string            `json:"effort"`
+	Sources map[string]string `json:"sources,omitempty"`
 }
 
 func (p *Plan) TrialsFor(c Case) int {
@@ -93,6 +105,46 @@ func (p *Plan) TrialsFor(c Case) int {
 		return *p.Trials
 	}
 	return c.Runs
+}
+
+func (p *Plan) TrialsSource(c Case) string {
+	if p.Trials != nil {
+		return "plan"
+	}
+	if c.RunsSet {
+		return "case"
+	}
+	return "default"
+}
+
+func (p *Plan) Select(cases, targets []string) error {
+	if len(cases) > 0 {
+		var selected []Case
+		for _, c := range p.Cases {
+			if slices.Contains(cases, c.Ref()) {
+				selected = append(selected, c)
+			}
+		}
+		p.Cases = selected
+	}
+	if len(targets) > 0 {
+		var selected []Target
+		for _, t := range p.Targets {
+			if slices.Contains(targets, t.Name) {
+				selected = append(selected, t)
+			}
+		}
+		p.Targets = selected
+	}
+	switch {
+	case len(p.Cases) == 0 && len(p.Targets) == 0:
+		return &Error{Code: "selection_empty", Message: fmt.Sprintf("plan %s: no case matched --case %s and no target matched --target %s", p.Path, strings.Join(cases, ", "), strings.Join(targets, ", "))}
+	case len(p.Cases) == 0:
+		return &Error{Code: "selection_empty", Message: fmt.Sprintf("plan %s: no case matched --case %s", p.Path, strings.Join(cases, ", "))}
+	case len(p.Targets) == 0:
+		return &Error{Code: "selection_empty", Message: fmt.Sprintf("plan %s: no target matched --target %s", p.Path, strings.Join(targets, ", "))}
+	}
+	return nil
 }
 
 func Read(path string) (*Plan, error) {
@@ -235,6 +287,23 @@ func Read(path string) (*Plan, error) {
 		}
 	}
 
+	if f.Defaults != nil {
+		if f.Defaults.TurnLimit != nil {
+			return fail(`"turnLimit" isn't allowed in "defaults"; set it on each target instead`)
+		}
+		if field := unbuilt(*f.Defaults); field != "" {
+			return notBuilt(field, " in \"defaults\"")
+		}
+		if f.Defaults.Adapter != nil && strings.TrimSpace(*f.Defaults.Adapter) == "" {
+			return fail(`defaults: "adapter" can't be blank`)
+		}
+		if f.Defaults.Model != nil && strings.TrimSpace(*f.Defaults.Model) == "" {
+			return fail(`defaults: "model" can't be blank`)
+		}
+		if f.Defaults.Effort != nil && strings.TrimSpace(*f.Defaults.Effort) == "" {
+			return fail(`defaults: "effort" can't be blank`)
+		}
+	}
 	for _, name := range slices.Sorted(maps.Keys(*f.Targets)) {
 		entry := (*f.Targets)[name]
 		if !validName(name) {
@@ -243,22 +312,55 @@ func Read(path string) (*Plan, error) {
 		if field := unbuilt(entry); field != "" {
 			return notBuilt(field, fmt.Sprintf(" on target %q", name))
 		}
-		if entry.Adapter == nil || strings.TrimSpace(*entry.Adapter) == "" {
-			return fail(`target %q needs an "adapter"`, name)
-		}
-		if entry.Model == nil || strings.TrimSpace(*entry.Model) == "" {
-			return fail(`target %q needs a "model"`, name)
-		}
-		target := Target{Name: name, Adapter: *entry.Adapter, Model: *entry.Model}
-		if entry.Effort != nil {
-			if strings.TrimSpace(*entry.Effort) == "" {
-				return fail(`target %q: "effort" can't be blank`, name)
-			}
-			target.Effort = *entry.Effort
+		target, err := resolveTarget(name, entry, f.Defaults)
+		if err != nil {
+			return fail("%v", err)
 		}
 		p.Targets = append(p.Targets, target)
 	}
 	return p, nil
+}
+
+func resolveTarget(name string, entry targetEntry, defaults *defaultsEntry) (Target, error) {
+	pick := func(field string, targetVal, defaultVal *string) (string, string, error) {
+		if targetVal != nil {
+			if strings.TrimSpace(*targetVal) == "" {
+				return "", "", fmt.Errorf("target %q: %q can't be blank", name, field)
+			}
+			return *targetVal, "target", nil
+		}
+		if defaults != nil && defaultVal != nil {
+			return *defaultVal, "defaults", nil
+		}
+		return "", "", nil
+	}
+	var defaultAdapter, defaultModel, defaultEffort *string
+	if defaults != nil {
+		defaultAdapter, defaultModel, defaultEffort = defaults.Adapter, defaults.Model, defaults.Effort
+	}
+	adapterVal, adapterSrc, err := pick("adapter", entry.Adapter, defaultAdapter)
+	if err != nil {
+		return Target{}, err
+	}
+	if adapterVal == "" {
+		return Target{}, fmt.Errorf(`target %q needs an "adapter"`, name)
+	}
+	modelVal, modelSrc, err := pick("model", entry.Model, defaultModel)
+	if err != nil {
+		return Target{}, err
+	}
+	if modelVal == "" {
+		return Target{}, fmt.Errorf(`target %q needs a "model"`, name)
+	}
+	effortVal, effortSrc, err := pick("effort", entry.Effort, defaultEffort)
+	if err != nil {
+		return Target{}, err
+	}
+	sources := map[string]string{"adapter": adapterSrc, "model": modelSrc}
+	if effortSrc != "" {
+		sources["effort"] = effortSrc
+	}
+	return Target{Name: name, Adapter: adapterVal, Model: modelVal, Effort: effortVal, Sources: sources}, nil
 }
 
 func place(cases []Case, destinations *map[string]string) error {
