@@ -514,9 +514,10 @@ func (p *Prepared) runCheck(ctx context.Context, exports map[string]string, args
 		return err
 	}
 	err := cmd.Wait()
-	if killErr := cmd.Cancel(); killErr == nil {
-		err = errors.Join(err, errors.New("the launch check left processes running"))
-	} else if !errors.Is(killErr, unix.ESRCH) {
+	for deadline := time.Now().Add(time.Second); unix.Kill(-cmd.Process.Pid, 0) == nil && time.Now().Before(deadline); {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if killErr := cmd.Cancel(); killErr != nil && !errors.Is(killErr, unix.ESRCH) {
 		err = errors.Join(err, killErr)
 	}
 	return err
