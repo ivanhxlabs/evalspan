@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-sudo apt-get install -y --no-install-recommends zsh bubblewrap
+sudo apt-get install -y --no-install-recommends zsh bubblewrap socat
 printf '%s\n' 'abi <abi/4.0>,' 'include <tunables/global>' \
 	'profile bwrap /usr/bin/bwrap flags=(unconfined) {' '  userns,' '  include if exists <local/bwrap>' '}' |
 	sudo tee /etc/apparmor.d/bwrap >/dev/null
