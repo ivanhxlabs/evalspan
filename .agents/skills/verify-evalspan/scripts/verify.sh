@@ -14,6 +14,8 @@
 #                                          sign the sandbox in to the installed Claude Code
 #                                          with a fake token and start the fake model service
 #   verify.sh codex   RUN [FAKE-MODEL ARG..]  install a guarded Codex CLI spy and fake sign-in
+#                                          each spy runs $RUN/fixtures/<claude|pi|codex>-replay.sh
+#                                          in place of the harness's prompt launch when it exists
 #   verify.sh cleanup RUN                  remove the sandbox and binaries, keep evidence
 set -euo pipefail
 
@@ -406,6 +408,10 @@ log='$run/evidence'
   env | sort | sed 's/^/env: /'
 } >> "\$log/pi-spy.log"
 export NODE_USE_ENV_PROXY=1 PI_OFFLINE=1
+if [ "\$1" = -p ] && [ -f '$run/fixtures/pi-replay.sh' ]; then
+  cat >/dev/null
+  exec /bin/sh '$run/fixtures/pi-replay.sh' "\$@"
+fi
 if [ "\$1" = -p ]; then
   label=own
   if [ -L "\$HOME/.pi/agent/auth.json" ]; then label=trial; fi
@@ -445,6 +451,10 @@ install_codex_spy() {
   fi
   env | sort | sed 's/^/env: /'
 } >> '$run/evidence/codex-spy.log'
+if [ "\$1" = exec ] && [ -f '$run/fixtures/codex-replay.sh' ]; then
+  cat >/dev/null
+  exec /bin/sh '$run/fixtures/codex-replay.sh' "\$@"
+fi
 exec '$real' "\$@"
 SPY
   chmod 700 "$run/harness-bin/codex"
@@ -485,6 +495,10 @@ install_claude_spy() {
   done
   env | sort | sed 's/^/env: /'
 } >> '$run/evidence/claude-spy.log'
+if [ "\$1" = -p ] && [ -f '$run/fixtures/claude-replay.sh' ]; then
+  cat >/dev/null
+  exec /bin/sh '$run/fixtures/claude-replay.sh' "\$@"
+fi
 exec '$real' "\$@"
 SPY
   chmod 700 "$run/harness-bin/claude"

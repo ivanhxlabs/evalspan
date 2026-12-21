@@ -10,6 +10,7 @@ import (
 
 	"github.com/ivanhxlabs/evalspan/internal/harness"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
+	"github.com/ivanhxlabs/evalspan/internal/usage"
 )
 
 type translator struct {
@@ -176,20 +177,11 @@ func (t *translator) finish(ctxErr, scanErr, waitErr error) {
 		t.emit(map[string]any{"type": "message", "agent": "caller", "text": *t.answer, "final": true})
 	}
 	if t.usage != nil && t.streamErr == nil && scanErr == nil {
-		u := map[string]any{"type": "usage", "details": map[string]any{"costSource": "Codex CLI doesn't report a cost"}}
-		missing := []string{"cost", "estimated"}
-		if t.usage.InputTokens != nil {
-			u["inputTokens"] = *t.usage.InputTokens
-		} else {
-			missing = append(missing, "inputTokens")
+		u := usage.Event{
+			InputTokens: t.usage.InputTokens, OutputTokens: t.usage.OutputTokens,
+			Details: map[string]any{"costSource": "Codex CLI doesn't report a cost"},
 		}
-		if t.usage.OutputTokens != nil {
-			u["outputTokens"] = *t.usage.OutputTokens
-		} else {
-			missing = append(missing, "outputTokens")
-		}
-		u["missing"] = missing
-		t.emit(u)
+		t.emit(u.Encode())
 	}
 	if conflict != nil {
 		t.err = errors.Join(t.err, conflict)

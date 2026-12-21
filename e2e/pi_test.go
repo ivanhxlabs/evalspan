@@ -540,3 +540,61 @@ func TestPiPreviewChecksSignInOffline(t *testing.T) {
 		t.Errorf("preview contacted fake provider: %+v", got)
 	}
 }
+
+const piSettled = `{"type":"agent_settled","aborted":false}`
+
+func piAnswer(usage string) string {
+	return `{"type":"agent_end","messages":[{"role":"assistant","provider":"openai","model":"gpt-6.2-sol","thinkingLevel":"low","stopReason":"stop","content":[{"type":"text","text":"Port Amsel"}]` + usage + `}]}`
+}
+
+func TestPiUsageKeepsEachKnownValue(t *testing.T) {
+	t.Parallel()
+	retried := `{"type":"agent_end","messages":[{"role":"assistant","provider":"openai","model":"gpt-6.2-sol","thinkingLevel":"low","stopReason":"error","content":[],"usage":{"input":5,"output":1,"cacheRead":0,"cacheWrite":0,"cost":{"total":0.25,"totalFromProvider":false}}}]}`
+	compaction := `{"type":"compaction_end","reason":"threshold","result":{"summary":"Earlier turns.","firstKeptEntryId":"e1","tokensBefore":900,"usage":{"input":10,"output":5,"cacheRead":0,"cacheWrite":0,"cost":{"total":1.25,"totalFromProvider":true}}},"aborted":false,"willRetry":false}`
+	estimated := `,"usage":{"input":3,"output":2,"cacheRead":1,"cacheWrite":0,"cost":{"total":0.5,"totalFromProvider":false}}`
+	for _, tc := range []struct {
+		usageCase
+		lines []string
+	}{
+		{usageCase{"zero cost from the provider", `{"inputTokens":4,"outputTokens":2,"cost":0,"estimated":false}`, "  usage: 4 input and 2 output tokens, cost $0\n", "completed", false},
+			[]string{piAnswer(`,"usage":{"input":3,"output":2,"cacheRead":1,"cacheWrite":0,"cost":{"total":0,"totalFromProvider":true}}`), piSettled}},
+		{usageCase{"estimated cost", `{"inputTokens":4,"outputTokens":2,"cost":0.5,"estimated":true}`, "  usage: 4 input and 2 output tokens, cost $0.5 (estimated)\n", "completed", false},
+			[]string{piAnswer(estimated), piSettled}},
+		{usageCase{"cost unavailable", `{"inputTokens":4,"outputTokens":2,"cost":null,"estimated":null}`, "  usage: 4 input and 2 output tokens, cost unknown: ", "completed", true},
+			[]string{piAnswer(`,"usage":{"input":3,"output":2,"cacheRead":1,"cacheWrite":0,"cost":{}}`), piSettled}},
+		{usageCase{"zero input, output missing", `{"inputTokens":0,"outputTokens":null,"cost":0.5,"estimated":true}`, "  usage: 0 input and unknown output tokens, cost $0.5 (estimated)\n", "completed", false},
+			[]string{piAnswer(`,"usage":{"input":0,"cost":{"total":0.5}}`), piSettled}},
+		{usageCase{"zero output, input missing", `{"inputTokens":null,"outputTokens":0,"cost":0.5,"estimated":true}`, "  usage: unknown input and 0 output tokens, cost $0.5 (estimated)\n", "completed", false},
+			[]string{piAnswer(`,"usage":{"output":0,"cacheRead":1,"cost":{"total":0.5}}`), piSettled}},
+		{usageCase{"no usage reported", `{"inputTokens":null,"outputTokens":null,"cost":null,"estimated":null}`, "  usage: unknown input and unknown output tokens, cost unknown: ", "completed", true},
+			[]string{piAnswer(``), piSettled}},
+		{usageCase{"retry and compaction", `{"inputTokens":19,"outputTokens":8,"cost":2,"estimated":true}`, "  usage: 19 input and 8 output tokens, cost $2 (estimated)\n", "completed", false},
+			[]string{retried, piAnswer(estimated), compaction, piSettled}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := newPiWorld(t)
+			w.replay(tc.lines...)
+			tc.check(t, w.runAndShowBuiltIn(w.plan))
+		})
+	}
+}
+
+func TestPiKeepsUsageFromAnIncompleteStream(t *testing.T) {
+	t.Parallel()
+	reply := `{"type":"agent_end","messages":[` + piReply("gpt-6.2-sol", "", "stop", `{"type":"text","text":"Port Amsel"}`) + `]}`
+	for _, tc := range []struct {
+		keptUsageCase
+		lines []string
+	}{
+		{keptUsageCase{"complete (control)", "completed", false}, []string{reply, piSettled}},
+		{keptUsageCase{"output stops before Pi settles", "incomplete", true}, []string{reply}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := newPiWorld(t)
+			w.replay(tc.lines...)
+			tc.check(t, w.runAndShowBuiltIn(w.plan), `{"inputTokens":4,"outputTokens":2,"cost":0.5,"estimated":true}`, true)
+		})
+	}
+}

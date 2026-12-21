@@ -292,30 +292,15 @@ func (t *translator) usage(u *messageUsage) error {
 	if u == nil {
 		u = &messageUsage{}
 	}
-	event := map[string]any{"type": "usage"}
-	var missing []string
 	in, err := usage.InputTokens(u.Input, u.CacheRead, u.CacheWrite)
 	if err != nil {
 		return err
 	}
-	if in != nil {
-		event["inputTokens"] = *in
-	} else {
-		missing = append(missing, "inputTokens")
-	}
-	if u.Output != nil {
-		event["outputTokens"] = *u.Output
-	} else {
-		missing = append(missing, "outputTokens")
-	}
+	event := usage.Event{InputTokens: in, OutputTokens: u.Output, Cost: u.Cost.Total}
 	if u.Cost.Total != nil {
-		event["cost"], event["estimated"] = *u.Cost.Total, !u.Cost.TotalFromProvider
-	} else {
-		missing = append(missing, "cost", "estimated")
+		estimated := !u.Cost.TotalFromProvider
+		event.Estimated = &estimated
 	}
-	if len(missing) > 0 {
-		event["missing"] = missing
-	}
-	t.emit(event)
+	t.emit(event.Encode())
 	return t.writeErr
 }

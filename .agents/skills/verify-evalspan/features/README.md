@@ -36,7 +36,7 @@ Each feature file starts with an H1 and one paragraph on what the maintainer see
 - [EvalSpan's folder](./evalspan-home.md): `EVALSPAN_HOME`, `~/.evalspan`, repository and permission rules.
 - [Output and exit codes](./output-and-exit-codes.md): `--json 1`, `--help`, usage errors, exit codes 0, 2, 5 and 6.
 - [Preview, run and show](./run.md): native suites and plans, the terminal confirmation, strict events, the batch folder, `run` exit codes 0 to 6.
-- [Usage and cost](./usage.md): zero, missing and unknown cost, totals and estimate labels across events, overflow, the incomplete-usage warning and saved usage that `show` refuses or still opens.
+- [Usage and cost](./usage.md): zero, missing and unknown cost, totals and estimate labels across events, overflow, the incomplete-usage warning, gaps listed in `missing`, usage from the built-in adapters' own output and saved usage that `show` refuses or still opens.
 - [Run a case on Claude Code](./claude-code.md): the built-in `claude-code` adapter, trial homes, sign-in links and status, personal settings off, the environment allowlist, a simultaneous refresh and a different reported model. Uses `verify.sh claude` and the fake model service.
 - [Run a case on Pi](./pi.md): preview, sign-in, provider and model, usage, trial isolation, concurrent refresh and operation without Claude Code.
 - [Run a case on Codex CLI](./codex-cli.md): the built-in `codex-cli` adapter, its own `CODEX_HOME` with only a sign-in link, personal configuration and login shells off, a simultaneous refresh, the sign-in in the preview and a machine without Claude Code. Uses `verify.sh codex` and the fake model service.
