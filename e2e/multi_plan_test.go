@@ -2,7 +2,6 @@ package e2e
 
 import (
 	"encoding/json"
-	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -624,33 +623,19 @@ func TestCaseAndTargetFilters(t *testing.T) {
 		t.Errorf("first runs = %d, second launches delta = %d", first.runs(), second.launches()-secondLaunchesBefore)
 	}
 
-	casesEntries, err := os.ReadDir(filepath.Join(r.Folder, "cases"))
-	if err != nil {
-		t.Fatalf("read saved cases dir: %v", err)
+	shown := s.run("--json", "1", "show", r.Batch)
+	if shown.exit != 0 {
+		t.Fatalf("show: exit %d\n%s%s", shown.exit, shown.stdout, shown.stderr)
 	}
-	var savedCaseFiles []string
-	for _, e := range casesEntries {
-		savedCaseFiles = append(savedCaseFiles, e.Name())
+	sr := decodeResult(t, shown.stdout)
+	var shownPairs []string
+	for _, ev := range sr.Evaluations {
+		for _, tr := range ev.Trials {
+			shownPairs = append(shownPairs, ev.Target+"/"+tr.Case)
+		}
 	}
-	if !slices.Equal(savedCaseFiles, []string{"geo.json"}) {
-		t.Errorf("saved cases dir = %v, want [geo.json]", savedCaseFiles)
-	}
-	savedPlanBytes, err := os.ReadFile(filepath.Join(r.Folder, "plan.json"))
-	if err != nil {
-		t.Fatalf("read saved plan.json: %v", err)
-	}
-	var savedPlan struct {
-		Suites  []struct{ Alias string } `json:"suites"`
-		Targets []struct{ Name string }  `json:"targets"`
-		Cases   []struct{ Suite string } `json:"cases"`
-	}
-	if err := json.Unmarshal(savedPlanBytes, &savedPlan); err != nil {
-		t.Fatal(err)
-	}
-	if len(savedPlan.Suites) != 1 || savedPlan.Suites[0].Alias != "geo" ||
-		len(savedPlan.Targets) != 1 || savedPlan.Targets[0].Name != "alpha" ||
-		len(savedPlan.Cases) != 1 || savedPlan.Cases[0].Suite != "geo" {
-		t.Errorf("saved plan.json = %+v", savedPlan)
+	if !slices.Equal(shownPairs, []string{"alpha/geo:7"}) || sr.Counts["plannedTrials"] != 1 {
+		t.Errorf("show of filtered batch = %v (planned %d), want [alpha/geo:7]", shownPairs, sr.Counts["plannedTrials"])
 	}
 
 	s.writeSuite("suites/geo/cases.json", `{
