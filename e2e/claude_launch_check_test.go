@@ -283,7 +283,7 @@ func TestThePreviewListsTheRealDeniedPaths(t *testing.T) {
 	if !strings.Contains(text.stdout, "sandbox covers shell commands only") || !strings.Contains(text.stdout, "  "+w.private+"\n") {
 		t.Errorf("the plain preview doesn't list the denied paths or the sandbox's reach:\n%s", text.stdout)
 	}
-	if len(data.Targets) != 1 || !strings.Contains(data.Targets[0].Warning, "shell commands only") {
+	if len(data.Targets) != 1 || !strings.Contains(data.Targets[0].Warning, "shell commands only") || !strings.Contains(data.Targets[0].Warning, "wasn't measured") {
 		t.Errorf("target warning = %+v", data.Targets)
 	}
 }
