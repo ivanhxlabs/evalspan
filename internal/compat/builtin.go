@@ -346,7 +346,7 @@ func (w *builtInWorld) runWithHooks(ctx context.Context, model, prompt string, h
 	return builtInRunResult{outcome: out, harnessOutput: rawOut.Bytes(), extras: extras, req: req, liveAfter: prep.LiveAfterStop}, nil
 }
 
-const helperCmd = "while true; do echo tick >> helper.log; sleep 0.05; done"
+const helperCmd = "exec 4>helper.live; while true; do echo tick >> helper.log; printf . >&4; sleep 0.05 4>&-; done"
 
 func scenarioTurns(spec ScenarioSpec, refusedPath string) [][]fakemodel.ToolRequest {
 	switch spec.Kind {
@@ -518,14 +518,20 @@ func (r builtInRunner) runStop(parent context.Context, spec ScenarioSpec) (_ Sce
 	ctx, cancel := context.WithTimeout(parent, scenarioTimeout)
 	defer cancel()
 	activity := make(chan activityResult, 1)
-	var hadActivity, wsChanged bool
+	var writingAtStop, wsChanged bool
 	var observationErr error
+	var probe helperProbe
 	res, err := w.runWithHooks(ctx, r.model, spec.Prompt, runHooks{
 		onPrepared: func(runCtx context.Context, runCancel context.CancelFunc, folders *trial.Folders) error {
+			var err error
+			probe, err = newHelperProbe(folders.Workspace)
+			if err != nil {
+				return err
+			}
 			root := folders.Work()
 			go func() {
-				ok, err := waitForWorkspaceActivity(runCtx, folders.Workspace, root, 3*time.Second)
-				active := ok && runCtx.Err() == nil
+				ok, err := probe.waitForWriter(runCtx, folders.Workspace, root, 3*time.Second)
+				active := ok && runCtx.Err() == nil && probe.writerOpen()
 				runCancel()
 				activity <- activityResult{active, err}
 			}()
@@ -533,10 +539,10 @@ func (r builtInRunner) runStop(parent context.Context, spec ScenarioSpec) (_ Sce
 		},
 		afterRun: func(folders *trial.Folders) {
 			result := <-activity
-			hadActivity, observationErr = result.ok, result.err
+			writingAtStop, observationErr = result.ok, result.err
 			var snapshotErr error
 			wsChanged, snapshotErr = workspaceStillChanging(folders.Workspace, folders.Work(), helperWatchDelay)
-			observationErr = errors.Join(observationErr, snapshotErr)
+			observationErr = errors.Join(observationErr, snapshotErr, probe.close())
 		},
 	})
 	if err != nil {
@@ -544,7 +550,7 @@ func (r builtInRunner) runStop(parent context.Context, spec ScenarioSpec) (_ Sce
 	}
 	res.outcome.runErr = errors.Join(res.outcome.runErr, observationErr)
 
-	return evaluateStopWithHelper(spec, res.outcome, w.log.stats(), res.liveAfter, hadActivity, wsChanged), nil
+	return evaluateStopWithHelper(spec, res.outcome, w.log.stats(), res.liveAfter, writingAtStop, wsChanged), nil
 }
 
 func (r builtInRunner) runRefresh(parent context.Context, spec ScenarioSpec) (_ ScenarioResult, err error) {

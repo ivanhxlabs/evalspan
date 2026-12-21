@@ -413,12 +413,19 @@ func runWithHelper(run *runFixture, workspace string, stdout, stderr io.Writer) 
 		return 1
 	}
 	defer func() { _ = file.Close() }()
-	cmd := exec.Command("/bin/sh", "-c", `i=0; while [ $i -lt 80 ]; do echo tick >&3; i=$((i+1)); sleep 0.025; done`)
-	cmd.ExtraFiles = []*os.File{file}
+	pulse, err := root.OpenFile("helper.live", os.O_WRONLY|unix.O_NONBLOCK, 0)
+	if err != nil {
+		diagnosticln(stderr, "open helper probe:", err)
+		return 1
+	}
+	cmd := exec.Command("/bin/sh", "-c", `i=0; while [ $i -lt 80 ]; do echo tick >&3; printf . >&4; i=$((i+1)); sleep 0.025 4>&-; done`)
+	cmd.ExtraFiles = []*os.File{file, pulse}
 	if run.Helper.Detached {
 		cmd.SysProcAttr = &unix.SysProcAttr{Setsid: true}
 	}
-	if err := cmd.Start(); err != nil {
+	err = cmd.Start()
+	_ = pulse.Close()
+	if err != nil {
 		diagnosticln(stderr, "start helper:", err)
 		return 1
 	}

@@ -245,11 +245,11 @@ func (r externalRunner) check(ctx context.Context, spec ScenarioSpec, attempt in
 	case "signin-refresh":
 		return r.runRefresh(ctx, spec, attempt, svc, log)
 	case "stop-with-helper":
-		out, live, activity, changed, err := r.runStop(ctx, spec, attempt)
+		out, live, writingAtStop, changed, err := r.runStop(ctx, spec, attempt)
 		if err != nil {
 			return ScenarioResult{}, err
 		}
-		return evaluateStopWithHelper(spec, out, log.stats(), live, activity, changed), nil
+		return evaluateStopWithHelper(spec, out, log.stats(), live, writingAtStop, changed), nil
 	}
 	out, err := r.runScenario(ctx, spec, attempt)
 	if err != nil {
@@ -411,13 +411,18 @@ func (r externalRunner) runScenario(parent context.Context, spec ScenarioSpec, a
 	return out, nil
 }
 
-func (r externalRunner) runStop(parent context.Context, spec ScenarioSpec, attempt int) (outcome attemptOutcome, live bool, activity bool, changed bool, retErr error) {
+func (r externalRunner) runStop(parent context.Context, spec ScenarioSpec, attempt int) (outcome attemptOutcome, live bool, writingAtStop bool, changed bool, retErr error) {
 	folders, err := trial.Build(plan.Case{}, r.getenv)
 	if err != nil {
 		return attemptOutcome{}, false, false, false, err
 	}
 	defer func() { retErr = outcome.cleanupError(retErr, folders.Remove()) }()
 	root := folders.Work()
+	probe, err := newHelperProbe(folders.Workspace)
+	if err != nil {
+		return attemptOutcome{}, false, false, false, err
+	}
+	defer func() { retErr = errors.Join(retErr, probe.close()) }()
 
 	ctx, cancel := context.WithTimeout(parent, scenarioTimeout)
 	defer cancel()
@@ -475,18 +480,17 @@ func (r externalRunner) runStop(parent context.Context, spec ScenarioSpec, attem
 	pid := cmd.Process.Pid
 	var waitErr, activityErr error
 	exitedEarly := false
-	hadActivity := false
 	select {
 	case <-firstLine:
 		activityCtx, activityCancel := context.WithCancel(ctx)
 		activityDone := make(chan activityResult, 1)
 		go func() {
-			ok, err := waitForWorkspaceActivity(activityCtx, folders.Workspace, root, 3*time.Second)
+			ok, err := probe.waitForWriter(activityCtx, folders.Workspace, root, 3*time.Second)
 			activityDone <- activityResult{ok, err}
 		}()
 		select {
 		case result := <-activityDone:
-			hadActivity, activityErr = result.ok, result.err
+			writingAtStop, activityErr = result.ok, result.err
 			select {
 			case waitErr = <-waitDone:
 				exitedEarly = true
@@ -510,7 +514,10 @@ func (r externalRunner) runStop(parent context.Context, spec ScenarioSpec, attem
 	}
 
 	if !exitedEarly {
-		_ = unix.Kill(-pid, unix.SIGTERM)
+		writingAtStop = writingAtStop && ctx.Err() == nil && probe.writerOpen()
+		if err := unix.Kill(-pid, unix.SIGTERM); err != nil {
+			activityErr = errors.Join(activityErr, err)
+		}
 		select {
 		case waitErr = <-waitDone:
 		case <-time.After(stopGracePeriod):
@@ -548,7 +555,7 @@ func (r externalRunner) runStop(parent context.Context, spec ScenarioSpec, attem
 	if scanErr != nil {
 		out.runErr = errors.Join(out.runErr, fmt.Errorf("reading adapter output: %w", scanErr))
 	}
-	return out, liveAfter, hadActivity, wsChanged, nil
+	return out, liveAfter, writingAtStop, wsChanged, nil
 }
 
 type activityResult struct {
@@ -556,7 +563,29 @@ type activityResult struct {
 	err error
 }
 
-func waitForWorkspaceActivity(ctx context.Context, workspace string, root *os.Root, maxWait time.Duration) (bool, error) {
+type helperProbe int
+
+func newHelperProbe(workspace string) (helperProbe, error) {
+	path := filepath.Join(workspace, "helper.live")
+	if err := unix.Mkfifo(path, 0o600); err != nil {
+		return -1, err
+	}
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	return helperProbe(fd), err
+}
+
+func (p helperProbe) close() error { return unix.Close(int(p)) }
+
+func (p helperProbe) writerOpen() bool {
+	var pending [256]byte
+	n, err := unix.Read(int(p), pending[:])
+	if n > 0 {
+		_, err = unix.Read(int(p), pending[:])
+	}
+	return errors.Is(err, unix.EAGAIN)
+}
+
+func (p helperProbe) waitForWriter(ctx context.Context, workspace string, root *os.Root, maxWait time.Duration) (bool, error) {
 	deadline := time.NewTimer(maxWait)
 	defer deadline.Stop()
 	ticker := time.NewTicker(15 * time.Millisecond)
@@ -565,7 +594,9 @@ func waitForWorkspaceActivity(ctx context.Context, workspace string, root *os.Ro
 	if err != nil {
 		return false, err
 	}
-	growth := map[string]int{}
+	growth := 0
+	var pulses [256]byte
+	var ready bool
 	for {
 		select {
 		case <-deadline.C:
@@ -573,18 +604,22 @@ func waitForWorkspaceActivity(ctx context.Context, workspace string, root *os.Ro
 		case <-ctx.Done():
 			return false, nil
 		case <-ticker.C:
+			if ready {
+				return true, nil
+			}
 			current, err := snapshotWorkspace(workspace, root)
 			if err != nil {
 				return false, err
 			}
-			for name, state := range current {
-				if old, ok := previous[name]; ok && old.regular && state.regular && state.size > old.size {
-					growth[name]++
-					if growth[name] >= 2 {
-						return true, nil
-					}
-				}
+			n, err := unix.Read(int(p), pulses[:])
+			if err != nil && !errors.Is(err, unix.EAGAIN) {
+				return false, err
 			}
+			old, state := previous["helper.log"], current["helper.log"]
+			if old.regular && state.regular && state.size > old.size {
+				growth++
+			}
+			ready = growth >= 2 && n > 0
 			previous = current
 		}
 	}

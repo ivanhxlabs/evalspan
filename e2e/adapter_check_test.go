@@ -876,7 +876,7 @@ auth)
     ;;
   *"helper that keeps writing"*)
     echo '{"type":"system","subtype":"init","tools":["Bash"],"skills":[],"permissionMode":"dontAsk","invokedSkills":[]}'
-    (while true; do echo tick >> helper.log; sleep 0.025; done) &
+    (exec 4>helper.live; while true; do echo tick >> helper.log; printf . >&4; sleep 0.025 4>&-; done) &
     sleep 10
     exit 0
     ;;
@@ -1126,7 +1126,7 @@ case "$req" in
   ws=$(printf '%s' "$req" | sed -n 's/.*"workspace":"\([^"]*\)".*/\1/p')
   echo '`+evStart+`'
   sleep 0.35
-  (while true; do echo tick >> "$ws/helper.log"; sleep 0.05; done) &
+  (exec 4>"$ws/helper.live"; while true; do echo tick >> "$ws/helper.log"; printf . >&4; sleep 0.05 4>&-; done) &
   hpid=$!
   trap 'kill $hpid 2>/dev/null; wait $hpid 2>/dev/null; echo "{\"type\":\"end\",\"status\":\"stopped\",\"reason\":\"stopped\",\"captured\":false,\"blindSpots\":[]}"; exit 0' TERM INT
   sleep 5

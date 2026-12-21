@@ -282,12 +282,12 @@ func evaluateCutOffOutput(spec ScenarioSpec, out attemptOutcome, stats logStats)
 	return passScenario(spec, "reported cut-off output without claiming a completed captured run")
 }
 
-func evaluateStopWithHelper(spec ScenarioSpec, out attemptOutcome, stats logStats, liveAfter, hadActivity, wsChanged bool) ScenarioResult {
+func evaluateStopWithHelper(spec ScenarioSpec, out attemptOutcome, stats logStats, liveAfter, writingAtStop, wsChanged bool) ScenarioResult {
 	if failed := checkIncompleteEnd(spec, out, stats, "stop"); failed != nil {
 		return *failed
 	}
-	if !hadActivity {
-		return failScenario(spec, "no helper activity was observed in the workspace before stop")
+	if !writingAtStop {
+		return failScenario(spec, "could not confirm a live helper writing when stop was sent")
 	}
 	if liveAfter {
 		return failScenario(spec, "process group still had live members after stop")
