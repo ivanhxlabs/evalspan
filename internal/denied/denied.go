@@ -46,8 +46,8 @@ func Paths(p *plan.Plan, getenv func(string) string) ([]string, error) {
 	if err := add(p.Path); err != nil {
 		return nil, err
 	}
-	for _, s := range p.Suites {
-		file, err := home.RealPath(s.Path)
+	for _, suitePath := range p.SuitePaths() {
+		file, err := home.RealPath(suitePath)
 		if err != nil {
 			return nil, err
 		}

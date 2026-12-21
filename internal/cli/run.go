@@ -295,8 +295,14 @@ func checkRegisteredEffort(t plan.Target, settings []adapter.Setting) *Error {
 		if s.Name != "effort" {
 			continue
 		}
-		if len(s.Values) > 0 && !slices.Contains(s.Values, t.Effort) {
-			return invalidEffort(t, fmt.Sprintf("; adapter %q accepts %s", t.Adapter, strings.Join(s.Values, ", ")))
+		if s.Values == nil {
+			return nil
+		}
+		if len(*s.Values) == 0 {
+			return invalidEffort(t, fmt.Sprintf(", which adapter %q doesn't accept", t.Adapter))
+		}
+		if !slices.Contains(*s.Values, t.Effort) {
+			return invalidEffort(t, fmt.Sprintf("; adapter %q accepts %s", t.Adapter, strings.Join(*s.Values, ", ")))
 		}
 		return nil
 	}

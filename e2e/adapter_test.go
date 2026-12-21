@@ -148,6 +148,8 @@ func TestDescribeIsReadStrictly(t *testing.T) {
 		{"null version", strings.Replace(validDescribe, `"7.2.0"`, `null`, 1), "adapter_describe_invalid", "$.harness.version"},
 		{"null contract version", strings.Replace(validDescribe, `[1]`, `[1, null]`, 1), "adapter_describe_invalid", "$.contractVersions[1]"},
 		{"null setting value", strings.Replace(validDescribe, `"low"`, `null`, 1), "adapter_describe_invalid", "$.settings[0].values[0]"},
+		{"blank setting value", strings.Replace(validDescribe, `"low"`, `"  "`, 1), "adapter_describe_invalid", `blank value for setting "effort"`},
+		{"duplicate setting value", strings.Replace(validDescribe, `"high"`, `"low"`, 1), "adapter_describe_invalid", `value "low" twice for setting "effort"`},
 		{"missing harness version", strings.Replace(validDescribe, `, "version": "7.2.0"`, ``, 1), "adapter_describe_invalid", "missing harness.version"},
 		{"missing short model names", strings.Replace(validDescribe, `,
   "shortModelNames": ["swift", "steady"]`, ``, 1), "adapter_describe_invalid", "missing shortModelNames"},

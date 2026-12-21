@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -284,6 +285,12 @@ func TestDefaultsValidationAndShortModelNames(t *testing.T) {
 	noEffortDescribe := strings.Replace(validDescribe, `[{"name": "effort", "values": ["low", "high"]}]`, `[]`, 1)
 	plainAdapter := s.newScriptedAdapter("no-effort", noEffortDescribe)
 	s.register("no-effort", plainAdapter)
+	emptyEffortDescribe := strings.Replace(validDescribe, `["low", "high"]`, `[]`, 1)
+	emptyEffortAdapter := s.newScriptedAdapter("empty-effort", emptyEffortDescribe)
+	s.register("empty-effort", emptyEffortAdapter)
+	openEffortDescribe := strings.Replace(validDescribe, `[{"name": "effort", "values": ["low", "high"]}]`, `[{"name": "effort"}]`, 1)
+	openEffortAdapter := s.newScriptedAdapter("open-effort", openEffortDescribe)
+	s.register("open-effort", openEffortAdapter)
 	s.writeSuite("evals/geo.json", oneCaseSuite)
 
 	checkErr := func(name, content, code, wantMsg string) {
@@ -374,6 +381,21 @@ func TestDefaultsValidationAndShortModelNames(t *testing.T) {
 	  "defaults": {"effort": "low"},
 	  "targets": {"alpha": {"adapter": "no-effort", "model": "replay-model-1"}}
 	}`, "plan_invalid", "effort")
+
+	checkErr("empty-effort-values", `{
+	  "version": 1,
+	  "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
+	  "targets": {"alpha": {"adapter": "empty-effort", "model": "replay-model-1", "effort": "low"}}
+	}`, "plan_invalid", "effort")
+
+	openEffortPlan := s.writePlan("open-effort.json", `{
+	  "version": 1,
+	  "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
+	  "targets": {"alpha": {"adapter": "open-effort", "model": "replay-model-1", "effort": "custom"}}
+	}`)
+	if env, res := s.runJSON("preview", openEffortPlan); res.exit != 0 || !env.OK {
+		t.Errorf("open effort setting failed: exit %d\n%s", res.exit, res.stdout)
+	}
 
 	if replay.runs() != 0 {
 		t.Errorf("preview launched adapter %d times", replay.runs())
@@ -481,6 +503,70 @@ func TestCaseAndTargetFilters(t *testing.T) {
 		t.Errorf("first runs = %d, second launches delta = %d", first.runs(), second.launches()-secondLaunchesBefore)
 	}
 
+	casesEntries, err := os.ReadDir(filepath.Join(r.Folder, "cases"))
+	if err != nil {
+		t.Fatalf("read saved cases dir: %v", err)
+	}
+	var savedCaseFiles []string
+	for _, e := range casesEntries {
+		savedCaseFiles = append(savedCaseFiles, e.Name())
+	}
+	if !slices.Equal(savedCaseFiles, []string{"geo.json"}) {
+		t.Errorf("saved cases dir = %v, want [geo.json]", savedCaseFiles)
+	}
+	savedPlanBytes, err := os.ReadFile(filepath.Join(r.Folder, "plan.json"))
+	if err != nil {
+		t.Fatalf("read saved plan.json: %v", err)
+	}
+	var savedPlan struct {
+		Suites  []struct{ Alias string } `json:"suites"`
+		Targets []struct{ Name string }  `json:"targets"`
+		Cases   []struct{ Suite string } `json:"cases"`
+	}
+	if err := json.Unmarshal(savedPlanBytes, &savedPlan); err != nil {
+		t.Fatal(err)
+	}
+	if len(savedPlan.Suites) != 1 || savedPlan.Suites[0].Alias != "geo" ||
+		len(savedPlan.Targets) != 1 || savedPlan.Targets[0].Name != "alpha" ||
+		len(savedPlan.Cases) != 1 || savedPlan.Cases[0].Suite != "geo" {
+		t.Errorf("saved plan.json = %+v", savedPlan)
+	}
+
+	s.writeSuite("suites/geo/cases.json", `{
+	  "version": 1,
+	  "evals": [{"id": 7, "prompt": "Capital?", "checks": [{"name": "capital", "type": "regex", "pattern": "Port Amsel"}]}]
+	}`)
+	s.writeSuite("suites/math/cases.json", `{
+	  "version": 1,
+	  "evals": [{"id": 7, "prompt": "Sum?", "checks": [{"name": "sum", "type": "regex", "pattern": "42"}]}]
+	}`)
+	binDir := filepath.Join(s.dir, "fakebin")
+	s.writeFile("fakebin/claude", "#!/bin/sh\ncase \"$1\" in\n--version) echo '2.1.352 (Claude Code)' ;;\nauth) echo '{\"loggedIn\":true,\"authMethod\":\"oauth\",\"apiProvider\":\"firstParty\",\"subscriptionType\":\"pro\"}' ;;\n*) exit 1 ;;\nesac\n", 0o700)
+	s.env["PATH"] = binDir + ":" + s.env["PATH"]
+	claudeMultiPlan := s.writePlan("claude-multi.json", `{
+	  "version": 1,
+	  "suites": {
+	    "geo": {"format": "evalspan", "file": "suites/geo/cases.json"},
+	    "math": {"format": "evalspan", "file": "suites/math/cases.json"}
+	  },
+	  "targets": {"claude": {"adapter": "claude-code", "model": "claude-veloria-1"}}
+	}`)
+	envDenied, resDenied := s.runJSON("preview", claudeMultiPlan, "--case", "geo:7")
+	if resDenied.exit != 0 {
+		t.Fatalf("filtered claude preview: exit %d\n%s%s", resDenied.exit, resDenied.stdout, resDenied.stderr)
+	}
+	var deniedData struct {
+		Denied []string `json:"denied"`
+	}
+	decodeData(t, envDenied, &deniedData)
+	mathDir, err := filepath.EvalSymlinks(filepath.Join(s.dir, "suites/math"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(deniedData.Denied, mathDir) {
+		t.Errorf("filtered claude preview omitted unselected suite folder %s from denied %v", mathDir, deniedData.Denied)
+	}
+
 	for _, emptyArgs := range [][]string{
 		{"--case", "missing:1"},
 		{"--target", "missing"},
@@ -501,9 +587,11 @@ func TestCaseAndTargetFilters(t *testing.T) {
 		args []string
 	}{
 		{"missing --case value", []string{"preview", planPath, "--case"}},
+		{"--case followed by --target", []string{"preview", planPath, "--case", "--target", "alpha"}},
 		{"empty --case=", []string{"preview", planPath, "--case="}},
 		{"blank --case", []string{"preview", planPath, "--case", "  "}},
 		{"missing --target value", []string{"preview", planPath, "--target"}},
+		{"--target followed by --case", []string{"preview", planPath, "--target", "--case", "geo:7"}},
 		{"empty --target=", []string{"preview", planPath, "--target="}},
 		{"blank --target", []string{"preview", planPath, "--target", "  "}},
 		{"--case on adapter list", []string{"adapter", "list", "--case", "geo:7"}},
@@ -514,6 +602,9 @@ func TestCaseAndTargetFilters(t *testing.T) {
 			expectError(t, env, res, 2, "invalid_flag")
 		})
 	}
+
+	swallowed := s.run("preview", planPath, "--case", "--json", "1")
+	expectError(t, parseEnvelope(t, swallowed), swallowed, 2, "invalid_flag")
 }
 
 func TestTrialsOverrideAndMultipleTrialsAreShownOneByOne(t *testing.T) {

@@ -82,6 +82,19 @@ type Plan struct {
 	Targets      []Target `json:"targets"`
 	Cases        []Case   `json:"cases"`
 	PrivateFiles []string `json:"privateFiles"`
+
+	allSuitePaths []string
+}
+
+func (p *Plan) SuitePaths() []string {
+	if len(p.allSuitePaths) > 0 {
+		return p.allSuitePaths
+	}
+	paths := make([]string, len(p.Suites))
+	for i, s := range p.Suites {
+		paths[i] = s.Path
+	}
+	return paths
 }
 
 type Suite struct {
@@ -130,12 +143,21 @@ func (p *Plan) TrialsSource(c Case) Source {
 func (p *Plan) Select(cases, targets []string) error {
 	if len(cases) > 0 {
 		var selected []Case
+		usedSuites := map[string]bool{}
 		for _, c := range p.Cases {
 			if slices.Contains(cases, c.Ref()) {
 				selected = append(selected, c)
+				usedSuites[c.Suite] = true
 			}
 		}
 		p.Cases = selected
+		var suites []Suite
+		for _, s := range p.Suites {
+			if usedSuites[s.Alias] {
+				suites = append(suites, s)
+			}
+		}
+		p.Suites = suites
 	}
 	if len(targets) > 0 {
 		var selected []Target
@@ -281,6 +303,7 @@ func Read(path string) (*Plan, error) {
 			return fail("suite %q: %v", alias, err)
 		}
 		p.Suites = append(p.Suites, Suite{Alias: alias, Format: *entry.Format, File: *entry.File, Path: suitePath, Source: source})
+		p.allSuitePaths = append(p.allSuitePaths, suitePath)
 		p.Cases = append(p.Cases, cases...)
 	}
 

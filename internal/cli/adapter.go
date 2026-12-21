@@ -55,7 +55,8 @@ func builtInEntry(spec harness.Spec, getenv func(string) string) adapterEntry {
 	entry.Program = installed.Program
 	versions := []int{adapter.ContractVersion}
 	capabilities := []string{"answer"}
-	settings := []adapter.Setting{{Name: "effort", Values: spec.Efforts}}
+	efforts := slices.Clone(spec.Efforts)
+	settings := []adapter.Setting{{Name: "effort", Values: &efforts}}
 	shortNames := slices.Clone(spec.ShortModelNames)
 	entry.Describe = &adapter.Description{
 		Adapter:          adapter.Version{Name: spec.Name, Version: spec.AdapterVersion},
@@ -314,8 +315,8 @@ func formatEntry(e adapterEntry) string {
 	settings := make([]string, len(*d.Settings))
 	for i, s := range *d.Settings {
 		settings[i] = s.Name
-		if len(s.Values) > 0 {
-			settings[i] += " (" + strings.Join(s.Values, ", ") + ")"
+		if s.Values != nil && len(*s.Values) > 0 {
+			settings[i] += " (" + strings.Join(*s.Values, ", ") + ")"
 		}
 	}
 	fmt.Fprintf(&b, "  settings: %s\n", orNone(settings))
