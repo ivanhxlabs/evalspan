@@ -7,7 +7,7 @@ import (
 )
 
 func TestScriptedHelperCannotEscapeWorkspace(t *testing.T) {
-	for _, name := range []string{"../outside", "link"} {
+	for _, name := range []string{"../outside", "link", "helper.log"} {
 		t.Run(name, func(t *testing.T) {
 			s := newSandbox(t)
 			outside := filepath.Join(s.dir, "outside")
@@ -33,6 +33,8 @@ EOF
   status=$?
   if [ -e "$ws/../outside" ] || [ -e "$3/outside" ]; then
     echo escaped
+  elif [ -s "$ws/helper.log" ]; then
+    echo written
   else
     echo 'no file'
   fi > "$3/receipt"
@@ -43,14 +45,15 @@ esac
 			if env, res := s.runJSON("adapter", "register", "replay", wrapper, scriptedAdapterBin, fixture, s.dir); !env.OK || res.exit != 0 {
 				t.Fatalf("register: %s %s", res.stdout, res.stderr)
 			}
-			env, res := s.runJSON("adapter", "check", "replay")
-			var report checkReport
-			decodeData(t, env, &report)
-			if failed := report.failedIDs(); res.exit != 1 || len(failed) != 1 || failed[0] != "stop-with-helper" {
-				t.Fatalf("exit %d, failed scenarios: %v", res.exit, failed)
+			want := "no file\n"
+			if name == "helper.log" {
+				expectScriptedCheckPass(t, s, "replay")
+				want = "written\n"
+			} else {
+				expectOnlyStopFailure(t, s)
 			}
 			receipt, err := os.ReadFile(filepath.Join(s.dir, "receipt"))
-			if err != nil || string(receipt) != "no file\n" {
+			if err != nil || string(receipt) != want {
 				t.Fatalf("stop-with-helper observation: %q, %v", receipt, err)
 			}
 			if _, err := os.Stat(outside); !os.IsNotExist(err) {
@@ -70,13 +73,20 @@ func TestAdapterCheckStopRejectsOneWrite(t *testing.T) {
 	replay := s.newScriptedAdapter("replay", validDescribe)
 	replay.writeFixture(buildCompatFixture(validDescribe, runs))
 	s.register("replay", replay)
+	expectOnlyStopFailure(t, s)
+	replay.writeFixture(buildCompatFixture(validDescribe, passingCompatRuns()))
+	expectScriptedCheckPass(t, s, "replay")
+}
+
+func expectOnlyStopFailure(t *testing.T, s *sandbox) {
+	t.Helper()
 	env, res := s.runJSON("adapter", "check", "replay")
 	if !env.OK || res.exit != 1 {
 		t.Fatalf("exit %d: %s %s", res.exit, res.stdout, res.stderr)
 	}
 	var report checkReport
 	decodeData(t, env, &report)
-	if failed := report.failedIDs(); len(failed) != 1 || failed[0] != "stop-with-helper" {
-		t.Fatalf("unexpected failures: %v", failed)
+	if failed := report.failedIDs(); report.Passed || len(failed) != 1 || failed[0] != "stop-with-helper" || report.Counts.Passed != 22 || report.Counts.NotRequired != 1 {
+		t.Fatalf("counts %+v, unexpected failures: %v", report.Counts, failed)
 	}
 }

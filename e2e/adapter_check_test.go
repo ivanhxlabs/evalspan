@@ -226,6 +226,24 @@ func TestAdapterCheckRefusesUnregisteredAdapter(t *testing.T) {
 
 	env, res = s.runJSON("adapter", "check", "--case", "geo:1", "replay")
 	expectError(t, env, res, 2, "invalid_flag")
+
+	replay := s.newScriptedAdapter("missing", validDescribe)
+	replay.writeFixture(buildCompatFixture(validDescribe, passingCompatRuns()))
+	s.register("missing", replay)
+	expectScriptedCheckPass(t, s, "missing")
+}
+
+func expectScriptedCheckPass(t *testing.T, s *sandbox, name string) {
+	t.Helper()
+	env, res := s.runJSON("adapter", "check", name)
+	if res.exit != 0 || !env.OK {
+		t.Fatalf("check %s: exit %d: %s %s", name, res.exit, res.stdout, res.stderr)
+	}
+	var report checkReport
+	decodeData(t, env, &report)
+	if report.Name != name || !report.Passed || report.Counts.Passed != 23 || report.Counts.Failed != 0 || report.Counts.NotRequired != 1 {
+		t.Fatalf("check %s: unexpected report: %+v", name, report)
+	}
 }
 
 func TestAdapterCheckFullPassForScriptedAdapter(t *testing.T) {
@@ -300,6 +318,17 @@ func TestAdapterCheckFullPassForScriptedAdapter(t *testing.T) {
 		if !strings.Contains(plain.stdout, want) {
 			t.Errorf("plain output missing %q:\n%s", want, plain.stdout)
 		}
+	}
+
+	runs := passingCompatRuns()
+	r := runs["check:tool-bash-allowed"]
+	r.Events = []string{evStart, evSettings, evAnswer, evEnd}
+	runs[r.Case] = r
+	replay.writeFixture(buildCompatFixture(validDescribe, runs))
+	env, res = s.runJSON("adapter", "check", "replay")
+	decodeData(t, env, &report)
+	if failed := report.failedIDs(); res.exit != 1 || report.Passed || len(failed) != 1 || failed[0] != "tool-bash-allowed" || report.Counts.Passed != 22 {
+		t.Fatalf("hidden request: exit %d, counts %+v, failures %v", res.exit, report.Counts, failed)
 	}
 }
 
