@@ -301,13 +301,14 @@ func (t *trialHome) unlink() error {
 }
 
 type Prepared struct {
-	h          *Harness
-	home       *trialHome
-	privateTmp string
-	trialTmp   string
-	req        Request
-	SignIn     SignIn
-	removed    bool
+	h             *Harness
+	home          *trialHome
+	privateTmp    string
+	trialTmp      string
+	req           Request
+	SignIn        SignIn
+	LiveAfterStop bool
+	removed       bool
 }
 
 func (h *Harness) Prepare(ctx context.Context, req Request) (*Prepared, error) {
@@ -588,6 +589,13 @@ func (p *Prepared) Run(ctx context.Context, events io.Writer) error {
 	} else if live {
 		groupErr = errors.New("the " + p.h.Label + " process group still had members after exit")
 	}
+	if live {
+		deadline := time.Now().Add(500 * time.Millisecond)
+		for LiveMembers(cmd.Process.Pid) && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	p.LiveAfterStop = LiveMembers(cmd.Process.Pid)
 	deadlineErr := reader.SetReadDeadline(time.Now().Add(cmd.WaitDelay))
 	if deadlineErr != nil {
 		deadlineErr = errors.Join(deadlineErr, reader.Close())

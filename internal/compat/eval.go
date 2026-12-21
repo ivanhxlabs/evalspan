@@ -74,8 +74,12 @@ func checkCompleted(spec ScenarioSpec, out attemptOutcome, stats logStats) *Scen
 		r := failScenario(spec, "attempt did not finish with a completed captured end event")
 		return &r
 	}
-	if len(out.summary.BlindSpots) > 0 {
-		r := failScenario(spec, "reported blind spots: %s", strings.Join(out.summary.BlindSpots, ", "))
+	if out.summary.BlindSpots == nil {
+		r := failScenario(spec, "omitted blindSpots on end event")
+		return &r
+	}
+	if len(*out.summary.BlindSpots) > 0 {
+		r := failScenario(spec, "reported blind spots: %s", strings.Join(*out.summary.BlindSpots, ", "))
 		return &r
 	}
 	return nil

@@ -203,6 +203,9 @@ func RunExternal(ctx context.Context, reg adapter.Registration, desc adapter.Des
 			results = append(results, evaluateScenario(spec, out, log.since(offset)))
 		}
 	}
+	if ctx.Err() != nil {
+		return Record{}, ctx.Err()
+	}
 
 	counts, passed := summarize(results)
 	return Record{
@@ -282,7 +285,10 @@ func (r externalRunner) prepareCmd(ctx context.Context, folders *trial.Folders, 
 	cmd.Env = append(cmd.Env,
 		"HTTPS_PROXY="+r.proxyURL,
 		"HTTP_PROXY="+r.proxyURL,
+		"https_proxy="+r.proxyURL,
+		"http_proxy="+r.proxyURL,
 		"NO_PROXY=",
+		"no_proxy=",
 		"NODE_EXTRA_CA_CERTS="+r.caPath,
 		"SSL_CERT_FILE="+r.caPath,
 		"CODEX_CA_CERTIFICATE="+r.caPath,
@@ -383,7 +389,7 @@ func (r externalRunner) runStop(parent context.Context, spec ScenarioSpec, attem
 	hadActivity := false
 	select {
 	case <-firstLine:
-		hadActivity = waitForWorkspaceActivity(ctx, folders.Workspace, 250*time.Millisecond)
+		hadActivity = waitForWorkspaceActivity(ctx, folders.Workspace, 3*time.Second)
 	case waitErr = <-waitDone:
 		exitedEarly = true
 		hadActivity = len(snapshotWorkspace(folders.Workspace)) > 0

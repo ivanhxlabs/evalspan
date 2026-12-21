@@ -421,9 +421,11 @@ func runWithHelper(run *runFixture, workspace string, stdout, stderr io.Writer) 
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
 	}
-	for _, ev := range run.Events[1:] {
-		if err := writeEventLine(stdout, ev); err != nil {
-			return 1
+	if len(run.Events) > 1 {
+		for _, ev := range run.Events[1:] {
+			if err := writeEventLine(stdout, ev); err != nil {
+				return 1
+			}
 		}
 	}
 	return run.Exit

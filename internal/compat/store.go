@@ -103,26 +103,30 @@ func validateRecord(rec Record) error {
 			return fmt.Errorf("check for %q is missing %s", rec.Name, pair.field)
 		}
 	}
-	if len(rec.Scenarios) == 0 {
-		return fmt.Errorf("check for %q has no scenarios", rec.Name)
+	specs := ScenarioSpecs()
+	if len(rec.Scenarios) != len(specs) {
+		return fmt.Errorf("check for %q has %d scenarios, want %d", rec.Name, len(rec.Scenarios), len(specs))
+	}
+	expected := make(map[string]ScenarioSpec, len(specs))
+	for _, spec := range specs {
+		expected[spec.ID] = spec
 	}
 	seen := map[string]bool{}
 	for _, s := range rec.Scenarios {
-		if strings.TrimSpace(s.ID) == "" || seen[s.ID] || strings.TrimSpace(s.Kind) == "" || strings.TrimSpace(s.Reason) == "" {
+		spec, ok := expected[s.ID]
+		if !ok || seen[s.ID] || s.Kind != spec.Kind || s.Tool != spec.Tool || strings.TrimSpace(s.Reason) == "" {
 			return fmt.Errorf("check for %q has an invalid scenario %q", rec.Name, s.ID)
 		}
-		if s.Status != StatusPassed && s.Status != StatusFailed && s.Status != StatusNotRequired {
-			return fmt.Errorf("check for %q has unknown scenario status %q", rec.Name, s.Status)
+		wantRequired := rec.BuiltIn || spec.Kind != "translate"
+		if s.Required != wantRequired {
+			return fmt.Errorf("check for %q has unexpected required flag on scenario %q", rec.Name, s.ID)
 		}
-		if s.Required && s.Status == StatusNotRequired {
-			return fmt.Errorf("check for %q marks required scenario %q as not required", rec.Name, s.ID)
-		}
-		isTool := s.Kind == "tool-allowed" || s.Kind == "tool-refused"
-		if isTool && strings.TrimSpace(s.Tool) == "" {
-			return fmt.Errorf("check for %q is missing tool on scenario %q", rec.Name, s.ID)
-		}
-		if !isTool && s.Tool != "" {
-			return fmt.Errorf("check for %q has unexpected tool %q on scenario %q", rec.Name, s.Tool, s.ID)
+		if s.Required {
+			if s.Status != StatusPassed && s.Status != StatusFailed {
+				return fmt.Errorf("check for %q has invalid status %q on required scenario %q", rec.Name, s.Status, s.ID)
+			}
+		} else if s.Status != StatusNotRequired {
+			return fmt.Errorf("check for %q has invalid status %q on optional scenario %q", rec.Name, s.Status, s.ID)
 		}
 		seen[s.ID] = true
 	}
@@ -144,6 +148,14 @@ func Find(records []Record, name string) (*Record, bool) {
 }
 
 func Save(folder *home.Folder, rec Record) error {
+	return saveRecord(folder, nil, rec)
+}
+
+func SaveRegistered(folder *home.Folder, reg adapter.Registration, rec Record) error {
+	return saveRecord(folder, &reg, rec)
+}
+
+func saveRecord(folder *home.Folder, reg *adapter.Registration, rec Record) error {
 	if err := validateRecord(rec); err != nil {
 		return err
 	}
@@ -155,6 +167,16 @@ func Save(folder *home.Folder, rec Record) error {
 		return err
 	}
 	defer unlock()
+	if reg != nil {
+		regs, err := adapter.Load(folder)
+		if err != nil {
+			return err
+		}
+		current, ok := adapter.Find(regs, reg.Name)
+		if !ok || current.Program != reg.Program || !slices.Equal(current.Args, reg.Args) {
+			return adapter.ErrNotRegistered
+		}
+	}
 	records, err := Load(folder)
 	if err != nil {
 		return err
@@ -183,6 +205,13 @@ func Remove(folder *home.Folder, name string) error {
 		return err
 	}
 	defer unlock()
+	return RemoveUnlocked(folder, name)
+}
+
+func RemoveUnlocked(folder *home.Folder, name string) error {
+	if folder == nil {
+		return nil
+	}
 	records, err := Load(folder)
 	if err != nil {
 		return err

@@ -84,7 +84,7 @@ type Summary struct {
 	Requests   []Request
 	Results    []Result
 	Refusals   []Refusal
-	BlindSpots []string
+	BlindSpots *[]string
 	Ended      bool
 	EndStatus  string
 	EndReason  string
@@ -240,7 +240,7 @@ func Read(r io.Reader) (Summary, error) {
 				Tool  *string         `json:"tool"`
 				Input json.RawMessage `json:"input"`
 			}
-			BlindSpots []string `json:"blindSpots"`
+			BlindSpots *[]string `json:"blindSpots"`
 		}
 		if err := json.Unmarshal(raw, &event); err != nil {
 			return fail("(%s) cannot decode event: %v", kind, err)

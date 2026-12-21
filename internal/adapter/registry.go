@@ -155,6 +155,10 @@ func Add(h *home.Folder, reg Registration) error {
 }
 
 func Remove(h *home.Folder, name string) (Registration, error) {
+	return RemoveWith(h, name, nil)
+}
+
+func RemoveWith(h *home.Folder, name string, beforeWrite func() error) (Registration, error) {
 	if h == nil {
 		return Registration{}, ErrNotRegistered
 	}
@@ -165,6 +169,11 @@ func Remove(h *home.Folder, name string) (Registration, error) {
 	defer unlock()
 	for i, reg := range regs {
 		if reg.Name == name {
+			if beforeWrite != nil {
+				if err := beforeWrite(); err != nil {
+					return Registration{}, err
+				}
+			}
 			return reg, save(h, slices.Delete(regs, i, i+1))
 		}
 	}

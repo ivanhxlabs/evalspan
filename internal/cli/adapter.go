@@ -195,15 +195,19 @@ func adapterRemove(c commandContext) int {
 	if folder != nil {
 		defer func() { _ = folder.Close() }()
 	}
-	removed, err := adapter.Remove(folder, name)
+	var compatErr error
+	removed, err := adapter.RemoveWith(folder, name, func() error {
+		compatErr = compat.RemoveUnlocked(folder, name)
+		return compatErr
+	})
+	if compatErr != nil {
+		return c.fail(compatSaveError(compatErr))
+	}
 	if errors.Is(err, adapter.ErrNotRegistered) {
 		return c.fail(notRegistered(name))
 	}
 	if err != nil {
 		return c.fail(registryError(err))
-	}
-	if err := compat.Remove(folder, name); err != nil {
-		return c.fail(compatSaveError(err))
 	}
 	entry := adapterEntry{Registration: removed}
 	return c.out.success(c.action, entry, fmt.Sprintf("Removed adapter %s.\n", name))
@@ -227,6 +231,7 @@ func adapterCheck(c commandContext) int {
 	defer stop()
 
 	var rec compat.Record
+	var extReg *adapter.Registration
 	if spec, ok := builtIn(name); ok {
 		installed, err := spec.Find(c.env.Getenv)
 		if err != nil {
@@ -235,6 +240,9 @@ func adapterCheck(c commandContext) int {
 				return c.fail(invalid(p.Code, "%s", p.Message))
 			}
 			return c.fail(internal("harness_unavailable", "%v", err))
+		}
+		if _, err := compat.Load(folder); err != nil {
+			return c.fail(compatSaveError(err))
 		}
 		rec, err = compat.RunBuiltIn(ctx, installed, c.env.Getenv)
 		if err != nil {
@@ -260,10 +268,14 @@ func adapterCheck(c commandContext) int {
 			}
 			return c.fail(describeError(err))
 		}
+		if _, err := compat.Load(folder); err != nil {
+			return c.fail(compatSaveError(err))
+		}
 		rec, err = compat.RunExternal(ctx, reg, desc, folder, c.env.Getenv)
 		if err != nil {
 			return c.fail(compatRunError(err))
 		}
+		extReg = &reg
 	}
 
 	if folder == nil {
@@ -271,8 +283,17 @@ func adapterCheck(c commandContext) int {
 			return c.fail(homeError(err))
 		}
 	}
-	if err := compat.Save(folder, rec); err != nil {
-		return c.fail(compatSaveError(err))
+	var saveErr error
+	if extReg != nil {
+		saveErr = compat.SaveRegistered(folder, *extReg, rec)
+	} else {
+		saveErr = compat.Save(folder, rec)
+	}
+	if saveErr != nil {
+		if errors.Is(saveErr, adapter.ErrNotRegistered) {
+			return c.fail(compatRunError(saveErr))
+		}
+		return c.fail(compatSaveError(saveErr))
 	}
 	if code := c.out.success(c.action, rec, formatCheck(rec)); code != exitOK {
 		return code

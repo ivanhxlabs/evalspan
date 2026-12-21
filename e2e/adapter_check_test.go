@@ -1,13 +1,18 @@
 package e2e
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 type checkReport struct {
@@ -451,6 +456,15 @@ func TestAdapterCheckHidingOneEvidenceFailsOnlyThatScenario(t *testing.T) {
 			},
 		},
 		{
+			name:     "omits blindSpots via missing list",
+			scenario: "tool-notebookedit-allowed",
+			mutate: func(runs map[string]compatRunSpec) {
+				r := runs["check:tool-notebookedit-allowed"]
+				r.Events[len(r.Events)-1] = `{"type":"end","status":"completed","reason":"completed","captured":true,"missing":["blindSpots"]}`
+				runs["check:tool-notebookedit-allowed"] = r
+			},
+		},
+		{
 			name:     "reports empty equivalent input object",
 			scenario: "tool-bash-allowed",
 			mutate: func(runs map[string]compatRunSpec) {
@@ -722,6 +736,14 @@ auth)
   exit 0
   ;;
 -p)
+  if [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ] || [ -n "${SSL_CERT_DIR:-}" ]; then
+    echo "leaked maintainer env" >&2
+    exit 91
+  fi
+  if [ "${https_proxy:-}" != "${HTTPS_PROXY:-}" ] || [ "${http_proxy:-}" != "${HTTP_PROXY:-}" ]; then
+    echo "lowercase proxy mismatch" >&2
+    exit 92
+  fi
   if [ "$2" = "Say done." ]; then
     i=0
     while [ ! -s "$HOME/.claude/refreshed-token" ] && [ $i -lt 40 ]; do
@@ -773,6 +795,10 @@ exit 2
 `, 0o700)
 	s.env["PATH"] = bin + ":/usr/bin:/bin"
 	s.env["TMPDIR"] = neutralTemp(t)
+	s.env["https_proxy"] = "http://127.0.0.1:1"
+	s.env["http_proxy"] = "http://127.0.0.1:1"
+	s.env["CLAUDE_CODE_OAUTH_TOKEN"] = "real-maintainer-token"
+	s.env["SSL_CERT_DIR"] = "/nonexistent/certs"
 
 	env, res := s.runJSON("adapter", "check", "claude-code")
 	if res.exit != 1 || !env.OK || env.Action != "adapter.check" {
@@ -827,6 +853,10 @@ func TestAdapterCheckRealClaudeCode(t *testing.T) {
 	}
 	s.env["PATH"] = bin + ":/usr/bin:/bin"
 	s.env["TMPDIR"] = neutralTemp(t)
+	s.env["https_proxy"] = "http://127.0.0.1:1"
+	s.env["http_proxy"] = "http://127.0.0.1:1"
+	s.env["CLAUDE_CODE_OAUTH_TOKEN"] = "real-maintainer-token"
+	s.env["SSL_CERT_DIR"] = "/nonexistent/certs"
 
 	env, res := s.runJSON("adapter", "check", "claude-code")
 	if res.exit != 1 || !env.OK {
@@ -865,6 +895,21 @@ func TestAdapterCheckRejectsCorruptOrUnsafeSavedChecksAndBrokenAdapters(t *testi
 	env, res := s.runJSON("preview", planPath)
 	expectError(t, env, res, 2, "home_writable_by_others")
 
+	if err := os.WriteFile(replay.log, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env, res = s.runJSON("adapter", "check", "replay")
+	expectError(t, env, res, 2, "home_writable_by_others")
+	if logData, err := os.ReadFile(replay.log); err != nil || strings.Contains(string(logData), "run") {
+		t.Errorf("adapter check ran scenarios despite unsafe adapter-checks.json: %q, %v", logData, err)
+	}
+
+	env, res = s.runJSON("adapter", "remove", "replay")
+	expectError(t, env, res, 2, "home_writable_by_others")
+	if listEnv, listRes := s.runJSON("adapter", "list"); listRes.exit != 0 || !strings.Contains(string(listEnv.Data), `"replay"`) {
+		t.Fatalf("failed adapter remove dropped registration from adapters.json: exit %d %s", listRes.exit, listRes.stdout)
+	}
+
 	if err := os.Chmod(checksPath, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -876,6 +921,7 @@ func TestAdapterCheckRejectsCorruptOrUnsafeSavedChecksAndBrokenAdapters(t *testi
 		`{bad`,
 		`{"version":2,"checks":[]}`,
 		`{"version":1,"checks":[],"extra":1}`,
+		`{"version":1,"checks":[{"name":"replay","builtIn":false,"adapter":{"name":"scripted","version":"0.3.1"},"harness":{"name":"Replay Harness","version":"7.2.0"},"system":{"os":"` + runtime.GOOS + `","arch":"` + runtime.GOARCH + `"},"checkedAt":"2026-01-01T00:00:00Z","passed":true,"counts":{"total":1,"passed":1,"failed":0,"notRequired":0},"scenarios":[{"id":"only-one","kind":"bogus","required":true,"status":"passed","reason":"ok"}]}]}`,
 		strings.Replace(string(validSaved), `"builtIn": false,`, ``, 1),
 		strings.Replace(string(validSaved), `"tool": "Skill",`, ``, 1),
 		strings.Replace(string(validSaved), `"kind": "agent-links",`, `"kind": "agent-links", "tool": "Agent",`, 1),
@@ -885,6 +931,15 @@ func TestAdapterCheckRejectsCorruptOrUnsafeSavedChecksAndBrokenAdapters(t *testi
 		}
 		env, res := s.runJSON("preview", planPath)
 		expectError(t, env, res, 6, "compat_checks_unreadable")
+	}
+
+	if err := os.WriteFile(replay.log, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env, res = s.runJSON("adapter", "check", "replay")
+	expectError(t, env, res, 6, "compat_checks_unwritable")
+	if logData, err := os.ReadFile(replay.log); err != nil || strings.Contains(string(logData), "run") {
+		t.Errorf("adapter check ran scenarios despite corrupt adapter-checks.json: %q, %v", logData, err)
 	}
 
 	if err := os.Remove(checksPath); err != nil {
@@ -899,4 +954,99 @@ func TestAdapterCheckRejectsCorruptOrUnsafeSavedChecksAndBrokenAdapters(t *testi
 
 	env, res = s.runJSON("adapter", "check", "claude-code")
 	expectError(t, env, res, 2, "harness_not_found")
+}
+
+func TestAdapterCheckSlowHelperAndInterruptPreservesSavedCheck(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	passFx := s.writeFile("pass.json", buildCompatFixture(validDescribe, passingCompatRuns()), 0o600)
+	toggle := filepath.Join(s.dir, "hold-refresh")
+	marker := filepath.Join(s.dir, "in-refresh")
+	wrapper := s.writeFile("bin/wrap-adapter", `#!/bin/sh
+if [ "$1" = describe ]; then
+  exec '`+scriptedAdapterBin+`' --fixture '`+passFx+`' describe
+fi
+req=$(cat)
+case "$req" in
+*"check:stop-with-helper"*)
+  ws=$(printf '%s' "$req" | sed -n 's/.*"workspace":"\([^"]*\)".*/\1/p')
+  echo '`+evStart+`'
+  sleep 0.35
+  (while true; do echo tick >> "$ws/helper.log"; sleep 0.05; done) &
+  hpid=$!
+  trap 'kill $hpid 2>/dev/null; wait $hpid 2>/dev/null; echo "{\"type\":\"end\",\"status\":\"stopped\",\"reason\":\"stopped\",\"captured\":false,\"blindSpots\":[]}"; exit 0' TERM INT
+  sleep 5
+  kill $hpid 2>/dev/null
+  exit 0
+  ;;
+*"check:signin-refresh"*)
+  if [ -f '`+toggle+`' ]; then
+    touch '`+marker+`'
+    sleep 10
+    exit 0
+  fi
+  ;;
+esac
+printf '%s\n' "$req" | exec '`+scriptedAdapterBin+`' --fixture '`+passFx+`' run
+`, 0o700)
+
+	if env, res := s.runJSON("adapter", "register", "wrap", wrapper); res.exit != 0 || !env.OK {
+		t.Fatalf("register wrap: exit %d %s %s", res.exit, res.stdout, res.stderr)
+	}
+	env, res := s.runJSON("adapter", "check", "wrap")
+	if res.exit != 0 || !env.OK {
+		t.Fatalf("slow-helper check: exit %d\nstdout: %s\nstderr: %s", res.exit, res.stdout, res.stderr)
+	}
+	var report checkReport
+	decodeData(t, env, &report)
+	if !report.Passed {
+		t.Fatalf("expected wrap check to pass, failed: %v", report.failedIDs())
+	}
+
+	if err := os.WriteFile(toggle, []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(evalspanBin, "--json", "1", "adapter", "check", "wrap")
+	cmd.Env = s.environ()
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(marker); err == nil {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if _, err := os.Stat(marker); err != nil {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+		t.Fatal("signin-refresh did not start before deadline")
+	}
+	time.Sleep(50 * time.Millisecond)
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	err := cmd.Wait()
+	exitCode := 0
+	if err != nil {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			exitCode = ee.ExitCode()
+		} else {
+			t.Fatal(err)
+		}
+	}
+	intRes := commandOutput{stdout: stdout.String(), exit: exitCode}
+	expectError(t, parseEnvelope(t, intRes), intRes, 6, "check_interrupted")
+
+	checksData, err := os.ReadFile(filepath.Join(s.env["EVALSPAN_HOME"], "adapter-checks.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(checksData), `"passed": true`) {
+		t.Errorf("interrupted check overwrote saved passing check:\n%s", checksData)
+	}
 }

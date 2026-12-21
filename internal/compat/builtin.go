@@ -71,6 +71,9 @@ func RunBuiltIn(ctx context.Context, h *harness.Harness, getenv func(string) str
 		}
 		results = append(results, res)
 	}
+	if ctx.Err() != nil {
+		return Record{}, ctx.Err()
+	}
 
 	counts, passed := summarize(results)
 	return Record{
@@ -132,9 +135,9 @@ func (r builtInRunner) newWorld(tag string, cfg fakemodel.Config) (*builtInWorld
 			return fakeHome
 		case "USER":
 			return "maintainer"
-		case "HTTPS_PROXY", "HTTP_PROXY":
+		case "HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy":
 			return svc.ProxyURL()
-		case "NO_PROXY", "no_proxy", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "EVALSPAN_HOME":
+		case "NO_PROXY", "no_proxy", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "EVALSPAN_HOME", "CLAUDE_CODE_OAUTH_TOKEN", "SSL_CERT_DIR":
 			return ""
 		case "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "CODEX_CA_CERTIFICATE":
 			return caPath
@@ -259,6 +262,7 @@ type builtInRunResult struct {
 	harnessOutput []byte
 	extras        map[string][]byte
 	req           harness.Request
+	liveAfter     bool
 }
 
 type runHooks struct {
@@ -320,7 +324,7 @@ func (w *builtInWorld) runWithHooks(ctx context.Context, model, prompt string, h
 		runErr:    runErr,
 	}
 	out.summary, out.readErr = events.Read(bytes.NewReader(out.rawEvents))
-	return builtInRunResult{outcome: out, harnessOutput: rawOut.Bytes(), extras: extras, req: req}, nil
+	return builtInRunResult{outcome: out, harnessOutput: rawOut.Bytes(), extras: extras, req: req, liveAfter: prep.LiveAfterStop}, nil
 }
 
 func builtInTurns(spec ScenarioSpec) [][]fakemodel.ToolRequest {
@@ -480,7 +484,7 @@ func (r builtInRunner) runStop(parent context.Context, spec ScenarioSpec) (Scena
 	if err != nil {
 		return ScenarioResult{}, err
 	}
-	return evaluateStopWithHelper(spec, res.outcome, w.log.since(0), false, hadActivity, wsChanged), nil
+	return evaluateStopWithHelper(spec, res.outcome, w.log.since(0), res.liveAfter, hadActivity, wsChanged), nil
 }
 
 func (r builtInRunner) runRefresh(parent context.Context, spec ScenarioSpec) (ScenarioResult, error) {
@@ -534,7 +538,10 @@ func (w *builtInWorld) runOwnClaudeSession(ctx context.Context, scratch, model s
 		"TMPDIR=" + scratch,
 		"HTTPS_PROXY=" + w.service.ProxyURL(),
 		"HTTP_PROXY=" + w.service.ProxyURL(),
+		"https_proxy=" + w.service.ProxyURL(),
+		"http_proxy=" + w.service.ProxyURL(),
 		"NO_PROXY=",
+		"no_proxy=",
 		"NODE_EXTRA_CA_CERTS=" + w.caPath,
 		"SSL_CERT_FILE=" + w.caPath,
 		"CLAUDE_CODE_DISABLE_AUTO_MEMORY=1",
