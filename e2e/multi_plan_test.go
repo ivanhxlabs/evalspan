@@ -473,11 +473,20 @@ func TestHyphenPrefixedFilters(t *testing.T) {
 	s := newSandbox(t)
 	replay := s.newReplayAdapter("replay", answerEvents("Port Amsel"), "", 0)
 	replay.register("replay")
-	s.writeSuite("geo.json", oneCaseSuite)
+	s.writeSuite("geo.json", `{
+	  "version": 1,
+	  "evals": [
+	    {"id": 7, "prompt": "Capital of Veloria?", "checks": [{"name": "capital", "type": "regex", "pattern": "Port Amsel"}]},
+	    {"id": 12, "prompt": "River of Veloria?", "checks": [{"name": "river", "type": "regex", "pattern": "River Orin"}]}
+	  ]
+	}`)
 	path := s.writePlan("plan.json", `{
 	  "version": 1,
 	  "suites": {"-geo": {"format": "evalspan", "file": "geo.json"}},
-	  "targets": {"-beta": {"adapter": "replay", "model": "replay-model-1"}}
+	  "targets": {
+	    "-alpha": {"adapter": "replay", "model": "replay-model-1"},
+	    "-beta": {"adapter": "replay", "model": "replay-model-1"}
+	  }
 	}`)
 	for _, args := range [][]string{
 		{"--case", "-geo:7", "--target", "-beta"},
@@ -486,6 +495,24 @@ func TestHyphenPrefixedFilters(t *testing.T) {
 		env, res := s.runJSON(append([]string{"preview", path}, args...)...)
 		if res.exit != 0 || !env.OK {
 			t.Errorf("preview %v: exit %d: %s%s", args, res.exit, res.stdout, res.stderr)
+			continue
+		}
+		var p struct {
+			Pairings []struct {
+				Target string `json:"target"`
+				Case   string `json:"case"`
+			} `json:"pairings"`
+			Launches struct {
+				Total int `json:"total"`
+			} `json:"launches"`
+		}
+		decodeData(t, env, &p)
+		var got []string
+		for _, pair := range p.Pairings {
+			got = append(got, pair.Target+"/"+pair.Case)
+		}
+		if !slices.Equal(got, []string{"-beta/-geo:7"}) || p.Launches.Total != 1 {
+			t.Errorf("preview %v: pairings = %v (total %d), want [-beta/-geo:7]", args, got, p.Launches.Total)
 		}
 	}
 	for _, option := range []string{"-h", "--help", "--", "--unknown", "--case=-geo:7"} {
