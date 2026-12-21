@@ -9,19 +9,6 @@ import (
 	"testing"
 )
 
-func answerEventsFor(model, effort, answer string) []string {
-	text, _ := json.Marshal(answer)
-	m, _ := json.Marshal(model)
-	e, _ := json.Marshal(effort)
-	return []string{
-		`{"type":"start","contract":1,"adapter":{"name":"scripted","version":"0.3.1"},"harness":{"name":"Replay Harness","version":"7.2.0"}}`,
-		`{"type":"settings","model":` + string(m) + `,"effort":` + string(e) + `,"tools":[],"skills":[],"permissionMode":"default","invokedSkills":[]}`,
-		`{"type":"message","agent":"caller","text":` + string(text) + `,"final":true}`,
-		`{"type":"usage","inputTokens":12,"outputTokens":7,"cost":0,"estimated":false}`,
-		`{"type":"end","status":"completed","reason":"finished","captured":true,"blindSpots":[]}`,
-	}
-}
-
 func (a *replayAdapter) setFixtureRuns(runs []map[string]any, fallback []string) {
 	a.s.t.Helper()
 	fx := map[string]any{"describe": json.RawMessage(validDescribe)}

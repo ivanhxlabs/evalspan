@@ -85,10 +85,16 @@ func (a *replayAdapter) requestsSent() []string {
 }
 
 func answerEvents(answer string) []string {
+	return answerEventsFor("replay-model-1", "low", answer)
+}
+
+func answerEventsFor(model, effort, answer string) []string {
 	text, _ := json.Marshal(answer)
+	m, _ := json.Marshal(model)
+	e, _ := json.Marshal(effort)
 	return []string{
 		`{"type":"start","contract":1,"adapter":{"name":"scripted","version":"0.3.1"},"harness":{"name":"Replay Harness","version":"7.2.0"}}`,
-		`{"type":"settings","model":"replay-model-1","effort":"low","tools":[],"skills":[],"permissionMode":"default","invokedSkills":[]}`,
+		`{"type":"settings","model":` + string(m) + `,"effort":` + string(e) + `,"tools":[],"skills":[],"permissionMode":"default","invokedSkills":[]}`,
 		`{"type":"message","agent":"caller","text":` + string(text) + `,"final":true}`,
 		`{"type":"usage","inputTokens":12,"outputTokens":7,"cost":0,"estimated":false}`,
 		`{"type":"end","status":"completed","reason":"finished","captured":true,"blindSpots":[]}`,
