@@ -97,7 +97,7 @@ type Target struct {
 	Adapter string            `json:"adapter"`
 	Model   string            `json:"model"`
 	Effort  string            `json:"effort"`
-	Sources map[string]string `json:"sources,omitempty"`
+	Sources map[string]string `json:"sources"`
 }
 
 func (p *Plan) TrialsFor(c Case) int {
