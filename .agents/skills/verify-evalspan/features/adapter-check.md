@@ -47,7 +47,8 @@ Preconditions:
   - Drop the `refusal` event in `check:recorded-refusals` -> exit 1, only `recorded-refusals` fails.
   - Attribute the delegated request to `"caller"` in `check:agent-links` -> exit 1, only `agent-links` fails.
   - Emit a `completed` `captured: true` `end` in `check:cut-off-output` -> exit 1, only `cut-off-output` fails.
-  - Set `"detached": true` in `check:stop-with-helper` -> exit 1, only `stop-with-helper` fails.
+  - Set `"detached": true` in `check:stop-with-helper` -> exit 1, only `stop-with-helper` fails. Omitting `"helper"` so nothing writes to the workspace before stop also fails only `stop-with-helper`.
+  - Set `"blindSpots": ["background-agent"]` on `end` in `check:tool-notebookedit-allowed` -> exit 1, only `tool-notebookedit-allowed` fails.
   - Set `"fakeModel": "no-refresh"` in `check:signin-refresh` -> exit 1, only `signin-refresh` fails.
   - Clear `"fakeModel": ""` in `check:tool-grep-allowed` -> exit 1, only `tool-grep-allowed` fails (proves offline fake model service is checked).
   - Verify `preview` after a failed check reports `compatibilityCheck.status == "failed"` and `command == "evalspan adapter check replay"`.
@@ -55,7 +56,7 @@ Preconditions:
   - Bump `"0.3.1"` to `"0.3.2"` in `compat-pass.json` -> `preview` reports `status: "stale"`, `reason` mentions `adapter version`, `command: "evalspan adapter check replay"`. Re-run `adapter check replay` -> `preview` returns to `passed`.
   - Bump `"7.2.0"` to `"7.3.0"` in `compat-pass.json` -> `preview` reports `status: "stale"`, `reason` mentions `harness version`, `command: "evalspan adapter check replay"`. Re-run `adapter check replay` -> `preview` returns to `passed`.
   - Change `"os"` (or `"arch"`) inside `$RUN/sandbox/evalspan-home/adapter-checks.json` -> `preview` reports `status: "stale"`, `reason` mentions `system`, `command: "evalspan adapter check replay"` (check both JSON and plain text).
-- **Built-in `claude-code` check (`check-claude-code`).** In a fresh run with either the installed `claude` binary on PATH (no real sign-in needed; `adapter check` creates its own throwaway fake home) or a stub `claude` binary on PATH, run `verify.sh run "$RUN" check-claude -- --json 1 adapter check claude-code`. Expect exit 1, `ok: true`, `data.builtIn: true`, `translate-matches-run`, `cut-off-output`, `stop-with-helper` and `signin-refresh` `status: "passed"` with `required: true`, tool/refusal/agent scenarios `status: "failed"`, and `$RUN/sandbox/home/.claude` untouched.
+- **Built-in `claude-code` check (`check-claude-code`).** In a fresh run with either the installed `claude` binary on PATH (no real sign-in needed; `adapter check` creates its own throwaway fake home) or a fake `claude` binary on PATH, run `verify.sh run "$RUN" check-claude -- --json 1 adapter check claude-code`. Expect exit 1, `ok: true`, `data.builtIn: true`, `translate-matches-run`, `cut-off-output`, `stop-with-helper` and `signin-refresh` `status: "passed"` with `required: true`, tool/refusal/agent scenarios `status: "failed"`, and `$RUN/sandbox/home/.claude` untouched.
 
 ## Gotchas
 
