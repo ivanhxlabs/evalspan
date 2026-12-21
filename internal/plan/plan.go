@@ -304,14 +304,17 @@ func Read(path string) (*Plan, error) {
 		if field := unbuilt(*f.Defaults); field != "" {
 			return notBuilt(field, " in \"defaults\"")
 		}
-		if f.Defaults.Adapter != nil && strings.TrimSpace(*f.Defaults.Adapter) == "" {
-			return fail(`defaults: "adapter" can't be blank`)
-		}
-		if f.Defaults.Model != nil && strings.TrimSpace(*f.Defaults.Model) == "" {
-			return fail(`defaults: "model" can't be blank`)
-		}
-		if f.Defaults.Effort != nil && strings.TrimSpace(*f.Defaults.Effort) == "" {
-			return fail(`defaults: "effort" can't be blank`)
+		for _, check := range []struct {
+			name string
+			val  *string
+		}{
+			{"adapter", f.Defaults.Adapter},
+			{"model", f.Defaults.Model},
+			{"effort", f.Defaults.Effort},
+		} {
+			if check.val != nil && strings.TrimSpace(*check.val) == "" {
+				return fail(`defaults: %q can't be blank`, check.name)
+			}
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(*f.Targets)) {
