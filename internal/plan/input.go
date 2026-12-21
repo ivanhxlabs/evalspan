@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/ivanhxlabs/evalspan/internal/fileio"
+	"github.com/ivanhxlabs/evalspan/internal/home"
 )
 
 type Input struct {
@@ -140,9 +141,12 @@ func readPrivate(dir, entry string) (string, error) {
 	}
 	full := entry
 	if !filepath.IsAbs(full) {
-		full = filepath.Join(dir, filepath.FromSlash(entry))
+		full = dir + "/" + entry
 	}
-	real, err := filepath.EvalSymlinks(full)
+	real, err := home.RealPath(full)
+	if err == nil {
+		_, err = os.Lstat(real)
+	}
 	if err != nil {
 		return "", fmt.Errorf("%q can't be found: %w", entry, err)
 	}

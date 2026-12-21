@@ -50,6 +50,15 @@ type checkWorld struct {
 	private string
 }
 
+func (w *checkWorld) planText() string {
+	w.t.Helper()
+	data, err := os.ReadFile(w.plan)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return string(data)
+}
+
 func newCheckWorld(t *testing.T) *checkWorld {
 	t.Helper()
 	if _, err := os.Stat("/usr/bin/python3"); err != nil {
@@ -401,6 +410,97 @@ func TestAPlanWithNoTargetThatDeniesReadsListsNoDeniedPaths(t *testing.T) {
 				return
 			}
 			expectError(t, env, res, 6, "denied_paths_unresolved")
+		})
+	}
+}
+
+func previewDenied(t *testing.T, s *sandbox, planPath string) []string {
+	t.Helper()
+	env, res := s.runJSON("preview", planPath)
+	if res.exit != 0 {
+		t.Fatalf("preview: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
+	}
+	var data struct {
+		Denied []string `json:"denied"`
+	}
+	decodeData(t, env, &data)
+	return data.Denied
+}
+
+func TestDeniedPathsFollowEveryLinkButNeverDenyTheHome(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		arrange    func(w *checkWorld) (planPath string, want, notWant []string)
+		homeRefuse bool
+	}{
+		{name: "a suite directly in the home is denied by itself", arrange: func(w *checkWorld) (string, []string, []string) {
+			w.writeHome("geo.json", claudeSuite)
+			plan := strings.Replace(strings.Replace(w.planText(), `"evals/geo.json"`, `"geo.json"`, 1), `"notes/answers.md"`, `"../notes/answers.md"`, 1)
+			return w.writeHome("plan.json", plan), []string{filepath.Join(w.home(), "geo.json")}, []string{w.home()}
+		}},
+		{name: "a suite in a folder of the home (control)", arrange: func(w *checkWorld) (string, []string, []string) {
+			w.writeHome("work/geo.json", claudeSuite)
+			plan := strings.Replace(strings.Replace(w.planText(), `"evals/geo.json"`, `"geo.json"`, 1), `"notes/answers.md"`, `"../../notes/answers.md"`, 1)
+			return w.writeHome("work/plan.json", plan), []string{filepath.Join(w.home(), "work")}, []string{w.home()}
+		}},
+		{name: "a suite that links elsewhere is denied where it really is", arrange: func(w *checkWorld) (string, []string, []string) {
+			real := w.writeFile("elsewhere/geo.json", claudeSuite, 0o600)
+			if err := os.Remove(filepath.Join(w.dir, "evals/geo.json")); err != nil {
+				w.t.Fatal(err)
+			}
+			if err := os.Symlink(real, filepath.Join(w.dir, "evals/geo.json")); err != nil {
+				w.t.Fatal(err)
+			}
+			return w.plan, []string{filepath.Join(w.dir, "elsewhere")}, nil
+		}},
+		{name: "a private file named through link/..", arrange: func(w *checkWorld) (string, []string, []string) {
+			w.writeFile("deep/inner/answers.md", "MARK-private-answer\n", 0o600)
+			if err := os.Symlink(filepath.Join(w.dir, "deep/inner"), filepath.Join(w.dir, "hop")); err != nil {
+				w.t.Fatal(err)
+			}
+			plan := strings.Replace(w.planText(), `"notes/answers.md"`, `"hop/../inner/answers.md"`, 1)
+			return w.writePlan("plan.json", plan), []string{filepath.Join(w.dir, "deep/inner/answers.md")}, nil
+		}},
+		{name: "a custom Claude Code config folder", arrange: func(w *checkWorld) (string, []string, []string) {
+			dir := w.writeFile("custom-claude/settings.json", "{}", 0o600)
+			w.env["CLAUDE_CONFIG_DIR"] = filepath.Dir(dir)
+			w.env["PI_CODING_AGENT_DIR"] = filepath.Join(w.dir, "custom-pi")
+			w.writeFile("custom-pi/auth.json", "{}", 0o600)
+			return w.plan, []string{filepath.Dir(dir), filepath.Join(w.dir, "custom-pi")}, nil
+		}},
+		{name: "a harness folder that links to the home", homeRefuse: true, arrange: func(w *checkWorld) (string, []string, []string) {
+			if err := os.Symlink(".", filepath.Join(w.home(), ".pi")); err != nil {
+				w.t.Fatal(err)
+			}
+			return w.plan, nil, nil
+		}},
+		{name: "a private entry that is the home", homeRefuse: true, arrange: func(w *checkWorld) (string, []string, []string) {
+			return w.writePlan("plan.json", strings.Replace(w.planText(), `"notes/answers.md"`, `"home"`, 1)), nil, nil
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := newCheckWorld(t)
+			planPath, want, notWant := tc.arrange(w)
+			if tc.homeRefuse {
+				env, res := w.runJSON("preview", planPath)
+				if res.exit != 2 || env.Error == nil || !strings.Contains(env.Error.Message, "home") {
+					t.Fatalf("exit %d, %s", res.exit, res.stdout)
+				}
+				return
+			}
+			denied := previewDenied(t, w.sandbox, planPath)
+			for _, p := range want {
+				if !slices.Contains(denied, p) {
+					t.Errorf("denied %q doesn't list %s", denied, p)
+				}
+			}
+			for _, p := range notWant {
+				if slices.Contains(denied, p) {
+					t.Errorf("denied %q lists %s", denied, p)
+				}
+			}
 		})
 	}
 }

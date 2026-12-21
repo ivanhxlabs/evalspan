@@ -130,6 +130,9 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 	for _, t := range p.Targets {
 		if spec, ok := builtIn(t.Adapter); ok && spec.LaunchCheck != nil {
 			if deniedPaths, err = denied.Paths(p, c.env.Getenv); err != nil {
+				if homeErr, ok := errors.AsType[*denied.HomeError](err); ok {
+					return nil, invalid("denied_path_is_home", "%v", homeErr)
+				}
 				return nil, internal("denied_paths_unresolved", "can't work out the real paths a trial must not read: %v", err)
 			}
 			preview.Denied = slices.Clone(deniedPaths)

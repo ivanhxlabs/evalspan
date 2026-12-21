@@ -1,6 +1,9 @@
 package denied
 
 import (
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -13,6 +16,14 @@ import (
 
 var harnessFolders = []string{".claude", ".claude.json", ".codex", ".pi"}
 
+var harnessHomes = []string{"CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR"}
+
+type HomeError struct{ Path string }
+
+func (e *HomeError) Error() string {
+	return fmt.Sprintf("%s resolves to your whole home, which a trial is never denied; name the files inside it instead", e.Path)
+}
+
 func Paths(p *plan.Plan, getenv func(string) string) ([]string, error) {
 	realHome, err := home.RealPath(getenv("HOME"))
 	if err != nil {
@@ -24,6 +35,9 @@ func Paths(p *plan.Plan, getenv func(string) string) ([]string, error) {
 		if err != nil {
 			return err
 		}
+		if real == realHome {
+			return &HomeError{Path: path}
+		}
 		if !slices.Contains(out, real) {
 			out = append(out, real)
 		}
@@ -33,12 +47,13 @@ func Paths(p *plan.Plan, getenv func(string) string) ([]string, error) {
 		return nil, err
 	}
 	for _, s := range p.Suites {
-		folder, err := home.RealPath(filepath.Dir(s.Path))
+		file, err := home.RealPath(s.Path)
 		if err != nil {
 			return nil, err
 		}
+		folder := filepath.Dir(file)
 		if within(realHome, folder) {
-			folder = s.Path
+			folder = file
 		}
 		if err := add(folder); err != nil {
 			return nil, err
@@ -66,17 +81,21 @@ func Paths(p *plan.Plan, getenv func(string) string) ([]string, error) {
 			return nil, err
 		}
 	}
-	if dir := getenv("CODEX_HOME"); filepath.IsAbs(dir) {
-		if err := addExisting(add, dir); err != nil {
-			return nil, err
+	for _, name := range harnessHomes {
+		if dir := getenv(name); filepath.IsAbs(dir) {
+			if err := addExisting(add, dir); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return out, nil
 }
 
 func addExisting(add func(string) error, path string) error {
-	if _, err := os.Lstat(path); err != nil {
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
 		return nil
+	} else if err != nil {
+		return err
 	}
 	return add(path)
 }
