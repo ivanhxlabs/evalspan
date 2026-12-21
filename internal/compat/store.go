@@ -60,7 +60,7 @@ func Load(folder *home.Folder) ([]Record, error) {
 		return nil, &UnreadableError{Path: path, Err: err}
 	}
 	var st store
-	if err := strictjson.Decode(data, &st); err != nil {
+	if err := strictjson.DecodeRecord(data, &st); err != nil {
 		return nil, &UnreadableError{Path: path, Err: err}
 	}
 	if st.Version != checksVersion {
@@ -116,6 +116,13 @@ func validateRecord(rec Record) error {
 		}
 		if s.Required && s.Status == StatusNotRequired {
 			return fmt.Errorf("check for %q marks required scenario %q as not required", rec.Name, s.ID)
+		}
+		isTool := s.Kind == "tool-allowed" || s.Kind == "tool-refused"
+		if isTool && strings.TrimSpace(s.Tool) == "" {
+			return fmt.Errorf("check for %q is missing tool on scenario %q", rec.Name, s.ID)
+		}
+		if !isTool && s.Tool != "" {
+			return fmt.Errorf("check for %q has unexpected tool %q on scenario %q", rec.Name, s.Tool, s.ID)
 		}
 		seen[s.ID] = true
 	}

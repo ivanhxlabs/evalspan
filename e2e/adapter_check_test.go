@@ -803,10 +803,17 @@ func TestAdapterCheckRejectsCorruptOrUnsafeSavedChecksAndBrokenAdapters(t *testi
 	if err := os.Chmod(checksPath, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	validSaved, err := os.ReadFile(checksPath)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, corrupt := range []string{
 		`{bad`,
 		`{"version":2,"checks":[]}`,
 		`{"version":1,"checks":[],"extra":1}`,
+		strings.Replace(string(validSaved), `"builtIn": false,`, ``, 1),
+		strings.Replace(string(validSaved), `"tool": "Skill",`, ``, 1),
+		strings.Replace(string(validSaved), `"kind": "agent-links",`, `"kind": "agent-links", "tool": "Agent",`, 1),
 	} {
 		if err := os.WriteFile(checksPath, []byte(corrupt), 0o600); err != nil {
 			t.Fatal(err)
