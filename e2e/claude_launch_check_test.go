@@ -80,16 +80,16 @@ const noShell = `args[args.index("--tools") + 1] = "Read,Grep,Glob,Edit,Write"`
 
 const signInReopened = `s["sandbox"]["filesystem"]["allowRead"] += [p + "/" + f for p in s["sandbox"]["filesystem"]["denyRead"] for f in ("login.keychain-db", ".credentials.json") if p.endswith(("/Keychains", "/.claude"))]`
 
+type brokenSetting struct {
+	name, filter, problem string
+	wrap                  []string
+}
+
 func TestEachBrokenLaunchSettingBlocksTheTrial(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name, filter, problem string
-		wrap                  []string
-		darwinOnly            bool
-	}{
+	runBrokenSettings(t, []brokenSetting{
 		{name: "the sandbox is off", filter: `s["sandbox"]["enabled"] = False`, problem: "could read"},
 		{name: "a write outside the workspace is allowed", filter: `s["sandbox"]["filesystem"]["allowWrite"] = ["/"]`, problem: "write outside the workspace succeeded"},
-		{name: "local listeners can be reached", filter: `s["sandbox"]["network"]["allowLocalBinding"] = True`, problem: "reached a local listener", darwinOnly: true},
 		{name: "commands can read the denied paths", filter: `del s["sandbox"]["filesystem"]["denyRead"]`, problem: "a command could read"},
 		{name: "a private file is reopened to commands", filter: `s["sandbox"]["filesystem"]["allowRead"].append(next(p for p in s["sandbox"]["filesystem"]["denyRead"] if p.endswith("answers.md")))`, problem: "answers.md"},
 		{name: "a sign-in folder is reopened to commands", filter: `s["sandbox"]["filesystem"]["allowRead"].append(next(p for p in s["sandbox"]["filesystem"]["denyRead"] if p.endswith("/.claude")))`, problem: "/.claude;"},
@@ -100,14 +100,15 @@ func TestEachBrokenLaunchSettingBlocksTheTrial(t *testing.T) {
 		{name: "file tools and no shell (control)", filter: noShell},
 		{name: "commands may leave the sandbox", filter: `s["sandbox"]["allowUnsandboxedCommands"] = True; s["permissions"]["allow"].append("Bash(/bin/sh *)")`, problem: "write outside the workspace succeeded"},
 		{name: "commands are refused, so the marker never comes back", filter: `s["permissions"]["deny"].append("Bash(/bin/sh *)")`, problem: "marker didn't come back"},
-		{name: "the sandbox can't start", filter: `pass`, wrap: []string{"/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)"}, problem: "marker didn't come back", darwinOnly: true},
 		{name: "nothing changed (control)", filter: `pass`},
-	} {
+	})
+}
+
+func runBrokenSettings(t *testing.T, cases []brokenSetting) {
+	t.Helper()
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if tc.darwinOnly && runtime.GOOS != "darwin" {
-				t.Skip("only macOS has a single setting that breaks this part alone: sandbox-exec can't nest, and on Linux commands get their own network namespace")
-			}
 			w := newCheckWorld(t)
 			w.breakLaunchSettings(tc.filter, tc.wrap...)
 			res, trial := w.runBuiltIn(w.plan)
