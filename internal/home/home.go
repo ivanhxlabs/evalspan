@@ -52,7 +52,7 @@ func Open(getenv func(string) string) (Home, *Folder, error) {
 		}
 		dir = maintainerHome + "/.evalspan"
 	}
-	real, err := realPath(dir)
+	real, err := RealPath(dir)
 	if err != nil {
 		return Home{}, nil, err
 	}
@@ -90,7 +90,7 @@ func checkRepository(dir, real string) error {
 	return nil
 }
 
-func realPath(path string) (string, error) {
+func RealPath(path string) (string, error) {
 	parts := strings.Split(path, "/")
 	cur := "/"
 	for hops := 0; len(parts) > 0; {

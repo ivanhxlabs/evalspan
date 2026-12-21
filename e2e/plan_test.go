@@ -232,8 +232,11 @@ func TestSettingsAndChecksNotBuiltYetAreRefusedByName(t *testing.T) {
 			previewError(t, plan, strings.Replace(oneCaseSuite, `"id": 7,`, `"id": 7, `+field+`,`, 1), "case_field_not_built", name)
 		})
 	}
-	for _, field := range []string{`"defaults": {}`, `"judge": {}`, `"exceptions": []`, `"limits": {}`, `"policy": {}`, `"comparisons": []`, `"mappings": []`} {
+	for _, field := range []string{`"defaults": {}`, `"judge": {}`, `"exceptions": []`, `"limits": {}`, `"policy": {"fakes": []}`, `"policy": {"sensitivePatterns": []}`, `"comparisons": []`, `"mappings": []`} {
 		name := strings.Split(field, `"`)[1]
+		if name == "policy" {
+			name = strings.Split(field, `"`)[3]
+		}
 		t.Run("plan setting "+name, func(t *testing.T) {
 			t.Parallel()
 			previewError(t, strings.Replace(plan, `"version": 1,`, `"version": 1, `+field+`,`, 1), oneCaseSuite, "plan_setting_not_built", name)

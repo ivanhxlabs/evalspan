@@ -38,7 +38,13 @@ type file struct {
 	Exceptions  json.RawMessage         `json:"exceptions" built:"no"`
 	Mappings    json.RawMessage         `json:"mappings" built:"no"`
 	Limits      json.RawMessage         `json:"limits" built:"no"`
-	Policy      json.RawMessage         `json:"policy" built:"no"`
+	Policy      *policyEntry            `json:"policy"`
+}
+
+type policyEntry struct {
+	PrivateFiles      *[]string       `json:"privateFiles"`
+	Fakes             json.RawMessage `json:"fakes" built:"no"`
+	SensitivePatterns json.RawMessage `json:"sensitivePatterns" built:"no"`
 }
 
 type suiteEntry struct {
@@ -58,18 +64,20 @@ type targetEntry struct {
 }
 
 type Plan struct {
-	Path    string   `json:"path"`
-	Source  []byte   `json:"-"`
-	Trials  *int     `json:"trials,omitempty"`
-	Suites  []Suite  `json:"suites"`
-	Targets []Target `json:"targets"`
-	Cases   []Case   `json:"cases"`
+	Path         string   `json:"path"`
+	Source       []byte   `json:"-"`
+	Trials       *int     `json:"trials,omitempty"`
+	Suites       []Suite  `json:"suites"`
+	Targets      []Target `json:"targets"`
+	Cases        []Case   `json:"cases"`
+	PrivateFiles []string `json:"privateFiles"`
 }
 
 type Suite struct {
 	Alias  string `json:"alias"`
 	Format string `json:"format"`
 	File   string `json:"file"`
+	Path   string `json:"-"`
 	Source []byte `json:"-"`
 }
 
@@ -125,8 +133,22 @@ func Read(path string) (*Plan, error) {
 	if f.Trials != nil && *f.Trials < 1 {
 		return fail(`"trials" must be at least 1`)
 	}
-	p := &Plan{Path: abs, Source: data, Trials: f.Trials}
+	p := &Plan{Path: abs, Source: data, Trials: f.Trials, PrivateFiles: []string{}}
 	dir := filepath.Dir(abs)
+	if f.Policy != nil {
+		if field := unbuilt(*f.Policy); field != "" {
+			return notBuilt(field, " in \"policy\"")
+		}
+		if f.Policy.PrivateFiles != nil {
+			for _, entry := range *f.Policy.PrivateFiles {
+				private, err := readPrivate(dir, entry)
+				if err != nil {
+					return fail("policy.privateFiles: %v", err)
+				}
+				p.PrivateFiles = append(p.PrivateFiles, private)
+			}
+		}
+	}
 
 	protected := []os.FileInfo{planInfo}
 	folded := map[string]string{}
@@ -196,7 +218,7 @@ func Read(path string) (*Plan, error) {
 		if err := place(cases, entry.Destinations); err != nil {
 			return fail("suite %q: %v", alias, err)
 		}
-		p.Suites = append(p.Suites, Suite{Alias: alias, Format: *entry.Format, File: *entry.File, Source: source})
+		p.Suites = append(p.Suites, Suite{Alias: alias, Format: *entry.Format, File: *entry.File, Path: suitePath, Source: source})
 		p.Cases = append(p.Cases, cases...)
 	}
 
@@ -204,6 +226,10 @@ func Read(path string) (*Plan, error) {
 		for i := range c.Inputs {
 			if err := c.Inputs[i].protect(protected); err != nil {
 				return fail("case %s: %v", c.Ref(), err)
+			}
+			if private := c.Inputs[i].touches(p.PrivateFiles); private != "" {
+				return nil, &Error{Code: "case_needs_private_file", Field: "privateFiles",
+					Message: fmt.Sprintf("plan %s: case %s needs input %q, which holds or sits in %s, a file the plan marks private. A trial is never given a private file", path, c.Ref(), c.Inputs[i].Entry, private)}
 			}
 		}
 	}

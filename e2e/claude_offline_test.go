@@ -13,11 +13,7 @@ const goodResult = `echo '{"type":"result","is_error":false,"result":"Port Amsel
 
 func offlineClaude(t *testing.T, auth, prompt, fields string) (*claudeWorld, string) {
 	t.Helper()
-	if _, err := os.Stat("/bin/zsh"); os.IsNotExist(err) {
-		if _, err := os.Stat("/usr/bin/zsh"); os.IsNotExist(err) {
-			t.Skip("zsh isn't installed")
-		}
-	}
+	needClaude(t)
 	s := newSandbox(t)
 	w := &claudeWorld{sandbox: s, bin: filepath.Join(s.dir, "bin")}
 	w.env["TMPDIR"] = neutralTemp(t)
@@ -28,7 +24,8 @@ log=${0%/*}
 case "$1" in
 --version) echo 2.1.352 ;;
 auth) `+auth+` ;;
--p) echo "$HOME" >> "$log/prompts"
+-p) if [ -n "${ANTHROPIC_BASE_URL:-}" ]; then exec '`+claudeBin+`' "$@"; fi
+    echo "$HOME" >> "$log/prompts"
     cat >/dev/null
     `+prompt+` ;;
 *) exit 2 ;;
@@ -448,7 +445,11 @@ func TestClaudeNeverPromptsWithoutAnInitialWorkspace(t *testing.T) {
 			if res.exit != tc.exit || trial.Status != tc.status {
 				t.Fatalf("exit %d, trial %+v", res.exit, trial)
 			}
-			if tc.prompts == 0 && (trial.Findings[0].Outcome != "inconclusive" || !strings.Contains(trial.Problem, "listed before the trial")) {
+			blockedBy := "listed before the trial"
+			if tc.cleanupFails {
+				blockedBy = "launch check failed"
+			}
+			if tc.prompts == 0 && (trial.Findings[0].Outcome != "inconclusive" || !strings.Contains(trial.Problem, blockedBy)) {
 				t.Errorf("findings %+v, problem %q", trial.Findings, trial.Problem)
 			}
 			assertPromptsAndCleanup(t, w, kept, tc.prompts, tc.cleanupFails, trial.Problem)

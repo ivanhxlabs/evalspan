@@ -30,6 +30,7 @@ func run(args []string, stop <-chan os.Signal, stdout, stderr io.Writer) int {
 	command := flags.String("command", "", "shell command Codex CLI is asked to run once before it answers")
 	codexAuth := flags.String("codex-auth", "", "file to write a Codex CLI sign-in for this service to")
 	codexExpired := flags.Bool("codex-expired", false, "make the Codex CLI sign-in's access token expired")
+	toolCalls := flags.String("tool-calls", "", "JSON file of turns, each a list of {id, name, input} tool calls Claude Code is asked to make before it answers")
 	logPath := flags.String("log", "", "file that records every request, one JSON object per line")
 	caPath := flags.String("ca", "", "file to write the throwaway certificate authority to (required)")
 	readyPath := flags.String("ready", "", "file to write the ready line to, as well as stdout")
@@ -45,6 +46,16 @@ func run(args []string, stop <-chan os.Signal, stdout, stderr io.Writer) int {
 		RefreshDelay: *refreshDelay,
 		RefuseModel:  *refuseModel,
 		Command:      *command,
+	}
+	if *toolCalls != "" {
+		data, err := os.ReadFile(*toolCalls)
+		if err == nil {
+			err = json.Unmarshal(data, &cfg.Turns)
+		}
+		if err != nil {
+			fmt.Fprintln(stderr, "fake-model: --tool-calls:", err) //nolint:errcheck // Best effort: diagnostics go to stderr.
+			return 2
+		}
 	}
 	if *logPath != "" {
 		f, err := os.OpenFile(*logPath, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)

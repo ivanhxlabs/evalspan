@@ -260,6 +260,16 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 				t.EffortSource = details.EffortSource
 			}
 		}
+		if l.Target.Adapter == claudecode.Name && summary.Settings.Details != nil {
+			var details struct {
+				DeniedReads *[]string `json:"deniedReads"`
+			}
+			if err := json.Unmarshal(summary.Settings.Details, &details); err != nil {
+				readErr = errors.Join(readErr, fmt.Errorf("invalid Claude Code settings details: %w", err))
+			} else {
+				t.DeniedReads = details.DeniedReads
+			}
+		}
 	}
 	reportedUsage := usage.FromStream(usage.Stream{Total: summary.Usage, ReadErr: readErr, Ended: summary.Ended, Captured: summary.Captured, Truncated: captured.Truncated})
 	t.Usage, t.CostUnknown = reportedUsage.Usage, reportedUsage.CostUnknown

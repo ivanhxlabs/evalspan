@@ -315,7 +315,7 @@ func (w *claudeWorld) spyOnClaude() string {
   done
   env | sort | sed 's/^/env: /'
 } >> '` + spyLog + `'
-if [ "$1" = -p ] && [ -f '` + spyLog + `.hold' ]; then
+if [ "$1" = -p ] && [ -z "${ANTHROPIC_BASE_URL:-}" ] && [ -f '` + spyLog + `.hold' ]; then
   touch '` + spyLog + `.ready' || exit 1
   while [ -e '` + spyLog + `.hold' ]; do sleep 0.02; done
   touch '` + spyLog + `.started' || exit 1
@@ -365,7 +365,7 @@ func readSpy(t *testing.T, path string) []launchSeen {
 				l.env[k] = v
 			}
 		}
-		if strings.HasPrefix(l.args, "-p ") {
+		if strings.HasPrefix(l.args, "-p ") && l.env["ANTHROPIC_BASE_URL"] == "" {
 			out = append(out, l)
 		}
 	}

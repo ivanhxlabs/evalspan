@@ -16,6 +16,7 @@ type translator struct {
 	out            io.Writer
 	harnessVersion string
 	effort         string
+	deniedReads    []string
 	err            error
 
 	init           map[string]json.RawMessage
@@ -60,8 +61,8 @@ func (r *streamResult) costBasis() string {
 	return basis
 }
 
-func newTranslator(harnessVersion, effort string, out io.Writer) harness.Stream {
-	t := &translator{out: out, harnessVersion: harnessVersion, effort: effort}
+func newTranslator(harnessVersion string, req harness.Request, out io.Writer) harness.Stream {
+	t := &translator{out: out, harnessVersion: harnessVersion, effort: req.Effort, deniedReads: DeniedReads(req)}
 	t.start()
 	return t
 }
@@ -157,12 +158,14 @@ func (t *translator) sendSettings() {
 	} else {
 		missing = append(missing, "model")
 	}
+	details := map[string]any{"deniedReads": t.deniedReads}
 	if t.effort != "" {
 		s["effort"] = t.effort
-		s["details"] = map[string]any{"effortSource": "requested; Claude Code doesn't report the effort it applied"}
+		details["effortSource"] = "requested; Claude Code doesn't report the effort it applied"
 	} else {
 		missing = append(missing, "effort")
 	}
+	s["details"] = details
 	if len(missing) > 0 {
 		s["missing"] = missing
 	}

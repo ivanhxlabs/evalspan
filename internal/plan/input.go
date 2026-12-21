@@ -8,6 +8,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/ivanhxlabs/evalspan/internal/fileio"
 )
@@ -131,4 +132,37 @@ func (in Input) checkProtected(info os.FileInfo) error {
 		}
 	}
 	return nil
+}
+
+func readPrivate(dir, entry string) (string, error) {
+	if entry == "" || strings.ContainsRune(entry, 0) {
+		return "", fmt.Errorf("%q isn't a path", entry)
+	}
+	full := entry
+	if !filepath.IsAbs(full) {
+		full = filepath.Join(dir, filepath.FromSlash(entry))
+	}
+	real, err := filepath.EvalSymlinks(full)
+	if err != nil {
+		return "", fmt.Errorf("%q can't be found: %w", entry, err)
+	}
+	return real, nil
+}
+
+func (in Input) touches(private []string) string {
+	for _, p := range private {
+		if overlaps(in.From, p) {
+			return p
+		}
+		info, err := os.Stat(p)
+		if err != nil {
+			continue
+		}
+		for _, seen := range in.previewed {
+			if os.SameFile(seen, info) {
+				return p
+			}
+		}
+	}
+	return ""
 }

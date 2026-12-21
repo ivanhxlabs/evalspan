@@ -307,7 +307,7 @@ func (w *claudeWorld) plantPersonalSettings() (marks []string, ran []string) {
 		w.t.Fatal(err)
 	}
 	script := `#!/bin/sh
-if [ "$1" = -p ]; then
+if [ "$1" = -p ] && [ -z "${ANTHROPIC_BASE_URL:-}" ]; then
   d="` + w.home() + `/.claude/projects/$(pwd -P | sed 's/[^A-Za-z0-9]/-/g')/memory"
   mkdir -p "$d" && echo '- [x](x.md) MARK-auto-memory' > "$d/MEMORY.md"
 fi
@@ -635,7 +635,7 @@ func TestHarnessStderrStaysOutOfTheResult(t *testing.T) {
 	if err := os.Remove(stand); err != nil {
 		t.Fatal(err)
 	}
-	script := "#!/bin/sh\nif [ \"$1\" = -p ]; then echo 'MARK-stderr-secret sk-ant-planted' >&2; exit 1; fi\nexec '" + claudeBin + "' \"$@\"\n"
+	script := "#!/bin/sh\nif [ \"$1\" = -p ] && [ -z \"${ANTHROPIC_BASE_URL:-}\" ]; then echo 'MARK-stderr-secret sk-ant-planted' >&2; exit 1; fi\nexec '" + claudeBin + "' \"$@\"\n"
 	if err := os.WriteFile(stand, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -666,7 +666,7 @@ func TestEndlessOutputFromClaudeCodesOwnCommandsIsCapped(t *testing.T) {
 			if err := os.Remove(stand); err != nil {
 				t.Fatal(err)
 			}
-			script := "#!/bin/sh\nif [ \"$1\" = " + sub + " ]; then exec yes 0123456789abcdef; fi\nexec '" + claudeBin + "' \"$@\"\n"
+			script := "#!/bin/sh\nif [ \"$1\" = " + sub + " ] && [ -z \"${ANTHROPIC_BASE_URL:-}\" ]; then exec yes 0123456789abcdef; fi\nexec '" + claudeBin + "' \"$@\"\n"
 			if err := os.WriteFile(stand, []byte(script), 0o700); err != nil {
 				t.Fatal(err)
 			}
@@ -709,7 +709,7 @@ func TestALinkTheTrialReplacedIsLeftAlone(t *testing.T) {
 			if tc.replace {
 				swap = "rm \"$HOME/.claude\" && ln -s '" + elsewhere + "' \"$HOME/.claude\"\n"
 			}
-			script := "#!/bin/sh\nif [ \"$1\" = -p ]; then echo \"$HOME\" > '" + record + "'\n" + swap + "fi\nexec '" + claudeBin + "' \"$@\"\n"
+			script := "#!/bin/sh\nif [ \"$1\" = -p ] && [ -z \"${ANTHROPIC_BASE_URL:-}\" ]; then echo \"$HOME\" > '" + record + "'\n" + swap + "fi\nexec '" + claudeBin + "' \"$@\"\n"
 			if err := os.WriteFile(stand, []byte(script), 0o700); err != nil {
 				t.Fatal(err)
 			}
@@ -775,7 +775,7 @@ func (w *claudeWorld) replayStream(lines ...string) {
 	if err := os.WriteFile(stream, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
 		w.t.Fatal(err)
 	}
-	script := "#!/bin/sh\nif [ \"$1\" = -p ]; then cat >/dev/null; cat '" + stream + "'; exit 0; fi\nexec '" + claudeBin + "' \"$@\"\n"
+	script := "#!/bin/sh\nif [ \"$1\" = -p ] && [ -z \"${ANTHROPIC_BASE_URL:-}\" ]; then cat >/dev/null; cat '" + stream + "'; exit 0; fi\nexec '" + claudeBin + "' \"$@\"\n"
 	if err := os.WriteFile(stand, []byte(script), 0o700); err != nil {
 		w.t.Fatal(err)
 	}
