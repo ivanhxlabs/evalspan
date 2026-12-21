@@ -43,5 +43,6 @@ Each feature file starts with an H1 and one paragraph on what the maintainer see
 - [Run a case on Codex CLI](./codex-cli.md): the built-in `codex-cli` adapter, its own `CODEX_HOME` with only a sign-in link, personal configuration and login shells off, a simultaneous refresh, the sign-in in the preview, which targets the tools summary says get a shell, and a machine without Claude Code. Uses `verify.sh codex` and the fake model service.
 - [Go CI coverage](./go-ci.md): local selection and nightly reporting controls, the CLI setup timeout and offline sign-in refresh. Hosted job sets, timings and notifications require Actions evidence.
 - [Case files, setup scripts and file checks](./case-files.md): `files`, `destinations`, `setup`, the setup scripts in the preview, `file_exists`, `regex` on a file and the strict case rules.
+- [Multi-suite plans, defaults, filters and multiple trials](./multi-suite-plan.md): multiple suites and targets, preview pairings, `defaults` and target replacement, `trials` overrides, short model names, `--case` and `--target` filters, `SUITE:ID` identity with plan-relative paths, and per-trial findings.
 
 Not built yet, so not mapped: `resume`, `stop`, `delete`, `regrade`, the Codex CLI sandbox and launch check, fakes, the dashboard and the companion skill (see docs/first-release-spec.md). Add a file here when one ships.
