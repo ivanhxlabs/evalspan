@@ -491,6 +491,9 @@ func TestDeniedPathsFollowEveryLinkButNeverDenyTheHome(t *testing.T) {
 		{name: "a private entry that is the home", homeRefuse: true, arrange: func(w *checkWorld) (string, []string, []string) {
 			return w.writePlan("plan.json", strings.Replace(w.planText(), `"notes/answers.md"`, `"home"`, 1)), nil, nil
 		}},
+		{name: "a private entry that holds the home", homeRefuse: true, arrange: func(w *checkWorld) (string, []string, []string) {
+			return w.writePlan("plan.json", strings.Replace(w.planText(), `"notes/answers.md"`, `"."`, 1)), nil, nil
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

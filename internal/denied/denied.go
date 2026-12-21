@@ -21,7 +21,7 @@ var harnessHomes = []string{"CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_
 type HomeError struct{ Path string }
 
 func (e *HomeError) Error() string {
-	return fmt.Sprintf("%s resolves to your whole home, which a trial is never denied; name the files inside it instead", e.Path)
+	return fmt.Sprintf("%s resolves to your home or a folder holding it, and a trial is never denied your whole home; name the files inside it instead", e.Path)
 }
 
 func Paths(p *plan.Plan, getenv func(string) string) ([]string, error) {
@@ -35,7 +35,7 @@ func Paths(p *plan.Plan, getenv func(string) string) ([]string, error) {
 		if err != nil {
 			return err
 		}
-		if real == realHome {
+		if within(realHome, real) {
 			return &HomeError{Path: path}
 		}
 		if !slices.Contains(out, real) {
