@@ -361,3 +361,46 @@ func TestATrialThatNeedsAPrivateFileIsBlocked(t *testing.T) {
 		})
 	}
 }
+
+func TestAPlanWithNoTargetThatDeniesReadsListsNoDeniedPaths(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		denied bool
+	}{
+		{name: "a registered adapter only"},
+		{name: "a claude-code target (control)", denied: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var s *sandbox
+			var planPath string
+			if tc.denied {
+				w := newCheckWorld(t)
+				s, planPath = w.sandbox, w.plan
+			} else {
+				s = newSandbox(t)
+				s.newReplayAdapter("replay", answerEvents("Port Amsel"), "", 0).register("replay")
+				planPath = s.writePlan("plan.json", planFor(s.writeSuite("evals/geo.json", oneCaseSuite), "replay"))
+			}
+			if err := os.Symlink(".pi", filepath.Join(s.home(), ".pi")); err != nil {
+				t.Fatal(err)
+			}
+			env, res := s.runJSON("preview", planPath)
+			if !tc.denied {
+				var data struct {
+					Denied []string `json:"denied"`
+				}
+				if res.exit != 0 {
+					t.Fatalf("a harness folder no target uses stopped the preview: exit %d\n%s", res.exit, res.stdout)
+				}
+				decodeData(t, env, &data)
+				if len(data.Denied) != 0 {
+					t.Errorf("denied = %q, want none", data.Denied)
+				}
+				return
+			}
+			expectError(t, env, res, 6, "denied_paths_unresolved")
+		})
+	}
+}

@@ -125,11 +125,17 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 	if err != nil {
 		return nil, registryError(err)
 	}
-	deniedPaths, err := denied.Paths(p, c.env.Getenv)
-	if err != nil {
-		return nil, internal("denied_paths_unresolved", "can't work out the real paths a trial must not read: %v", err)
+	preview := previewData{Plan: p.Path, Denied: []string{}}
+	var deniedPaths []string
+	for _, t := range p.Targets {
+		if spec, ok := builtIn(t.Adapter); ok && spec.LaunchCheck != nil {
+			if deniedPaths, err = denied.Paths(p, c.env.Getenv); err != nil {
+				return nil, internal("denied_paths_unresolved", "can't work out the real paths a trial must not read: %v", err)
+			}
+			preview.Denied = slices.Clone(deniedPaths)
+			break
+		}
 	}
-	preview := previewData{Plan: p.Path, Denied: deniedPaths}
 	for _, t := range p.Targets {
 		target := previewTarget{Name: t.Name, Adapter: t.Adapter, Model: t.Model, Effort: t.Effort}
 		if spec, ok := builtIn(t.Adapter); ok {
