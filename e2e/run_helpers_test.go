@@ -29,22 +29,36 @@ func (a *replayAdapter) setRun(events []string, harnessOutput string, exit int) 
 
 func (a *replayAdapter) setRunWith(events []string, run map[string]any) {
 	a.s.t.Helper()
-	var raw []json.RawMessage
-	for _, e := range events {
-		if json.Valid([]byte(e)) {
-			raw = append(raw, json.RawMessage(e))
+	run["events"] = rawEvents(events)
+	a.setFixtureRuns(nil, run)
+}
+
+func rawEvents(events []string) []any {
+	raw := make([]any, len(events))
+	for i, line := range events {
+		if json.Valid([]byte(line)) {
+			raw[i] = json.RawMessage(line)
 		} else {
-			quoted, _ := json.Marshal(e)
-			raw = append(raw, quoted)
+			raw[i] = line
 		}
 	}
-	run["events"] = raw
-	encoded, err := json.Marshal(run)
+	return raw
+}
+
+func (a *replayAdapter) setFixtureRuns(runs []map[string]any, fallback map[string]any) {
+	a.s.t.Helper()
+	fx := map[string]any{"describe": json.RawMessage(validDescribe)}
+	if len(runs) > 0 {
+		fx["runs"] = runs
+	}
+	if fallback != nil {
+		fx["run"] = fallback
+	}
+	encoded, err := json.Marshal(fx)
 	if err != nil {
 		a.s.t.Fatal(err)
 	}
-	rel, _ := filepath.Rel(a.s.dir, a.fixture)
-	a.s.writeFile(rel, `{"describe": `+validDescribe+`, "run": `+string(encoded)+`}`, 0o600)
+	a.writeFixture(string(encoded))
 }
 
 func (a *replayAdapter) command() []string {

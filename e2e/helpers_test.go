@@ -175,11 +175,16 @@ func (s *sandbox) newScriptedAdapter(name, describe string) *scriptedAdapter {
 
 func (a *scriptedAdapter) setDescribe(describe string) {
 	a.s.t.Helper()
+	a.writeFixture(`{"describe": ` + describe + `}`)
+}
+
+func (a *scriptedAdapter) writeFixture(content string) {
+	a.s.t.Helper()
 	rel, err := filepath.Rel(a.s.dir, a.fixture)
 	if err != nil {
 		a.s.t.Fatal(err)
 	}
-	a.s.writeFile(rel, `{"describe": `+describe+`}`, 0o600)
+	a.s.writeFile(rel, content, 0o600)
 }
 
 func (a *scriptedAdapter) command() []string {

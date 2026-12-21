@@ -135,6 +135,24 @@ func TestListShowsWhatDescribeReports(t *testing.T) {
 	}
 }
 
+func TestListDistinguishesEffortValues(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	replay := s.newScriptedAdapter("replay", validDescribe)
+	s.register("replay", replay)
+	for _, tc := range []struct{ setting, want string }{
+		{`{"name":"effort"}`, "effort"},
+		{`{"name":"effort","values":[]}`, "effort (no values accepted)"},
+		{`{"name":"effort","values":["low","high"]}`, "effort (low, high)"},
+	} {
+		replay.setDescribe(strings.Replace(validDescribe, `{"name": "effort", "values": ["low", "high"]}`, tc.setting, 1))
+		res := s.run("adapter", "list")
+		if res.exit != 0 || !strings.Contains(res.stdout, "  settings: "+tc.want+"\n") {
+			t.Errorf("setting %s: want %q, got exit %d\n%s%s", tc.setting, tc.want, res.exit, res.stdout, res.stderr)
+		}
+	}
+}
+
 func TestDescribeIsReadStrictly(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

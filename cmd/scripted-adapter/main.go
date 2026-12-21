@@ -31,10 +31,10 @@ type matchedRun struct {
 }
 
 type runMatch struct {
-	Case   string `json:"case"`
-	Trial  int    `json:"trial"`
-	Model  string `json:"model"`
-	Effort string `json:"effort"`
+	Case   *string `json:"case"`
+	Trial  *int    `json:"trial"`
+	Model  *string `json:"model"`
+	Effort *string `json:"effort"`
 }
 
 type runFixture struct {
@@ -248,19 +248,10 @@ func (zeros) Read(p []byte) (int, error) {
 }
 
 func (m runMatch) matches(req runRequest) bool {
-	if m.Case != "" && m.Case != req.Case {
-		return false
-	}
-	if m.Trial != 0 && m.Trial != req.Trial {
-		return false
-	}
-	if m.Model != "" && m.Model != req.Model {
-		return false
-	}
-	if m.Effort != "" && m.Effort != req.Effort {
-		return false
-	}
-	return true
+	return (m.Case == nil || *m.Case == req.Case) &&
+		(m.Trial == nil || *m.Trial == req.Trial) &&
+		(m.Model == nil || *m.Model == req.Model) &&
+		(m.Effort == nil || *m.Effort == req.Effort)
 }
 
 func selectRun(fx fixture, req runRequest) *runFixture {

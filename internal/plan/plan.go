@@ -87,14 +87,7 @@ type Plan struct {
 }
 
 func (p *Plan) SuitePaths() []string {
-	if len(p.allSuitePaths) > 0 {
-		return p.allSuitePaths
-	}
-	paths := make([]string, len(p.Suites))
-	for i, s := range p.Suites {
-		paths[i] = s.Path
-	}
-	return paths
+	return p.allSuitePaths
 }
 
 type Suite struct {

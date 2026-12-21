@@ -33,6 +33,8 @@ type previewData struct {
 	Denied   []string         `json:"denied"`
 }
 
+const maxPreviewPairings = 100_000
+
 type previewPairing struct {
 	Target string `json:"target"`
 	Case   string `json:"case"`
@@ -115,6 +117,11 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 	}
 	if err := p.Select(c.cases, c.targets); err != nil {
 		return nil, planError(err)
+	}
+	if len(p.Cases) > maxPreviewPairings/len(p.Targets) {
+		e := invalid("plan_invalid", "%d cases on %d targets exceed the limit of %d case-target pairings", len(p.Cases), len(p.Targets), maxPreviewPairings)
+		e.NextAction = "Select fewer cases with --case or fewer targets with --target."
+		return nil, e
 	}
 	for _, cs := range p.Cases {
 		if err := trial.CheckDestinations(cs, c.env.Getenv); err != nil {
@@ -249,12 +256,13 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 		}
 		preview.Launches.Trials += previewed.Trials * len(p.Targets)
 	}
+	preview.Pairings = make([]previewPairing, 0, len(p.Cases)*len(p.Targets))
 	for _, t := range p.Targets {
-		for _, cs := range p.Cases {
+		for _, cs := range preview.Cases {
 			preview.Pairings = append(preview.Pairings, previewPairing{
 				Target: t.Name,
-				Case:   cs.Ref(),
-				Trials: p.TrialsFor(cs),
+				Case:   cs.Case,
+				Trials: cs.Trials,
 			})
 		}
 	}
@@ -347,7 +355,11 @@ func previewCommand(c commandContext) int {
 		return c.fail(e)
 	}
 	defer pr.close()
-	return c.out.success(c.action, pr.preview, formatPreview(pr.preview))
+	var text string
+	if !c.out.json {
+		text = formatPreview(pr.preview)
+	}
+	return c.out.success(c.action, pr.preview, text)
 }
 
 func runCommand(c commandContext) int {

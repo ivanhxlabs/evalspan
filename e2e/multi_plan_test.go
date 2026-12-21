@@ -10,29 +10,37 @@ import (
 	"testing"
 )
 
-func (a *replayAdapter) setFixtureRuns(runs []map[string]any, fallback []string) {
-	a.s.t.Helper()
-	fx := map[string]any{"describe": json.RawMessage(validDescribe)}
-	if len(runs) > 0 {
-		fx["runs"] = runs
+func TestPairingLimitAppliesAfterFiltersBeforeAdapterChecks(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	replay := s.newReplayAdapter("replay", answerEvents("Port Amsel"), "", 0)
+	replay.register("replay")
+	var cases, targets []string
+	for i := range 250 {
+		cases = append(cases, `{"id":`+strconv.Itoa(i+1)+`,"prompt":"Capital?","checks":[{"name":"capital","type":"regex","pattern":"Port Amsel"}]}`)
 	}
-	if fallback != nil {
-		fx["run"] = map[string]any{"events": rawEvents(fallback), "exit": 0}
+	for i := range 401 {
+		targets = append(targets, `"t`+strconv.Itoa(i)+`":{}`)
 	}
-	encoded, err := json.Marshal(fx)
-	if err != nil {
-		a.s.t.Fatal(err)
+	s.writeSuite("geo.json", `{"version":1,"evals":[`+strings.Join(cases, ",")+`]}`)
+	path := s.writePlan("plan.json", `{
+	  "version": 1,
+	  "suites": {"geo": {"format": "evalspan", "file": "geo.json"}},
+	  "defaults": {"adapter": "replay", "model": "replay-model-1"},
+	  "targets": {`+strings.Join(targets, ",")+`}
+	}`)
+	before := replay.launches()
+	for _, command := range []string{"preview", "run"} {
+		env, res := s.runJSON(command, path)
+		expectError(t, env, res, 2, "plan_invalid")
 	}
-	rel, _ := filepath.Rel(a.s.dir, a.fixture)
-	a.s.writeFile(rel, string(encoded), 0o600)
-}
-
-func rawEvents(events []string) []json.RawMessage {
-	raw := make([]json.RawMessage, len(events))
-	for i, e := range events {
-		raw[i] = json.RawMessage(e)
+	if replay.launches() != before {
+		t.Fatal("oversized selection launched the adapter")
 	}
-	return raw
+	env, res := s.runJSON("preview", path, "--target", "t0")
+	if res.exit != 0 || !env.OK {
+		t.Fatalf("filtered preview: exit %d: %s%s", res.exit, res.stdout, res.stderr)
+	}
 }
 
 func TestMultiSuiteAndTargetPairingsAndCaseIdentity(t *testing.T) {
@@ -165,6 +173,55 @@ func TestMultiSuiteAndTargetPairingsAndCaseIdentity(t *testing.T) {
 	}`)
 	envAbs, resAbs := s.runJSON("preview", absPlan)
 	expectError(t, envAbs, resAbs, 2, "plan_invalid")
+}
+
+func TestMatchedRunReplaysMalformedEventVerbatim(t *testing.T) {
+	t.Parallel()
+	s, replay, path := confirmSetup(t)
+	replay.setFixtureRuns([]map[string]any{
+		{"when": map[string]any{"trial": 1}, "events": rawEvents([]string{evStart, `{"type":"message",`, evEnd})},
+	}, map[string]any{"events": rawEvents(answerEvents("Port Amsel"))})
+	ran := s.runAnswering("y\n", "--json", "1", "run", path)
+	trial := decodeResult(t, ran.stdout).onlyTrial(t)
+	if ran.exit != 3 || trial.Status != "adapter error" || replay.runs() != 1 {
+		t.Fatalf("exit %d, trial status %q, runs %d", ran.exit, trial.Status, replay.runs())
+	}
+}
+
+func TestScriptedAdapterMatchesOnlyOmittedFieldsAsWildcards(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	replay := s.newReplayAdapter("replay", nil, "", 0)
+	wrong := rawEvents(answerEvents("Lindmark"))
+	replay.setFixtureRuns([]map[string]any{
+		{"when": map[string]any{"case": ""}, "events": wrong},
+		{"when": map[string]any{"trial": 0}, "events": wrong},
+		{"when": map[string]any{"model": ""}, "events": wrong},
+		{"when": map[string]any{"effort": ""}, "events": rawEvents(answerEvents("Port Amsel (default)"))},
+		{"when": map[string]any{"case": "geo:7", "trial": 1, "model": "replay-model-1", "effort": "high"},
+			"events": rawEvents(answerEventsFor("replay-model-1", "high", "Port Amsel (high)"))},
+	}, nil)
+	replay.register("replay")
+	s.writeSuite("geo.json", oneCaseSuite)
+	path := s.writePlan("plan.json", `{
+	  "version": 1,
+	  "suites": {"geo": {"format": "evalspan", "file": "geo.json"}},
+	  "defaults": {"adapter": "replay", "model": "replay-model-1"},
+	  "targets": {"default": {}, "high": {"effort": "high"}}
+	}`)
+	ran := s.runAnswering("y\n", "--json", "1", "run", path)
+	if ran.exit != 0 {
+		t.Fatalf("run: exit %d\n%s%s", ran.exit, ran.stdout, ran.stderr)
+	}
+	r := decodeResult(t, ran.stdout)
+	if len(r.Evaluations) != 2 || replay.runs() != 2 {
+		t.Fatalf("evaluations = %d, runs = %d", len(r.Evaluations), replay.runs())
+	}
+	for _, ev := range r.Evaluations {
+		if len(ev.Trials) != 1 || ev.Trials[0].Answer == nil || *ev.Trials[0].Answer != "Port Amsel ("+ev.Target+")" {
+			t.Errorf("wrong replay for %s: %+v", ev.Target, ev.Trials)
+		}
+	}
 }
 
 func TestDefaultsFillMissingFieldsAndTargetValuesReplaceThem(t *testing.T) {
@@ -402,6 +459,34 @@ func TestDefaultsValidationAndShortModelNames(t *testing.T) {
 	}
 }
 
+func TestHyphenPrefixedFilters(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	replay := s.newReplayAdapter("replay", answerEvents("Port Amsel"), "", 0)
+	replay.register("replay")
+	s.writeSuite("geo.json", oneCaseSuite)
+	path := s.writePlan("plan.json", `{
+	  "version": 1,
+	  "suites": {"-geo": {"format": "evalspan", "file": "geo.json"}},
+	  "targets": {"-beta": {"adapter": "replay", "model": "replay-model-1"}}
+	}`)
+	for _, args := range [][]string{
+		{"--case", "-geo:7", "--target", "-beta"},
+		{"--case=-geo:7", "--target=-beta"},
+	} {
+		env, res := s.runJSON(append([]string{"preview", path}, args...)...)
+		if res.exit != 0 || !env.OK {
+			t.Errorf("preview %v: exit %d: %s%s", args, res.exit, res.stdout, res.stderr)
+		}
+	}
+	for _, option := range []string{"-h", "--help", "--", "--unknown", "--case=-geo:7"} {
+		env, res := s.runJSON("preview", path, "--target", option)
+		expectError(t, env, res, 2, "invalid_flag")
+	}
+	env, res := s.runJSON("preview", path, "--target", "-beta", "--unknown")
+	expectError(t, env, res, 2, "unknown_flag")
+}
+
 func TestCaseAndTargetFilters(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t)
@@ -613,7 +698,7 @@ func TestTrialsOverrideAndMultipleTrialsAreShownOneByOne(t *testing.T) {
 	replay := s.newReplayAdapter("replay", nil, "", 0)
 	replay.setFixtureRuns([]map[string]any{
 		{"when": map[string]any{"case": "geo:7", "trial": 2}, "events": rawEvents(answerEvents("The capital of Veloria is Lindmark."))},
-	}, answerEvents("The capital of Veloria is Port Amsel."))
+	}, map[string]any{"events": rawEvents(answerEvents("The capital of Veloria is Port Amsel."))})
 	replay.register("replay")
 
 	s.writeSuite("evals/geo.json", `{
@@ -707,7 +792,7 @@ func TestTrialsOverrideAndMultipleTrialsAreShownOneByOne(t *testing.T) {
 		t.Errorf("plain show didn't show per-trial findings:\n%s", plainShow.stdout)
 	}
 
-	replay.setFixtureRuns(nil, answerEvents("The capital of Veloria is Port Amsel."))
+	replay.setRun(answerEvents("The capital of Veloria is Port Amsel."), "", 0)
 	passedRun := s.runAnswering("y\n", "--json", "1", "run", threeTrials)
 	if passedRun.exit != 0 {
 		t.Fatalf("all-pass control: exit %d\n%s", passedRun.exit, passedRun.stdout)

@@ -315,7 +315,12 @@ func formatEntry(e adapterEntry) string {
 	settings := make([]string, len(*d.Settings))
 	for i, s := range *d.Settings {
 		settings[i] = s.Name
-		if s.Values != nil && len(*s.Values) > 0 {
+		if s.Values == nil {
+			continue
+		}
+		if len(*s.Values) == 0 {
+			settings[i] += " (no values accepted)"
+		} else {
 			settings[i] += " (" + strings.Join(*s.Values, ", ") + ")"
 		}
 	}

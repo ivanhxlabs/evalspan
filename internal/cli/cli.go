@@ -183,7 +183,7 @@ func flagValue(args []string, i *int, flag string, setErr func(*Error)) (string,
 	arg := args[*i]
 	val := strings.TrimPrefix(arg, flag+"=")
 	if arg == flag {
-		if *i+1 >= len(args) || strings.HasPrefix(args[*i+1], "-") {
+		if *i+1 >= len(args) || args[*i+1] == "-h" || strings.HasPrefix(args[*i+1], "--") {
 			setErr(usageError("invalid_flag", "%s needs a value", flag))
 			return "", false
 		}
