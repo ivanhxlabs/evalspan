@@ -15,7 +15,6 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/adapter"
 	"github.com/ivanhxlabs/evalspan/internal/batch"
 	"github.com/ivanhxlabs/evalspan/internal/check"
-	"github.com/ivanhxlabs/evalspan/internal/codexcli"
 	"github.com/ivanhxlabs/evalspan/internal/harness"
 	"github.com/ivanhxlabs/evalspan/internal/home"
 	"github.com/ivanhxlabs/evalspan/internal/plan"
@@ -64,6 +63,7 @@ type previewTarget struct {
 	Program string           `json:"program"`
 	SignIn  *harness.SignIn  `json:"signIn,omitempty"`
 	Warning string           `json:"warning,omitempty"`
+	shell   *harness.Shell
 }
 
 type previewLaunches struct {
@@ -142,7 +142,11 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 			prep.builtIn[t.Name] = prepareBuiltIn(installed, t, signIn)
 			target.Harness = &adapter.Version{Name: spec.Label, Version: installed.Version}
 			target.Program = installed.Program
+			target.shell = spec.Shell
 			target.Warning = spec.Warning
+			if spec.Shell != nil {
+				target.Warning = strings.TrimSpace(spec.Shell.Warning + " " + spec.Warning)
+			}
 			target.SignIn = &signIn
 			preview.Targets = append(preview.Targets, target)
 			continue
@@ -438,16 +442,25 @@ func formatPreview(p previewData) string {
 		}
 	}
 	fmt.Fprintf(&b, "\nLaunches: %d trial(s), %d judge vote(s), %d in total\n", p.Launches.Trials, p.Launches.Judge, p.Launches.Total)
-	var shellTargets []string
+	var grants []string
+	shellTargets := map[string][]string{}
 	for _, target := range p.Targets {
-		if target.Adapter == codexcli.Name {
-			shellTargets = append(shellTargets, terminalText(target.Name))
+		if target.shell == nil {
+			continue
 		}
+		if _, seen := shellTargets[target.shell.Grant]; !seen {
+			grants = append(grants, target.shell.Grant)
+		}
+		shellTargets[target.shell.Grant] = append(shellTargets[target.shell.Grant], terminalText(target.Name))
 	}
-	if len(shellTargets) == 0 {
+	if len(grants) == 0 {
 		b.WriteString("Tools granted: none\n")
 	} else {
-		fmt.Fprintf(&b, "Tools granted: shell commands in the Codex CLI sandbox (targets: %s)\n", strings.Join(shellTargets, ", "))
+		var granted []string
+		for _, grant := range grants {
+			granted = append(granted, fmt.Sprintf("%s (targets: %s)", grant, strings.Join(shellTargets[grant], ", ")))
+		}
+		fmt.Fprintf(&b, "Tools granted: %s\n", strings.Join(granted, "; "))
 	}
 	scripts := 0
 	for _, cs := range p.Cases {

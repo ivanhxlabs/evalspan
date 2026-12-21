@@ -30,6 +30,7 @@ type Spec struct {
 	Links, Inherit, Environment         []string
 	PrivateTempVar                      string
 	Warning                             string
+	Shell                               *Shell
 	ValidateModel                       func(string) error
 	CheckModel                          func(model string, probe func(...string) ([]byte, error)) error
 	StatusArgs                          func(string) []string
@@ -46,6 +47,10 @@ type Spec struct {
 	BypassLoopbackProxy                 bool
 	StatusOnStderr                      bool
 	Prelaunch                           func(req Request, stream Stream) (args []string, stop func() error, err error)
+}
+
+type Shell struct {
+	Grant, Warning string
 }
 
 type Stream interface {
