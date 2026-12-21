@@ -22,7 +22,7 @@ if args[:1] == ["-p"]:
     args[i + 1] = json.dumps(s)
     command = `+string(command)+`
 else:
-    command = [`+strconvQuote(claudeBin)+`]
+    command = [`+pythonString(claudeBin)+`]
 os.execv(command[0], command + args)
 `, 0o600)
 	stand := filepath.Join(w.bin, "claude")
@@ -39,7 +39,7 @@ func indent(code string) string {
 	return "    " + strings.ReplaceAll(code, "\n", "\n    ")
 }
 
-func strconvQuote(s string) string {
+func pythonString(s string) string {
 	q, _ := json.Marshal(s)
 	return string(q)
 }
@@ -140,28 +140,14 @@ func TestTheLaunchCheckUsesTheShippedFakeModelAndTheTrialsSettings(t *testing.T)
 		t.Fatalf("exit %d, trial %+v", res.exit, trial)
 	}
 	var check, real []string
-	data, err := os.ReadFile(spy)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, block := range strings.Split(string(data), "--- launch\n")[1:] {
-		args := ""
-		base := ""
-		for _, line := range strings.Split(block, "\n") {
-			if strings.HasPrefix(line, "args: ") {
-				args = strings.TrimPrefix(line, "args: ")
-			}
-			if strings.HasPrefix(line, "env: ANTHROPIC_BASE_URL=") {
-				base = strings.TrimPrefix(line, "env: ANTHROPIC_BASE_URL=")
-			}
-		}
-		if !strings.HasPrefix(args, "-p ") {
+	for _, l := range readSpyLaunches(t, spy) {
+		if !strings.HasPrefix(l.args, "-p ") {
 			continue
 		}
-		if base != "" {
-			check = append(check, args)
+		if l.env["ANTHROPIC_BASE_URL"] != "" {
+			check = append(check, l.args)
 		} else {
-			real = append(real, args)
+			real = append(real, l.args)
 		}
 	}
 	if len(check) != 1 || len(real) != 1 {
@@ -316,19 +302,20 @@ func TestTheDeniedFoldersTheModelWasToldAreSavedWithTheTrial(t *testing.T) {
 	if shown.exit != 0 || len(saved.Evaluations) != 1 || len(saved.Evaluations[0].Trials) != 1 || saved.Evaluations[0].Trials[0].DeniedReads == nil {
 		t.Fatalf("show: exit %d, %s", shown.exit, env.Data)
 	}
+	deniedReads := *saved.Evaluations[0].Trials[0].DeniedReads
 	told := asJSON(w.service.modelCalls())
-	for _, d := range *saved.Evaluations[0].Trials[0].DeniedReads {
+	for _, d := range deniedReads {
 		if !strings.Contains(told, d) {
 			t.Errorf("saved denied path %s wasn't what the model was told", d)
 		}
 	}
-	for _, d := range *saved.Evaluations[0].Trials[0].DeniedReads {
+	for _, d := range deniedReads {
 		if !slices.Contains(previewed.Denied, d) {
 			t.Errorf("the trial denied %s, which the preview didn't list", d)
 		}
 	}
-	if !strings.Contains(strings.Join(*saved.Evaluations[0].Trials[0].DeniedReads, "\n"), w.private) {
-		t.Errorf("the saved list %q doesn't hold the private file", *saved.Evaluations[0].Trials[0].DeniedReads)
+	if !slices.Contains(deniedReads, w.private) {
+		t.Errorf("the saved list %q doesn't hold the private file", deniedReads)
 	}
 }
 
@@ -357,9 +344,10 @@ func TestATrialThatNeedsAPrivateFileIsBlocked(t *testing.T) {
 			plan := strings.Replace(planFor("evals/geo.json", "replay"), `"version": 1,`, `"version": 1, "policy": {"privateFiles": ["evals/notes/answers.md"]},`, 1)
 			planPath := s.writePlan("plan.json", plan)
 			env, res := s.runJSON("preview", planPath)
+			answered := s.runAnswering("y\n", "--json", "1", "run", planPath)
 			if !tc.blocked {
-				if res.exit != 0 {
-					t.Fatalf("control: exit %d\n%s", res.exit, res.stdout)
+				if res.exit != 0 || answered.exit != 0 || replay.runs() != 1 {
+					t.Fatalf("control: preview exit %d, run exit %d, %d launches\n%s", res.exit, answered.exit, replay.runs(), res.stdout)
 				}
 				return
 			}
@@ -367,7 +355,6 @@ func TestATrialThatNeedsAPrivateFileIsBlocked(t *testing.T) {
 			if !strings.Contains(env.Error.Message, "geo:7") || !strings.Contains(env.Error.Message, "answers.md") {
 				t.Errorf("message %q doesn't name the case and the private file", env.Error.Message)
 			}
-			answered := s.runAnswering("y\n", "--json", "1", "run", planPath)
 			if answered.exit != 2 || replay.runs() != 0 {
 				t.Errorf("run: exit %d, %d launches", answered.exit, replay.runs())
 			}

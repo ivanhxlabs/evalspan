@@ -344,6 +344,17 @@ type launchSeen struct {
 
 func readSpy(t *testing.T, path string) []launchSeen {
 	t.Helper()
+	var out []launchSeen
+	for _, l := range readSpyLaunches(t, path) {
+		if strings.HasPrefix(l.args, "-p ") && l.env["ANTHROPIC_BASE_URL"] == "" {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+func readSpyLaunches(t *testing.T, path string) []launchSeen {
+	t.Helper()
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -365,9 +376,7 @@ func readSpy(t *testing.T, path string) []launchSeen {
 				l.env[k] = v
 			}
 		}
-		if strings.HasPrefix(l.args, "-p ") && l.env["ANTHROPIC_BASE_URL"] == "" {
-			out = append(out, l)
-		}
+		out = append(out, l)
 	}
 	return out
 }

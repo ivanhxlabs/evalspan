@@ -99,7 +99,8 @@ elif action in ('ready', 'spy', 'codex-spy'):
             fail('unsafe harness environment')
         # EvalSpan's launch check points Claude Code at its own loopback fake
         # model with a throwaway key; nothing else may route it elsewhere.
-        check = os.getenv('ANTHROPIC_API_KEY', '').startswith('launch-check-') and re.fullmatch(r'http://127\.0\.0\.1:[1-9][0-9]{0,4}', os.getenv('ANTHROPIC_BASE_URL', '')) and os.getenv('NO_PROXY', '').split(',')[0] == '127.0.0.1'
+        loopback = lambda v: all(h.strip() in ('127.0.0.1', 'localhost') for h in v.split(','))
+        check = os.getenv('ANTHROPIC_API_KEY', '').startswith('launch-check-') and re.fullmatch(r'http://127\.0\.0\.1:[1-9][0-9]{0,4}', os.getenv('ANTHROPIC_BASE_URL', '')) and loopback(os.getenv('NO_PROXY', '')) and loopback(os.getenv('no_proxy', '127.0.0.1'))
         allowed = ('ANTHROPIC_BASE_URL', 'ANTHROPIC_API_KEY', 'NO_PROXY') if check else ()
         for name, value in os.environ.items():
             key = name.upper()
