@@ -186,6 +186,15 @@ func TestMatchedRunReplaysMalformedEventVerbatim(t *testing.T) {
 	if ran.exit != 3 || trial.Status != "adapter error" || replay.runs() != 1 {
 		t.Fatalf("exit %d, trial status %q, runs %d", ran.exit, trial.Status, replay.runs())
 	}
+
+	replay.setFixtureRuns([]map[string]any{
+		{"when": map[string]any{"trial": 1}, "events": rawEvents(answerEvents("Port Amsel"))},
+	}, map[string]any{"events": rawEvents(answerEvents("Lindmark"))})
+	control := s.runAnswering("y\n", "--json", "1", "run", path)
+	controlTrial := decodeResult(t, control.stdout).onlyTrial(t)
+	if control.exit != 0 || controlTrial.Status != "completed" || controlTrial.Answer == nil || *controlTrial.Answer != "Port Amsel" || replay.runs() != 2 {
+		t.Fatalf("valid-event control: exit %d, trial %+v, runs %d", control.exit, controlTrial, replay.runs())
+	}
 }
 
 func TestScriptedAdapterMatchesOnlyOmittedFieldsAsWildcards(t *testing.T) {
