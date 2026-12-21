@@ -98,7 +98,7 @@ When reporting, name the run directory, the step folders that prove each claim a
 .agents/skills/verify-evalspan/scripts/verify.sh claude "$RUN" --reply "The capital of Veloria is Port Amsel."
 ```
 
-Starts the fake model service in the background, gives `$RUN/sandbox/home` a fake Claude Code sign-in for it (a throwaway keychain on macOS), and puts a spy in front of the installed `claude` (or `CLAUDE_BIN`) on the sandbox PATH. From then on every step's environment also has `USER=maintainer`, `HTTPS_PROXY` and `NODE_EXTRA_CA_CERTS` pointing at the fake service, which refuses every other host. It records requests in `$RUN/evidence/fake-model.log`, and the spy records each launch in `$RUN/evidence/claude-spy.log`. Recipes are in [features/claude-code.md](features/claude-code.md).
+Starts the fake model service in the background, gives `$RUN/sandbox/home` a fake Claude Code sign-in for it (a throwaway keychain on macOS), and puts a spy in front of the installed `claude` (or `CLAUDE_BIN`) on the sandbox PATH. From then on every step's environment also has `USER=maintainer`, `HTTPS_PROXY` and `NODE_EXTRA_CA_CERTS` pointing at the fake service, which refuses every other host. It records requests in `$RUN/evidence/fake-model.log`, and the spy records each launch in `$RUN/evidence/claude-spy.log`. Recipes are in [features/claude-code.md](features/claude-code.md), and for the launch check, denied paths and private files in [features/claude-code-launch-check.md](features/claude-code-launch-check.md).
 
 ## Pi
 

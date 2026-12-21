@@ -54,5 +54,5 @@ Recipes:
 - On macOS the sign-in lives in a throwaway login keychain inside `$RUN/sandbox/home`, found through `HOME`; your own keychain is never touched. `claude auth status` looks it up under the account in `USER`, which `verify.sh claude` sets to `maintainer`.
 - Claude Code also calls its own endpoints (profile, MCP servers, event logging); they appear as `other` in `fake-model.log` and are harmless. Count `model` lines, not all lines.
 - Only the newest lines of `fake-model.log` and `claude-spy.log` belong to the step you just ran; note the line count before the step.
-- `claude-spy.log` records every launch of `claude`, including the `--version` and `auth status --json` that each preview and run make. A trial is a block whose `args:` starts with `-p`.
+- `claude-spy.log` records every launch of `claude`, including the `--version` and `auth status --json` that each preview and run make. A trial is a block whose `args:` starts with `-p` and that has no `env: ANTHROPIC_BASE_URL=` line; a `-p` block with one is the launch check before it (claude-code-launch-check.md).
 - CI installs the pinned Claude Code, Pi and Codex CLI with `tools/ci/harnesses.sh DIR` (versions in `tools/ci/harness-versions.env`); `CLAUDE_BIN=DIR/bin/claude verify.sh claude ...` drives that exact version.
