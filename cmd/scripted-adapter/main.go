@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -353,7 +354,7 @@ func replay(fx fixture, requestsPath string, stdin io.Reader, stdout, stderr io.
 		return 1
 	}
 	if run.FakeModel != "" {
-		if err := callFakeModel(run.FakeModel, req.Model); err != nil {
+		if err := callFakeModel(run, req.Model); err != nil {
 			diagnosticln(stderr, "fake model:", err)
 			return 1
 		}
@@ -396,8 +397,24 @@ func runWithHelper(run *runFixture, workspace string, stdout, stderr io.Writer) 
 			return 1
 		}
 	}
-	target := filepath.Join(workspace, run.Helper.File)
-	cmd := exec.Command("/bin/sh", "-c", `i=0; while [ $i -lt 80 ]; do echo tick >> "$1"; i=$((i+1)); sleep 0.025; done`, "helper", target) //nolint:gosec // G204: writes ticks to a test workspace file inside the scripted adapter.
+	root, err := os.OpenRoot(workspace)
+	if err != nil {
+		diagnosticln(stderr, "open helper workspace:", err)
+		return 1
+	}
+	defer func() { _ = root.Close() }()
+	if err := fileio.VerifyDirectory(workspace, root); err != nil {
+		diagnosticln(stderr, err)
+		return 1
+	}
+	file, err := root.OpenFile(run.Helper.File, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	if err != nil {
+		diagnosticln(stderr, "open helper file:", err)
+		return 1
+	}
+	defer func() { _ = file.Close() }()
+	cmd := exec.Command("/bin/sh", "-c", `i=0; while [ $i -lt 80 ]; do echo tick >&3; i=$((i+1)); sleep 0.025; done`)
+	cmd.ExtraFiles = []*os.File{file}
 	if run.Helper.Detached {
 		cmd.SysProcAttr = &unix.SysProcAttr{Setsid: true}
 	}
@@ -440,6 +457,9 @@ func fakeModelClient() (*http.Client, error) {
 	if err != nil {
 		return nil, err
 	}
+	if proxyURL.Scheme != "http" || proxyURL.Hostname() != "127.0.0.1" || proxyURL.Port() == "" {
+		return nil, errors.New("expected a loopback fake model proxy")
+	}
 	caPath := os.Getenv("SSL_CERT_FILE")
 	if caPath == "" {
 		caPath = os.Getenv("NODE_EXTRA_CA_CERTS")
@@ -455,88 +475,166 @@ func fakeModelClient() (*http.Client, error) {
 	return &http.Client{
 		Timeout: 10 * time.Second,
 		Transport: &http.Transport{
-			Proxy:           http.ProxyURL(proxyURL),
+			Proxy: http.ProxyURL(proxyURL),
+			OnProxyConnectResponse: func(_ context.Context, _ *url.URL, _ *http.Request, resp *http.Response) error {
+				if resp.StatusCode == http.StatusBadGateway {
+					return errRefusedHost
+				}
+				return nil
+			},
 			TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
 		},
 	}, nil
 }
 
-func callFakeModel(mode, model string) error {
+func callFakeModel(run *runFixture, model string) error {
 	client, err := fakeModelClient()
 	if err != nil {
 		return err
 	}
-	if model == "" {
-		model = "evalspan-check-model"
-	}
-	doMessages := func(token string) error {
-		payload, _ := json.Marshal(map[string]any{
-			"model":    model,
-			"stream":   false,
-			"messages": []map[string]any{{"role": "user", "content": "check"}},
-		})
-		req, err := http.NewRequest(http.MethodPost, "https://api.anthropic.com/v1/messages", bytes.NewReader(payload))
-		if err != nil {
-			return err
-		}
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer "+token)
-		resp, err := client.Do(req)
-		if err != nil {
-			return err
-		}
-		_, _ = io.Copy(io.Discard, resp.Body)
-		_ = resp.Body.Close()
-		return nil
-	}
-	doRefresh := func(refreshTok string) (string, error) {
-		payload, _ := json.Marshal(map[string]string{"refresh_token": refreshTok})
-		req, err := http.NewRequest(http.MethodPost, "https://console.anthropic.com/v1/oauth/token", bytes.NewReader(payload))
-		if err != nil {
-			return "", err
-		}
-		req.Header.Set("Content-Type", "application/json")
-		resp, err := client.Do(req)
-		if err != nil {
-			return "", err
-		}
-		body, readErr := io.ReadAll(resp.Body)
-		_ = resp.Body.Close()
-		if readErr != nil {
-			return "", readErr
-		}
-		var out struct {
-			AccessToken string `json:"access_token"`
-		}
-		_ = json.Unmarshal(body, &out)
-		return out.AccessToken, nil
-	}
-	switch mode {
-	case "messages":
-		return doMessages("sk-ant-oat01-fake-access-1")
-	case "refresh":
-		tok, err := doRefresh("sk-ant-ort01-fake-refresh-1")
-		if err != nil {
-			return err
-		}
-		return doMessages(tok)
-	case "refresh-reuse":
-		tok, err := doRefresh("sk-ant-ort01-fake-refresh-1")
-		if err != nil {
-			return err
-		}
-		_, _ = doRefresh("sk-ant-ort01-fake-refresh-1")
-		return doMessages(tok)
+	defer client.CloseIdleConnections()
+	token := os.Getenv("ANTHROPIC_AUTH_TOKEN")
+	switch run.FakeModel {
+	case "messages", "cutoff":
+	case "refresh", "refresh-reuse":
+		token, err = refreshShared(client, run.FakeModel == "refresh-reuse")
 	case "no-refresh":
-		return doMessages("sk-ant-oat01-fake-access-expired")
+		token = "expired"
 	case "external-host":
-		resp, err := client.Get("https://example.com/")
-		if err == nil {
-			_, _ = io.Copy(io.Discard, resp.Body)
-			_ = resp.Body.Close()
+		resp, probeErr := client.Get("https://example.com/")
+		if probeErr == nil {
+			return errors.Join(errors.New("unexpected external response"), resp.Body.Close())
 		}
-		return nil
+		if !errors.Is(probeErr, errRefusedHost) {
+			return probeErr
+		}
 	default:
-		return fmt.Errorf("unknown fakeModel mode %q", mode)
+		return fmt.Errorf("unknown fakeModel mode %q", run.FakeModel)
 	}
+	if err != nil {
+		return err
+	}
+	messages := []map[string]any{{"role": "user", "content": "check"}}
+	for range 8 {
+		body, err := postFake(client, "https://api.anthropic.com/v1/messages", token, map[string]any{
+			"model": model, "stream": false, "messages": messages, "tools": []map[string]string{{"name": "scripted"}},
+		})
+		if run.FakeModel == "cutoff" && errors.Is(err, io.ErrUnexpectedEOF) && len(body) > 0 {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var reply struct {
+			Stop    string `json:"stop_reason"`
+			Content []struct {
+				Type, ID, Name string
+				Input          json.RawMessage
+			}
+		}
+		if err := strictjson.DecodeOpen(body, &reply); err != nil {
+			return err
+		}
+		if reply.Stop == "end_turn" {
+			return nil
+		}
+		if reply.Stop != "tool_use" || len(reply.Content) != 1 {
+			return errors.New("expected one tool request")
+		}
+		tool := reply.Content[0]
+		if tool.Type != "tool_use" || tool.ID == "" || tool.Name == "" || len(tool.Input) == 0 {
+			return errors.New("incomplete fake tool response")
+		}
+		placeholder, err := json.Marshal(map[string]string{"$model": tool.Name})
+		if err != nil {
+			return err
+		}
+		for i, ev := range run.Events {
+			run.Events[i] = bytes.ReplaceAll(ev, placeholder, tool.Input)
+		}
+		messages = append(messages, map[string]any{"role": "user", "content": []map[string]string{{"type": "tool_result", "tool_use_id": tool.ID, "content": "done"}}})
+	}
+	return errors.New("too many fake model turns")
 }
+
+func postFake(client *http.Client, endpoint, token string, input any) ([]byte, error) {
+	payload, err := json.Marshal(input)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	body, readErr := io.ReadAll(resp.Body)
+	if err := resp.Body.Close(); err != nil {
+		return nil, errors.Join(err, readErr)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, errors.Join(fmt.Errorf("fake service HTTP %d", resp.StatusCode), readErr)
+	}
+	return body, readErr
+}
+
+func refreshShared(client *http.Client, reuse bool) (_ string, err error) {
+	root, err := os.OpenRoot(filepath.Join(os.Getenv("HOME"), ".claude"))
+	if err != nil {
+		return "", err
+	}
+	defer func() { err = errors.Join(err, root.Close()) }()
+	lock, err := root.Open("check-signin.json")
+	if err != nil {
+		return "", err
+	}
+	defer func() { err = errors.Join(err, lock.Close()) }()
+	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX); err != nil {
+		return "", err
+	}
+	data, err := io.ReadAll(lock)
+	if err != nil {
+		return "", err
+	}
+	var state struct {
+		Access  string `json:"access_token"`
+		Refresh string `json:"refresh_token"`
+	}
+	if err := strictjson.DecodeOpen(data, &state); err != nil {
+		return "", err
+	}
+	if state.Access != "" && !reuse {
+		return state.Access, nil
+	}
+	const endpoint = "https://console.anthropic.com/v1/oauth/token"
+	payload := map[string]string{"refresh_token": state.Refresh}
+	body, err := postFake(client, endpoint, "", payload)
+	if err != nil {
+		return "", err
+	}
+	state.Access, state.Refresh = "", ""
+	if err := strictjson.DecodeOpen(body, &state); err != nil {
+		return "", err
+	}
+	if state.Access == "" || state.Refresh == "" || state.Refresh == payload["refresh_token"] {
+		return "", errors.New("expected rotated fake tokens")
+	}
+	if reuse {
+		_, err := postFake(client, endpoint, "", payload)
+		if err != nil {
+			return "", err
+		}
+	}
+	if err := root.WriteFile("check-signin.json", body, 0o600); err != nil {
+		return "", err
+	}
+	return state.Access, nil
+}
+
+var errRefusedHost = errors.New("fake model proxy refused the host")

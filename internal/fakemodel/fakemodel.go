@@ -40,6 +40,7 @@ type Config struct {
 	Reply        Reply
 	RefreshDelay time.Duration
 	RefuseModel  bool
+	CutOff       bool
 	Command      string
 	Turns        [][]ToolRequest
 	Log          io.Writer
@@ -52,11 +53,15 @@ type Service struct {
 	tls      *tls.Config
 	CAPEM    []byte
 
+	*signIn
+	logMu  sync.Mutex
+	logErr error
+}
+
+type signIn struct {
 	mu               sync.Mutex
 	generation       int
 	openAIGeneration int
-	logMu            sync.Mutex
-	logFailed        bool
 }
 
 func Start(cfg Config) (*Service, error) {
@@ -64,19 +69,33 @@ func Start(cfg Config) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
+	return listen(cfg, &signIn{generation: 1, openAIGeneration: 1}, caPEM, &tls.Config{Certificates: []tls.Certificate{leaf}, MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"}})
+}
+
+func (s *Service) Peer(log io.Writer) (*Service, error) {
+	cfg := s.cfg
+	cfg.Log = log
+	return listen(cfg, s.signIn, s.CAPEM, s.tls)
+}
+
+func listen(cfg Config, auth *signIn, caPEM []byte, config *tls.Config) (*Service, error) {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
 	}
-	s := &Service{cfg: cfg, listener: l, done: make(chan error, 1), CAPEM: caPEM, generation: 1, openAIGeneration: 1,
-		tls: &tls.Config{Certificates: []tls.Certificate{leaf}, MinVersion: tls.VersionTLS12, NextProtos: []string{"http/1.1"}}}
+	s := &Service{cfg: cfg, listener: l, done: make(chan error, 1), CAPEM: caPEM, signIn: auth, tls: config}
 	go func() { s.done <- s.serve() }()
 	return s, nil
 }
 
 func (s *Service) ProxyURL() string { return "http://" + s.listener.Addr().String() }
 
-func (s *Service) Close() error { return s.listener.Close() }
+func (s *Service) Close() error {
+	err := s.listener.Close()
+	s.logMu.Lock()
+	defer s.logMu.Unlock()
+	return errors.Join(err, s.logErr)
+}
 
 func (s *Service) Done() <-chan error { return s.done }
 
@@ -103,13 +122,18 @@ func (s *Service) record(entry map[string]any) bool {
 	line, err := json.Marshal(entry)
 	s.logMu.Lock()
 	defer s.logMu.Unlock()
-	if err == nil && !s.logFailed {
-		_, err = s.cfg.Log.Write(append(line, '\n'))
+	if s.logErr != nil {
+		return false
 	}
-	if err != nil {
-		s.logFailed = true
+	if err == nil {
+		var n int
+		n, err = s.cfg.Log.Write(append(line, '\n'))
+		if err == nil && n != len(line)+1 {
+			err = io.ErrShortWrite
+		}
 	}
-	return !s.logFailed
+	s.logErr = err
+	return err == nil
 }
 
 var unrecorded = map[string]any{"type": "error", "error": map[string]any{"type": "api_error", "message": "the fake model service can no longer record requests, so it answers none"}}
@@ -188,6 +212,15 @@ func (s *Service) proxy(conn net.Conn) {
 			status, contentType, out = jsonReply(http.StatusMisdirectedRequest, map[string]any{"type": "error", "error": map[string]any{"type": "not_found_error", "message": "this tunnel answers only for " + host}})
 		} else {
 			status, contentType, out = s.handle(host, req, body)
+		}
+		if s.cfg.CutOff && status == http.StatusOK && (req.URL.Path == "/v1/messages" || strings.HasSuffix(req.URL.Path, "/responses")) {
+			if _, err := fmt.Fprintf(tlsConn, "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: %d\r\n\r\n", contentType, len(out)); err != nil {
+				return
+			}
+			if _, err := tlsConn.Write(out[:len(out)/2]); err == nil {
+				s.record(map[string]any{"kind": "cut-off"})
+			}
+			return
 		}
 		resp := &http.Response{
 			StatusCode: status, ProtoMajor: 1, ProtoMinor: 1, Request: req,
@@ -268,13 +301,14 @@ func (s *Service) refresh(host string, body []byte, formEncoded bool) (int, stri
 func (s *Service) messages(host string, r *http.Request, body []byte) (int, string, []byte) {
 	s.mu.Lock()
 	authorized := r.Header.Get("Authorization") == "Bearer "+accessToken(s.generation)
+	refreshed := s.generation > 1
 	s.mu.Unlock()
 	req := &struct {
 		Model  *string `json:"model"`
 		Stream *bool   `json:"stream"`
 	}{Stream: new(bool)}
 	decodeErr := json.Unmarshal(body, &req)
-	entry := map[string]any{"kind": "model", "host": host, "authorized": authorized}
+	entry := map[string]any{"kind": "model", "host": host, "authorized": authorized, "refreshed": refreshed}
 	if json.Valid(body) {
 		entry["body"] = json.RawMessage(body)
 	}
@@ -297,13 +331,27 @@ func (s *Service) messages(host string, r *http.Request, body []byte) (int, stri
 		return responses(reply, model, usage)
 	}
 	var scripted messagesRequest
-	_ = json.Unmarshal(body, &scripted)
+	if err := json.Unmarshal(body, &scripted); err != nil {
+		return jsonReply(http.StatusBadRequest, map[string]string{"error": "invalid messages or tools"})
+	}
 	id, requests := turns{requests: s.cfg.Turns}.next(scripted)
+	if len(requests) > 0 && !s.record(map[string]any{"kind": "tools", "issued": requests}) {
+		return jsonReply(http.StatusInternalServerError, unrecorded)
+	}
 	if !*req.Stream {
+		stop := "end_turn"
+		content := []any{map[string]any{"type": "text", "text": reply.Text}}
+		if len(requests) > 0 {
+			stop = "tool_use"
+			content = nil
+			for _, tool := range requests {
+				content = append(content, map[string]any{"type": "tool_use", "id": tool.ID, "name": tool.Name, "input": tool.Input})
+			}
+		}
 		return jsonReply(http.StatusOK, map[string]any{
-			"id": "msg_fake", "type": "message", "role": "assistant", "model": model,
-			"content":     []any{map[string]any{"type": "text", "text": reply.Text}},
-			"stop_reason": "end_turn", "stop_sequence": nil, "usage": usage,
+			"id": id, "type": "message", "role": "assistant", "model": model,
+			"content":     content,
+			"stop_reason": stop, "stop_sequence": nil, "usage": usage,
 		})
 	}
 	return eventStream(messageEvents(id, model, usage, reply.Text, requests))

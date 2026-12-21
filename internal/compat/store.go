@@ -147,15 +147,7 @@ func Find(records []Record, name string) (*Record, bool) {
 	return nil, false
 }
 
-func Save(folder *home.Folder, rec Record) error {
-	return saveRecord(folder, nil, rec)
-}
-
-func SaveRegistered(folder *home.Folder, reg adapter.Registration, rec Record) error {
-	return saveRecord(folder, &reg, rec)
-}
-
-func saveRecord(folder *home.Folder, reg *adapter.Registration, rec Record) error {
+func Save(folder *home.Folder, reg *adapter.Registration, rec Record) error {
 	if err := validateRecord(rec); err != nil {
 		return err
 	}
@@ -172,8 +164,7 @@ func saveRecord(folder *home.Folder, reg *adapter.Registration, rec Record) erro
 		if err != nil {
 			return err
 		}
-		current, ok := adapter.Find(regs, reg.Name)
-		if !ok || current.Program != reg.Program || !slices.Equal(current.Args, reg.Args) {
+		if !reg.Matches(regs) {
 			return adapter.ErrNotRegistered
 		}
 	}
@@ -194,18 +185,6 @@ func saveRecord(folder *home.Folder, reg *adapter.Registration, rec Record) erro
 	}
 	sort.Slice(records, func(i, j int) bool { return records[i].Name < records[j].Name })
 	return writeStore(folder, records)
-}
-
-func Remove(folder *home.Folder, name string) error {
-	if folder == nil {
-		return nil
-	}
-	unlock, err := folder.Lock()
-	if err != nil {
-		return err
-	}
-	defer unlock()
-	return RemoveUnlocked(folder, name)
 }
 
 func RemoveUnlocked(folder *home.Folder, name string) error {

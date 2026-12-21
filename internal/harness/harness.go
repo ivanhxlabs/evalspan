@@ -307,6 +307,7 @@ type Prepared struct {
 	trialTmp      string
 	req           Request
 	SignIn        SignIn
+	StartedAt     time.Time
 	LiveAfterStop bool
 	removed       bool
 }
@@ -565,6 +566,7 @@ func (p *Prepared) Run(ctx context.Context, events io.Writer) error {
 	if err := cmd.Start(); err != nil {
 		return errors.Join(err, writer.Close(), reader.Close(), stop())
 	}
+	p.StartedAt = time.Now()
 	closeErr := writer.Close()
 	scanned := make(chan error, 1)
 	go func() {

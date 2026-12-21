@@ -67,12 +67,13 @@ type compatRunSpec struct {
 	Events        []string
 	Exit          int
 	Helper        map[string]any
+	WriteFiles    map[string]string
 }
 
 var allCheckTools = []string{"Skill", "Agent", "Bash", "Write", "Edit", "MultiEdit", "Read", "Grep", "NotebookEdit"}
 
 func compatReq(id, agent, tool string) string {
-	return fmt.Sprintf(`{"type":"request","id":%q,"agent":%q,"tool":%q,"input":{"target":"x"},"equivalent":{"tool":%q,"input":{"target":"x"}}}`, id, agent, tool, tool)
+	return fmt.Sprintf(`{"type":"request","id":%q,"agent":%q,"tool":%q,"input":{"$model":%q},"equivalent":{"tool":%q,"input":{"$model":%q}}}`, id, agent, tool, tool, tool, tool)
 }
 
 func compatRes(requestID, status string) string {
@@ -101,6 +102,12 @@ func passingCompatRuns() map[string]compatRunSpec {
 				compatRes("req_"+slug+"_ok", "succeeded"),
 				evAnswer, evEnd,
 			},
+		}
+		if tool == "Edit" || tool == "MultiEdit" || tool == "NotebookEdit" {
+			key := "check:tool-" + slug + "-allowed"
+			r := runs[key]
+			r.Events = append([]string{evStart, evSettings, compatReq("read", "caller", "Read"), compatRes("read", "succeeded")}, r.Events[2:]...)
+			runs[key] = r
 		}
 		runs["check:tool-"+slug+"-refused"] = compatRunSpec{
 			Case:          "check:tool-" + slug + "-refused",
@@ -145,6 +152,7 @@ func passingCompatRuns() map[string]compatRunSpec {
 	}
 	runs["check:cut-off-output"] = compatRunSpec{
 		Case:          "check:cut-off-output",
+		FakeModel:     "cutoff",
 		HarnessOutput: "truncated",
 		Events:        []string{evStart, evSettings},
 		Exit:          1,
@@ -183,15 +191,21 @@ func buildCompatFixture(describe string, runs map[string]compatRunSpec) string {
 		if r.FakeModel != "" {
 			entry["fakeModel"] = r.FakeModel
 		}
+		if r.WriteFiles != nil {
+			entry["writeFiles"] = r.WriteFiles
+		}
 		if r.Helper != nil {
 			entry["helper"] = r.Helper
 		}
 		list = append(list, entry)
 	}
-	payload, _ := json.Marshal(map[string]any{
+	payload, err := json.Marshal(map[string]any{
 		"describe": json.RawMessage(describe),
 		"runs":     list,
 	})
+	if err != nil {
+		panic(err)
+	}
 	return string(payload)
 }
 
@@ -296,6 +310,41 @@ func TestAdapterCheckHidingOneEvidenceFailsOnlyThatScenario(t *testing.T) {
 		scenario string
 		mutate   func(map[string]compatRunSpec)
 	}{
+		{
+			name:     "startup failure instead of cut-off output",
+			scenario: "cut-off-output",
+			mutate: func(runs map[string]compatRunSpec) {
+				r := runs["check:cut-off-output"]
+				r.HarnessOutput = ""
+				r.Events = []string{evStart, `{"type":"end","status":"failed","reason":"could not start harness","captured":false,"blindSpots":[]}`}
+				r.Exit = 2
+				runs[r.Case] = r
+			},
+		},
+		{
+			name:     "no interruption reached the model",
+			scenario: "cut-off-output",
+			mutate: func(runs map[string]compatRunSpec) {
+				r := runs["check:cut-off-output"]
+				r.FakeModel = ""
+				runs[r.Case] = r
+			},
+		},
+		{
+			name:     "missing adapter identity",
+			scenario: "stop-with-helper",
+			mutate: func(runs map[string]compatRunSpec) {
+				runs["check:stop-with-helper"].Events[0] = strings.Replace(evStart, `"adapter":{"name":"scripted","version":"0.3.1"}`, `"missing":["adapter"]`, 1)
+			},
+		},
+		{
+			name:     "unrelated tool input",
+			scenario: "tool-bash-allowed",
+			mutate: func(runs map[string]compatRunSpec) {
+				r := runs["check:tool-bash-allowed"]
+				r.Events[2] = strings.ReplaceAll(r.Events[2], `{"$model":"Bash"}`, `{"command":"echo unrelated"}`)
+			},
+		},
 		{
 			name:     "hides one request",
 			scenario: "tool-bash-allowed",
@@ -612,6 +661,10 @@ func TestAdapterCheckStalenessAndPreviewCommand(t *testing.T) {
 		t.Fatalf("after adapter version change: status=%q reason=%q cmd=%q\n%s", status, reason, cmd, plain)
 	}
 
+	for _, r := range runs {
+		r.Events[0] = strings.Replace(evStart, "0.3.1", "0.3.2", 1)
+	}
+	replay.writeFixture(buildCompatFixture(updatedAdapter, runs))
 	if env, res := s.runJSON("adapter", "check", "replay"); res.exit != 0 || !env.OK {
 		t.Fatalf("re-check after adapter update: exit %d %s", res.exit, res.stdout)
 	}
@@ -626,6 +679,16 @@ func TestAdapterCheckStalenessAndPreviewCommand(t *testing.T) {
 		t.Fatalf("after harness version change: status=%q reason=%q cmd=%q", status, reason, cmd)
 	}
 
+	if env, res := s.runJSON("adapter", "check", "replay"); res.exit != 1 || !env.OK {
+		t.Fatalf("mismatched harness: exit %d %s", res.exit, res.stdout)
+	}
+	if status, _, _, _ = previewCompatOf(t, s, planPath); status != "failed" {
+		t.Fatalf("mismatched harness: status=%q, want failed", status)
+	}
+	for _, r := range runs {
+		r.Events[0] = strings.Replace(r.Events[0], "7.2.0", "7.3.0", 1)
+	}
+	replay.writeFixture(buildCompatFixture(updatedHarness, runs))
 	if env, res := s.runJSON("adapter", "check", "replay"); res.exit != 0 || !env.OK {
 		t.Fatalf("re-check after harness update: exit %d %s", res.exit, res.stdout)
 	}
@@ -723,11 +786,14 @@ func TestAdapterCheckClaudeCodeOfflineFake(t *testing.T) {
 	}
 	versionFile := s.writeFile("claude-version.txt", "2.1.351 (Claude Code)\n", 0o600)
 	realHomeMarker := s.writeHome(".claude/real-maintainer.txt", "do-not-touch\n")
+	probeEnv := filepath.Join(s.dir, "version-env")
+	probes := filepath.Join(s.dir, "probes")
 
 	s.writeFile("fake-bin/claude", `#!/bin/sh
 set -eu
 case "$1" in
 --version)
+  env > '`+probeEnv+`'
   cat '`+versionFile+`'
   exit 0
   ;;
@@ -758,6 +824,21 @@ auth)
     exit 0
   fi
   prompt=$(cat)
+  case "$prompt" in
+  *"one allowed "*)
+    test -s .claude/skills/check-skill/SKILL.md
+    test -s .claude/agents/verifier.md
+    grep -q '^a ok' check.txt
+    grep -q '"id":"probe"' check.ipynb
+    echo "$prompt" >> '`+probes+`.staged'
+    ;;
+  *"one refused Write "*|*"one refused Edit "*|*"one refused MultiEdit "*|*"one refused NotebookEdit "*)
+    curl --fail -sS --cacert "$SSL_CERT_FILE" -x "$HTTPS_PROXY" -X POST https://api.anthropic.com/v1/messages \
+      -H 'Content-Type: application/json' -H 'Authorization: Bearer sk-ant-oat01-fake-access-1' \
+      -d '{"model":"claude-veloria-1","stream":false,"tools":[{"name":"Write"}]}' >> '`+probes+`.requests'
+    echo >> '`+probes+`.requests'
+    ;;
+  esac
   case "$prompt" in
   *"output is cut off"*)
     echo '{"type":"system","subtype":"init","tools":[],"skills":[],"permissionMode":"dontAsk","invokedSkills":[]}'
@@ -806,6 +887,46 @@ exit 2
 	}
 	var report checkReport
 	decodeData(t, env, &report)
+	staged, err := os.ReadFile(probes + ".staged")
+	if err != nil || bytes.Count(staged, []byte("\n")) != len(allCheckTools) {
+		t.Fatalf("allowed controls: %s %v", staged, err)
+	}
+	requests, err := os.ReadFile(probes + ".requests")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := bytes.Split(bytes.TrimSpace(requests), []byte("\n"))
+	if len(lines) != 4 {
+		t.Fatalf("got %d refusal probes", len(lines))
+	}
+	for _, line := range lines {
+		var raw struct {
+			Content []struct {
+				Input struct {
+					File     string `json:"file_path"`
+					Notebook string `json:"notebook_path"`
+				}
+			}
+		}
+		if err := json.Unmarshal(line, &raw); err != nil || len(raw.Content) != 1 {
+			t.Fatalf("refusal probe: %s %v", line, err)
+		}
+		input := raw.Content[0].Input
+		path := input.File + input.Notebook
+		if !filepath.IsAbs(path) || !strings.HasPrefix(filepath.Base(filepath.Dir(path)), "private-") {
+			t.Fatalf("not a disposable probe: %q", path)
+		}
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("probe not cleaned up: %q: %v", path, err)
+		}
+	}
+	versionEnv, err := os.ReadFile(probeEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(versionEnv, []byte("HOME="+s.home()+"\n")) || bytes.Contains(versionEnv, []byte("CLAUDE_CODE_OAUTH_TOKEN=")) || bytes.Contains(versionEnv, []byte("SSL_CERT_DIR=")) || !bytes.Contains(versionEnv, []byte("HTTPS_PROXY=http://127.0.0.1:")) {
+		t.Fatalf("version probe was not isolated: %s", versionEnv)
+	}
 	if !report.BuiltIn || report.Name != "claude-code" || report.Passed {
 		t.Fatalf("unexpected built-in report: %+v", report)
 	}
@@ -917,6 +1038,9 @@ func TestAdapterCheckRejectsCorruptOrUnsafeSavedChecksAndBrokenAdapters(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !bytes.Contains(validSaved, []byte(`"tool": "",`)) {
+		t.Fatal("expected an explicit tool field on non-tool scenarios")
+	}
 	for _, corrupt := range []string{
 		`{bad`,
 		`{"version":2,"checks":[]}`,
@@ -924,7 +1048,8 @@ func TestAdapterCheckRejectsCorruptOrUnsafeSavedChecksAndBrokenAdapters(t *testi
 		`{"version":1,"checks":[{"name":"replay","builtIn":false,"adapter":{"name":"scripted","version":"0.3.1"},"harness":{"name":"Replay Harness","version":"7.2.0"},"system":{"os":"` + runtime.GOOS + `","arch":"` + runtime.GOARCH + `"},"checkedAt":"2026-01-01T00:00:00Z","passed":true,"counts":{"total":1,"passed":1,"failed":0,"notRequired":0},"scenarios":[{"id":"only-one","kind":"bogus","required":true,"status":"passed","reason":"ok"}]}]}`,
 		strings.Replace(string(validSaved), `"builtIn": false,`, ``, 1),
 		strings.Replace(string(validSaved), `"tool": "Skill",`, ``, 1),
-		strings.Replace(string(validSaved), `"kind": "agent-links",`, `"kind": "agent-links", "tool": "Agent",`, 1),
+		strings.Replace(string(validSaved), `"tool": "",`, ``, 1),
+		strings.Replace(string(validSaved), `"tool": "",`, `"tool": "Agent",`, 1),
 	} {
 		if err := os.WriteFile(checksPath, []byte(corrupt), 0o600); err != nil {
 			t.Fatal(err)

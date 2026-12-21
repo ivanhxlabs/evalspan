@@ -233,19 +233,15 @@ func adapterCheck(c commandContext) int {
 	var rec compat.Record
 	var extReg *adapter.Registration
 	if spec, ok := builtIn(name); ok {
-		installed, err := spec.Find(c.env.Getenv)
+		if _, err := compat.Load(folder); err != nil {
+			return c.fail(compatSaveError(err))
+		}
+		rec, err = compat.RunBuiltIn(ctx, spec, c.env.Getenv)
 		if err != nil {
 			var p *harness.Problem
 			if errors.As(err, &p) {
 				return c.fail(invalid(p.Code, "%s", p.Message))
 			}
-			return c.fail(internal("harness_unavailable", "%v", err))
-		}
-		if _, err := compat.Load(folder); err != nil {
-			return c.fail(compatSaveError(err))
-		}
-		rec, err = compat.RunBuiltIn(ctx, installed, c.env.Getenv)
-		if err != nil {
 			return c.fail(compatRunError(err))
 		}
 	} else {
@@ -283,13 +279,7 @@ func adapterCheck(c commandContext) int {
 			return c.fail(homeError(err))
 		}
 	}
-	var saveErr error
-	if extReg != nil {
-		saveErr = compat.SaveRegistered(folder, *extReg, rec)
-	} else {
-		saveErr = compat.Save(folder, rec)
-	}
-	if saveErr != nil {
+	if saveErr := compat.Save(folder, extReg, rec); saveErr != nil {
 		if errors.Is(saveErr, adapter.ErrNotRegistered) {
 			return c.fail(compatRunError(saveErr))
 		}

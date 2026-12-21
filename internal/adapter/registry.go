@@ -124,13 +124,17 @@ func loadLocked(h *home.Folder) ([]Registration, func(), error) {
 	return regs, unlock, nil
 }
 
+func (reg Registration) Matches(regs []Registration) bool {
+	current, ok := Find(regs, reg.Name)
+	return ok && current.Program == reg.Program && slices.Equal(current.Args, reg.Args)
+}
+
 func lockRegistration(h *home.Folder, reg Registration) (func(), error) {
 	regs, unlock, err := loadLocked(h)
 	if err != nil {
 		return nil, err
 	}
-	current, ok := Find(regs, reg.Name)
-	if !ok || current.Program != reg.Program || !slices.Equal(current.Args, reg.Args) {
+	if !reg.Matches(regs) {
 		unlock()
 		return nil, ErrNotRegistered
 	}

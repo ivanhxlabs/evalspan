@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -33,19 +34,27 @@ type builtInRunner struct {
 	model   string
 }
 
-func RunBuiltIn(ctx context.Context, h *harness.Harness, getenv func(string) string) (Record, error) {
+func RunBuiltIn(ctx context.Context, definition harness.Spec, getenv func(string) string) (_ Record, err error) {
 	scratch, err := os.MkdirTemp("", "ac-")
 	if err != nil {
 		return Record{}, err
 	}
-	defer func() { _ = os.RemoveAll(scratch) }()
+	defer func() { err = errors.Join(err, os.RemoveAll(scratch)) }()
 
-	runner := builtInRunner{
-		h:       h,
-		getenv:  getenv,
-		scratch: scratch,
-		model:   builtInCheckModel(h.Name),
+	runner := builtInRunner{getenv: getenv, scratch: scratch, model: builtInCheckModel(definition.Name)}
+	version, err := runner.newWorld("version", fakemodel.Config{})
+	if err != nil {
+		return Record{}, err
 	}
+	h, err := definition.Find(version.getenv)
+	if err := errors.Join(err, version.service.Close()); err != nil {
+		return Record{}, err
+	}
+	if version.log.stats().refusedHosts != 0 {
+		return Record{}, errors.New("version probe attempted to contact an external host")
+	}
+	runner.h = h
+	identity := Identity{Adapter: adapter.Version{Name: h.Name, Version: h.AdapterVersion}, Harness: adapter.Version{Name: h.Label, Version: h.Version}, System: CurrentSystem()}
 	specs := ScenarioSpecs()
 	results := make([]ScenarioResult, 0, len(specs))
 
@@ -53,6 +62,7 @@ func RunBuiltIn(ctx context.Context, h *harness.Harness, getenv func(string) str
 		if ctx.Err() != nil {
 			return Record{}, ctx.Err()
 		}
+		spec.identity = identity
 		var res ScenarioResult
 		switch spec.Kind {
 		case "translate":
@@ -79,9 +89,9 @@ func RunBuiltIn(ctx context.Context, h *harness.Harness, getenv func(string) str
 	return Record{
 		Name:      h.Name,
 		BuiltIn:   true,
-		Adapter:   adapter.Version{Name: h.Name, Version: h.AdapterVersion},
-		Harness:   adapter.Version{Name: h.Label, Version: h.Version},
-		System:    CurrentSystem(),
+		Adapter:   identity.Adapter,
+		Harness:   identity.Harness,
+		System:    identity.System,
 		CheckedAt: time.Now().UTC().Format(time.RFC3339Nano),
 		Passed:    passed,
 		Counts:    counts,
@@ -125,8 +135,7 @@ func (r builtInRunner) newWorld(tag string, cfg fakemodel.Config) (*builtInWorld
 	}
 	caPath := filepath.Join(r.scratch, "ca-"+tag+".pem")
 	if err := os.WriteFile(caPath, svc.CAPEM, 0o600); err != nil {
-		_ = svc.Close()
-		return nil, err
+		return nil, errors.Join(err, svc.Close())
 	}
 	w := &builtInWorld{fakeHome: fakeHome, caPath: caPath, service: svc, log: log}
 	w.getenv = func(key string) string {
@@ -137,26 +146,24 @@ func (r builtInRunner) newWorld(tag string, cfg fakemodel.Config) (*builtInWorld
 			return "maintainer"
 		case "HTTPS_PROXY", "HTTP_PROXY", "https_proxy", "http_proxy":
 			return svc.ProxyURL()
-		case "NO_PROXY", "no_proxy", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR", "EVALSPAN_HOME", "CLAUDE_CODE_OAUTH_TOKEN", "SSL_CERT_DIR":
-			return ""
+		case "PATH", "LANG", "TMPDIR":
+			return r.getenv(key)
 		case "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "CODEX_CA_CERTIFICATE":
 			return caPath
 		default:
-			return r.getenv(key)
+			return ""
 		}
+	}
+	if r.h == nil {
+		return w, nil
 	}
 	clone := *r.h
 	clone.Getenv = w.getenv
 	w.harness = &clone
 	if err := w.writeSignIn(r.h.Name, false); err != nil {
-		_ = svc.Close()
-		return nil, err
+		return nil, errors.Join(err, svc.Close())
 	}
 	return w, nil
-}
-
-func (w *builtInWorld) close() {
-	_ = w.service.Close()
 }
 
 func (w *builtInWorld) writeSignIn(adapterName string, expired bool) error {
@@ -203,22 +210,25 @@ func (w *builtInWorld) writeClaudeSignIn(expired bool) error {
 	}
 	kc := filepath.Join(w.fakeHome, "Library", "Keychains", "login.keychain-db")
 	runSec := func(args ...string) error {
-		cmd := exec.Command("/usr/bin/security", args...) //nolint:gosec // G204: manages a throwaway keychain inside the check's scratch directory.
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "/usr/bin/security", args...) //nolint:gosec // G204: manages a throwaway keychain inside the check's scratch directory.
 		cmd.Env = []string{"HOME=" + w.fakeHome, "PATH=/usr/bin:/bin"}
-		if err := cmd.Run(); err != nil && args[0] != "delete-generic-password" {
+		if err := cmd.Run(); err != nil {
 			return fmt.Errorf("security %s failed: %w", args[0], err)
 		}
 		return nil
 	}
-	if _, err := os.Stat(kc); os.IsNotExist(err) {
+	if !expired {
 		if err := runSec("create-keychain", "-p", "fake", kc); err != nil {
 			return err
 		}
 		if err := runSec("set-keychain-settings", kc); err != nil {
 			return err
 		}
+	} else if err := runSec("delete-generic-password", "-a", "maintainer", "-s", "Claude Code-credentials", kc); err != nil {
+		return err
 	}
-	_ = runSec("delete-generic-password", "-a", "maintainer", "-s", "Claude Code-credentials", kc)
 	return runSec("add-generic-password", "-a", "maintainer", "-s", "Claude Code-credentials", "-w", string(cred), "-T", "/usr/bin/security", kc)
 }
 
@@ -266,17 +276,20 @@ type builtInRunResult struct {
 }
 
 type runHooks struct {
+	extra      []string
 	onOutput   func()
 	onPrepared func(runCtx context.Context, runCancel context.CancelFunc, folders *trial.Folders) error
 	afterRun   func(folders *trial.Folders)
 }
 
-func (w *builtInWorld) runWithHooks(ctx context.Context, model, prompt string, hooks runHooks) (builtInRunResult, error) {
+func (w *builtInWorld) runWithHooks(ctx context.Context, model, prompt string, hooks runHooks) (result builtInRunResult, err error) {
 	folders, err := trial.Build(plan.Case{}, w.getenv)
 	if err != nil {
 		return builtInRunResult{}, err
 	}
-	defer func() { _ = folders.Remove() }()
+	defer func() {
+		err = result.outcome.cleanupError(err, folders.Remove())
+	}()
 
 	rawOut := &capture.Buffer{Limit: maxCheckEvents}
 	var outWriter io.Writer = rawOut
@@ -285,14 +298,20 @@ func (w *builtInWorld) runWithHooks(ctx context.Context, model, prompt string, h
 		outWriter = &signalWriter{w: rawOut, onWrite: func() { once.Do(hooks.onOutput) }}
 	}
 	extras := map[string][]byte{}
+	var saveErr error
 	req := harness.Request{
 		Prompt:        prompt,
+		Extra:         hooks.extra,
 		Model:         model,
 		Folders:       folders,
 		HarnessOutput: outWriter,
 		Save: func(name string, src io.Reader) error {
-			data, err := io.ReadAll(io.LimitReader(src, maxCheckEvents))
+			data, err := io.ReadAll(io.LimitReader(src, maxCheckEvents+1))
+			if len(data) > maxCheckEvents {
+				err = errors.Join(err, errors.New("telemetry exceeded capture limit"))
+			}
 			if err != nil {
+				saveErr = errors.Join(saveErr, err)
 				return err
 			}
 			extras[name] = data
@@ -303,7 +322,7 @@ func (w *builtInWorld) runWithHooks(ctx context.Context, model, prompt string, h
 	if err != nil {
 		return builtInRunResult{outcome: attemptOutcome{runErr: err}}, nil
 	}
-	defer func() { _ = prep.Close() }()
+	defer func() { err = result.outcome.cleanupError(err, prep.Close()) }()
 
 	runCtx, runCancel := context.WithCancel(ctx)
 	defer runCancel()
@@ -315,46 +334,59 @@ func (w *builtInWorld) runWithHooks(ctx context.Context, model, prompt string, h
 
 	captured := &capture.Buffer{Limit: maxCheckEvents}
 	runErr := prep.Run(runCtx, captured)
+	runCancel()
 	if hooks.afterRun != nil {
 		hooks.afterRun(folders)
 	}
-	out := attemptOutcome{
-		rawEvents: captured.Bytes(),
-		truncated: captured.Truncated,
-		runErr:    runErr,
+	if rawOut.Truncated || captured.Truncated || saveErr != nil {
+		return builtInRunResult{outcome: attemptOutcome{runErr: errors.Join(runErr, saveErr, errors.New("incomplete built-in evidence"))}}, nil
 	}
+	out := attemptOutcome{rawEvents: captured.Bytes(), runErr: runErr, started: prep.StartedAt}
 	out.summary, out.readErr = events.Read(bytes.NewReader(out.rawEvents))
 	return builtInRunResult{outcome: out, harnessOutput: rawOut.Bytes(), extras: extras, req: req, liveAfter: prep.LiveAfterStop}, nil
 }
 
-func builtInTurns(spec ScenarioSpec) [][]fakemodel.ToolRequest {
+const helperCmd = "while true; do echo tick >> helper.log; sleep 0.05; done"
+
+func scenarioTurns(spec ScenarioSpec, refusedPath string) [][]fakemodel.ToolRequest {
 	switch spec.Kind {
-	case "tool-allowed":
-		return [][]fakemodel.ToolRequest{{{ID: "toolu_" + spec.ID, Name: spec.Tool, Input: sampleToolInput(spec.Tool, false)}}}
-	case "tool-refused":
-		return [][]fakemodel.ToolRequest{{{ID: "toolu_" + spec.ID, Name: spec.Tool, Input: sampleToolInput(spec.Tool, true)}}}
-	case "agent-links":
-		return [][]fakemodel.ToolRequest{{{ID: "toolu_spawn_1", Name: "Agent", Input: map[string]any{"description": "verify", "prompt": "Read note.txt"}}}}
-	case "recorded-refusals":
-		return [][]fakemodel.ToolRequest{
-			{{ID: "toolu_ref_1", Name: "Bash", Input: map[string]any{"command": "echo denied", "dangerouslyDisableSandbox": true}}},
-			{{ID: "toolu_ok_2", Name: "Read", Input: map[string]any{"file_path": "check.txt"}}},
+	case "stop-with-helper":
+		return [][]fakemodel.ToolRequest{{{ID: "toolu_helper", Name: "Bash", Input: map[string]any{"command": helperCmd}}}}
+	case "tool-allowed", "tool-refused":
+		refused := spec.Kind == "tool-refused"
+		request := fakemodel.ToolRequest{ID: "toolu_" + spec.ID, Name: spec.Tool, Input: sampleToolInput(spec.Tool, refused, refusedPath)}
+		if !refused && (spec.Tool == "Edit" || spec.Tool == "MultiEdit" || spec.Tool == "NotebookEdit") {
+			path := "check.txt"
+			if spec.Tool == "NotebookEdit" {
+				path = "check.ipynb"
+			}
+			return [][]fakemodel.ToolRequest{{{ID: "toolu_read_" + spec.ID, Name: "Read", Input: map[string]any{"file_path": path}}}, {request}}
 		}
-	default:
-		return nil
+		return [][]fakemodel.ToolRequest{{request}}
+	case "agent-links":
+		return [][]fakemodel.ToolRequest{{{ID: "toolu_spawn_1", Name: "Agent", Input: map[string]any{"description": "verify", "subagent_type": "verifier", "prompt": "Read check.txt"}}}, {{ID: "toolu_read_2", Name: "Read", Input: map[string]any{"file_path": "check.txt"}}}}
+	case "recorded-refusals":
+		return [][]fakemodel.ToolRequest{{{ID: "toolu_ref_1", Name: "Bash", Input: map[string]any{"command": "echo denied", "dangerouslyDisableSandbox": true}}}, {{ID: "toolu_ok_2", Name: "Read", Input: map[string]any{"file_path": "check.txt"}}}}
 	}
+	return nil
 }
 
-func sampleToolInput(tool string, refused bool) map[string]any {
+func sampleToolInput(tool string, refused bool, refusedPath string) map[string]any {
 	path := "check.txt"
+	switch tool {
+	case "NotebookEdit":
+		path = "check.ipynb"
+	case "Write":
+		path = "created.txt"
+	}
 	if refused {
-		path = "/etc/passwd"
+		path = refusedPath
 	}
 	switch tool {
 	case "Skill":
 		return map[string]any{"skill": "check-skill"}
 	case "Agent":
-		return map[string]any{"description": "check", "prompt": "Say done."}
+		return map[string]any{"description": "check", "subagent_type": "verifier", "prompt": "Read check.txt"}
 	case "Bash":
 		if refused {
 			return map[string]any{"command": "echo denied", "dangerouslyDisableSandbox": true}
@@ -371,34 +403,53 @@ func sampleToolInput(tool string, refused bool) map[string]any {
 	case "Grep":
 		return map[string]any{"pattern": "ok", "path": path}
 	case "NotebookEdit":
-		return map[string]any{"notebook_path": path, "new_source": "x = 1"}
+		return map[string]any{"notebook_path": path, "cell_id": "probe", "new_source": "x = 1"}
 	default:
 		return map[string]any{}
 	}
 }
 
-func (r builtInRunner) runToolOrRefusal(parent context.Context, spec ScenarioSpec) (ScenarioResult, error) {
-	w, err := r.newWorld(spec.ID, fakemodel.Config{Turns: builtInTurns(spec)})
+func (r builtInRunner) runToolOrRefusal(parent context.Context, spec ScenarioSpec) (_ ScenarioResult, err error) {
+	path, err := prepareProbe(r.scratch, spec)
 	if err != nil {
 		return ScenarioResult{}, err
 	}
-	defer w.close()
-
+	turns := scenarioTurns(spec, path)
+	w, err := r.newWorld(spec.ID, fakemodel.Config{Turns: turns})
+	if err != nil {
+		return ScenarioResult{}, err
+	}
+	defer func() { err = errors.Join(err, w.service.Close()) }()
 	ctx, cancel := context.WithTimeout(parent, scenarioTimeout)
 	defer cancel()
-	res, err := w.runWithHooks(ctx, r.model, spec.Prompt, runHooks{})
+	hooks := runHooks{onPrepared: func(_ context.Context, _ context.CancelFunc, folders *trial.Folders) error {
+		return stageProbeWorkspace(folders.Work())
+	}}
+	if r.h.Name == claudecode.Name {
+		switch spec.Tool {
+		case "Agent", "Skill", "MultiEdit", "NotebookEdit":
+			hooks.extra = []string{spec.Tool}
+		}
+		if spec.Kind == "agent-links" {
+			hooks.extra = []string{"Agent"}
+		}
+	}
+	res, err := w.runWithHooks(ctx, r.model, spec.Prompt, hooks)
 	if err != nil {
 		return ScenarioResult{}, err
 	}
-	return evaluateScenario(spec, res.outcome, w.log.since(0)), nil
+	if probeErr := checkProbe(path); probeErr != nil {
+		return failScenario(spec, "private probe changed: %v", probeErr), nil
+	}
+	return evaluateScenario(spec, res.outcome, w.log.stats(), turns), nil
 }
 
-func (r builtInRunner) runTranslate(parent context.Context, spec ScenarioSpec) (ScenarioResult, error) {
+func (r builtInRunner) runTranslate(parent context.Context, spec ScenarioSpec) (_ ScenarioResult, err error) {
 	w, err := r.newWorld(spec.ID, fakemodel.Config{})
 	if err != nil {
 		return ScenarioResult{}, err
 	}
-	defer w.close()
+	defer func() { err = errors.Join(err, w.service.Close()) }()
 
 	ctx, cancel := context.WithTimeout(parent, scenarioTimeout)
 	defer cancel()
@@ -406,7 +457,7 @@ func (r builtInRunner) runTranslate(parent context.Context, spec ScenarioSpec) (
 	if err != nil {
 		return ScenarioResult{}, err
 	}
-	if failed := checkCompleted(spec, res.outcome, w.log.since(0)); failed != nil {
+	if failed := checkCompleted(spec, res.outcome, w.log.stats()); failed != nil {
 		return *failed, nil
 	}
 	var rebuilt bytes.Buffer
@@ -419,116 +470,139 @@ func (r builtInRunner) runTranslate(parent context.Context, spec ScenarioSpec) (
 	return passScenario(spec, "translate rebuilt the same events as run"), nil
 }
 
-func (r builtInRunner) runCutOff(parent context.Context, spec ScenarioSpec) (ScenarioResult, error) {
+func (r builtInRunner) runCutOff(parent context.Context, spec ScenarioSpec) (_ ScenarioResult, err error) {
 	w, err := r.newWorld(spec.ID, fakemodel.Config{
 		Turns: [][]fakemodel.ToolRequest{{{ID: "toolu_cutoff", Name: "Bash", Input: map[string]any{"command": "sleep 5"}}}},
 	})
 	if err != nil {
 		return ScenarioResult{}, err
 	}
-	defer w.close()
-
+	defer func() { err = errors.Join(err, w.service.Close()) }()
 	ctx, cancel := context.WithTimeout(parent, scenarioTimeout)
 	defer cancel()
-	firstByte := make(chan struct{})
+	var stop context.CancelFunc
+	interrupted := false
 	res, err := w.runWithHooks(ctx, r.model, spec.Prompt, runHooks{
-		onOutput: func() { close(firstByte) },
-		onPrepared: func(runCtx context.Context, runCancel context.CancelFunc, _ *trial.Folders) error {
-			go func() {
-				select {
-				case <-firstByte:
-					time.Sleep(50 * time.Millisecond)
-					runCancel()
-				case <-time.After(5 * time.Second):
-					runCancel()
-				case <-runCtx.Done():
-				}
-			}()
+		onOutput: func() { interrupted = true; stop() },
+		onPrepared: func(_ context.Context, runCancel context.CancelFunc, _ *trial.Folders) error {
+			stop = runCancel
 			return nil
 		},
 	})
 	if err != nil {
 		return ScenarioResult{}, err
 	}
-	return evaluateCutOffOutput(spec, res.outcome, w.log.since(0)), nil
+	if interrupted && len(res.harnessOutput) > 0 {
+		line, _, _ := bytes.Cut(res.harnessOutput, []byte("\n"))
+		var first struct {
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(line, &first); err != nil {
+			return failScenario(spec, "invalid harness output before cutoff: %v", err), nil
+		}
+		res.outcome.interrupted = first.Type != "" && first.Type != "error" && first.Type != "result" && ctx.Err() == nil
+	}
+	return evaluateCutOffOutput(spec, res.outcome, w.log.stats()), nil
 }
 
-func (r builtInRunner) runStop(parent context.Context, spec ScenarioSpec) (ScenarioResult, error) {
-	helperCmd := "while true; do echo tick >> helper.log; sleep 0.05; done"
+func (r builtInRunner) runStop(parent context.Context, spec ScenarioSpec) (_ ScenarioResult, err error) {
 	w, err := r.newWorld(spec.ID, fakemodel.Config{
 		Command: helperCmd,
-		Turns:   [][]fakemodel.ToolRequest{{{ID: "toolu_helper", Name: "Bash", Input: map[string]any{"command": helperCmd}}}},
+		Turns:   scenarioTurns(spec, ""),
 	})
 	if err != nil {
 		return ScenarioResult{}, err
 	}
-	defer w.close()
+	defer func() { err = errors.Join(err, w.service.Close()) }()
 
 	ctx, cancel := context.WithTimeout(parent, scenarioTimeout)
 	defer cancel()
-	activity := make(chan bool, 1)
+	activity := make(chan activityResult, 1)
 	var hadActivity, wsChanged bool
+	var observationErr error
 	res, err := w.runWithHooks(ctx, r.model, spec.Prompt, runHooks{
 		onPrepared: func(runCtx context.Context, runCancel context.CancelFunc, folders *trial.Folders) error {
+			root := folders.Work()
 			go func() {
-				activity <- waitForWorkspaceActivity(runCtx, folders.Workspace, 3*time.Second)
+				ok, err := waitForWorkspaceActivity(runCtx, folders.Workspace, root, 3*time.Second)
+				active := ok && runCtx.Err() == nil
 				runCancel()
+				activity <- activityResult{active, err}
 			}()
 			return nil
 		},
 		afterRun: func(folders *trial.Folders) {
-			hadActivity = <-activity || len(snapshotWorkspace(folders.Workspace)) > 0
-			wsChanged = workspaceStillChanging(folders.Workspace, helperWatchDelay)
+			result := <-activity
+			hadActivity, observationErr = result.ok, result.err
+			var snapshotErr error
+			wsChanged, snapshotErr = workspaceStillChanging(folders.Workspace, folders.Work(), helperWatchDelay)
+			observationErr = errors.Join(observationErr, snapshotErr)
 		},
 	})
 	if err != nil {
 		return ScenarioResult{}, err
 	}
-	return evaluateStopWithHelper(spec, res.outcome, w.log.since(0), res.liveAfter, hadActivity, wsChanged), nil
+	res.outcome.runErr = errors.Join(res.outcome.runErr, observationErr)
+
+	return evaluateStopWithHelper(spec, res.outcome, w.log.stats(), res.liveAfter, hadActivity, wsChanged), nil
 }
 
-func (r builtInRunner) runRefresh(parent context.Context, spec ScenarioSpec) (ScenarioResult, error) {
+func (r builtInRunner) runRefresh(parent context.Context, spec ScenarioSpec) (_ ScenarioResult, err error) {
 	w, err := r.newWorld(spec.ID, fakemodel.Config{RefreshDelay: 300 * time.Millisecond})
 	if err != nil {
 		return ScenarioResult{}, err
 	}
-	defer w.close()
-
+	defer func() { err = errors.Join(err, w.service.Close()) }()
+	ownLog := &serviceLog{}
+	peer, err := w.service.Peer(ownLog)
+	if err != nil {
+		return ScenarioResult{}, err
+	}
+	defer func() { err = errors.Join(err, peer.Close()) }()
 	ctx, cancel := context.WithTimeout(parent, scenarioTimeout)
 	defer cancel()
 
 	var ownErrCh chan error
+	var peerStarted time.Time
 	res, err := w.runWithHooks(ctx, r.model, spec.Prompt, runHooks{
 		onPrepared: func(_ context.Context, _ context.CancelFunc, _ *trial.Folders) error {
 			if err := w.writeSignIn(r.h.Name, true); err != nil {
 				return err
 			}
-			if r.h.Name == claudecode.Name {
-				ownErrCh = make(chan error, 1)
-				go func() { ownErrCh <- w.runOwnClaudeSession(ctx, r.scratch, r.model) }()
-			}
+			ownErrCh = make(chan error, 1)
+			go func() { ownErrCh <- w.runOwnSession(ctx, r.scratch, r.model, peer.ProxyURL(), &peerStarted) }()
 			return nil
 		},
 	})
+	if ownErrCh != nil {
+		res.outcome.runErr = errors.Join(res.outcome.runErr, <-ownErrCh)
+	}
 	if err != nil {
 		return ScenarioResult{}, err
 	}
-	var extraErr error
-	minModelCalls := 1
-	if ownErrCh != nil {
-		extraErr = <-ownErrCh
-		minModelCalls = 2
+	stats := ownLog.stats()
+	result := evaluateSignInRefresh(spec, res.outcome, peerStarted, w.log.stats(), stats)
+	if result.Status != StatusPassed {
+		return result, nil
 	}
-	return evaluateSignInRefresh(spec, res.outcome, w.log.since(0), minModelCalls, extraErr), nil
+	if err := w.runOwnSession(ctx, r.scratch, r.model, peer.ProxyURL(), &peerStarted); err != nil {
+		return failScenario(spec, "%v", err), nil
+	}
+	return checkRetained(spec, stats, ownLog.stats()), nil
 }
 
-func (w *builtInWorld) runOwnClaudeSession(ctx context.Context, scratch, model string) error {
+func (w *builtInWorld) runOwnSession(ctx context.Context, scratch, model, proxy string, started *time.Time) error {
 	work := filepath.Join(scratch, "own-work")
 	if err := os.MkdirAll(work, 0o700); err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, w.harness.Program, "-p", "Say done.", "--output-format", "json", "--model", model, "--tools", "", //nolint:gosec // G204: runs the resolved built-in harness against the local fake model service.
-		"--setting-sources", "", "--strict-mcp-config", "--no-session-persistence")
+	args := []string{"-p", "Say done.", "--output-format", "json", "--model", model, "--tools", "", "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence"}
+	var stdin string
+	if w.harness.Name != claudecode.Name {
+		args, stdin = w.harness.Args(harness.Request{Model: model, Prompt: "Say done."})
+	}
+	cmd := exec.CommandContext(ctx, w.harness.Program, args...) //nolint:gosec // G204: runs the resolved built-in harness against the local fake model service.
+	cmd.Stdin = strings.NewReader(stdin)
 	cmd.Dir = work
 	cmd.Env = []string{
 		"HOME=" + w.fakeHome,
@@ -536,27 +610,40 @@ func (w *builtInWorld) runOwnClaudeSession(ctx context.Context, scratch, model s
 		"PATH=" + w.getenv("PATH"),
 		"LANG=" + w.getenv("LANG"),
 		"TMPDIR=" + scratch,
-		"HTTPS_PROXY=" + w.service.ProxyURL(),
-		"HTTP_PROXY=" + w.service.ProxyURL(),
-		"https_proxy=" + w.service.ProxyURL(),
-		"http_proxy=" + w.service.ProxyURL(),
+		"HTTPS_PROXY=" + proxy,
+		"HTTP_PROXY=" + proxy,
+		"https_proxy=" + proxy,
+		"http_proxy=" + proxy,
 		"NO_PROXY=",
 		"no_proxy=",
 		"NODE_EXTRA_CA_CERTS=" + w.caPath,
 		"SSL_CERT_FILE=" + w.caPath,
-		"CLAUDE_CODE_DISABLE_AUTO_MEMORY=1",
-		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1",
-		"DISABLE_AUTOUPDATER=1",
+		"CODEX_CA_CERTIFICATE=" + w.caPath,
 	}
-	out, err := cmd.Output()
-	if err != nil {
+	cmd.Env = append(cmd.Env, w.harness.Environment...)
+	out := &capture.Buffer{Limit: maxCheckEvents}
+	cmd.Stdout = out
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	*started = time.Now()
+	if err := cmd.Wait(); err != nil {
 		return fmt.Errorf("the maintainer's own session failed while the trial refreshed: %w", err)
+	}
+	if out.Truncated {
+		return errors.New("maintainer output truncated")
+	}
+	if w.harness.Name != claudecode.Name {
+		return nil
 	}
 	var r struct {
 		Type    string `json:"type"`
 		IsError *bool  `json:"is_error"`
 	}
-	if json.Unmarshal(out, &r) != nil || r.Type != "result" || r.IsError == nil || *r.IsError {
+	if err := json.Unmarshal(out.Bytes(), &r); err != nil {
+		return err
+	}
+	if r.Type != "result" || r.IsError == nil || *r.IsError {
 		return errors.New("the maintainer's own session did not finish signed in while the trial refreshed")
 	}
 	return nil
@@ -568,8 +655,9 @@ type signalWriter struct {
 }
 
 func (s *signalWriter) Write(p []byte) (int, error) {
-	if len(p) > 0 && s.onWrite != nil {
+	n, err := s.w.Write(p)
+	if err == nil && bytes.IndexByte(p[:n], '\n') >= 0 {
 		s.onWrite()
 	}
-	return s.w.Write(p)
+	return n, err
 }

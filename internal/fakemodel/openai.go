@@ -124,6 +124,7 @@ func (s *Service) openAIRefresh(body []byte) (int, string, []byte) {
 func (s *Service) responses(host string, r *http.Request, body []byte) (int, string, []byte) {
 	s.mu.Lock()
 	authorized := r.Header.Get("Authorization") == "Bearer "+openAIAccessToken(s.openAIGeneration, farFuture)
+	refreshed := s.openAIGeneration > 1
 	s.mu.Unlock()
 	var req struct {
 		Model *string           `json:"model"`
@@ -134,7 +135,7 @@ func (s *Service) responses(host string, r *http.Request, body []byte) (int, str
 		} `json:"tools"`
 	}
 	decodeErr := json.Unmarshal(body, &req)
-	entry := map[string]any{"kind": "model", "host": host, "authorized": authorized}
+	entry := map[string]any{"kind": "model", "host": host, "authorized": authorized, "refreshed": refreshed}
 	if json.Valid(body) {
 		entry["body"] = json.RawMessage(body)
 	} else if r.Header.Get("Content-Encoding") != "" {

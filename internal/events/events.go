@@ -75,20 +75,22 @@ var schemas = map[string]map[string]validator{
 }
 
 type Summary struct {
-	Counts     map[string]int
-	Answer     *string
-	Model      string
-	Settings   *Settings
-	Usage      *Usage
-	Agents     []Agent
-	Requests   []Request
-	Results    []Result
-	Refusals   []Refusal
-	BlindSpots *[]string
-	Ended      bool
-	EndStatus  string
-	EndReason  string
-	Captured   *bool
+	Contract         int
+	Adapter, Harness adapter.Version
+	Counts           map[string]int
+	Answer           *string
+	Model            string
+	Settings         *Settings
+	Usage            *Usage
+	Agents           []Agent
+	Requests         []Request
+	Results          []Result
+	Refusals         []Refusal
+	BlindSpots       *[]string
+	Ended            bool
+	EndStatus        string
+	EndReason        string
+	Captured         *bool
 }
 
 type Agent struct {
@@ -229,6 +231,7 @@ func Read(r io.Reader) (Summary, error) {
 
 		var event struct {
 			Contract                   *int
+			Adapter, Harness           adapter.Version
 			Model, ID, Name, CreatedBy *string
 			Request, Text, Tool        *string
 			Agent                      *string
@@ -270,6 +273,10 @@ func Read(r io.Reader) (Summary, error) {
 		}
 		switch kind {
 		case "start":
+			summary.Adapter, summary.Harness = event.Adapter, event.Harness
+			if event.Contract != nil {
+				summary.Contract = *event.Contract
+			}
 			if event.Contract != nil && *event.Contract != adapter.ContractVersion {
 				return fail("(start) reports contract %d, and this EvalSpan speaks only %d", *event.Contract, adapter.ContractVersion)
 			}

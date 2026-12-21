@@ -21,6 +21,7 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/capture"
 	"github.com/ivanhxlabs/evalspan/internal/events"
 	"github.com/ivanhxlabs/evalspan/internal/fakemodel"
+	"github.com/ivanhxlabs/evalspan/internal/fileio"
 	"github.com/ivanhxlabs/evalspan/internal/harness"
 	"github.com/ivanhxlabs/evalspan/internal/home"
 	"github.com/ivanhxlabs/evalspan/internal/plan"
@@ -39,11 +40,14 @@ const (
 var defaultFakeReply = fakemodel.Reply{Text: "Port Amsel", InputTokens: 5, OutputTokens: 3}
 
 type logEntry struct {
-	Kind       string `json:"kind"`
-	Host       string `json:"host"`
-	Authorized bool   `json:"authorized"`
-	Accepted   bool   `json:"accepted"`
-	Error      string `json:"error"`
+	Kind       string                  `json:"kind"`
+	Time       time.Time               `json:"time"`
+	Started    time.Time               `json:"started"`
+	Error      string                  `json:"error"`
+	Authorized bool                    `json:"authorized"`
+	Accepted   bool                    `json:"accepted"`
+	Refreshed  bool                    `json:"refreshed"`
+	Issued     []fakemodel.ToolRequest `json:"issued"`
 }
 
 type serviceLog struct {
@@ -59,41 +63,49 @@ func (l *serviceLog) Write(p []byte) (int, error) {
 			continue
 		}
 		var e logEntry
-		if json.Unmarshal(line, &e) == nil {
-			l.entries = append(l.entries, e)
+		if err := json.Unmarshal(line, &e); err != nil {
+			return 0, fmt.Errorf("decode fake model log: %w", err)
 		}
+		l.entries = append(l.entries, e)
 	}
 	return len(p), nil
 }
 
-func (l *serviceLog) mark() int {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return len(l.entries)
-}
-
 type logStats struct {
-	authorizedModel int
-	acceptedRefresh int
-	rejectedRefresh int
-	refusedHosts    int
+	issued             []fakemodel.ToolRequest
+	cutOff             bool
+	refreshedModel     int
+	accepted, rejected logEntry
+	authorizedModel    int
+	acceptedRefresh    int
+	rejectedRefresh    int
+	refusedHosts       int
 }
 
-func (l *serviceLog) since(offset int) logStats {
+func (l *serviceLog) stats() logStats {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	var s logStats
-	for _, e := range l.entries[offset:] {
+	for _, e := range l.entries {
 		switch e.Kind {
+		case "tools":
+			s.issued = append(s.issued, e.Issued...)
+		case "cut-off":
+			s.cutOff = true
 		case "model":
 			if e.Authorized {
 				s.authorizedModel++
+				if e.Refreshed {
+					s.refreshedModel++
+				}
 			}
 		case "refresh":
 			if e.Accepted {
 				s.acceptedRefresh++
+				s.accepted = e
 			} else {
 				s.rejectedRefresh++
+				s.rejected = e
 			}
 		case "refused-host":
 			s.refusedHosts++
@@ -117,50 +129,52 @@ type runRequest struct {
 }
 
 type attemptOutcome struct {
-	rawEvents []byte
-	summary   events.Summary
-	readErr   error
-	runErr    error
-	exitCode  int
-	exited    bool
-	truncated bool
+	rawEvents   []byte
+	summary     events.Summary
+	readErr     error
+	runErr      error
+	exitCode    int
+	exited      bool
+	interrupted bool
+	started     time.Time
+}
+
+func (o attemptOutcome) cleanupError(err, cleanupErr error) error {
+	if cleanupErr == nil {
+		return err
+	}
+	if err != nil {
+		return errors.Join(err, cleanupErr)
+	}
+	if o.exited && o.exitCode != 0 {
+		err = fmt.Errorf("adapter exited with status %d", o.exitCode)
+	}
+	return errors.Join(err, o.runErr, o.readErr, cleanupErr)
 }
 
 type externalRunner struct {
-	reg      adapter.Registration
-	folder   *home.Folder
-	getenv   func(string) string
-	scratch  string
-	proxyURL string
-	caPath   string
+	reg        adapter.Registration
+	folder     *home.Folder
+	getenv     func(string) string
+	scratch    string
+	proxyURL   string
+	caPath     string
+	fakeAccess string
 }
 
-func RunExternal(ctx context.Context, reg adapter.Registration, desc adapter.Description, folder *home.Folder, getenv func(string) string) (Record, error) {
+func RunExternal(ctx context.Context, reg adapter.Registration, desc adapter.Description, folder *home.Folder, getenv func(string) string) (_ Record, err error) {
 	scratch, err := os.MkdirTemp("", "ac-")
 	if err != nil {
 		return Record{}, err
 	}
-	defer func() { _ = os.RemoveAll(scratch) }()
-
-	log := &serviceLog{}
-	svc, err := fakemodel.Start(fakemodel.Config{Reply: defaultFakeReply, Log: log})
-	if err != nil {
-		return Record{}, err
-	}
-	defer func() { _ = svc.Close() }()
-
-	caPath := filepath.Join(scratch, "fake-ca.pem")
-	if err := os.WriteFile(caPath, svc.CAPEM, 0o600); err != nil {
-		return Record{}, err
-	}
+	defer func() { err = errors.Join(err, os.RemoveAll(scratch)) }()
 
 	runner := externalRunner{
-		reg:      reg,
-		folder:   folder,
-		getenv:   getenv,
-		scratch:  scratch,
-		proxyURL: svc.ProxyURL(),
-		caPath:   caPath,
+		reg:     reg,
+		folder:  folder,
+		getenv:  getenv,
+		scratch: scratch,
+		caPath:  filepath.Join(scratch, "fake-ca.pem"),
 	}
 	specs := ScenarioSpecs()
 	results := make([]ScenarioResult, 0, len(specs))
@@ -180,28 +194,12 @@ func RunExternal(ctx context.Context, reg adapter.Registration, desc adapter.Des
 			continue
 		}
 		attempt++
-		switch spec.Kind {
-		case "signin-refresh":
-			res, err := runner.runRefresh(ctx, spec, attempt)
-			if err != nil {
-				return Record{}, err
-			}
-			results = append(results, res)
-		case "stop-with-helper":
-			offset := log.mark()
-			out, liveAfter, hadActivity, wsChanged, err := runner.runStop(ctx, spec, attempt)
-			if err != nil {
-				return Record{}, err
-			}
-			results = append(results, evaluateStopWithHelper(spec, out, log.since(offset), liveAfter, hadActivity, wsChanged))
-		default:
-			offset := log.mark()
-			out, err := runner.runScenario(ctx, spec, attempt)
-			if err != nil {
-				return Record{}, err
-			}
-			results = append(results, evaluateScenario(spec, out, log.since(offset)))
+		spec.identity = Identity{Adapter: desc.Adapter, Harness: desc.Harness, System: CurrentSystem()}
+		res, err := runner.check(ctx, spec, attempt)
+		if err != nil {
+			return Record{}, err
 		}
+		results = append(results, res)
 	}
 	if ctx.Err() != nil {
 		return Record{}, ctx.Err()
@@ -221,30 +219,98 @@ func RunExternal(ctx context.Context, reg adapter.Registration, desc adapter.Des
 	}, nil
 }
 
-func (r externalRunner) runRefresh(ctx context.Context, spec ScenarioSpec, attempt int) (ScenarioResult, error) {
+func (r externalRunner) check(ctx context.Context, spec ScenarioSpec, attempt int) (_ ScenarioResult, err error) {
+	probe, err := prepareProbe(r.scratch, spec)
+	if err != nil {
+		return ScenarioResult{}, err
+	}
 	log := &serviceLog{}
+	turns := scenarioTurns(spec, probe)
 	svc, err := fakemodel.Start(fakemodel.Config{
-		Reply:        defaultFakeReply,
-		RefreshDelay: 50 * time.Millisecond,
-		Log:          log,
+		Reply: defaultFakeReply, Turns: turns, CutOff: spec.Kind == "cut-off-output",
+		RefreshDelay: 300 * time.Millisecond, Log: log,
 	})
 	if err != nil {
 		return ScenarioResult{}, err
 	}
-	defer func() { _ = svc.Close() }()
-
-	caPath := filepath.Join(r.scratch, "refresh-ca.pem")
-	if err := os.WriteFile(caPath, svc.CAPEM, 0o600); err != nil {
+	defer func() { err = errors.Join(err, svc.Close()) }()
+	r.proxyURL = svc.ProxyURL()
+	if spec.Kind != "signin-refresh" {
+		r.fakeAccess = svc.AccessToken()
+	}
+	if err := os.WriteFile(r.caPath, svc.CAPEM, 0o600); err != nil {
 		return ScenarioResult{}, err
 	}
-	refreshRunner := r
-	refreshRunner.proxyURL = svc.ProxyURL()
-	refreshRunner.caPath = caPath
-	out, err := refreshRunner.runScenario(ctx, spec, attempt)
+	switch spec.Kind {
+	case "signin-refresh":
+		return r.runRefresh(ctx, spec, attempt, svc, log)
+	case "stop-with-helper":
+		out, live, activity, changed, err := r.runStop(ctx, spec, attempt)
+		if err != nil {
+			return ScenarioResult{}, err
+		}
+		return evaluateStopWithHelper(spec, out, log.stats(), live, activity, changed), nil
+	}
+	out, err := r.runScenario(ctx, spec, attempt)
 	if err != nil {
 		return ScenarioResult{}, err
 	}
-	return evaluateSignInRefresh(spec, out, log.since(0), 1, nil), nil
+	if err := checkProbe(probe); err != nil {
+		return failScenario(spec, "private probe: %v", err), nil
+	}
+	stats := log.stats()
+	out.interrupted = out.interrupted && stats.cutOff
+	return evaluateScenario(spec, out, stats, turns), nil
+}
+
+func (r externalRunner) runRefresh(ctx context.Context, spec ScenarioSpec, attempt int, svc *fakemodel.Service, log *serviceLog) (_ ScenarioResult, err error) {
+	dir := filepath.Join(r.scratch, "signin")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return ScenarioResult{}, err
+	}
+	data, err := json.Marshal(map[string]string{"refresh_token": svc.RefreshToken()})
+	if err != nil {
+		return ScenarioResult{}, err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "check-signin.json"), data, 0o600); err != nil {
+		return ScenarioResult{}, err
+	}
+	ownLog := &serviceLog{}
+	peer, err := svc.Peer(ownLog)
+	if err != nil {
+		return ScenarioResult{}, err
+	}
+	defer func() { err = errors.Join(err, peer.Close()) }()
+	own := r
+	own.proxyURL = peer.ProxyURL()
+	var other attemptOutcome
+	var ownErr error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		other, ownErr = own.runScenario(ctx, spec, attempt+1)
+	}()
+	out, err := r.runScenario(ctx, spec, attempt)
+	<-done
+	if err := errors.Join(err, ownErr); err != nil {
+		return ScenarioResult{}, err
+	}
+	stats := ownLog.stats()
+	if failed := checkCompleted(spec, other, stats); failed != nil {
+		return *failed, nil
+	}
+	res := evaluateSignInRefresh(spec, out, other.started, log.stats(), stats)
+	if res.Status != StatusPassed {
+		return res, nil
+	}
+	after, err := own.runScenario(ctx, spec, attempt+2)
+	if err != nil {
+		return ScenarioResult{}, err
+	}
+	if failed := checkCompleted(spec, after, ownLog.stats()); failed != nil {
+		return *failed, nil
+	}
+	return checkRetained(spec, stats, ownLog.stats()), nil
 }
 
 func (r externalRunner) prepareCmd(ctx context.Context, folders *trial.Folders, spec ScenarioSpec, attempt int) (*exec.Cmd, error) {
@@ -293,17 +359,27 @@ func (r externalRunner) prepareCmd(ctx context.Context, folders *trial.Folders, 
 		"SSL_CERT_FILE="+r.caPath,
 		"CODEX_CA_CERTIFICATE="+r.caPath,
 	)
+	if r.fakeAccess != "" {
+		cmd.Env = append(cmd.Env, "ANTHROPIC_AUTH_TOKEN="+r.fakeAccess)
+	}
 	cmd.Stdin = bytes.NewReader(append(reqBytes, '\n'))
 	cmd.Stderr = &capture.Buffer{Limit: maxCheckStderr}
 	return cmd, nil
 }
 
-func (r externalRunner) runScenario(parent context.Context, spec ScenarioSpec, attempt int) (attemptOutcome, error) {
+func (r externalRunner) runScenario(parent context.Context, spec ScenarioSpec, attempt int) (out attemptOutcome, err error) {
 	folders, err := trial.Build(plan.Case{}, r.getenv)
 	if err != nil {
 		return attemptOutcome{}, err
 	}
-	defer func() { _ = folders.Remove() }()
+	defer func() { err = out.cleanupError(err, folders.Remove()) }()
+	if spec.Kind == "signin-refresh" {
+		if err := os.Symlink(filepath.Join(r.scratch, "signin"), filepath.Join(folders.Home, ".claude")); err != nil {
+			return attemptOutcome{}, err
+		}
+	} else if err := stageProbeWorkspace(folders.Work()); err != nil {
+		return attemptOutcome{}, err
+	}
 
 	ctx, cancel := context.WithTimeout(parent, scenarioTimeout)
 	defer cancel()
@@ -321,16 +397,27 @@ func (r externalRunner) runScenario(parent context.Context, spec ScenarioSpec, a
 	if startErr != nil {
 		return attemptOutcome{runErr: fmt.Errorf("adapter %q couldn't start: %w", r.reg.Name, startErr)}, nil
 	}
+	started := time.Now()
 	waitErr := cmd.Wait()
-	return parseOutcome(captured, ctx.Err(), waitErr), nil
+	out = parseOutcome(captured, ctx.Err(), waitErr)
+	out.started = started
+	if spec.Kind == "cut-off-output" {
+		info, err := os.Lstat(filepath.Join(r.scratch, fmt.Sprintf("harness-output-%d", attempt)))
+		if err != nil {
+			return attemptOutcome{}, err
+		}
+		out.interrupted = info.Mode().IsRegular() && info.Size() > 0 && out.summary.Settings != nil
+	}
+	return out, nil
 }
 
-func (r externalRunner) runStop(parent context.Context, spec ScenarioSpec, attempt int) (attemptOutcome, bool, bool, bool, error) {
+func (r externalRunner) runStop(parent context.Context, spec ScenarioSpec, attempt int) (outcome attemptOutcome, live bool, activity bool, changed bool, retErr error) {
 	folders, err := trial.Build(plan.Case{}, r.getenv)
 	if err != nil {
 		return attemptOutcome{}, false, false, false, err
 	}
-	defer func() { _ = folders.Remove() }()
+	defer func() { retErr = outcome.cleanupError(retErr, folders.Remove()) }()
+	root := folders.Work()
 
 	ctx, cancel := context.WithTimeout(parent, scenarioTimeout)
 	defer cancel()
@@ -348,16 +435,12 @@ func (r externalRunner) runStop(parent context.Context, spec ScenarioSpec, attem
 
 	regErr, startErr := adapter.StartRegistered(r.folder, r.reg, cmd)
 	if regErr != nil {
-		_ = writer.Close()
-		_ = reader.Close()
-		return attemptOutcome{}, false, false, false, regErr
+		return attemptOutcome{}, false, false, false, errors.Join(regErr, writer.Close(), reader.Close())
 	}
 	if startErr != nil {
-		_ = writer.Close()
-		_ = reader.Close()
-		return attemptOutcome{runErr: fmt.Errorf("adapter %q couldn't start: %w", r.reg.Name, startErr)}, false, false, false, nil
+		return attemptOutcome{runErr: errors.Join(fmt.Errorf("adapter %q couldn't start: %w", r.reg.Name, startErr), writer.Close(), reader.Close())}, false, false, false, nil
 	}
-	_ = writer.Close()
+	closeErr := writer.Close()
 
 	captured := &capture.Buffer{Limit: maxCheckEvents}
 	firstLine := make(chan struct{}, 1)
@@ -367,14 +450,20 @@ func (r externalRunner) runStop(parent context.Context, spec ScenarioSpec, attem
 		sc.Buffer(make([]byte, 0, 64<<10), 1<<20)
 		for sc.Scan() {
 			_, _ = captured.Write(append(bytes.Clone(sc.Bytes()), '\n'))
-			select {
-			case firstLine <- struct{}{}:
-			default:
+			var event struct {
+				Type string `json:"type"`
+			}
+			if json.Unmarshal(sc.Bytes(), &event) == nil && event.Type == "start" {
+				select {
+				case firstLine <- struct{}{}:
+				default:
+				}
 			}
 		}
 		scanErr := sc.Err()
 		if errors.Is(scanErr, bufio.ErrTooLong) {
-			_, _ = io.Copy(io.Discard, reader)
+			_, drainErr := io.Copy(io.Discard, reader)
+			scanErr = errors.Join(scanErr, drainErr)
 			captured.Truncated = true
 		}
 		readErrCh <- scanErr
@@ -384,15 +473,38 @@ func (r externalRunner) runStop(parent context.Context, spec ScenarioSpec, attem
 	go func() { waitDone <- cmd.Wait() }()
 
 	pid := cmd.Process.Pid
-	var waitErr error
+	var waitErr, activityErr error
 	exitedEarly := false
 	hadActivity := false
 	select {
 	case <-firstLine:
-		hadActivity = waitForWorkspaceActivity(ctx, folders.Workspace, 3*time.Second)
+		activityCtx, activityCancel := context.WithCancel(ctx)
+		activityDone := make(chan activityResult, 1)
+		go func() {
+			ok, err := waitForWorkspaceActivity(activityCtx, folders.Workspace, root, 3*time.Second)
+			activityDone <- activityResult{ok, err}
+		}()
+		select {
+		case result := <-activityDone:
+			hadActivity, activityErr = result.ok, result.err
+			select {
+			case waitErr = <-waitDone:
+				exitedEarly = true
+			default:
+			}
+		case waitErr = <-waitDone:
+			exitedEarly = true
+			activityCancel()
+			result := <-activityDone
+			activityErr = result.err
+		case <-ctx.Done():
+			activityCancel()
+			result := <-activityDone
+			activityErr = result.err
+		}
+		activityCancel()
 	case waitErr = <-waitDone:
 		exitedEarly = true
-		hadActivity = len(snapshotWorkspace(folders.Workspace)) > 0
 	case <-time.After(3 * time.Second):
 	case <-ctx.Done():
 	}
@@ -418,82 +530,117 @@ func (r externalRunner) runStop(parent context.Context, spec ScenarioSpec, attem
 		}
 	}
 	liveAfter := harness.LiveMembers(pid)
-	_ = reader.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
-	scanErr := <-readErrCh
-	_ = reader.Close()
-
-	wsChanged := workspaceStillChanging(folders.Workspace, helperWatchDelay)
-	if !hadActivity && len(snapshotWorkspace(folders.Workspace)) > 0 {
-		hadActivity = true
+	deadlineErr := reader.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+	if deadlineErr != nil {
+		deadlineErr = errors.Join(deadlineErr, reader.Close())
 	}
+	scanErr := errors.Join(deadlineErr, <-readErrCh)
+	if deadlineErr == nil {
+		scanErr = errors.Join(scanErr, reader.Close())
+	}
+
+	wsChanged, snapshotErr := workspaceStillChanging(folders.Workspace, root, helperWatchDelay)
 	out := parseOutcome(captured, ctx.Err(), waitErr)
-	if out.runErr == nil && scanErr != nil && !errors.Is(scanErr, os.ErrDeadlineExceeded) && !errors.Is(scanErr, bufio.ErrTooLong) {
-		out.runErr = fmt.Errorf("reading adapter output: %w", scanErr)
+	if exitedEarly {
+		out.runErr = errors.Join(out.runErr, errors.New("adapter exited before stop"))
+	}
+	out.runErr = errors.Join(out.runErr, closeErr, activityErr, snapshotErr)
+	if scanErr != nil {
+		out.runErr = errors.Join(out.runErr, fmt.Errorf("reading adapter output: %w", scanErr))
 	}
 	return out, liveAfter, hadActivity, wsChanged, nil
 }
 
-func waitForWorkspaceActivity(ctx context.Context, workspace string, maxWait time.Duration) bool {
+type activityResult struct {
+	ok  bool
+	err error
+}
+
+func waitForWorkspaceActivity(ctx context.Context, workspace string, root *os.Root, maxWait time.Duration) (bool, error) {
 	deadline := time.NewTimer(maxWait)
 	defer deadline.Stop()
 	ticker := time.NewTicker(15 * time.Millisecond)
 	defer ticker.Stop()
+	previous, err := snapshotWorkspace(workspace, root)
+	if err != nil {
+		return false, err
+	}
+	growth := map[string]int{}
 	for {
-		if len(snapshotWorkspace(workspace)) > 0 {
-			return true
-		}
 		select {
 		case <-deadline.C:
-			return false
+			return false, nil
 		case <-ctx.Done():
-			return false
+			return false, nil
 		case <-ticker.C:
+			current, err := snapshotWorkspace(workspace, root)
+			if err != nil {
+				return false, err
+			}
+			for name, state := range current {
+				if old, ok := previous[name]; ok && old.regular && state.regular && state.size > old.size {
+					growth[name]++
+					if growth[name] >= 2 {
+						return true, nil
+					}
+				}
+			}
+			previous = current
 		}
 	}
 }
 
 type fileState struct {
-	size int64
-	mod  int64
+	size    int64
+	mod     int64
+	regular bool
 }
 
-func snapshotWorkspace(workspace string) map[string]fileState {
+func snapshotWorkspace(workspace string, root *os.Root) (map[string]fileState, error) {
+	if err := fileio.VerifyDirectory(workspace, root); err != nil {
+		return nil, err
+	}
 	out := map[string]fileState{}
-	_ = filepath.WalkDir(workspace, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return nil
-		}
-		info, err := d.Info()
+	err := fs.WalkDir(root.FS(), ".", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
+			return err
+		}
+		if d.IsDir() {
 			return nil
 		}
-		rel, err := filepath.Rel(workspace, path)
+		info, err := root.Lstat(path)
 		if err != nil {
-			return nil
+			return err
 		}
-		out[rel] = fileState{size: info.Size(), mod: info.ModTime().UnixNano()}
+		out[path] = fileState{size: info.Size(), mod: info.ModTime().UnixNano(), regular: info.Mode().IsRegular()}
 		return nil
 	})
-	return out
+	return out, errors.Join(err, fileio.VerifyDirectory(workspace, root))
 }
 
-func workspaceStillChanging(workspace string, wait time.Duration) bool {
-	before := snapshotWorkspace(workspace)
+func workspaceStillChanging(workspace string, root *os.Root, wait time.Duration) (bool, error) {
+	before, err := snapshotWorkspace(workspace, root)
+	if err != nil {
+		return false, err
+	}
 	time.Sleep(wait)
-	after := snapshotWorkspace(workspace)
+	after, err := snapshotWorkspace(workspace, root)
+	if err != nil {
+		return false, err
+	}
 	if len(before) != len(after) {
-		return true
+		return true, nil
 	}
 	for k, v := range after {
 		if b, ok := before[k]; !ok || b != v {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 func parseOutcome(captured *capture.Buffer, ctxErr, waitErr error) attemptOutcome {
-	out := attemptOutcome{rawEvents: captured.Bytes(), truncated: captured.Truncated}
+	out := attemptOutcome{rawEvents: captured.Bytes()}
 	var exitErr *exec.ExitError
 	switch {
 	case ctxErr != nil:

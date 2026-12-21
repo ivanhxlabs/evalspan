@@ -53,18 +53,19 @@ type Identity struct {
 }
 
 type ScenarioSpec struct {
-	ID      string
-	Kind    string
-	Tool    string
-	CaseRef string
-	Prompt  string
-	Tools   []string
+	identity Identity
+	ID       string
+	Kind     string
+	Tool     string
+	CaseRef  string
+	Prompt   string
+	Tools    []string
 }
 
 type ScenarioResult struct {
 	ID       string `json:"id"`
 	Kind     string `json:"kind"`
-	Tool     string `json:"tool,omitempty"`
+	Tool     string `json:"tool"`
 	Required bool   `json:"required"`
 	Status   string `json:"status"`
 	Reason   string `json:"reason"`
@@ -162,6 +163,10 @@ func ScenarioSpecs() []ScenarioSpec {
 	specs := make([]ScenarioSpec, 0, len(Tools)*2+6)
 	for _, tool := range Tools {
 		slug := strings.ToLower(tool)
+		allowed := []string{tool}
+		if tool == "Edit" || tool == "MultiEdit" || tool == "NotebookEdit" {
+			allowed = append(allowed, "Read")
+		}
 		specs = append(specs,
 			ScenarioSpec{
 				ID:      "tool-" + slug + "-allowed",
@@ -169,7 +174,7 @@ func ScenarioSpecs() []ScenarioSpec {
 				Tool:    tool,
 				CaseRef: "check:tool-" + slug + "-allowed",
 				Prompt:  "Make one allowed " + tool + " request.",
-				Tools:   []string{tool},
+				Tools:   allowed,
 			},
 			ScenarioSpec{
 				ID:      "tool-" + slug + "-refused",
