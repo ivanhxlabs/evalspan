@@ -44,5 +44,6 @@ Each feature file starts with an H1 and one paragraph on what the maintainer see
 - [Go CI coverage](./go-ci.md): local selection and nightly reporting controls, the CLI setup timeout and offline sign-in refresh. Hosted job sets, timings and notifications require Actions evidence.
 - [Case files, setup scripts and file checks](./case-files.md): `files`, `destinations`, `setup`, the setup scripts in the preview, `file_exists`, `regex` on a file and the strict case rules.
 - [Multi-suite plans, defaults, filters and multiple trials](./multi-suite-plan.md): multiple suites and targets, preview pairings, `defaults` and target replacement, `trials` overrides, short model names, `--case` and `--target` filters, `SUITE:ID` identity with plan-relative paths, and per-trial findings.
+- [JavaScript regular expression checks and limits](./regex.md): `pattern`, `flags` (`i`, `m`, `s`, `g`; no `u`), `match` (`contains`, `not_contains`, `count:N`), UTF-16 code units, lookaround, multiline, escaped input, astral characters, the 10-second total budget across searches, the 10,000,000 backtracking limit, and invalid-pattern/flag rejection.
 
 Not built yet, so not mapped: `resume`, `stop`, `delete`, `regrade`, the Codex CLI sandbox and launch check, fakes, the dashboard and the companion skill (see docs/first-release-spec.md). Add a file here when one ships.

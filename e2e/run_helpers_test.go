@@ -215,6 +215,7 @@ type resultFinding struct {
 	Seen     string `json:"seen"`
 	Outcome  string `json:"outcome"`
 	Reason   string `json:"reason"`
+	Matches  *int   `json:"matches"`
 }
 
 func decodeResult(t *testing.T, stdout string) runResult {
