@@ -19,7 +19,7 @@ var Spec = harness.Spec{
 	Links:           signInLinks(), Inherit: []string{"CLAUDE_CODE_OAUTH_TOKEN"}, PrivateTempVar: "CLAUDE_CODE_TMPDIR",
 	Environment: []string{"CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "DISABLE_AUTOUPDATER=1"},
 	StatusArgs:  func(string) []string { return []string{"auth", "status", "--json"} }, ParseStatus: parseStatus,
-	Args: args, NewStream: newTranslator, LaunchCheck: launchCheck,
+	Args: args, NewStream: newTranslator, LaunchCheck: launchCheck, AlsoDenied: sharedTemps,
 	Shell:   &harness.Shell{Grant: "Bash, Read, Grep, Glob, Edit and Write in Claude Code's sandbox", Warning: "Claude Code's sandbox covers shell commands only; its file tools are limited by permission rules instead. Both stop accidents, not attacks."},
 	Warning: "Claude Code tells the model which paths it can't read.",
 }

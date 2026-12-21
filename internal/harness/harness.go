@@ -48,6 +48,7 @@ type Spec struct {
 	StatusOnStderr                      bool
 	Prelaunch                           func(req Request, stream Stream) (args []string, stop func() error, err error)
 	LaunchCheck                         func(ctx context.Context, c CheckRun) error
+	AlsoDenied                          func() []string
 }
 
 type CheckRun struct {

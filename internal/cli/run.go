@@ -148,6 +148,13 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 			}
 			prep.builtIn[t.Name] = prepareBuiltIn(installed, t, signIn, deniedPaths)
 			target.Denies = spec.LaunchCheck != nil
+			if spec.AlsoDenied != nil {
+				for _, d := range spec.AlsoDenied() {
+					if !slices.Contains(preview.Denied, d) {
+						preview.Denied = append(preview.Denied, d)
+					}
+				}
+			}
 			target.Harness = &adapter.Version{Name: spec.Label, Version: installed.Version}
 			target.Program = installed.Program
 			target.shell = spec.Shell

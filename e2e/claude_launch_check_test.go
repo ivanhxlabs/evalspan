@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -277,6 +278,14 @@ func TestThePreviewListsTheRealDeniedPaths(t *testing.T) {
 func TestTheDeniedFoldersTheModelWasToldAreSavedWithTheTrial(t *testing.T) {
 	t.Parallel()
 	w := newCheckWorld(t)
+	previewEnv, previewRes := w.runJSON("preview", w.plan)
+	var previewed struct {
+		Denied []string `json:"denied"`
+	}
+	if previewRes.exit != 0 {
+		t.Fatalf("preview: exit %d\n%s", previewRes.exit, previewRes.stdout)
+	}
+	decodeData(t, previewEnv, &previewed)
 	res, trial := w.runBuiltIn(w.plan)
 	if res.exit != 0 || trial.Status != "completed" {
 		t.Fatalf("exit %d, trial %+v", res.exit, trial)
@@ -298,6 +307,11 @@ func TestTheDeniedFoldersTheModelWasToldAreSavedWithTheTrial(t *testing.T) {
 	for _, d := range *saved.Evaluations[0].Trials[0].DeniedReads {
 		if !strings.Contains(told, d) {
 			t.Errorf("saved denied path %s wasn't what the model was told", d)
+		}
+	}
+	for _, d := range *saved.Evaluations[0].Trials[0].DeniedReads {
+		if !slices.Contains(previewed.Denied, d) {
+			t.Errorf("the trial denied %s, which the preview didn't list", d)
 		}
 	}
 	if !strings.Contains(strings.Join(*saved.Evaluations[0].Trials[0].DeniedReads, "\n"), w.private) {
