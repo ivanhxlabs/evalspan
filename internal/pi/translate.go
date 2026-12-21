@@ -59,7 +59,7 @@ type messageUsage struct {
 	} `json:"cost"`
 }
 
-func newTranslator(version, _ string, out io.Writer) harness.Stream {
+func newTranslator(version string, _ harness.Request, out io.Writer) harness.Stream {
 	t := &translator{out: json.NewEncoder(out)}
 	t.emit(map[string]any{"type": "start", "contract": 1, "adapter": map[string]string{"name": Name, "version": AdapterVersion}, "harness": map[string]string{"name": "Pi", "version": version}})
 	return t

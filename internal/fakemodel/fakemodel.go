@@ -41,6 +41,7 @@ type Config struct {
 	RefreshDelay time.Duration
 	RefuseModel  bool
 	Command      string
+	Turns        [][]ToolRequest
 	Log          io.Writer
 }
 
@@ -295,6 +296,9 @@ func (s *Service) messages(host string, r *http.Request, body []byte) (int, stri
 	if r.URL.Path == "/v1/responses" {
 		return responses(reply, model, usage)
 	}
+	var scripted messagesRequest
+	_ = json.Unmarshal(body, &scripted)
+	id, requests := turns{requests: s.cfg.Turns}.next(scripted)
 	if !*req.Stream {
 		return jsonReply(http.StatusOK, map[string]any{
 			"id": "msg_fake", "type": "message", "role": "assistant", "model": model,
@@ -302,15 +306,7 @@ func (s *Service) messages(host string, r *http.Request, body []byte) (int, stri
 			"stop_reason": "end_turn", "stop_sequence": nil, "usage": usage,
 		})
 	}
-	events := []map[string]any{
-		{"type": "message_start", "message": map[string]any{"id": "msg_fake", "type": "message", "role": "assistant", "model": model, "content": []any{}, "stop_reason": nil, "stop_sequence": nil, "usage": usage}},
-		{"type": "content_block_start", "index": 0, "content_block": map[string]any{"type": "text", "text": ""}},
-		{"type": "content_block_delta", "index": 0, "delta": map[string]any{"type": "text_delta", "text": reply.Text}},
-		{"type": "content_block_stop", "index": 0},
-		{"type": "message_delta", "delta": map[string]any{"stop_reason": "end_turn", "stop_sequence": nil}, "usage": usage},
-		{"type": "message_stop"},
-	}
-	return eventStream(events)
+	return eventStream(messageEvents(id, model, usage, reply.Text, requests))
 }
 
 func responses(reply Reply, model string, usage map[string]any) (int, string, []byte) {

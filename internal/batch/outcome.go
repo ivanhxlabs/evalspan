@@ -53,6 +53,7 @@ type Trial struct {
 	ReportedModel *string        `json:"reportedModel"`
 	Effort        *string        `json:"effort" added:"122"`
 	EffortSource  *string        `json:"effortSource" added:"122"`
+	DeniedReads   *[]string      `json:"deniedReads" added:"125"`
 	Usage         *events.Usage  `json:"usage" added:"122"`
 	CostUnknown   *string        `json:"costUnknown" added:"122"`
 	Events        map[string]int `json:"events"`

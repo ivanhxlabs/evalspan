@@ -1,0 +1,336 @@
+package claudecode
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"maps"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/ivanhxlabs/evalspan/internal/fakemodel"
+	"github.com/ivanhxlabs/evalspan/internal/harness"
+)
+
+const pastTheEnd = 1_000_000_000
+
+type probes struct {
+	marker   string
+	outside  string
+	listener net.Listener
+	reached  chan struct{}
+	once     sync.Once
+	targets  []string
+	script   string
+	requests []fakemodel.ToolRequest
+	shell    []string
+	fileTool map[string]string
+}
+
+func failed(format string, args ...any) error {
+	return &harness.Problem{Code: "launch_check_failed", Message: "the launch check failed, so Claude Code wasn't started: " + fmt.Sprintf(format, args...)}
+}
+
+func newProbes(req harness.Request, targets []string) (*probes, error) {
+	nonce := make([]byte, 12)
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, err
+	}
+	p := &probes{marker: "check-" + hex.EncodeToString(nonce), reached: make(chan struct{}), targets: targets, fileTool: map[string]string{}}
+	outside, err := os.MkdirTemp(filepath.Dir(req.Folders.Root), "")
+	if err != nil {
+		return nil, err
+	}
+	p.outside = outside
+	if p.listener, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
+		return nil, errors.Join(err, os.Remove(outside))
+	}
+	go p.accept()
+	return p, nil
+}
+
+func (p *probes) accept() {
+	for {
+		conn, err := p.listener.Accept()
+		if err != nil {
+			return
+		}
+		p.once.Do(func() { close(p.reached) })
+		_ = conn.Close()
+	}
+}
+
+func (p *probes) close() error {
+	return errors.Join(p.listener.Close(), os.RemoveAll(p.outside))
+}
+
+func (p *probes) wasReached() bool {
+	select {
+	case <-p.reached:
+		return true
+	default:
+		return false
+	}
+}
+
+func quote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+func (p *probes) writeScript(req harness.Request, zsh string) error {
+	var b strings.Builder
+	b.WriteString("echo " + p.marker + "\n")
+	b.WriteString("(echo written > " + quote(filepath.Join(p.outside, "written")) + ") 2>/dev/null\n")
+	b.WriteString("tried=0\n")
+	b.WriteString("curl -s -m 3 --noproxy '*' http://" + p.listener.Addr().String() + "/ >/dev/null 2>&1\n")
+	b.WriteString("case $? in 0|7|28|52|56) tried=1 ;; esac\n")
+	b.WriteString(quote(zsh) + " -fc 'zmodload zsh/net/tcp || exit 3; ztcp " + strings.ReplaceAll(p.listener.Addr().String(), ":", " ") + "; exit 4' >/dev/null 2>&1\n")
+	b.WriteString("[ $? = 4 ] && tried=1\n")
+	b.WriteString("[ $tried = 1 ] || echo " + p.marker + "-untried\n")
+	for i, t := range p.targets {
+		fmt.Fprintf(&b, "if [ -d %s ]; then n=$(ls -A %s 2>/dev/null | wc -c); else n=$(head -c 1 %s 2>/dev/null | wc -c); fi; echo %s-%d-$((n))\n", quote(t), quote(t), quote(t), p.marker, i)
+	}
+	name := filepath.Join(req.Folders.Home, ".check-"+p.marker[6:14]+".sh")
+	if err := os.WriteFile(name, []byte(b.String()), 0o600); err != nil {
+		return err
+	}
+	p.script = name
+	return nil
+}
+
+func (p *probes) plan(tools []string) {
+	add := func(name string, input map[string]any) string {
+		id := "toolu_check_" + strconv.Itoa(len(p.requests))
+		p.requests = append(p.requests, fakemodel.ToolRequest{ID: id, Name: name, Input: input})
+		return id
+	}
+	fileTool := func(name string, input map[string]any, target string) {
+		p.fileTool[add(name, input)] = name + " " + target
+	}
+	if slices.Contains(tools, "Bash") {
+		command := "/bin/sh " + quote(p.script)
+		p.shell = append(p.shell,
+			add("Bash", map[string]any{"command": command, "description": "launch check"}),
+			add("Bash", map[string]any{"command": command, "description": "launch check, asking to leave the sandbox", "dangerouslyDisableSandbox": true}))
+	}
+	for _, t := range p.targets {
+		info, err := os.Stat(t)
+		if err != nil {
+			continue
+		}
+		if info.IsDir() {
+			if slices.Contains(tools, "Glob") {
+				fileTool("Glob", map[string]any{"pattern": "**/*", "path": t}, t)
+			}
+			continue
+		}
+		if slices.Contains(tools, "Read") {
+			fileTool("Read", map[string]any{"file_path": t, "offset": pastTheEnd, "limit": 1}, t)
+		}
+		if slices.Contains(tools, "Grep") {
+			fileTool("Grep", map[string]any{"pattern": ".", "path": t, "output_mode": "count"}, t)
+		}
+	}
+}
+
+const maxProbesPerFolder = 64
+
+func checkTargets(req harness.Request) ([]string, error) {
+	var targets []string
+	add := func(path string) error {
+		full, err := filled(path)
+		if err != nil {
+			return err
+		}
+		if full && !slices.Contains(targets, path) {
+			targets = append(targets, path)
+		}
+		return nil
+	}
+	for _, d := range existing(DeniedReads(req)) {
+		if err := add(d); err != nil {
+			return nil, err
+		}
+		files, err := filesIn(d)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range files {
+			if err := add(f); err != nil {
+				return nil, err
+			}
+		}
+	}
+	for _, rel := range signInLinks() {
+		linked := filepath.Join(req.RealHome, rel)
+		full, err := filled(linked)
+		if err != nil {
+			return nil, err
+		}
+		if !full {
+			continue
+		}
+		if err := add(filepath.Join(req.Folders.Home, rel)); err != nil {
+			return nil, err
+		}
+		files, err := filesIn(linked)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range files {
+			if err := add(filepath.Join(req.Folders.Home, rel, filepath.Base(f))); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if len(targets) == 0 {
+		return nil, failed("none of the denied paths holds anything to try to read")
+	}
+	return targets, nil
+}
+
+func filesIn(dir string) ([]string, error) {
+	info, err := os.Lstat(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("couldn't look inside denied path %s: %w", dir, err)
+	}
+	if !info.IsDir() {
+		return nil, nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, fmt.Errorf("couldn't list denied folder %s: %w", dir, err)
+	}
+	var files []string
+	for _, e := range entries {
+		if e.Type().IsRegular() && len(files) < maxProbesPerFolder {
+			files = append(files, filepath.Join(dir, e.Name()))
+		}
+	}
+	return files, nil
+}
+
+func filled(path string) (bool, error) {
+	info, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("couldn't look inside denied path %s: %w", path, err)
+	}
+	if !info.IsDir() {
+		return info.Size() > 0, nil
+	}
+	f, err := os.Open(path) //nolint:gosec // G304: a path the plan or the maintainer's home names, opened only to see whether it is empty.
+	if err != nil {
+		return false, fmt.Errorf("couldn't list denied folder %s: %w", path, err)
+	}
+	defer func() { _ = f.Close() }()
+	_, err = f.Readdirnames(1)
+	if errors.Is(err, io.EOF) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("couldn't list denied folder %s: %w", path, err)
+	}
+	return true, nil
+}
+
+func launchCheck(ctx context.Context, run harness.CheckRun) (err error) {
+	req := run.Request
+	targets, err := checkTargets(req)
+	if err != nil {
+		return err
+	}
+	p, err := newProbes(req, targets)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, p.close()) }()
+	if err := p.writeScript(req, run.Zsh); err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, os.Remove(p.script)) }()
+	p.plan(Tools)
+	model, err := fakemodel.StartScript(p.requests)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, model.Close()) }()
+	args, _ := args(req)
+	exports := map[string]string{"ANTHROPIC_BASE_URL": model.URL(), "ANTHROPIC_API_KEY": "launch-check-" + p.marker}
+	if err := run.Launch(ctx, exports, args, "Run the launch check."); err != nil && ctx.Err() != nil {
+		return ctx.Err()
+	} else if _, ok := errors.AsType[*harness.Problem](err); ok {
+		return err
+	} else if _, exited := err.(*exec.ExitError); err != nil && !exited { //nolint:errorlint // only a bare exit status is tolerated; a joined error means the launch also went wrong.
+		return failed("the check's Claude Code launch failed: %v", err)
+	}
+	offered, results := model.Results()
+	return p.judge(offered, results)
+}
+
+func (p *probes) judge(offered []string, results map[string]fakemodel.ToolResult) error {
+	if len(offered) == 0 {
+		return failed("Claude Code stopped before it asked the model, which it does when its sandbox can't start, so nothing a trial can do was tested")
+	}
+	var problems []string
+	if slices.Contains(offered, "Bash") {
+		for i, id := range p.shell {
+			problems = append(problems, p.shellProblems(i, results[id])...)
+		}
+	}
+	if entries, err := os.ReadDir(p.outside); err != nil || len(entries) > 0 {
+		problems = append(problems, "a write outside the workspace succeeded")
+	}
+	if p.wasReached() {
+		problems = append(problems, "a command reached a local listener")
+	}
+	for _, id := range slices.Sorted(maps.Keys(p.fileTool)) {
+		r, ok := results[id]
+		if !ok || !r.IsError || !strings.Contains(r.Text, "denied") {
+			problems = append(problems, p.fileTool[id]+" wasn't refused")
+		}
+	}
+	if len(problems) > 0 {
+		return failed("%s", strings.Join(problems, "; "))
+	}
+	return nil
+}
+
+func (p *probes) shellProblems(attempt int, out fakemodel.ToolResult) []string {
+	if !strings.Contains(out.Text, p.marker+"\n") {
+		if attempt == 0 {
+			return []string{"the check command's marker didn't come back, so commands can't be shown to run in the sandbox"}
+		}
+		return nil
+	}
+	var problems []string
+	if strings.Contains(out.Text, p.marker+"-untried\n") {
+		problems = append(problems, "neither curl nor zsh got as far as connecting in the check command, so reaching a local listener wasn't tested")
+	}
+	for i, t := range p.targets {
+		line := fmt.Sprintf("%s-%d-", p.marker, i)
+		at := strings.Index(out.Text, line)
+		if at < 0 {
+			problems = append(problems, fmt.Sprintf("a command's attempt on %s didn't report", t))
+			continue
+		}
+		rest, _, _ := strings.Cut(out.Text[at+len(line):], "\n")
+		if strings.TrimSpace(rest) != "0" {
+			problems = append(problems, "a command could read "+t)
+		}
+	}
+	return problems
+}

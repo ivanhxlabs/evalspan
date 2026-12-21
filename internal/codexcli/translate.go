@@ -34,7 +34,7 @@ type streamUsage struct {
 	OutputTokens *int64 `json:"output_tokens"`
 }
 
-func newTranslator(harnessVersion, _ string, out io.Writer) harness.Stream {
+func newTranslator(harnessVersion string, _ harness.Request, out io.Writer) harness.Stream {
 	t := &translator{out: out, harnessVersion: harnessVersion}
 	t.start()
 	return t

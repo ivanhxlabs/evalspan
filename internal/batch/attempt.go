@@ -250,14 +250,18 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	t.Answer = summary.Answer
 	if summary.Settings != nil {
 		t.Effort = summary.Settings.Effort
-		if l.Target.Adapter == claudecode.Name && t.Effort != nil && summary.Settings.Details != nil {
+		if l.Target.Adapter == claudecode.Name && summary.Settings.Details != nil {
 			var details struct {
-				EffortSource *string `json:"effortSource"`
+				EffortSource *string   `json:"effortSource"`
+				DeniedReads  *[]string `json:"deniedReads"`
 			}
 			if err := json.Unmarshal(summary.Settings.Details, &details); err != nil {
 				readErr = errors.Join(readErr, fmt.Errorf("invalid Claude Code settings details: %w", err))
 			} else {
-				t.EffortSource = details.EffortSource
+				if t.Effort != nil {
+					t.EffortSource = details.EffortSource
+				}
+				t.DeniedReads = details.DeniedReads
 			}
 		}
 	}

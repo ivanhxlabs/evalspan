@@ -97,9 +97,16 @@ elif action in ('ready', 'spy', 'codex-spy'):
     elif action == 'spy':
         if os.getenv('HTTPS_PROXY') != data['proxy'] or os.getenv('NODE_EXTRA_CA_CERTS') != data['ca']:
             fail('unsafe harness environment')
+        # EvalSpan's launch check points Claude Code at its own loopback fake
+        # model with a throwaway key; nothing else may route it elsewhere.
+        loopback = lambda v: all(h.strip() in ('127.0.0.1', 'localhost') for h in v.split(','))
+        check = os.getenv('ANTHROPIC_API_KEY', '').startswith('launch-check-') and re.fullmatch(r'http://127\.0\.0\.1:[1-9][0-9]{0,4}', os.getenv('ANTHROPIC_BASE_URL', '')) and loopback(os.getenv('NO_PROXY', '')) and loopback(os.getenv('no_proxy', '127.0.0.1'))
+        allowed = ('ANTHROPIC_BASE_URL', 'ANTHROPIC_API_KEY', 'NO_PROXY') if check else ()
         for name, value in os.environ.items():
             key = name.upper()
-            if value and key in ('NO_PROXY', 'OPENAI_BASE_URL', 'OPENAI_API_KEY', 'NODE_OPTIONS', 'ANTHROPIC_BASE_URL', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'):
+            if key in allowed:
+                continue
+            if value and key in ('NO_PROXY', 'OPENAI_BASE_URL', 'OPENAI_API_KEY', 'NODE_OPTIONS', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'):
                 fail('unsafe harness routing variable: ' + name)
             if key in ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY') and value != data['proxy']:
                 fail('conflicting harness proxy: ' + name)

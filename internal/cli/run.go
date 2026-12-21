@@ -15,6 +15,7 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/adapter"
 	"github.com/ivanhxlabs/evalspan/internal/batch"
 	"github.com/ivanhxlabs/evalspan/internal/check"
+	"github.com/ivanhxlabs/evalspan/internal/denied"
 	"github.com/ivanhxlabs/evalspan/internal/harness"
 	"github.com/ivanhxlabs/evalspan/internal/home"
 	"github.com/ivanhxlabs/evalspan/internal/plan"
@@ -27,6 +28,7 @@ type previewData struct {
 	Cases    []previewCase   `json:"cases"`
 	Targets  []previewTarget `json:"targets"`
 	Launches previewLaunches `json:"launches"`
+	Denied   []string        `json:"denied"`
 }
 
 type previewCase struct {
@@ -63,6 +65,7 @@ type previewTarget struct {
 	Program string           `json:"program"`
 	SignIn  *harness.SignIn  `json:"signIn,omitempty"`
 	Warning string           `json:"warning,omitempty"`
+	Denies  bool             `json:"deniesReads"`
 	shell   *harness.Shell
 }
 
@@ -122,7 +125,20 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 	if err != nil {
 		return nil, registryError(err)
 	}
-	preview := previewData{Plan: p.Path}
+	preview := previewData{Plan: p.Path, Denied: []string{}}
+	var deniedPaths []string
+	for _, t := range p.Targets {
+		if spec, ok := builtIn(t.Adapter); ok && spec.LaunchCheck != nil {
+			if deniedPaths, err = denied.Paths(p, c.env.Getenv); err != nil {
+				if homeErr, ok := errors.AsType[*denied.HomeError](err); ok {
+					return nil, invalid("denied_path_is_home", "%v", homeErr)
+				}
+				return nil, internal("denied_paths_unresolved", "can't work out the real paths a trial must not read: %v", err)
+			}
+			preview.Denied = slices.Clone(deniedPaths)
+			break
+		}
+	}
 	for _, t := range p.Targets {
 		target := previewTarget{Name: t.Name, Adapter: t.Adapter, Model: t.Model, Effort: t.Effort}
 		if spec, ok := builtIn(t.Adapter); ok {
@@ -139,7 +155,15 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 			if err != nil {
 				return nil, harnessError(t, spec, err)
 			}
-			prep.builtIn[t.Name] = prepareBuiltIn(installed, t, signIn)
+			prep.builtIn[t.Name] = prepareBuiltIn(installed, t, signIn, deniedPaths)
+			target.Denies = spec.LaunchCheck != nil
+			if spec.AlsoDenied != nil {
+				for _, d := range spec.AlsoDenied() {
+					if !slices.Contains(preview.Denied, d) {
+						preview.Denied = append(preview.Denied, d)
+					}
+				}
+			}
 			target.Harness = &adapter.Version{Name: spec.Label, Version: installed.Version}
 			target.Program = installed.Program
 			target.shell = spec.Shell
@@ -330,10 +354,10 @@ func runCommand(c commandContext) int {
 	return result.ExitCode
 }
 
-func prepareBuiltIn(h *harness.Harness, t plan.Target, confirmed harness.SignIn) batch.BuiltIn {
+func prepareBuiltIn(h *harness.Harness, t plan.Target, confirmed harness.SignIn, deniedPaths []string) batch.BuiltIn {
 	return func(ctx context.Context, cs plan.Case, folders *trial.Folders, evidence batch.Evidence) (batch.Session, error) {
 		session, err := h.Prepare(ctx, harness.Request{Prompt: cs.Prompt, Model: t.Model, Effort: t.Effort, Env: cs.Env,
-			Folders: folders, HarnessOutput: evidence.HarnessOutput, Save: evidence.Extra})
+			Folders: folders, HarnessOutput: evidence.HarnessOutput, Save: evidence.Extra, Denied: deniedPaths})
 		if err != nil {
 			if _, ok := errors.AsType[*harness.Problem](err); ok {
 				return nil, &batch.SetupFailure{Message: err.Error()}
@@ -343,6 +367,13 @@ func prepareBuiltIn(h *harness.Harness, t plan.Target, confirmed harness.SignIn)
 		if session.SignIn != confirmed {
 			changed := &batch.SetupFailure{Message: h.Label + "'s sign-in method, billing type or provider changed after confirmation. Preview again before launching"}
 			return nil, errors.Join(changed, session.Close())
+		}
+		if err := session.LaunchCheck(ctx); err != nil {
+			blocked := &batch.SetupFailure{Message: err.Error()}
+			if _, ok := errors.AsType[*harness.Problem](err); !ok {
+				blocked.Message = fmt.Sprintf("the launch check couldn't run, so %s wasn't started: %v", h.Label, err)
+			}
+			return nil, errors.Join(blocked, session.Close())
 		}
 		return session, nil
 	}
@@ -461,6 +492,18 @@ func formatPreview(p previewData) string {
 			grantSummaries = append(grantSummaries, fmt.Sprintf("%s (targets: %s)", grant, strings.Join(shellTargets[grant], ", ")))
 		}
 		fmt.Fprintf(&b, "Tools granted: %s\n", strings.Join(grantSummaries, "; "))
+	}
+	var denying []string
+	for _, target := range p.Targets {
+		if target.Denies {
+			denying = append(denying, terminalText(target.Name))
+		}
+	}
+	if len(denying) > 0 {
+		fmt.Fprintf(&b, "Denied paths (targets: %s): a trial can't read these. Claude Code's sandbox covers shell commands only; its file tools are held to the trial's own folders by permission rules.\n", strings.Join(denying, ", "))
+		for _, d := range p.Denied {
+			fmt.Fprintf(&b, "  %s\n", terminalText(d))
+		}
 	}
 	scripts := 0
 	for _, cs := range p.Cases {

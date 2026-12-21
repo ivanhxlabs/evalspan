@@ -36,7 +36,7 @@ type Spec struct {
 	StatusArgs                          func(string) []string
 	ParseStatus                         func(string, []byte) (SignIn, error)
 	Args                                func(Request) (args []string, stdin string)
-	NewStream                           func(version, effort string, events io.Writer) Stream
+	NewStream                           func(version string, req Request, events io.Writer) Stream
 	VersionPattern                      *regexp.Regexp
 	SignInCommand                       string
 	UnreadableStatus                    string
@@ -47,6 +47,14 @@ type Spec struct {
 	BypassLoopbackProxy                 bool
 	StatusOnStderr                      bool
 	Prelaunch                           func(req Request, stream Stream) (args []string, stop func() error, err error)
+	LaunchCheck                         func(ctx context.Context, c CheckRun) error
+	AlsoDenied                          func() []string
+}
+
+type CheckRun struct {
+	Request Request
+	Zsh     string
+	Launch  func(ctx context.Context, exports map[string]string, args []string, stdin string) error
 }
 
 type Shell struct {
@@ -76,6 +84,9 @@ type Request struct {
 	HarnessOutput io.Writer
 	Save          func(name string, src io.Reader) error
 	Extra         []string
+	Denied        []string
+	PrivateTemp   string
+	RealHome      string
 }
 
 type Problem struct {
@@ -307,6 +318,7 @@ func (h *Harness) Prepare(ctx context.Context, req Request) (*Prepared, error) {
 		return nil, err
 	}
 	home := &trialHome{dir: req.Folders.Home, root: root}
+	req.RealHome = realHome
 	p := &Prepared{h: h, home: home, req: req}
 	fail := func(err error) (*Prepared, error) {
 		return nil, errors.Join(err, p.Close())
@@ -316,6 +328,7 @@ func (h *Harness) Prepare(ctx context.Context, req Request) (*Prepared, error) {
 		if err != nil {
 			return fail(err)
 		}
+		p.req.PrivateTemp = p.privateTmp
 	}
 	if h.TrialTemp {
 		if p.trialTmp, err = req.Folders.MakeTemp(); err != nil {
@@ -387,15 +400,36 @@ func (p *Prepared) tmpdir() string {
 }
 
 func (p *Prepared) launch(ctx context.Context, args ...string) *exec.Cmd {
+	return p.launchWith(ctx, nil, p.h.BypassLoopbackProxy, args...)
+}
+
+var exportName = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
+
+var providerSwitches = []string{"ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_OAUTH_TOKEN"}
+
+func (p *Prepared) launchWith(ctx context.Context, exports map[string]string, bypassProxy bool, args ...string) *exec.Cmd {
 	script := `unset PI_CODING_AGENT_DIR CLAUDE_CONFIG_DIR EVALSPAN_HOME && export HOME="$1" TMPDIR="$2"`
 	names := slices.Sorted(maps.Keys(p.h.HomeVars))
 	for _, name := range names {
 		script += " " + name + `="$1/` + p.h.HomeVars[name] + `"`
 	}
-	if p.h.BypassLoopbackProxy {
+	positional := []string{p.home.dir, p.tmpdir()}
+	if len(exports) > 0 {
+		script += " && unset " + strings.Join(providerSwitches, " ") + " && export"
+		for _, name := range slices.Sorted(maps.Keys(exports)) {
+			if !exportName.MatchString(name) {
+				panic("harness: invalid variable name " + name)
+			}
+			positional = append(positional, exports[name])
+			script += fmt.Sprintf(` %s="${%d}"`, name, len(positional))
+		}
+	}
+	if bypassProxy {
 		script += ` && export NO_PROXY="127.0.0.1${NO_PROXY:+,$NO_PROXY}${no_proxy:+,$no_proxy}" && export no_proxy="$NO_PROXY"`
 	}
-	all := append([]string{"-c", script + ` && shift 2 && exec "$@"`, "launch", p.home.dir, p.tmpdir(), p.h.Program}, args...)
+	script += fmt.Sprintf(` && shift %d && exec "$@"`, len(positional))
+	all := append(append([]string{"-c", script, "launch"}, positional...), p.h.Program)
+	all = append(all, args...)
 	cmd := exec.CommandContext(ctx, p.h.Zsh, all...) //nolint:gosec // G204: the trial starts the selected harness from the trial's shell environment.
 	cmd.Dir = p.req.Folders.Workspace
 	cmd.Env = p.env()
@@ -457,6 +491,41 @@ func (p *Prepared) status(ctx context.Context) (SignIn, error) {
 	return s, nil
 }
 
+const checkTimeout = 60 * time.Second
+
+func (p *Prepared) LaunchCheck(ctx context.Context) error {
+	if p.h.LaunchCheck == nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
+	defer cancel()
+	err := p.h.LaunchCheck(ctx, CheckRun{Request: p.req, Zsh: p.h.Zsh, Launch: p.runCheck})
+	if err != nil && ctx.Err() == context.DeadlineExceeded {
+		return &Problem{Code: "launch_check_failed", Message: fmt.Sprintf("the launch check didn't finish within %s, so %s wasn't started", checkTimeout, p.h.Label)}
+	}
+	return err
+}
+
+func (p *Prepared) runCheck(ctx context.Context, exports map[string]string, args []string, stdin string) error {
+	cmd := p.launchWith(ctx, exports, true, args...)
+	cmd.Stdin = strings.NewReader(stdin)
+	cmd.Stdout = io.Discard
+	cmd.Stderr = io.Discard
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	waitErr := cmd.Wait()
+	live := liveMembers(cmd.Process.Pid)
+	var killErr error
+	if err := cmd.Cancel(); err != nil && !errors.Is(err, unix.ESRCH) {
+		killErr = err
+	}
+	if live {
+		return errors.Join(&Problem{Code: "launch_check_failed", Message: "the launch check left processes running, so " + p.h.Label + " wasn't started"}, killErr)
+	}
+	return errors.Join(waitErr, killErr)
+}
+
 func (p *Prepared) Close() error {
 	if p.removed {
 		return nil
@@ -473,7 +542,7 @@ func (p *Prepared) Close() error {
 }
 
 func (p *Prepared) Run(ctx context.Context, events io.Writer) error {
-	tr := p.h.NewStream(p.h.Version, p.req.Effort, events)
+	tr := p.h.NewStream(p.h.Version, p.req, events)
 	stop := func() error { return nil }
 	if p.h.Prelaunch != nil {
 		extra, stopPrelaunch, err := p.h.Prelaunch(p.req, tr)
@@ -510,11 +579,12 @@ func (p *Prepared) Run(ctx context.Context, events io.Writer) error {
 		scanned <- err
 	}()
 	waitErr := cmd.Wait()
+	live := liveMembers(cmd.Process.Pid)
 	var groupErr error
-	if err := cmd.Cancel(); err == nil {
-		groupErr = errors.New("the " + p.h.Label + " process group still had members after exit")
-	} else if !errors.Is(err, unix.ESRCH) {
+	if err := cmd.Cancel(); err != nil && !errors.Is(err, unix.ESRCH) {
 		groupErr = fmt.Errorf("terminate %s process group: %w", p.h.Label, err)
+	} else if live {
+		groupErr = errors.New("the " + p.h.Label + " process group still had members after exit")
 	}
 	deadlineErr := reader.SetReadDeadline(time.Now().Add(cmd.WaitDelay))
 	if deadlineErr != nil {
