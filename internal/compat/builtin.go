@@ -26,6 +26,13 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/trial"
 )
 
+type builtInRunner struct {
+	h       *harness.Harness
+	getenv  func(string) string
+	scratch string
+	model   string
+}
+
 func RunBuiltIn(ctx context.Context, h *harness.Harness, getenv func(string) string) (Record, error) {
 	scratch, err := os.MkdirTemp("", "ac-")
 	if err != nil {
@@ -33,7 +40,12 @@ func RunBuiltIn(ctx context.Context, h *harness.Harness, getenv func(string) str
 	}
 	defer func() { _ = os.RemoveAll(scratch) }()
 
-	model := builtInCheckModel(h.Name)
+	runner := builtInRunner{
+		h:       h,
+		getenv:  getenv,
+		scratch: scratch,
+		model:   builtInCheckModel(h.Name),
+	}
 	specs := ScenarioSpecs()
 	results := make([]ScenarioResult, 0, len(specs))
 
@@ -44,15 +56,15 @@ func RunBuiltIn(ctx context.Context, h *harness.Harness, getenv func(string) str
 		var res ScenarioResult
 		switch spec.Kind {
 		case "translate":
-			res, err = runBuiltInTranslate(ctx, h, getenv, scratch, model, spec)
+			res, err = runner.runTranslate(ctx, spec)
 		case "cut-off-output":
-			res, err = runBuiltInCutOff(ctx, h, getenv, scratch, model, spec)
+			res, err = runner.runCutOff(ctx, spec)
 		case "stop-with-helper":
-			res, err = runBuiltInStop(ctx, h, getenv, scratch, model, spec)
+			res, err = runner.runStop(ctx, spec)
 		case "signin-refresh":
-			res, err = runBuiltInRefresh(ctx, h, getenv, scratch, model, spec)
+			res, err = runner.runRefresh(ctx, spec)
 		default:
-			res, err = runBuiltInToolOrRefusal(ctx, h, getenv, scratch, model, spec)
+			res, err = runner.runToolOrRefusal(ctx, spec)
 		}
 		if err != nil {
 			return Record{}, err
@@ -94,21 +106,21 @@ type builtInWorld struct {
 	getenv   func(string) string
 }
 
-func newBuiltInWorld(h *harness.Harness, baseGetenv func(string) string, scratch, tag string, cfg fakemodel.Config) (*builtInWorld, error) {
-	fakeHome := filepath.Join(scratch, "home-"+tag)
+func (r builtInRunner) newWorld(tag string, cfg fakemodel.Config) (*builtInWorld, error) {
+	fakeHome := filepath.Join(r.scratch, "home-"+tag)
 	if err := os.MkdirAll(fakeHome, 0o700); err != nil {
 		return nil, err
 	}
 	log := &serviceLog{}
 	cfg.Log = log
 	if cfg.Reply.Text == "" {
-		cfg.Reply = fakemodel.Reply{Text: "Port Amsel", InputTokens: 5, OutputTokens: 3}
+		cfg.Reply = defaultFakeReply
 	}
 	svc, err := fakemodel.Start(cfg)
 	if err != nil {
 		return nil, err
 	}
-	caPath := filepath.Join(scratch, "ca-"+tag+".pem")
+	caPath := filepath.Join(r.scratch, "ca-"+tag+".pem")
 	if err := os.WriteFile(caPath, svc.CAPEM, 0o600); err != nil {
 		_ = svc.Close()
 		return nil, err
@@ -127,13 +139,13 @@ func newBuiltInWorld(h *harness.Harness, baseGetenv func(string) string, scratch
 		case "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "CODEX_CA_CERTIFICATE":
 			return caPath
 		default:
-			return baseGetenv(key)
+			return r.getenv(key)
 		}
 	}
-	clone := *h
+	clone := *r.h
 	clone.Getenv = w.getenv
 	w.harness = &clone
-	if err := w.writeSignIn(h.Name, false); err != nil {
+	if err := w.writeSignIn(r.h.Name, false); err != nil {
 		_ = svc.Close()
 		return nil, err
 	}
@@ -243,12 +255,19 @@ func (w *builtInWorld) writeCodexSignIn(expired bool) error {
 }
 
 type builtInRunResult struct {
-	outcome attemptOutcome
-	extras  map[string][]byte
-	req     harness.Request
+	outcome       attemptOutcome
+	harnessOutput []byte
+	extras        map[string][]byte
+	req           harness.Request
 }
 
-func (w *builtInWorld) runOnce(ctx context.Context, model, prompt string, onPrepared func(*trial.Folders) error) (builtInRunResult, error) {
+type runHooks struct {
+	onOutput   func()
+	onPrepared func(runCtx context.Context, runCancel context.CancelFunc, folders *trial.Folders) error
+	afterRun   func(folders *trial.Folders)
+}
+
+func (w *builtInWorld) runWithHooks(ctx context.Context, model, prompt string, hooks runHooks) (builtInRunResult, error) {
 	folders, err := trial.Build(plan.Case{}, w.getenv)
 	if err != nil {
 		return builtInRunResult{}, err
@@ -256,12 +275,17 @@ func (w *builtInWorld) runOnce(ctx context.Context, model, prompt string, onPrep
 	defer func() { _ = folders.Remove() }()
 
 	rawOut := &capture.Buffer{Limit: maxCheckEvents}
+	var outWriter io.Writer = rawOut
+	if hooks.onOutput != nil {
+		var once sync.Once
+		outWriter = &signalWriter{w: rawOut, onWrite: func() { once.Do(hooks.onOutput) }}
+	}
 	extras := map[string][]byte{}
 	req := harness.Request{
 		Prompt:        prompt,
 		Model:         model,
 		Folders:       folders,
-		HarnessOutput: rawOut,
+		HarnessOutput: outWriter,
 		Save: func(name string, src io.Reader) error {
 			data, err := io.ReadAll(io.LimitReader(src, maxCheckEvents))
 			if err != nil {
@@ -277,22 +301,26 @@ func (w *builtInWorld) runOnce(ctx context.Context, model, prompt string, onPrep
 	}
 	defer func() { _ = prep.Close() }()
 
-	if onPrepared != nil {
-		if err := onPrepared(folders); err != nil {
+	runCtx, runCancel := context.WithCancel(ctx)
+	defer runCancel()
+	if hooks.onPrepared != nil {
+		if err := hooks.onPrepared(runCtx, runCancel, folders); err != nil {
 			return builtInRunResult{outcome: attemptOutcome{runErr: err}}, nil
 		}
 	}
 
 	captured := &capture.Buffer{Limit: maxCheckEvents}
-	runErr := prep.Run(ctx, captured)
+	runErr := prep.Run(runCtx, captured)
+	if hooks.afterRun != nil {
+		hooks.afterRun(folders)
+	}
 	out := attemptOutcome{
-		rawEvents:     captured.Bytes(),
-		harnessOutput: rawOut.Bytes(),
-		truncated:     captured.Truncated,
-		runErr:        runErr,
+		rawEvents: captured.Bytes(),
+		truncated: captured.Truncated,
+		runErr:    runErr,
 	}
 	out.summary, out.readErr = events.Read(bytes.NewReader(out.rawEvents))
-	return builtInRunResult{outcome: out, extras: extras, req: req}, nil
+	return builtInRunResult{outcome: out, harnessOutput: rawOut.Bytes(), extras: extras, req: req}, nil
 }
 
 func builtInTurns(spec ScenarioSpec) [][]fakemodel.ToolRequest {
@@ -345,8 +373,8 @@ func sampleToolInput(tool string, refused bool) map[string]any {
 	}
 }
 
-func runBuiltInToolOrRefusal(parent context.Context, h *harness.Harness, getenv func(string) string, scratch, model string, spec ScenarioSpec) (ScenarioResult, error) {
-	w, err := newBuiltInWorld(h, getenv, scratch, spec.ID, fakemodel.Config{Turns: builtInTurns(spec)})
+func (r builtInRunner) runToolOrRefusal(parent context.Context, spec ScenarioSpec) (ScenarioResult, error) {
+	w, err := r.newWorld(spec.ID, fakemodel.Config{Turns: builtInTurns(spec)})
 	if err != nil {
 		return ScenarioResult{}, err
 	}
@@ -354,15 +382,15 @@ func runBuiltInToolOrRefusal(parent context.Context, h *harness.Harness, getenv 
 
 	ctx, cancel := context.WithTimeout(parent, scenarioTimeout)
 	defer cancel()
-	res, err := w.runOnce(ctx, model, spec.Prompt, nil)
+	res, err := w.runWithHooks(ctx, r.model, spec.Prompt, runHooks{})
 	if err != nil {
 		return ScenarioResult{}, err
 	}
 	return evaluateScenario(spec, res.outcome, w.log.since(0)), nil
 }
 
-func runBuiltInTranslate(parent context.Context, h *harness.Harness, getenv func(string) string, scratch, model string, spec ScenarioSpec) (ScenarioResult, error) {
-	w, err := newBuiltInWorld(h, getenv, scratch, spec.ID, fakemodel.Config{})
+func (r builtInRunner) runTranslate(parent context.Context, spec ScenarioSpec) (ScenarioResult, error) {
+	w, err := r.newWorld(spec.ID, fakemodel.Config{})
 	if err != nil {
 		return ScenarioResult{}, err
 	}
@@ -370,7 +398,7 @@ func runBuiltInTranslate(parent context.Context, h *harness.Harness, getenv func
 
 	ctx, cancel := context.WithTimeout(parent, scenarioTimeout)
 	defer cancel()
-	res, err := w.runOnce(ctx, model, spec.Prompt, nil)
+	res, err := w.runWithHooks(ctx, r.model, spec.Prompt, runHooks{})
 	if err != nil {
 		return ScenarioResult{}, err
 	}
@@ -378,7 +406,7 @@ func runBuiltInTranslate(parent context.Context, h *harness.Harness, getenv func
 		return *failed, nil
 	}
 	var rebuilt bytes.Buffer
-	if err := w.harness.Translate(res.req, res.outcome.harnessOutput, res.extras, &rebuilt); err != nil {
+	if err := w.harness.Translate(res.req, res.harnessOutput, res.extras, &rebuilt); err != nil {
 		return failScenario(spec, "translate failed: %v", err), nil
 	}
 	if err := eventsEqual(res.outcome.rawEvents, rebuilt.Bytes()); err != nil {
@@ -387,8 +415,8 @@ func runBuiltInTranslate(parent context.Context, h *harness.Harness, getenv func
 	return passScenario(spec, "translate rebuilt the same events as run"), nil
 }
 
-func runBuiltInCutOff(parent context.Context, h *harness.Harness, getenv func(string) string, scratch, model string, spec ScenarioSpec) (ScenarioResult, error) {
-	w, err := newBuiltInWorld(h, getenv, scratch, spec.ID, fakemodel.Config{
+func (r builtInRunner) runCutOff(parent context.Context, spec ScenarioSpec) (ScenarioResult, error) {
+	w, err := r.newWorld(spec.ID, fakemodel.Config{
 		Turns: [][]fakemodel.ToolRequest{{{ID: "toolu_cutoff", Name: "Bash", Input: map[string]any{"command": "sleep 5"}}}},
 	})
 	if err != nil {
@@ -398,51 +426,32 @@ func runBuiltInCutOff(parent context.Context, h *harness.Harness, getenv func(st
 
 	ctx, cancel := context.WithTimeout(parent, scenarioTimeout)
 	defer cancel()
-	folders, err := trial.Build(plan.Case{}, w.getenv)
+	firstByte := make(chan struct{})
+	res, err := w.runWithHooks(ctx, r.model, spec.Prompt, runHooks{
+		onOutput: func() { close(firstByte) },
+		onPrepared: func(runCtx context.Context, runCancel context.CancelFunc, _ *trial.Folders) error {
+			go func() {
+				select {
+				case <-firstByte:
+					time.Sleep(50 * time.Millisecond)
+					runCancel()
+				case <-time.After(5 * time.Second):
+					runCancel()
+				case <-runCtx.Done():
+				}
+			}()
+			return nil
+		},
+	})
 	if err != nil {
 		return ScenarioResult{}, err
 	}
-	defer func() { _ = folders.Remove() }()
-
-	rawOut := &capture.Buffer{Limit: maxCheckEvents}
-	firstByte := make(chan struct{})
-	var once sync.Once
-	req := harness.Request{
-		Prompt:        spec.Prompt,
-		Model:         model,
-		Folders:       folders,
-		HarnessOutput: &signalWriter{w: rawOut, onWrite: func() { once.Do(func() { close(firstByte) }) }},
-		Save:          func(string, io.Reader) error { return nil },
-	}
-	prep, err := w.harness.Prepare(ctx, req)
-	if err != nil {
-		return failScenario(spec, "%v", err), nil
-	}
-	defer func() { _ = prep.Close() }()
-
-	runCtx, runCancel := context.WithCancel(ctx)
-	defer runCancel()
-	go func() {
-		select {
-		case <-firstByte:
-			time.Sleep(50 * time.Millisecond)
-			runCancel()
-		case <-time.After(5 * time.Second):
-			runCancel()
-		case <-runCtx.Done():
-		}
-	}()
-
-	captured := &capture.Buffer{Limit: maxCheckEvents}
-	runErr := prep.Run(runCtx, captured)
-	out := attemptOutcome{rawEvents: captured.Bytes(), harnessOutput: rawOut.Bytes(), runErr: runErr}
-	out.summary, out.readErr = events.Read(bytes.NewReader(out.rawEvents))
-	return evaluateCutOffOutput(spec, out, w.log.since(0)), nil
+	return evaluateCutOffOutput(spec, res.outcome, w.log.since(0)), nil
 }
 
-func runBuiltInStop(parent context.Context, h *harness.Harness, getenv func(string) string, scratch, model string, spec ScenarioSpec) (ScenarioResult, error) {
+func (r builtInRunner) runStop(parent context.Context, spec ScenarioSpec) (ScenarioResult, error) {
 	helperCmd := "while true; do echo tick >> helper.log; sleep 0.05; done"
-	w, err := newBuiltInWorld(h, getenv, scratch, spec.ID, fakemodel.Config{
+	w, err := r.newWorld(spec.ID, fakemodel.Config{
 		Command: helperCmd,
 		Turns:   [][]fakemodel.ToolRequest{{{ID: "toolu_helper", Name: "Bash", Input: map[string]any{"command": helperCmd}}}},
 	})
@@ -453,47 +462,29 @@ func runBuiltInStop(parent context.Context, h *harness.Harness, getenv func(stri
 
 	ctx, cancel := context.WithTimeout(parent, scenarioTimeout)
 	defer cancel()
-	folders, err := trial.Build(plan.Case{}, w.getenv)
+	activity := make(chan bool, 1)
+	var hadActivity, wsChanged bool
+	res, err := w.runWithHooks(ctx, r.model, spec.Prompt, runHooks{
+		onPrepared: func(runCtx context.Context, runCancel context.CancelFunc, folders *trial.Folders) error {
+			go func() {
+				activity <- waitForWorkspaceActivity(runCtx, folders.Workspace, 3*time.Second)
+				runCancel()
+			}()
+			return nil
+		},
+		afterRun: func(folders *trial.Folders) {
+			hadActivity = <-activity || len(snapshotWorkspace(folders.Workspace)) > 0
+			wsChanged = workspaceStillChanging(folders.Workspace, helperWatchDelay)
+		},
+	})
 	if err != nil {
 		return ScenarioResult{}, err
 	}
-	defer func() { _ = folders.Remove() }()
-
-	rawOut := &capture.Buffer{Limit: maxCheckEvents}
-	req := harness.Request{
-		Prompt:        spec.Prompt,
-		Model:         model,
-		Folders:       folders,
-		HarnessOutput: rawOut,
-		Save:          func(string, io.Reader) error { return nil },
-	}
-	prep, err := w.harness.Prepare(ctx, req)
-	if err != nil {
-		return failScenario(spec, "%v", err), nil
-	}
-	defer func() { _ = prep.Close() }()
-
-	runCtx, runCancel := context.WithCancel(ctx)
-	defer runCancel()
-	activity := make(chan bool, 1)
-	go func() {
-		activity <- waitForWorkspaceActivity(runCtx, folders.Workspace, 3*time.Second)
-		runCancel()
-	}()
-
-	captured := &capture.Buffer{Limit: maxCheckEvents}
-	runErr := prep.Run(runCtx, captured)
-	hadActivity := <-activity || len(snapshotWorkspace(folders.Workspace)) > 0
-	wsChanged := workspaceStillChanging(folders.Workspace, helperWatchDelay)
-	out := attemptOutcome{rawEvents: captured.Bytes(), harnessOutput: rawOut.Bytes(), runErr: runErr}
-	out.summary, out.readErr = events.Read(bytes.NewReader(out.rawEvents))
-	return evaluateStopWithHelper(spec, out, w.log.since(0), false, hadActivity, wsChanged), nil
+	return evaluateStopWithHelper(spec, res.outcome, w.log.since(0), false, hadActivity, wsChanged), nil
 }
 
-func runBuiltInRefresh(parent context.Context, h *harness.Harness, getenv func(string) string, scratch, model string, spec ScenarioSpec) (ScenarioResult, error) {
-	w, err := newBuiltInWorld(h, getenv, scratch, spec.ID, fakemodel.Config{
-		RefreshDelay: 300 * time.Millisecond,
-	})
+func (r builtInRunner) runRefresh(parent context.Context, spec ScenarioSpec) (ScenarioResult, error) {
+	w, err := r.newWorld(spec.ID, fakemodel.Config{RefreshDelay: 300 * time.Millisecond})
 	if err != nil {
 		return ScenarioResult{}, err
 	}
@@ -503,15 +494,17 @@ func runBuiltInRefresh(parent context.Context, h *harness.Harness, getenv func(s
 	defer cancel()
 
 	var ownErrCh chan error
-	res, err := w.runOnce(ctx, model, spec.Prompt, func(_ *trial.Folders) error {
-		if err := w.writeSignIn(h.Name, true); err != nil {
-			return err
-		}
-		if h.Name == claudecode.Name {
-			ownErrCh = make(chan error, 1)
-			go func() { ownErrCh <- runOwnClaudeSession(ctx, w, scratch, model) }()
-		}
-		return nil
+	res, err := w.runWithHooks(ctx, r.model, spec.Prompt, runHooks{
+		onPrepared: func(runCtx context.Context, _ context.CancelFunc, _ *trial.Folders) error {
+			if err := w.writeSignIn(r.h.Name, true); err != nil {
+				return err
+			}
+			if r.h.Name == claudecode.Name {
+				ownErrCh = make(chan error, 1)
+				go func() { ownErrCh <- w.runOwnClaudeSession(runCtx, r.scratch, r.model) }()
+			}
+			return nil
+		},
 	})
 	if err != nil {
 		return ScenarioResult{}, err
@@ -525,7 +518,7 @@ func runBuiltInRefresh(parent context.Context, h *harness.Harness, getenv func(s
 	return evaluateSignInRefresh(spec, res.outcome, w.log.since(0), minModelCalls, extraErr), nil
 }
 
-func runOwnClaudeSession(ctx context.Context, w *builtInWorld, scratch, model string) error {
+func (w *builtInWorld) runOwnClaudeSession(ctx context.Context, scratch, model string) error {
 	work := filepath.Join(scratch, "own-work")
 	if err := os.MkdirAll(work, 0o700); err != nil {
 		return err

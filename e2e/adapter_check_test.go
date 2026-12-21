@@ -700,17 +700,17 @@ echo '`+evEnd+`'
 	}
 }
 
-func TestAdapterCheckClaudeCodeOfflineStub(t *testing.T) {
+func TestAdapterCheckClaudeCodeOfflineFake(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t)
-	bin := filepath.Join(s.dir, "stub-bin")
+	bin := filepath.Join(s.dir, "fake-bin")
 	if err := os.MkdirAll(bin, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	versionFile := s.writeFile("claude-version.txt", "2.1.351 (Claude Code)\n", 0o600)
 	realHomeMarker := s.writeHome(".claude/real-maintainer.txt", "do-not-touch\n")
 
-	s.writeFile("stub-bin/claude", `#!/bin/sh
+	s.writeFile("fake-bin/claude", `#!/bin/sh
 set -eu
 case "$1" in
 --version)

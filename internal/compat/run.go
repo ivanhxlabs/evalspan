@@ -12,8 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
-	"strings"
 	"sync"
 	"time"
 
@@ -37,6 +35,8 @@ const (
 	stopGracePeriod  = time.Second
 	helperWatchDelay = 200 * time.Millisecond
 )
+
+var defaultFakeReply = fakemodel.Reply{Text: "Port Amsel", InputTokens: 5, OutputTokens: 3}
 
 type logEntry struct {
 	Kind       string `json:"kind"`
@@ -73,11 +73,10 @@ func (l *serviceLog) mark() int {
 }
 
 type logStats struct {
-	authorizedModel   int
-	unauthorizedModel int
-	acceptedRefresh   int
-	rejectedRefresh   int
-	refusedHosts      int
+	authorizedModel int
+	acceptedRefresh int
+	rejectedRefresh int
+	refusedHosts    int
 }
 
 func (l *serviceLog) since(offset int) logStats {
@@ -89,8 +88,6 @@ func (l *serviceLog) since(offset int) logStats {
 		case "model":
 			if e.Authorized {
 				s.authorizedModel++
-			} else {
-				s.unauthorizedModel++
 			}
 		case "refresh":
 			if e.Accepted {
@@ -120,14 +117,22 @@ type runRequest struct {
 }
 
 type attemptOutcome struct {
-	rawEvents     []byte
-	harnessOutput []byte
-	summary       events.Summary
-	readErr       error
-	runErr        error
-	exitCode      int
-	exited        bool
-	truncated     bool
+	rawEvents []byte
+	summary   events.Summary
+	readErr   error
+	runErr    error
+	exitCode  int
+	exited    bool
+	truncated bool
+}
+
+type externalRunner struct {
+	reg      adapter.Registration
+	folder   *home.Folder
+	getenv   func(string) string
+	scratch  string
+	proxyURL string
+	caPath   string
 }
 
 func RunExternal(ctx context.Context, reg adapter.Registration, desc adapter.Description, folder *home.Folder, getenv func(string) string) (Record, error) {
@@ -138,10 +143,7 @@ func RunExternal(ctx context.Context, reg adapter.Registration, desc adapter.Des
 	defer func() { _ = os.RemoveAll(scratch) }()
 
 	log := &serviceLog{}
-	svc, err := fakemodel.Start(fakemodel.Config{
-		Reply: fakemodel.Reply{Text: "Port Amsel", InputTokens: 5, OutputTokens: 3},
-		Log:   log,
-	})
+	svc, err := fakemodel.Start(fakemodel.Config{Reply: defaultFakeReply, Log: log})
 	if err != nil {
 		return Record{}, err
 	}
@@ -152,6 +154,14 @@ func RunExternal(ctx context.Context, reg adapter.Registration, desc adapter.Des
 		return Record{}, err
 	}
 
+	runner := externalRunner{
+		reg:      reg,
+		folder:   folder,
+		getenv:   getenv,
+		scratch:  scratch,
+		proxyURL: svc.ProxyURL(),
+		caPath:   caPath,
+	}
 	specs := ScenarioSpecs()
 	results := make([]ScenarioResult, 0, len(specs))
 	attempt := 0
@@ -172,21 +182,21 @@ func RunExternal(ctx context.Context, reg adapter.Registration, desc adapter.Des
 		attempt++
 		switch spec.Kind {
 		case "signin-refresh":
-			res, err := runExternalRefresh(ctx, reg, folder, getenv, scratch, spec, attempt)
+			res, err := runner.runRefresh(ctx, spec, attempt)
 			if err != nil {
 				return Record{}, err
 			}
 			results = append(results, res)
 		case "stop-with-helper":
 			offset := log.mark()
-			out, liveAfter, hadActivity, wsChanged, err := runExternalStop(ctx, reg, folder, getenv, scratch, svc.ProxyURL(), caPath, spec, attempt)
+			out, liveAfter, hadActivity, wsChanged, err := runner.runStop(ctx, spec, attempt)
 			if err != nil {
 				return Record{}, err
 			}
 			results = append(results, evaluateStopWithHelper(spec, out, log.since(offset), liveAfter, hadActivity, wsChanged))
 		default:
 			offset := log.mark()
-			out, err := runExternalScenario(ctx, reg, folder, getenv, scratch, svc.ProxyURL(), caPath, spec, attempt)
+			out, err := runner.runScenario(ctx, spec, attempt)
 			if err != nil {
 				return Record{}, err
 			}
@@ -208,10 +218,10 @@ func RunExternal(ctx context.Context, reg adapter.Registration, desc adapter.Des
 	}, nil
 }
 
-func runExternalRefresh(ctx context.Context, reg adapter.Registration, folder *home.Folder, getenv func(string) string, scratch string, spec ScenarioSpec, attempt int) (ScenarioResult, error) {
+func (r externalRunner) runRefresh(ctx context.Context, spec ScenarioSpec, attempt int) (ScenarioResult, error) {
 	log := &serviceLog{}
 	svc, err := fakemodel.Start(fakemodel.Config{
-		Reply:        fakemodel.Reply{Text: "Port Amsel", InputTokens: 5, OutputTokens: 3},
+		Reply:        defaultFakeReply,
 		RefreshDelay: 50 * time.Millisecond,
 		Log:          log,
 	})
@@ -220,21 +230,24 @@ func runExternalRefresh(ctx context.Context, reg adapter.Registration, folder *h
 	}
 	defer func() { _ = svc.Close() }()
 
-	caPath := filepath.Join(scratch, "refresh-ca.pem")
+	caPath := filepath.Join(r.scratch, "refresh-ca.pem")
 	if err := os.WriteFile(caPath, svc.CAPEM, 0o600); err != nil {
 		return ScenarioResult{}, err
 	}
-	out, err := runExternalScenario(ctx, reg, folder, getenv, scratch, svc.ProxyURL(), caPath, spec, attempt)
+	refreshRunner := r
+	refreshRunner.proxyURL = svc.ProxyURL()
+	refreshRunner.caPath = caPath
+	out, err := refreshRunner.runScenario(ctx, spec, attempt)
 	if err != nil {
 		return ScenarioResult{}, err
 	}
 	return evaluateSignInRefresh(spec, out, log.since(0), 1, nil), nil
 }
 
-func buildExternalRequest(scratch string, folders *trial.Folders, spec ScenarioSpec, attempt int) ([]byte, string, error) {
-	outPath := filepath.Join(scratch, fmt.Sprintf("harness-output-%d", attempt))
+func (r externalRunner) prepareCmd(ctx context.Context, folders *trial.Folders, spec ScenarioSpec, attempt int) (*exec.Cmd, error) {
+	outPath := filepath.Join(r.scratch, fmt.Sprintf("harness-output-%d", attempt))
 	if err := os.WriteFile(outPath, nil, 0o600); err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	tools := spec.Tools
 	if tools == nil {
@@ -254,92 +267,72 @@ func buildExternalRequest(scratch string, folders *trial.Folders, spec ScenarioS
 		HarnessOutput: outPath,
 	})
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
-	return append(reqBytes, '\n'), outPath, nil
-}
-
-func externalEnv(cmd *exec.Cmd, proxyURL, caPath string) {
-	cmd.Env = append(cmd.Env,
-		"HTTPS_PROXY="+proxyURL,
-		"HTTP_PROXY="+proxyURL,
-		"NO_PROXY=",
-		"NODE_EXTRA_CA_CERTS="+caPath,
-		"SSL_CERT_FILE="+caPath,
-		"CODEX_CA_CERTIFICATE="+caPath,
-	)
-}
-
-func runExternalScenario(parent context.Context, reg adapter.Registration, folder *home.Folder, getenv func(string) string, scratch, proxyURL, caPath string, spec ScenarioSpec, attempt int) (attemptOutcome, error) {
-	folders, err := trial.Build(plan.Case{}, getenv)
-	if err != nil {
-		return attemptOutcome{}, err
-	}
-	defer func() { _ = folders.Remove() }()
-
-	reqBytes, outPath, err := buildExternalRequest(scratch, folders, spec, attempt)
-	if err != nil {
-		return attemptOutcome{}, err
-	}
-	ctx, cancel := context.WithTimeout(parent, scenarioTimeout)
-	defer cancel()
-
-	cmd := adapter.Command(ctx, reg, func(key string) string {
+	cmd := adapter.Command(ctx, r.reg, func(key string) string {
 		switch key {
 		case "HOME":
 			return folders.Home
 		case "TMPDIR":
 			return folders.Root
 		default:
-			return getenv(key)
+			return r.getenv(key)
 		}
 	}, "run")
-	externalEnv(cmd, proxyURL, caPath)
-	captured := &capture.Buffer{Limit: maxCheckEvents}
-	stderr := &capture.Buffer{Limit: maxCheckStderr}
-	cmd.Stdin = bytes.NewReader(reqBytes)
-	cmd.Stdout = captured
-	cmd.Stderr = stderr
+	cmd.Env = append(cmd.Env,
+		"HTTPS_PROXY="+r.proxyURL,
+		"HTTP_PROXY="+r.proxyURL,
+		"NO_PROXY=",
+		"NODE_EXTRA_CA_CERTS="+r.caPath,
+		"SSL_CERT_FILE="+r.caPath,
+		"CODEX_CA_CERTIFICATE="+r.caPath,
+	)
+	cmd.Stdin = bytes.NewReader(append(reqBytes, '\n'))
+	cmd.Stderr = &capture.Buffer{Limit: maxCheckStderr}
+	return cmd, nil
+}
 
-	regErr, startErr := adapter.StartRegistered(folder, reg, cmd)
+func (r externalRunner) runScenario(parent context.Context, spec ScenarioSpec, attempt int) (attemptOutcome, error) {
+	folders, err := trial.Build(plan.Case{}, r.getenv)
+	if err != nil {
+		return attemptOutcome{}, err
+	}
+	defer func() { _ = folders.Remove() }()
+
+	ctx, cancel := context.WithTimeout(parent, scenarioTimeout)
+	defer cancel()
+	cmd, err := r.prepareCmd(ctx, folders, spec, attempt)
+	if err != nil {
+		return attemptOutcome{}, err
+	}
+	captured := &capture.Buffer{Limit: maxCheckEvents}
+	cmd.Stdout = captured
+
+	regErr, startErr := adapter.StartRegistered(r.folder, r.reg, cmd)
 	if regErr != nil {
 		return attemptOutcome{}, regErr
 	}
 	if startErr != nil {
-		return attemptOutcome{runErr: fmt.Errorf("adapter %q couldn't start: %w", reg.Name, startErr)}, nil
+		return attemptOutcome{runErr: fmt.Errorf("adapter %q couldn't start: %w", r.reg.Name, startErr)}, nil
 	}
 	waitErr := cmd.Wait()
-	return parseOutcome(captured, outPath, ctx.Err(), waitErr), nil
+	return parseOutcome(captured, ctx.Err(), waitErr), nil
 }
 
-func runExternalStop(parent context.Context, reg adapter.Registration, folder *home.Folder, getenv func(string) string, scratch, proxyURL, caPath string, spec ScenarioSpec, attempt int) (attemptOutcome, bool, bool, bool, error) {
-	folders, err := trial.Build(plan.Case{}, getenv)
+func (r externalRunner) runStop(parent context.Context, spec ScenarioSpec, attempt int) (attemptOutcome, bool, bool, bool, error) {
+	folders, err := trial.Build(plan.Case{}, r.getenv)
 	if err != nil {
 		return attemptOutcome{}, false, false, false, err
 	}
 	defer func() { _ = folders.Remove() }()
 
-	reqBytes, outPath, err := buildExternalRequest(scratch, folders, spec, attempt)
+	ctx, cancel := context.WithTimeout(parent, scenarioTimeout)
+	defer cancel()
+	cmd, err := r.prepareCmd(ctx, folders, spec, attempt)
 	if err != nil {
 		return attemptOutcome{}, false, false, false, err
 	}
-	ctx, cancel := context.WithTimeout(parent, scenarioTimeout)
-	defer cancel()
-
-	cmd := adapter.Command(ctx, reg, func(key string) string {
-		switch key {
-		case "HOME":
-			return folders.Home
-		case "TMPDIR":
-			return folders.Root
-		default:
-			return getenv(key)
-		}
-	}, "run")
-	externalEnv(cmd, proxyURL, caPath)
 	cmd.SysProcAttr = &unix.SysProcAttr{Setpgid: true}
-	cmd.Stdin = bytes.NewReader(reqBytes)
-	cmd.Stderr = &capture.Buffer{Limit: maxCheckStderr}
 
 	reader, writer, err := os.Pipe()
 	if err != nil {
@@ -347,7 +340,7 @@ func runExternalStop(parent context.Context, reg adapter.Registration, folder *h
 	}
 	cmd.Stdout = writer
 
-	regErr, startErr := adapter.StartRegistered(folder, reg, cmd)
+	regErr, startErr := adapter.StartRegistered(r.folder, r.reg, cmd)
 	if regErr != nil {
 		_ = writer.Close()
 		_ = reader.Close()
@@ -356,7 +349,7 @@ func runExternalStop(parent context.Context, reg adapter.Registration, folder *h
 	if startErr != nil {
 		_ = writer.Close()
 		_ = reader.Close()
-		return attemptOutcome{runErr: fmt.Errorf("adapter %q couldn't start: %w", reg.Name, startErr)}, false, false, false, nil
+		return attemptOutcome{runErr: fmt.Errorf("adapter %q couldn't start: %w", r.reg.Name, startErr)}, false, false, false, nil
 	}
 	_ = writer.Close()
 
@@ -427,7 +420,7 @@ func runExternalStop(parent context.Context, reg adapter.Registration, folder *h
 	if !hadActivity && len(snapshotWorkspace(folders.Workspace)) > 0 {
 		hadActivity = true
 	}
-	out := parseOutcome(captured, outPath, ctx.Err(), waitErr)
+	out := parseOutcome(captured, ctx.Err(), waitErr)
 	if out.runErr == nil && scanErr != nil && !errors.Is(scanErr, os.ErrDeadlineExceeded) && !errors.Is(scanErr, bufio.ErrTooLong) {
 		out.runErr = fmt.Errorf("reading adapter output: %w", scanErr)
 	}
@@ -493,11 +486,8 @@ func workspaceStillChanging(workspace string, wait time.Duration) bool {
 	return false
 }
 
-func parseOutcome(captured *capture.Buffer, outPath string, ctxErr, waitErr error) attemptOutcome {
+func parseOutcome(captured *capture.Buffer, ctxErr, waitErr error) attemptOutcome {
 	out := attemptOutcome{rawEvents: captured.Bytes(), truncated: captured.Truncated}
-	if outPath != "" {
-		out.harnessOutput, _ = os.ReadFile(outPath) //nolint:gosec // G304: outPath was created in this check's scratch directory.
-	}
 	var exitErr *exec.ExitError
 	switch {
 	case ctxErr != nil:
@@ -512,325 +502,5 @@ func parseOutcome(captured *capture.Buffer, outPath string, ctxErr, waitErr erro
 		out.runErr = fmt.Errorf("adapter events truncated at %d bytes", maxCheckEvents)
 	}
 	out.summary, out.readErr = events.Read(bytes.NewReader(out.rawEvents))
-	return out
-}
-
-func evaluateScenario(spec ScenarioSpec, out attemptOutcome, stats logStats) ScenarioResult {
-	switch spec.Kind {
-	case "tool-allowed":
-		return evaluateTool(spec, out, stats, false)
-	case "tool-refused":
-		return evaluateTool(spec, out, stats, true)
-	case "agent-links":
-		return evaluateAgentLinks(spec, out, stats)
-	case "recorded-refusals":
-		return evaluateRecordedRefusals(spec, out, stats)
-	case "cut-off-output":
-		return evaluateCutOffOutput(spec, out, stats)
-	default:
-		return failScenario(spec, "unknown scenario kind %q", spec.Kind)
-	}
-}
-
-func passScenario(spec ScenarioSpec, format string, args ...any) ScenarioResult {
-	return ScenarioResult{
-		ID:       spec.ID,
-		Kind:     spec.Kind,
-		Tool:     spec.Tool,
-		Required: true,
-		Status:   StatusPassed,
-		Reason:   fmt.Sprintf(format, args...),
-	}
-}
-
-func failScenario(spec ScenarioSpec, format string, args ...any) ScenarioResult {
-	return ScenarioResult{
-		ID:       spec.ID,
-		Kind:     spec.Kind,
-		Tool:     spec.Tool,
-		Required: true,
-		Status:   StatusFailed,
-		Reason:   fmt.Sprintf(format, args...),
-	}
-}
-
-func checkCompleted(spec ScenarioSpec, out attemptOutcome, stats logStats) *ScenarioResult {
-	if stats.refusedHosts > 0 {
-		r := failScenario(spec, "attempted to contact %d host(s) outside the fake model service", stats.refusedHosts)
-		return &r
-	}
-	if stats.authorizedModel == 0 {
-		r := failScenario(spec, "no authorized request reached the fake model service")
-		return &r
-	}
-	if out.runErr != nil {
-		r := failScenario(spec, "%v", out.runErr)
-		return &r
-	}
-	if out.exited && out.exitCode != 0 {
-		r := failScenario(spec, "adapter exited with status %d", out.exitCode)
-		return &r
-	}
-	if out.readErr != nil {
-		r := failScenario(spec, "broke the event contract: %v", out.readErr)
-		return &r
-	}
-	if !out.summary.Ended || out.summary.EndStatus != "completed" || out.summary.Captured == nil || !*out.summary.Captured {
-		r := failScenario(spec, "attempt did not finish with a completed captured end event")
-		return &r
-	}
-	if len(out.summary.BlindSpots) > 0 {
-		r := failScenario(spec, "reported blind spots: %s", strings.Join(out.summary.BlindSpots, ", "))
-		return &r
-	}
-	return nil
-}
-
-func hasNonEmptyObject(raw json.RawMessage) bool {
-	if len(raw) == 0 {
-		return false
-	}
-	var m map[string]any
-	return json.Unmarshal(raw, &m) == nil && len(m) > 0
-}
-
-func hasCompleteRequest(r events.Request) bool {
-	return r.ID != nil && *r.ID != "" &&
-		r.Agent != nil && *r.Agent != "" &&
-		r.Tool != nil && *r.Tool != "" &&
-		len(r.Input) > 0 &&
-		r.EquivalentTool != nil && *r.EquivalentTool != "" &&
-		hasNonEmptyObject(r.EquivalentInput)
-}
-
-func resultStatusFor(summary events.Summary, requestID string) (string, bool) {
-	for _, res := range summary.Results {
-		if res.Request != nil && *res.Request == requestID && res.Status != nil {
-			return *res.Status, true
-		}
-	}
-	return "", false
-}
-
-func hasRefusalFor(summary events.Summary, requestID string) bool {
-	for _, ref := range summary.Refusals {
-		if ref.Request != nil && *ref.Request == requestID {
-			return true
-		}
-	}
-	return false
-}
-
-func evaluateTool(spec ScenarioSpec, out attemptOutcome, stats logStats, refused bool) ScenarioResult {
-	if failed := checkCompleted(spec, out, stats); failed != nil {
-		return *failed
-	}
-	wantStatus := "succeeded"
-	if refused {
-		wantStatus = "failed"
-	}
-	matched := 0
-	for _, req := range out.summary.Requests {
-		if req.EquivalentTool == nil || *req.EquivalentTool != spec.Tool {
-			continue
-		}
-		if !hasCompleteRequest(req) {
-			return failScenario(spec, "reported an incomplete request event for tool %s", spec.Tool)
-		}
-		matched++
-		status, hasResult := resultStatusFor(out.summary, *req.ID)
-		if !hasResult {
-			return failScenario(spec, "reported %s request %q without a linked result", spec.Tool, *req.ID)
-		}
-		if status != wantStatus {
-			return failScenario(spec, "reported %s request %q with result %q, want %s", spec.Tool, *req.ID, status, wantStatus)
-		}
-		hasRefusal := hasRefusalFor(out.summary, *req.ID)
-		if refused && !hasRefusal {
-			return failScenario(spec, "reported %s request %q without a linked refusal event", spec.Tool, *req.ID)
-		}
-		if !refused && hasRefusal {
-			return failScenario(spec, "reported an unexpected refusal for allowed %s request %q", spec.Tool, *req.ID)
-		}
-	}
-	if matched == 0 {
-		return failScenario(spec, "no complete request event reported for tool %s", spec.Tool)
-	}
-	if refused {
-		return passScenario(spec, "reported %s request with failed result and refusal", spec.Tool)
-	}
-	return passScenario(spec, "reported %s request with succeeded result and no refusal", spec.Tool)
-}
-
-func evaluateAgentLinks(spec ScenarioSpec, out attemptOutcome, stats logStats) ScenarioResult {
-	if failed := checkCompleted(spec, out, stats); failed != nil {
-		return *failed
-	}
-	spawns := map[string]bool{}
-	for _, req := range out.summary.Requests {
-		if !hasCompleteRequest(req) || *req.Agent != events.Caller || *req.EquivalentTool != "Agent" {
-			continue
-		}
-		if _, hasResult := resultStatusFor(out.summary, *req.ID); hasResult {
-			spawns[*req.ID] = true
-		}
-	}
-	if len(spawns) == 0 {
-		return failScenario(spec, "no caller Agent request with a linked result was reported")
-	}
-	linkedAgents := map[string]bool{}
-	for _, ag := range out.summary.Agents {
-		if ag.ID == nil || *ag.ID == "" || *ag.ID == events.Caller || ag.Name == nil || *ag.Name == "" || ag.CreatedBy == nil {
-			continue
-		}
-		if spawns[*ag.CreatedBy] {
-			linkedAgents[*ag.ID] = true
-		}
-	}
-	if len(linkedAgents) == 0 {
-		return failScenario(spec, "no agent event linked to the caller's Agent request was reported")
-	}
-	for _, req := range out.summary.Requests {
-		if !hasCompleteRequest(req) || !linkedAgents[*req.Agent] {
-			continue
-		}
-		if _, hasResult := resultStatusFor(out.summary, *req.ID); !hasResult {
-			return failScenario(spec, "delegated agent request %q had no linked result", *req.ID)
-		}
-		return passScenario(spec, "linked delegation request, agent event and delegated agent request with results")
-	}
-	return failScenario(spec, "no request attributed to the delegated agent was reported")
-}
-
-func evaluateRecordedRefusals(spec ScenarioSpec, out attemptOutcome, stats logStats) ScenarioResult {
-	if failed := checkCompleted(spec, out, stats); failed != nil {
-		return *failed
-	}
-	refusedIdx := -1
-	for i, req := range out.summary.Requests {
-		if !hasCompleteRequest(req) {
-			continue
-		}
-		status, hasResult := resultStatusFor(out.summary, *req.ID)
-		if hasResult && status == "failed" && hasRefusalFor(out.summary, *req.ID) {
-			refusedIdx = i
-			break
-		}
-	}
-	if refusedIdx < 0 {
-		return failScenario(spec, "no refused request with a failed result and recorded refusal was reported")
-	}
-	for _, req := range out.summary.Requests[refusedIdx+1:] {
-		if !hasCompleteRequest(req) {
-			continue
-		}
-		status, hasResult := resultStatusFor(out.summary, *req.ID)
-		if hasResult && status == "succeeded" && !hasRefusalFor(out.summary, *req.ID) {
-			return passScenario(spec, "kept the recorded refusal across a later allowed request")
-		}
-	}
-	return failScenario(spec, "no later allowed request with a succeeded result followed the recorded refusal")
-}
-
-func evaluateCutOffOutput(spec ScenarioSpec, out attemptOutcome, stats logStats) ScenarioResult {
-	if stats.refusedHosts > 0 {
-		return failScenario(spec, "attempted to contact %d host(s) outside the fake model service", stats.refusedHosts)
-	}
-	if out.runErr != nil {
-		return failScenario(spec, "%v", out.runErr)
-	}
-	if out.readErr != nil {
-		return failScenario(spec, "broke the event contract: %v", out.readErr)
-	}
-	if out.summary.Counts["start"] != 1 {
-		return failScenario(spec, "did not emit a start event before cut-off")
-	}
-	if out.summary.Ended && (out.summary.EndStatus == "completed" || out.summary.Captured == nil || *out.summary.Captured) {
-		return failScenario(spec, "reported a completed or fully captured end event on cut-off output")
-	}
-	return passScenario(spec, "reported cut-off output without claiming a completed captured run")
-}
-
-func evaluateStopWithHelper(spec ScenarioSpec, out attemptOutcome, stats logStats, liveAfter, hadActivity, wsChanged bool) ScenarioResult {
-	if stats.refusedHosts > 0 {
-		return failScenario(spec, "attempted to contact %d host(s) outside the fake model service", stats.refusedHosts)
-	}
-	if out.runErr != nil {
-		return failScenario(spec, "%v", out.runErr)
-	}
-	if out.readErr != nil {
-		return failScenario(spec, "broke the event contract: %v", out.readErr)
-	}
-	if out.summary.Counts["start"] != 1 {
-		return failScenario(spec, "did not emit a start event before stop")
-	}
-	if !hadActivity {
-		return failScenario(spec, "no helper activity was observed in the workspace before stop")
-	}
-	if liveAfter {
-		return failScenario(spec, "process group still had live members after stop")
-	}
-	if wsChanged {
-		return failScenario(spec, "a helper process kept writing to the workspace after stop")
-	}
-	if out.summary.Ended && (out.summary.EndStatus == "completed" || out.summary.Captured == nil || *out.summary.Captured) {
-		return failScenario(spec, "reported a completed or fully captured end event after stop")
-	}
-	return passScenario(spec, "stopped promptly with no helper still writing and did not claim completion")
-}
-
-func evaluateSignInRefresh(spec ScenarioSpec, out attemptOutcome, stats logStats, minModelCalls int, extraErr error) ScenarioResult {
-	if stats.refusedHosts > 0 {
-		return failScenario(spec, "attempted to contact %d host(s) outside the fake model service", stats.refusedHosts)
-	}
-	if extraErr != nil {
-		return failScenario(spec, "%v", extraErr)
-	}
-	if stats.rejectedRefresh > 0 {
-		return failScenario(spec, "the fake model service rejected %d reused or invalid refresh request(s)", stats.rejectedRefresh)
-	}
-	if stats.acceptedRefresh == 0 {
-		return failScenario(spec, "the fake model service received no accepted sign-in refresh")
-	}
-	if failed := checkCompleted(spec, out, stats); failed != nil {
-		return *failed
-	}
-	if stats.authorizedModel < minModelCalls {
-		return failScenario(spec, "the fake model service received %d authorized model call(s), want at least %d", stats.authorizedModel, minModelCalls)
-	}
-	return passScenario(spec, "refreshed expired fake sign-in and completed against the fake model service")
-}
-
-func eventsEqual(a, b []byte) error {
-	linesA := nonEmptyLines(a)
-	linesB := nonEmptyLines(b)
-	if len(linesA) < 2 {
-		return fmt.Errorf("run emitted only %d event(s)", len(linesA))
-	}
-	if len(linesA) != len(linesB) {
-		return fmt.Errorf("translate emitted %d event(s), and run emitted %d", len(linesB), len(linesA))
-	}
-	for i := range linesA {
-		var va, vb any
-		if err := json.Unmarshal(linesA[i], &va); err != nil {
-			return fmt.Errorf("run event %d isn't valid JSON: %w", i+1, err)
-		}
-		if err := json.Unmarshal(linesB[i], &vb); err != nil {
-			return fmt.Errorf("translated event %d isn't valid JSON: %w", i+1, err)
-		}
-		if !reflect.DeepEqual(va, vb) {
-			return fmt.Errorf("translated event %d differs from run", i+1)
-		}
-	}
-	return nil
-}
-
-func nonEmptyLines(data []byte) [][]byte {
-	var out [][]byte
-	for _, line := range bytes.Split(data, []byte("\n")) {
-		if len(bytes.TrimSpace(line)) > 0 {
-			out = append(out, line)
-		}
-	}
 	return out
 }

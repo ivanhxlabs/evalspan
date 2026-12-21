@@ -152,6 +152,10 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 		return nil, compatError(err)
 	}
 	currentSystem := compat.CurrentSystem()
+	compatStatus := func(name string, ad, hr adapter.Version) compat.PreviewStatus {
+		saved, _ := compat.Find(checks, name)
+		return compat.EvaluateStatus(name, saved, compat.Identity{Adapter: ad, Harness: hr, System: currentSystem})
+	}
 	preview := previewData{Plan: p.Path, Denied: []string{}}
 	described := map[string]adapter.Description{}
 	var deniedPaths []string
@@ -200,12 +204,7 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 				target.Warning = strings.TrimSpace(spec.Shell.Warning + " " + spec.Warning)
 			}
 			target.SignIn = &signIn
-			saved, _ := compat.Find(checks, t.Adapter)
-			target.CompatibilityCheck = compat.EvaluateStatus(t.Adapter, saved, compat.Identity{
-				Adapter: adapter.Version{Name: spec.Name, Version: spec.AdapterVersion},
-				Harness: *target.Harness,
-				System:  currentSystem,
-			})
+			target.CompatibilityCheck = compatStatus(t.Adapter, adapter.Version{Name: spec.Name, Version: spec.AdapterVersion}, *target.Harness)
 			preview.Targets = append(preview.Targets, target)
 			continue
 		}
@@ -253,12 +252,7 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 		}
 		harness := desc.Harness
 		target.Harness = &harness
-		saved, _ := compat.Find(checks, t.Adapter)
-		target.CompatibilityCheck = compat.EvaluateStatus(t.Adapter, saved, compat.Identity{
-			Adapter: desc.Adapter,
-			Harness: desc.Harness,
-			System:  currentSystem,
-		})
+		target.CompatibilityCheck = compatStatus(t.Adapter, desc.Adapter, desc.Harness)
 		preview.Targets = append(preview.Targets, target)
 	}
 	for _, cs := range p.Cases {

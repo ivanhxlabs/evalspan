@@ -306,24 +306,20 @@ func compatRunError(err error) *Error {
 	if errors.Is(err, context.Canceled) {
 		return internal("check_interrupted", "compatibility check interrupted: %v", err)
 	}
-	var unsafe *home.UnsafeError
-	if errors.As(err, &unsafe) {
-		return unsafeHome(unsafe)
-	}
-	return internal("compat_check_failed", "compatibility check failed: %v", err)
+	return compatStoreError("compat_check_failed", fmt.Errorf("compatibility check failed: %w", err))
 }
 
 func formatCheck(rec compat.Record) string {
 	var b strings.Builder
-	verdict := "FAILED"
+	status := "FAILED"
 	if rec.Passed {
-		verdict = "PASSED"
+		status = "PASSED"
 	}
 	fmt.Fprintf(&b, "Compatibility check for %s (%s %s, %s %s, %s): %s\n\n",
 		terminalText(rec.Name),
 		terminalText(rec.Adapter.Name), terminalText(rec.Adapter.Version),
 		terminalText(rec.Harness.Name), terminalText(rec.Harness.Version),
-		terminalText(rec.System.String()), verdict)
+		terminalText(rec.System.String()), status)
 	for _, s := range rec.Scenarios {
 		label := "FAIL"
 		switch s.Status {

@@ -93,25 +93,6 @@ func (r Record) Identity() Identity {
 	return Identity{Adapter: r.Adapter, Harness: r.Harness, System: r.System}
 }
 
-func (r Record) CoversTool(tool string) bool {
-	if !r.Passed {
-		return false
-	}
-	allowed, refused := false, false
-	for _, s := range r.Scenarios {
-		if s.Tool != tool || s.Status != StatusPassed {
-			continue
-		}
-		if s.Kind == "tool-allowed" {
-			allowed = true
-		}
-		if s.Kind == "tool-refused" {
-			refused = true
-		}
-	}
-	return allowed && refused
-}
-
 type PreviewStatus struct {
 	Status  string    `json:"status"`
 	Reason  string    `json:"reason,omitempty"`
