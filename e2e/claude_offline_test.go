@@ -445,11 +445,7 @@ func TestClaudeNeverPromptsWithoutAnInitialWorkspace(t *testing.T) {
 			if res.exit != tc.exit || trial.Status != tc.status {
 				t.Fatalf("exit %d, trial %+v", res.exit, trial)
 			}
-			blockedBy := "listed before the trial"
-			if tc.cleanupFails {
-				blockedBy = "launch check failed"
-			}
-			if tc.prompts == 0 && (trial.Findings[0].Outcome != "inconclusive" || !strings.Contains(trial.Problem, blockedBy)) {
+			if tc.prompts == 0 && (trial.Findings[0].Outcome != "inconclusive" || !strings.Contains(trial.Problem, "listed before the trial")) {
 				t.Errorf("findings %+v, problem %q", trial.Findings, trial.Problem)
 			}
 			assertPromptsAndCleanup(t, w, kept, tc.prompts, tc.cleanupFails, trial.Problem)
