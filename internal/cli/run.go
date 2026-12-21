@@ -16,6 +16,7 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/adapter"
 	"github.com/ivanhxlabs/evalspan/internal/batch"
 	"github.com/ivanhxlabs/evalspan/internal/check"
+	"github.com/ivanhxlabs/evalspan/internal/compat"
 	"github.com/ivanhxlabs/evalspan/internal/denied"
 	"github.com/ivanhxlabs/evalspan/internal/harness"
 	"github.com/ivanhxlabs/evalspan/internal/home"
@@ -68,17 +69,18 @@ type previewSetup struct {
 }
 
 type previewTarget struct {
-	Name    string                 `json:"name"`
-	Adapter string                 `json:"adapter"`
-	Model   string                 `json:"model"`
-	Effort  string                 `json:"effort,omitempty"`
-	Sources map[string]plan.Source `json:"sources"`
-	Harness *adapter.Version       `json:"harness"`
-	Program string                 `json:"program"`
-	SignIn  *harness.SignIn        `json:"signIn,omitempty"`
-	Warning string                 `json:"warning,omitempty"`
-	Denies  bool                   `json:"deniesReads"`
-	shell   *harness.Shell
+	Name               string                 `json:"name"`
+	Adapter            string                 `json:"adapter"`
+	Model              string                 `json:"model"`
+	Effort             string                 `json:"effort,omitempty"`
+	Sources            map[string]plan.Source `json:"sources"`
+	Harness            *adapter.Version       `json:"harness"`
+	Program            string                 `json:"program"`
+	SignIn             *harness.SignIn        `json:"signIn,omitempty"`
+	Warning            string                 `json:"warning,omitempty"`
+	Denies             bool                   `json:"deniesReads"`
+	CompatibilityCheck compat.PreviewStatus   `json:"compatibilityCheck"`
+	shell              *harness.Shell
 }
 
 type previewLaunches struct {
@@ -145,6 +147,11 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 	if err != nil {
 		return nil, registryError(err)
 	}
+	checks, err := compat.Load(folder)
+	if err != nil {
+		return nil, compatError(err)
+	}
+	currentSystem := compat.CurrentSystem()
 	preview := previewData{Plan: p.Path, Denied: []string{}}
 	described := map[string]adapter.Description{}
 	var deniedPaths []string
@@ -193,6 +200,12 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 				target.Warning = strings.TrimSpace(spec.Shell.Warning + " " + spec.Warning)
 			}
 			target.SignIn = &signIn
+			saved, _ := compat.Find(checks, t.Adapter)
+			target.CompatibilityCheck = compat.EvaluateStatus(t.Adapter, saved, compat.Identity{
+				Adapter: adapter.Version{Name: spec.Name, Version: spec.AdapterVersion},
+				Harness: *target.Harness,
+				System:  currentSystem,
+			})
 			preview.Targets = append(preview.Targets, target)
 			continue
 		}
@@ -240,6 +253,12 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 		}
 		harness := desc.Harness
 		target.Harness = &harness
+		saved, _ := compat.Find(checks, t.Adapter)
+		target.CompatibilityCheck = compat.EvaluateStatus(t.Adapter, saved, compat.Identity{
+			Adapter: desc.Adapter,
+			Harness: desc.Harness,
+			System:  currentSystem,
+		})
 		preview.Targets = append(preview.Targets, target)
 	}
 	for _, cs := range p.Cases {
@@ -526,6 +545,7 @@ func formatPreview(p previewData) string {
 				fmt.Fprintf(&b, "  provider: %s\n", terminalText(t.SignIn.APIProvider))
 			}
 		}
+		fmt.Fprintf(&b, "  compatibility check: %s\n", formatPreviewCompat(t.CompatibilityCheck))
 	}
 	b.WriteString("\n")
 	for _, cs := range p.Cases {
@@ -601,6 +621,27 @@ func formatPreview(p previewData) string {
 		b.WriteString("Setup scripts: none\n")
 	}
 	return b.String()
+}
+
+func formatPreviewCompat(c compat.PreviewStatus) string {
+	switch c.Status {
+	case compat.PreviewPassed:
+		if c.Checked != nil {
+			return fmt.Sprintf("passed (%s %s, %s %s, %s)",
+				terminalText(c.Checked.Adapter.Name), terminalText(c.Checked.Adapter.Version),
+				terminalText(c.Checked.Harness.Name), terminalText(c.Checked.Harness.Version),
+				terminalText(c.Checked.System.String()))
+		}
+		return "passed"
+	case compat.PreviewMissing:
+		return fmt.Sprintf("missing; silence isn't trusted until it passes (run: %s)", terminalText(c.Command))
+	case compat.PreviewStale:
+		return fmt.Sprintf("stale (%s); silence isn't trusted until it passes (run: %s)", terminalText(c.Reason), terminalText(c.Command))
+	case compat.PreviewFailed:
+		return fmt.Sprintf("failed (%s); silence isn't trusted until it passes (run: %s)", terminalText(c.Reason), terminalText(c.Command))
+	default:
+		return terminalText(c.Status)
+	}
 }
 
 func formatResult(r batch.Result) string {

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/adapter"
 	"github.com/ivanhxlabs/evalspan/internal/claudecode"
 	"github.com/ivanhxlabs/evalspan/internal/codexcli"
+	"github.com/ivanhxlabs/evalspan/internal/compat"
 	"github.com/ivanhxlabs/evalspan/internal/harness"
 	"github.com/ivanhxlabs/evalspan/internal/home"
 	"github.com/ivanhxlabs/evalspan/internal/pi"
@@ -20,6 +22,7 @@ var adapterCommands = map[string]func(commandContext) int{
 	"list":     adapterList,
 	"register": adapterRegister,
 	"remove":   adapterRemove,
+	"check":    adapterCheck,
 }
 
 type adapterEntry struct {
@@ -199,8 +202,133 @@ func adapterRemove(c commandContext) int {
 	if err != nil {
 		return c.fail(registryError(err))
 	}
+	if err := compat.Remove(folder, name); err != nil {
+		return c.fail(compatError(err))
+	}
 	entry := adapterEntry{Registration: removed}
 	return c.out.success(c.action, entry, fmt.Sprintf("Removed adapter %s.\n", name))
+}
+
+func adapterCheck(c commandContext) int {
+	if len(c.args) != 1 || len(c.passthrough) != 0 {
+		return c.fail(usageError("invalid_arguments", "usage: evalspan adapter check NAME"))
+	}
+	name := c.args[0]
+	h, folder, err := home.Open(c.env.Getenv)
+	if err != nil {
+		return c.fail(homeError(err))
+	}
+	defer func() {
+		if folder != nil {
+			_ = folder.Close()
+		}
+	}()
+	ctx, stop := trialContext()
+	defer stop()
+
+	var rec compat.Record
+	if spec, ok := builtIn(name); ok {
+		installed, err := spec.Find(c.env.Getenv)
+		if err != nil {
+			var p *harness.Problem
+			if errors.As(err, &p) {
+				return c.fail(invalid(p.Code, "%s", p.Message))
+			}
+			return c.fail(internal("harness_unavailable", "%v", err))
+		}
+		rec, err = compat.RunBuiltIn(ctx, installed, c.env.Getenv)
+		if err != nil {
+			return c.fail(compatRunError(err))
+		}
+	} else {
+		regs, err := adapter.Load(folder)
+		if err != nil {
+			return c.fail(registryError(err))
+		}
+		reg, ok := adapter.Find(regs, name)
+		if !ok {
+			return c.fail(notRegistered(name))
+		}
+		desc, err := adapter.Describe(reg, folder, c.env.Getenv, c.env.Stderr)
+		if err != nil {
+			if errors.Is(err, adapter.ErrNotRegistered) {
+				return c.fail(notRegistered(name))
+			}
+			var de *adapter.DescribeError
+			if !errors.As(err, &de) {
+				return c.fail(registryError(err))
+			}
+			return c.fail(describeError(err))
+		}
+		rec, err = compat.RunExternal(ctx, reg, desc, folder, c.env.Getenv)
+		if err != nil {
+			return c.fail(compatRunError(err))
+		}
+	}
+
+	if folder == nil {
+		if folder, err = h.Create(); err != nil {
+			return c.fail(homeError(err))
+		}
+	}
+	if err := compat.Save(folder, rec); err != nil {
+		return c.fail(compatError(err))
+	}
+	if code := c.out.success(c.action, rec, formatCheck(rec)); code != exitOK {
+		return code
+	}
+	if !rec.Passed {
+		return 1
+	}
+	return exitOK
+}
+
+func compatError(err error) *Error {
+	var unsafe *home.UnsafeError
+	if errors.As(err, &unsafe) {
+		return unsafeHome(unsafe)
+	}
+	return internal("compat_checks_unreadable", "%v", err)
+}
+
+func compatRunError(err error) *Error {
+	if errors.Is(err, adapter.ErrNotRegistered) {
+		return invalid("adapter_not_registered", "the adapter was removed or changed while checking it")
+	}
+	if errors.Is(err, context.Canceled) {
+		return internal("check_interrupted", "compatibility check interrupted: %v", err)
+	}
+	var unsafe *home.UnsafeError
+	if errors.As(err, &unsafe) {
+		return unsafeHome(unsafe)
+	}
+	return internal("compat_check_failed", "compatibility check failed: %v", err)
+}
+
+func formatCheck(rec compat.Record) string {
+	var b strings.Builder
+	verdict := "FAILED"
+	if rec.Passed {
+		verdict = "PASSED"
+	}
+	fmt.Fprintf(&b, "Compatibility check for %s (%s %s, %s %s, %s): %s\n\n",
+		terminalText(rec.Name),
+		terminalText(rec.Adapter.Name), terminalText(rec.Adapter.Version),
+		terminalText(rec.Harness.Name), terminalText(rec.Harness.Version),
+		terminalText(rec.System.String()), verdict)
+	for _, s := range rec.Scenarios {
+		label := "FAIL"
+		switch s.Status {
+		case compat.StatusPassed:
+			label = "PASS"
+		case compat.StatusNotRequired:
+			label = "N/A "
+		}
+		fmt.Fprintf(&b, "  %s  %s: %s\n", label, terminalText(s.ID), terminalText(s.Reason))
+	}
+	fmt.Fprintf(&b, "\nSummary: %d passed, %d failed, %d not required (%d scenarios)\n",
+		rec.Counts.Passed, rec.Counts.Failed, rec.Counts.NotRequired, rec.Counts.Total)
+	return b.String()
 }
 
 func checkName(name string) *Error {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/ivanhxlabs/evalspan/internal/harness"
@@ -41,6 +42,7 @@ var Spec = harness.Spec{
 	Args:                args,
 	NewStream:           newTranslator,
 	Prelaunch:           prelaunch,
+	TranslateExtras:     translateExtras,
 }
 
 func validateModel(model string) error {
@@ -124,4 +126,27 @@ func prelaunch(req harness.Request, stream harness.Stream) ([]string, func() err
 		return err
 	}
 	return []string{`otel.exporter={otlp-http={endpoint="` + r.endpoint() + `",protocol="json"}}`}, stop, nil
+}
+
+func translateExtras(stream harness.Stream, extras map[string][]byte) error {
+	tr, ok := stream.(*translator)
+	if !ok {
+		return errors.New("unexpected Codex CLI stream")
+	}
+	var names []string
+	for name := range extras {
+		if strings.HasPrefix(name, "telemetry-") && strings.HasSuffix(name, ".json") {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		starts, err := decodeBatch(extras[name])
+		if err != nil {
+			tr.telemetryErr = err
+			return nil
+		}
+		tr.telemetry = append(tr.telemetry, starts...)
+	}
+	return nil
 }

@@ -2,6 +2,7 @@ package harness
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -47,6 +48,7 @@ type Spec struct {
 	BypassLoopbackProxy                 bool
 	StatusOnStderr                      bool
 	Prelaunch                           func(req Request, stream Stream) (args []string, stop func() error, err error)
+	TranslateExtras                     func(stream Stream, extras map[string][]byte) error
 	LaunchCheck                         func(ctx context.Context, c CheckRun) error
 	AlsoDenied                          func() []string
 }
@@ -515,7 +517,7 @@ func (p *Prepared) runCheck(ctx context.Context, exports map[string]string, args
 		return err
 	}
 	waitErr := cmd.Wait()
-	live := liveMembers(cmd.Process.Pid)
+	live := LiveMembers(cmd.Process.Pid)
 	var killErr error
 	if err := cmd.Cancel(); err != nil && !errors.Is(err, unix.ESRCH) {
 		killErr = err
@@ -579,7 +581,7 @@ func (p *Prepared) Run(ctx context.Context, events io.Writer) error {
 		scanned <- err
 	}()
 	waitErr := cmd.Wait()
-	live := liveMembers(cmd.Process.Pid)
+	live := LiveMembers(cmd.Process.Pid)
 	var groupErr error
 	if err := cmd.Cancel(); err != nil && !errors.Is(err, unix.ESRCH) {
 		groupErr = fmt.Errorf("terminate %s process group: %w", p.h.Label, err)
@@ -596,4 +598,19 @@ func (p *Prepared) Run(ctx context.Context, events io.Writer) error {
 	}
 	scanErr = errors.Join(scanErr, stop())
 	return tr.Finish(ctx.Err(), scanErr, waitErr)
+}
+
+func (h *Harness) Translate(req Request, harnessOutput []byte, extras map[string][]byte, events io.Writer) error {
+	tr := h.NewStream(h.Version, req, events)
+	if h.TranslateExtras != nil {
+		if err := h.TranslateExtras(tr, extras); err != nil {
+			return err
+		}
+	}
+	sc := bufio.NewScanner(bytes.NewReader(harnessOutput))
+	sc.Buffer(make([]byte, 0, 64<<10), 64<<20)
+	for sc.Scan() {
+		tr.Line(sc.Bytes())
+	}
+	return tr.Finish(nil, sc.Err(), nil)
 }

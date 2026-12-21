@@ -23,6 +23,7 @@ Adapters:
   adapter list                          List registered adapters and what each describes
   adapter register NAME PROGRAM [ARG...]  Register PROGRAM, run with ARGs, as adapter NAME
   adapter remove NAME                   Remove a registered adapter
+  adapter check NAME                    Check an adapter offline against the fake model service
 
 Options:
   --json 1   Write one versioned JSON object to stdout
@@ -75,7 +76,7 @@ func Main(args []string, env Env) (code int) {
 	table, key, args, name := commands, req.words[0], req.words[1:], req.words[0]
 	if key == "adapter" {
 		if len(args) == 0 {
-			return out.failure("", usageError("missing_command", "adapter needs a command: list, register or remove"))
+			return out.failure("", usageError("missing_command", "adapter needs a command: list, register, remove or check"))
 		}
 		table, key, args, name = adapterCommands, args[0], args[1:], "adapter "+args[0]
 	}

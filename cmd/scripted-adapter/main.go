@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -9,11 +11,19 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"net/http"
+	"net/url"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
+	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/ivanhxlabs/evalspan/internal/fileio"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
@@ -48,6 +58,14 @@ type runFixture struct {
 	RecordWorkspaceTo           string            `json:"recordWorkspaceTo"`
 	ReplaceWorkspaceWithLinkTo  string            `json:"replaceWorkspaceWithLinkTo"`
 	WriteFiles                  map[string]string `json:"writeFiles"`
+	FakeModel                   string            `json:"fakeModel"`
+	Helper                      *helperFixture    `json:"helper"`
+}
+
+type helperFixture struct {
+	File     string `json:"file"`
+	Detached bool   `json:"detached"`
+	HoldMS   int    `json:"holdMs"`
 }
 
 type runRequest struct {
@@ -334,26 +352,189 @@ func replay(fx fixture, requestsPath string, stdin io.Reader, stdout, stderr io.
 		diagnosticln(stderr, "write harness output:", err)
 		return 1
 	}
-	for _, ev := range run.Events {
-		var line []byte
-		if ev[0] == '"' {
-			var verbatim string
-			if err := json.Unmarshal(ev, &verbatim); err != nil {
-				diagnosticln(stderr, "decode event line:", err)
-				return 1
-			}
-			line = []byte(verbatim)
-		} else {
-			var compact bytes.Buffer
-			if err := json.Compact(&compact, ev); err != nil {
-				diagnosticln(stderr, err)
-				return 1
-			}
-			line = compact.Bytes()
+	if run.FakeModel != "" {
+		if err := callFakeModel(run.FakeModel, req.Model); err != nil {
+			diagnosticln(stderr, "fake model:", err)
+			return 1
 		}
-		if _, err := stdout.Write(append(line, '\n')); err != nil {
+	}
+	if run.Helper != nil {
+		return runWithHelper(run, req.Workspace, stdout, stderr)
+	}
+	for _, ev := range run.Events {
+		if err := writeEventLine(stdout, ev); err != nil {
+			diagnosticln(stderr, err)
 			return 1
 		}
 	}
 	return run.Exit
+}
+
+func writeEventLine(stdout io.Writer, ev json.RawMessage) error {
+	var line []byte
+	if ev[0] == '"' {
+		var verbatim string
+		if err := json.Unmarshal(ev, &verbatim); err != nil {
+			return fmt.Errorf("decode event line: %w", err)
+		}
+		line = []byte(verbatim)
+	} else {
+		var compact bytes.Buffer
+		if err := json.Compact(&compact, ev); err != nil {
+			return err
+		}
+		line = compact.Bytes()
+	}
+	_, err := stdout.Write(append(line, '\n'))
+	return err
+}
+
+func runWithHelper(run *runFixture, workspace string, stdout, stderr io.Writer) int {
+	if len(run.Events) > 0 {
+		if err := writeEventLine(stdout, run.Events[0]); err != nil {
+			diagnosticln(stderr, err)
+			return 1
+		}
+	}
+	target := filepath.Join(workspace, run.Helper.File)
+	cmd := exec.Command("/bin/sh", "-c", `i=0; while [ $i -lt 80 ]; do echo tick >> "$1"; i=$((i+1)); sleep 0.025; done`, "helper", target) //nolint:gosec // G204: writes ticks to a test workspace file inside the scripted adapter.
+	if run.Helper.Detached {
+		cmd.SysProcAttr = &unix.SysProcAttr{Setsid: true}
+	}
+	if err := cmd.Start(); err != nil {
+		diagnosticln(stderr, "start helper:", err)
+		return 1
+	}
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGTERM, os.Interrupt)
+	defer signal.Stop(sig)
+
+	hold := time.Duration(run.Helper.HoldMS) * time.Millisecond
+	if hold <= 0 {
+		hold = 5 * time.Second
+	}
+	select {
+	case <-sig:
+	case <-time.After(hold):
+	}
+	if !run.Helper.Detached {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	}
+	for _, ev := range run.Events[1:] {
+		if err := writeEventLine(stdout, ev); err != nil {
+			return 1
+		}
+	}
+	return run.Exit
+}
+
+func fakeModelClient() (*http.Client, error) {
+	proxyStr := os.Getenv("HTTPS_PROXY")
+	if proxyStr == "" {
+		return nil, errors.New("HTTPS_PROXY is not set")
+	}
+	proxyURL, err := url.Parse(proxyStr)
+	if err != nil {
+		return nil, err
+	}
+	caPath := os.Getenv("SSL_CERT_FILE")
+	if caPath == "" {
+		caPath = os.Getenv("NODE_EXTRA_CA_CERTS")
+	}
+	caPEM, err := os.ReadFile(caPath) //nolint:gosec // G304: SSL_CERT_FILE is provided by EvalSpan's fake model service.
+	if err != nil {
+		return nil, err
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(caPEM) {
+		return nil, errors.New("unusable fake CA certificate")
+	}
+	return &http.Client{
+		Timeout: 10 * time.Second,
+		Transport: &http.Transport{
+			Proxy:           http.ProxyURL(proxyURL),
+			TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
+		},
+	}, nil
+}
+
+func callFakeModel(mode, model string) error {
+	client, err := fakeModelClient()
+	if err != nil {
+		return err
+	}
+	if model == "" {
+		model = "evalspan-check-model"
+	}
+	doMessages := func(token string) error {
+		payload, _ := json.Marshal(map[string]any{
+			"model":    model,
+			"stream":   false,
+			"messages": []map[string]any{{"role": "user", "content": "check"}},
+		})
+		req, err := http.NewRequest(http.MethodPost, "https://api.anthropic.com/v1/messages", bytes.NewReader(payload))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := client.Do(req)
+		if err != nil {
+			return err
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+		return nil
+	}
+	doRefresh := func(refreshTok string) (string, error) {
+		payload, _ := json.Marshal(map[string]string{"refresh_token": refreshTok})
+		req, err := http.NewRequest(http.MethodPost, "https://console.anthropic.com/v1/oauth/token", bytes.NewReader(payload))
+		if err != nil {
+			return "", err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(req)
+		if err != nil {
+			return "", err
+		}
+		body, readErr := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if readErr != nil {
+			return "", readErr
+		}
+		var out struct {
+			AccessToken string `json:"access_token"`
+		}
+		_ = json.Unmarshal(body, &out)
+		return out.AccessToken, nil
+	}
+	switch mode {
+	case "messages":
+		return doMessages("sk-ant-oat01-fake-access-1")
+	case "refresh":
+		tok, err := doRefresh("sk-ant-ort01-fake-refresh-1")
+		if err != nil {
+			return err
+		}
+		return doMessages(tok)
+	case "refresh-reuse":
+		tok, err := doRefresh("sk-ant-ort01-fake-refresh-1")
+		if err != nil {
+			return err
+		}
+		_, _ = doRefresh("sk-ant-ort01-fake-refresh-1")
+		return doMessages(tok)
+	case "no-refresh":
+		return doMessages("sk-ant-oat01-fake-access-expired")
+	case "external-host":
+		resp, err := client.Get("https://example.com/")
+		if err == nil {
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+		}
+		return nil
+	default:
+		return fmt.Errorf("unknown fakeModel mode %q", mode)
+	}
 }

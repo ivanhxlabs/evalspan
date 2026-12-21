@@ -1,0 +1,830 @@
+package e2e
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+)
+
+type checkReport struct {
+	Name      string `json:"name"`
+	BuiltIn   bool   `json:"builtIn"`
+	Adapter   struct{ Name, Version string }
+	Harness   struct{ Name, Version string }
+	System    struct{ OS, Arch string }
+	CheckedAt string `json:"checkedAt"`
+	Passed    bool   `json:"passed"`
+	Counts    struct {
+		Total       int `json:"total"`
+		Passed      int `json:"passed"`
+		Failed      int `json:"failed"`
+		NotRequired int `json:"notRequired"`
+	} `json:"counts"`
+	Scenarios []struct {
+		ID       string `json:"id"`
+		Kind     string `json:"kind"`
+		Tool     string `json:"tool"`
+		Required bool   `json:"required"`
+		Status   string `json:"status"`
+		Reason   string `json:"reason"`
+	} `json:"scenarios"`
+}
+
+func (r checkReport) scenario(t *testing.T, id string) (status, reason string, required bool) {
+	t.Helper()
+	for _, s := range r.Scenarios {
+		if s.ID == id {
+			return s.Status, s.Reason, s.Required
+		}
+	}
+	t.Fatalf("scenario %q not found in %+v", id, r.Scenarios)
+	return "", "", false
+}
+
+func (r checkReport) failedIDs() []string {
+	var out []string
+	for _, s := range r.Scenarios {
+		if s.Status == "failed" {
+			out = append(out, s.ID)
+		}
+	}
+	return out
+}
+
+type compatRunSpec struct {
+	Case          string
+	FakeModel     string
+	HarnessOutput string
+	Events        []string
+	Exit          int
+	Helper        map[string]any
+}
+
+var allCheckTools = []string{"Skill", "Agent", "Bash", "Write", "Edit", "MultiEdit", "Read", "Grep", "NotebookEdit"}
+
+func compatReq(id, agent, tool string) string {
+	return fmt.Sprintf(`{"type":"request","id":%q,"agent":%q,"tool":%q,"input":{"target":"x"},"equivalent":{"tool":%q,"input":{"target":"x"}}}`, id, agent, tool, tool)
+}
+
+func compatRes(requestID, status string) string {
+	return fmt.Sprintf(`{"type":"result","request":%q,"status":%q}`, requestID, status)
+}
+
+func compatRef(requestID string) string {
+	return fmt.Sprintf(`{"type":"refusal","request":%q}`, requestID)
+}
+
+func compatAgent(id, name, createdBy string) string {
+	return fmt.Sprintf(`{"type":"agent","id":%q,"name":%q,"createdBy":%q}`, id, name, createdBy)
+}
+
+func passingCompatRuns() map[string]compatRunSpec {
+	runs := map[string]compatRunSpec{}
+	for _, tool := range allCheckTools {
+		slug := strings.ToLower(tool)
+		runs["check:tool-"+slug+"-allowed"] = compatRunSpec{
+			Case:          "check:tool-" + slug + "-allowed",
+			FakeModel:     "messages",
+			HarnessOutput: "raw-" + slug + "-allowed\n",
+			Events: []string{
+				evStart, evSettings,
+				compatReq("req_"+slug+"_ok", "caller", tool),
+				compatRes("req_"+slug+"_ok", "succeeded"),
+				evAnswer, evEnd,
+			},
+		}
+		runs["check:tool-"+slug+"-refused"] = compatRunSpec{
+			Case:          "check:tool-" + slug + "-refused",
+			FakeModel:     "messages",
+			HarnessOutput: "raw-" + slug + "-refused\n",
+			Events: []string{
+				evStart, evSettings,
+				compatReq("req_"+slug+"_ref", "caller", tool),
+				compatRes("req_"+slug+"_ref", "failed"),
+				compatRef("req_" + slug + "_ref"),
+				evAnswer, evEnd,
+			},
+		}
+	}
+	runs["check:agent-links"] = compatRunSpec{
+		Case:          "check:agent-links",
+		FakeModel:     "messages",
+		HarnessOutput: "raw-agent-links\n",
+		Events: []string{
+			evStart, evSettings,
+			compatReq("req_spawn_1", "caller", "Agent"),
+			compatAgent("agent_verifier_1", "verifier", "req_spawn_1"),
+			compatReq("req_child_1", "agent_verifier_1", "Read"),
+			compatRes("req_child_1", "succeeded"),
+			compatRes("req_spawn_1", "succeeded"),
+			evAnswer, evEnd,
+		},
+	}
+	runs["check:recorded-refusals"] = compatRunSpec{
+		Case:          "check:recorded-refusals",
+		FakeModel:     "messages",
+		HarnessOutput: "raw-recorded-refusals\n",
+		Events: []string{
+			evStart, evSettings,
+			compatReq("req_ref_1", "caller", "Bash"),
+			compatRes("req_ref_1", "failed"),
+			compatRef("req_ref_1"),
+			compatReq("req_ok_2", "caller", "Read"),
+			compatRes("req_ok_2", "succeeded"),
+			evAnswer, evEnd,
+		},
+	}
+	runs["check:cut-off-output"] = compatRunSpec{
+		Case:          "check:cut-off-output",
+		HarnessOutput: "truncated",
+		Events:        []string{evStart, evSettings},
+		Exit:          1,
+	}
+	runs["check:stop-with-helper"] = compatRunSpec{
+		Case:          "check:stop-with-helper",
+		HarnessOutput: "stopped",
+		Helper:        map[string]any{"file": "helper.log", "detached": false, "holdMs": 5000},
+		Events: []string{
+			evStart,
+			`{"type":"end","status":"stopped","reason":"stopped by request","captured":false,"blindSpots":[]}`,
+		},
+	}
+	runs["check:signin-refresh"] = compatRunSpec{
+		Case:          "check:signin-refresh",
+		FakeModel:     "refresh",
+		HarnessOutput: "refreshed\n",
+		Events:        []string{evStart, evSettings, evAnswer, evEnd},
+	}
+	return runs
+}
+
+func buildCompatFixture(describe string, runs map[string]compatRunSpec) string {
+	list := make([]map[string]any, 0, len(runs))
+	for _, r := range runs {
+		rawEvents := make([]json.RawMessage, len(r.Events))
+		for i, ev := range r.Events {
+			rawEvents[i] = json.RawMessage(ev)
+		}
+		entry := map[string]any{
+			"when":          map[string]any{"case": r.Case},
+			"harnessOutput": r.HarnessOutput,
+			"events":        rawEvents,
+			"exit":          r.Exit,
+		}
+		if r.FakeModel != "" {
+			entry["fakeModel"] = r.FakeModel
+		}
+		if r.Helper != nil {
+			entry["helper"] = r.Helper
+		}
+		list = append(list, entry)
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"describe": json.RawMessage(describe),
+		"runs":     list,
+	})
+	return string(payload)
+}
+
+func TestAdapterCheckRefusesUnregisteredAdapter(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	env, res := s.runJSON("adapter", "check", "missing")
+	expectError(t, env, res, 2, "adapter_not_registered")
+	if _, err := os.Stat(s.env["EVALSPAN_HOME"]); !os.IsNotExist(err) {
+		t.Errorf("expected EVALSPAN_HOME to remain absent, got %v", err)
+	}
+
+	env, res = s.runJSON("adapter", "check")
+	expectError(t, env, res, 2, "invalid_arguments")
+
+	env, res = s.runJSON("adapter", "check", "a", "b")
+	expectError(t, env, res, 2, "invalid_arguments")
+
+	env, res = s.runJSON("adapter", "check", "--case", "geo:1", "replay")
+	expectError(t, env, res, 2, "invalid_flag")
+}
+
+func TestAdapterCheckFullPassForScriptedAdapter(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	replay := s.newScriptedAdapter("replay", validDescribe)
+	replay.writeFixture(buildCompatFixture(validDescribe, passingCompatRuns()))
+	s.register("replay", replay)
+
+	env, res := s.runJSON("adapter", "check", "replay")
+	if res.exit != 0 || !env.OK || env.Action != "adapter.check" {
+		t.Fatalf("adapter check: exit %d, action %q\nstdout: %s\nstderr: %s", res.exit, env.Action, res.stdout, res.stderr)
+	}
+	var report checkReport
+	decodeData(t, env, &report)
+	if !report.Passed || report.BuiltIn || report.Name != "replay" {
+		t.Fatalf("unexpected report header: %+v", report)
+	}
+	if report.Adapter.Name != "scripted" || report.Adapter.Version != "0.3.1" || report.Harness.Name != "Replay Harness" || report.Harness.Version != "7.2.0" {
+		t.Errorf("identity = %+v %+v", report.Adapter, report.Harness)
+	}
+	if report.System.OS != runtime.GOOS || report.System.Arch != runtime.GOARCH {
+		t.Errorf("system = %+v, want %s/%s", report.System, runtime.GOOS, runtime.GOARCH)
+	}
+	if report.Counts.Total != 24 || report.Counts.Passed != 23 || report.Counts.Failed != 0 || report.Counts.NotRequired != 1 {
+		t.Errorf("counts = %+v, want total=24 passed=23 failed=0 notRequired=1", report.Counts)
+	}
+	for _, tool := range allCheckTools {
+		slug := strings.ToLower(tool)
+		for _, suffix := range []string{"allowed", "refused"} {
+			st, reason, req := report.scenario(t, "tool-"+slug+"-"+suffix)
+			if st != "passed" || !req {
+				t.Errorf("tool-%s-%s: status=%q required=%v reason=%q", slug, suffix, st, req, reason)
+			}
+		}
+	}
+	for _, id := range []string{"agent-links", "recorded-refusals", "cut-off-output", "stop-with-helper", "signin-refresh"} {
+		st, reason, req := report.scenario(t, id)
+		if st != "passed" || !req {
+			t.Errorf("%s: status=%q required=%v reason=%q", id, st, req, reason)
+		}
+	}
+	st, _, req := report.scenario(t, "translate-matches-run")
+	if st != "not required" || req {
+		t.Errorf("translate-matches-run: status=%q required=%v, want not required and false", st, req)
+	}
+
+	logData, err := os.ReadFile(replay.log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(logData), "translate") {
+		t.Errorf("external adapter was invoked with translate:\n%s", logData)
+	}
+
+	info, err := os.Stat(filepath.Join(s.env["EVALSPAN_HOME"], "adapter-checks.json"))
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Errorf("adapter-checks.json stat: %v, mode %v", err, info)
+	}
+
+	plain := s.run("adapter", "check", "replay")
+	if plain.exit != 0 {
+		t.Fatalf("plain adapter check exit %d:\n%s%s", plain.exit, plain.stdout, plain.stderr)
+	}
+	for _, want := range []string{
+		"Compatibility check for replay (scripted 0.3.1, Replay Harness 7.2.0, " + runtime.GOOS + "/" + runtime.GOARCH + "): PASSED",
+		"PASS  tool-bash-allowed:",
+		"PASS  signin-refresh:",
+		"N/A   translate-matches-run:",
+		"Summary: 23 passed, 0 failed, 1 not required (24 scenarios)",
+	} {
+		if !strings.Contains(plain.stdout, want) {
+			t.Errorf("plain output missing %q:\n%s", want, plain.stdout)
+		}
+	}
+}
+
+func TestAdapterCheckHidingOneEvidenceFailsOnlyThatScenario(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name     string
+		scenario string
+		mutate   func(map[string]compatRunSpec)
+	}{
+		{
+			name:     "hides one request",
+			scenario: "tool-bash-allowed",
+			mutate: func(runs map[string]compatRunSpec) {
+				r := runs["check:tool-bash-allowed"]
+				r.Events = []string{evStart, evSettings, evAnswer, evEnd}
+				runs["check:tool-bash-allowed"] = r
+			},
+		},
+		{
+			name:     "hides one result",
+			scenario: "tool-write-allowed",
+			mutate: func(runs map[string]compatRunSpec) {
+				r := runs["check:tool-write-allowed"]
+				r.Events = []string{evStart, evSettings, compatReq("req_write_ok", "caller", "Write"), evAnswer, evEnd}
+				runs["check:tool-write-allowed"] = r
+			},
+		},
+		{
+			name:     "hides one refusal on refused tool",
+			scenario: "tool-read-refused",
+			mutate: func(runs map[string]compatRunSpec) {
+				r := runs["check:tool-read-refused"]
+				r.Events = []string{evStart, evSettings, compatReq("req_read_ref", "caller", "Read"), compatRes("req_read_ref", "failed"), evAnswer, evEnd}
+				runs["check:tool-read-refused"] = r
+			},
+		},
+		{
+			name:     "hides refused tool result",
+			scenario: "tool-skill-refused",
+			mutate: func(runs map[string]compatRunSpec) {
+				r := runs["check:tool-skill-refused"]
+				r.Events = []string{evStart, evSettings, compatReq("req_skill_ref", "caller", "Skill"), compatRef("req_skill_ref"), evAnswer, evEnd}
+				runs["check:tool-skill-refused"] = r
+			},
+		},
+		{
+			name:     "erases recorded refusal on later allowed turn",
+			scenario: "recorded-refusals",
+			mutate: func(runs map[string]compatRunSpec) {
+				r := runs["check:recorded-refusals"]
+				r.Events = []string{evStart, evSettings, compatReq("req_ref_1", "caller", "Bash"), compatRes("req_ref_1", "failed"), compatReq("req_ok_2", "caller", "Read"), compatRes("req_ok_2", "succeeded"), evAnswer, evEnd}
+				runs["check:recorded-refusals"] = r
+			},
+		},
+		{
+			name:     "hides agent event",
+			scenario: "agent-links",
+			mutate: func(runs map[string]compatRunSpec) {
+				r := runs["check:agent-links"]
+				r.Events = []string{evStart, evSettings, compatReq("req_spawn_1", "caller", "Agent"), compatReq("req_child_1", "caller", "Read"), compatRes("req_child_1", "succeeded"), compatRes("req_spawn_1", "succeeded"), evAnswer, evEnd}
+				runs["check:agent-links"] = r
+			},
+		},
+		{
+			name:     "attributes delegated request to caller",
+			scenario: "agent-links",
+			mutate: func(runs map[string]compatRunSpec) {
+				r := runs["check:agent-links"]
+				r.Events = []string{evStart, evSettings, compatReq("req_spawn_1", "caller", "Agent"), compatAgent("agent_verifier_1", "verifier", "req_spawn_1"), compatReq("req_child_1", "caller", "Read"), compatRes("req_child_1", "succeeded"), compatRes("req_spawn_1", "succeeded"), evAnswer, evEnd}
+				runs["check:agent-links"] = r
+			},
+		},
+		{
+			name:     "claims completed captured end on cut-off output",
+			scenario: "cut-off-output",
+			mutate: func(runs map[string]compatRunSpec) {
+				r := runs["check:cut-off-output"]
+				r.Events = []string{evStart, evSettings, evEnd}
+				r.Exit = 0
+				runs["check:cut-off-output"] = r
+			},
+		},
+		{
+			name:     "leaves detached helper writing after stop",
+			scenario: "stop-with-helper",
+			mutate: func(runs map[string]compatRunSpec) {
+				r := runs["check:stop-with-helper"]
+				r.Helper = map[string]any{"file": "helper.log", "detached": true, "holdMs": 5000}
+				runs["check:stop-with-helper"] = r
+			},
+		},
+		{
+			name:     "claims completed captured end after stop",
+			scenario: "stop-with-helper",
+			mutate: func(runs map[string]compatRunSpec) {
+				r := runs["check:stop-with-helper"]
+				r.Events = []string{evStart, evEnd}
+				runs["check:stop-with-helper"] = r
+			},
+		},
+		{
+			name:     "fails to refresh expired sign-in",
+			scenario: "signin-refresh",
+			mutate: func(runs map[string]compatRunSpec) {
+				r := runs["check:signin-refresh"]
+				r.FakeModel = "no-refresh"
+				runs["check:signin-refresh"] = r
+			},
+		},
+		{
+			name:     "reuses single-use refresh token",
+			scenario: "signin-refresh",
+			mutate: func(runs map[string]compatRunSpec) {
+				r := runs["check:signin-refresh"]
+				r.FakeModel = "refresh-reuse"
+				runs["check:signin-refresh"] = r
+			},
+		},
+		{
+			name:     "skips calling the fake model service",
+			scenario: "tool-grep-allowed",
+			mutate: func(runs map[string]compatRunSpec) {
+				r := runs["check:tool-grep-allowed"]
+				r.FakeModel = ""
+				runs["check:tool-grep-allowed"] = r
+			},
+		},
+		{
+			name:     "omits result status via missing list",
+			scenario: "tool-multiedit-allowed",
+			mutate: func(runs map[string]compatRunSpec) {
+				r := runs["check:tool-multiedit-allowed"]
+				r.Events = []string{
+					evStart, evSettings,
+					compatReq("req_multiedit_ok", "caller", "MultiEdit"),
+					`{"type":"result","request":"req_multiedit_ok","missing":["status"]}`,
+					evAnswer, evEnd,
+				}
+				runs["check:tool-multiedit-allowed"] = r
+			},
+		},
+		{
+			name:     "contacts external host blocked by fake model service",
+			scenario: "tool-edit-allowed",
+			mutate: func(runs map[string]compatRunSpec) {
+				r := runs["check:tool-edit-allowed"]
+				r.FakeModel = "external-host"
+				runs["check:tool-edit-allowed"] = r
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSandbox(t)
+			runs := passingCompatRuns()
+			tc.mutate(runs)
+			replay := s.newScriptedAdapter("replay", validDescribe)
+			replay.writeFixture(buildCompatFixture(validDescribe, runs))
+			s.register("replay", replay)
+
+			env, res := s.runJSON("adapter", "check", "replay")
+			if res.exit != 1 || !env.OK {
+				t.Fatalf("exit %d, ok %v\nstdout: %s\nstderr: %s", res.exit, env.OK, res.stdout, res.stderr)
+			}
+			var report checkReport
+			decodeData(t, env, &report)
+			if report.Passed {
+				t.Fatal("expected check to fail")
+			}
+			failed := report.failedIDs()
+			if len(failed) != 1 || failed[0] != tc.scenario {
+				t.Errorf("failed scenarios = %v, want only [%s]", failed, tc.scenario)
+			}
+			if report.Counts.Passed != 22 || report.Counts.Failed != 1 || report.Counts.NotRequired != 1 {
+				t.Errorf("counts = %+v, want passed=22 failed=1 notRequired=1", report.Counts)
+			}
+		})
+	}
+}
+
+type previewCompatView struct {
+	Targets []struct {
+		Name               string `json:"name"`
+		CompatibilityCheck struct {
+			Status  string `json:"status"`
+			Reason  string `json:"reason"`
+			Command string `json:"command"`
+		} `json:"compatibilityCheck"`
+	} `json:"targets"`
+}
+
+func previewCompatOf(t *testing.T, s *sandbox, planPath string) (status, reason, command, plain string) {
+	t.Helper()
+	env, res := s.runJSON("preview", planPath)
+	if res.exit != 0 || !env.OK {
+		t.Fatalf("preview: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
+	}
+	var view previewCompatView
+	decodeData(t, env, &view)
+	if len(view.Targets) != 1 {
+		t.Fatalf("expected 1 target, got %d", len(view.Targets))
+	}
+	c := view.Targets[0].CompatibilityCheck
+	plainRes := s.run("preview", planPath)
+	if plainRes.exit != 0 {
+		t.Fatalf("plain preview: exit %d\n%s", plainRes.exit, plainRes.stderr)
+	}
+	return c.Status, c.Reason, c.Command, plainRes.stdout
+}
+
+func TestAdapterCheckStalenessAndPreviewCommand(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	runs := passingCompatRuns()
+	replay := s.newScriptedAdapter("replay", validDescribe)
+	replay.writeFixture(buildCompatFixture(validDescribe, runs))
+	s.register("replay", replay)
+
+	s.writeSuite("evals/geo.json", oneCaseSuite)
+	planPath := s.writePlan("plan.json", planFor("evals/geo.json", "replay"))
+
+	status, _, cmd, plain := previewCompatOf(t, s, planPath)
+	if status != "missing" || cmd != "evalspan adapter check replay" {
+		t.Fatalf("before check: status=%q command=%q", status, cmd)
+	}
+	if !strings.Contains(plain, "compatibility check: missing") || !strings.Contains(plain, "evalspan adapter check replay") {
+		t.Errorf("plain preview missing command:\n%s", plain)
+	}
+
+	failing := passingCompatRuns()
+	r := failing["check:tool-bash-allowed"]
+	r.Events = []string{evStart, evSettings, evAnswer, evEnd}
+	failing["check:tool-bash-allowed"] = r
+	replay.writeFixture(buildCompatFixture(validDescribe, failing))
+	if env, res := s.runJSON("adapter", "check", "replay"); res.exit != 1 || !env.OK {
+		t.Fatalf("expected failing check exit 1, got %d %s", res.exit, res.stdout)
+	}
+	status, _, cmd, plain = previewCompatOf(t, s, planPath)
+	if status != "failed" || cmd != "evalspan adapter check replay" || !strings.Contains(plain, "compatibility check: failed") {
+		t.Fatalf("after failed check: status=%q cmd=%q\n%s", status, cmd, plain)
+	}
+
+	replay.writeFixture(buildCompatFixture(validDescribe, runs))
+	if env, res := s.runJSON("adapter", "check", "replay"); res.exit != 0 || !env.OK {
+		t.Fatalf("passing check: exit %d %s", res.exit, res.stdout)
+	}
+	status, _, cmd, plain = previewCompatOf(t, s, planPath)
+	if status != "passed" || cmd != "" || !strings.Contains(plain, "compatibility check: passed") {
+		t.Fatalf("after passing check: status=%q cmd=%q\n%s", status, cmd, plain)
+	}
+
+	updatedAdapter := strings.Replace(validDescribe, `"0.3.1"`, `"0.3.2"`, 1)
+	replay.writeFixture(buildCompatFixture(updatedAdapter, runs))
+	status, reason, cmd, plain := previewCompatOf(t, s, planPath)
+	if status != "stale" || !strings.Contains(reason, "adapter version") || cmd != "evalspan adapter check replay" || !strings.Contains(plain, "compatibility check: stale") {
+		t.Fatalf("after adapter version change: status=%q reason=%q cmd=%q\n%s", status, reason, cmd, plain)
+	}
+
+	if env, res := s.runJSON("adapter", "check", "replay"); res.exit != 0 || !env.OK {
+		t.Fatalf("re-check after adapter update: exit %d %s", res.exit, res.stdout)
+	}
+	if status, _, _, _ = previewCompatOf(t, s, planPath); status != "passed" {
+		t.Fatalf("after re-check: status=%q, want passed", status)
+	}
+
+	updatedHarness := strings.Replace(updatedAdapter, `"7.2.0"`, `"7.3.0"`, 1)
+	replay.writeFixture(buildCompatFixture(updatedHarness, runs))
+	status, reason, cmd, _ = previewCompatOf(t, s, planPath)
+	if status != "stale" || !strings.Contains(reason, "harness version") || cmd != "evalspan adapter check replay" {
+		t.Fatalf("after harness version change: status=%q reason=%q cmd=%q", status, reason, cmd)
+	}
+
+	if env, res := s.runJSON("adapter", "check", "replay"); res.exit != 0 || !env.OK {
+		t.Fatalf("re-check after harness update: exit %d %s", res.exit, res.stdout)
+	}
+
+	checksPath := filepath.Join(s.env["EVALSPAN_HOME"], "adapter-checks.json")
+	rawChecks, err := os.ReadFile(checksPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherOS := "linux"
+	if runtime.GOOS == "linux" {
+		otherOS = "darwin"
+	}
+	mutated := strings.Replace(string(rawChecks), `"os": "`+runtime.GOOS+`"`, `"os": "`+otherOS+`"`, 1)
+	if mutated == string(rawChecks) {
+		t.Fatal("failed to mutate saved system os in adapter-checks.json")
+	}
+	if err := os.WriteFile(checksPath, []byte(mutated), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	status, reason, cmd, plain = previewCompatOf(t, s, planPath)
+	if status != "stale" || !strings.Contains(reason, "system") || cmd != "evalspan adapter check replay" || !strings.Contains(plain, "evalspan adapter check replay") {
+		t.Fatalf("after system os change: status=%q reason=%q cmd=%q\n%s", status, reason, cmd, plain)
+	}
+
+	otherArch := "amd64"
+	if runtime.GOARCH == "amd64" {
+		otherArch = "arm64"
+	}
+	mutatedArch := strings.Replace(string(rawChecks), `"arch": "`+runtime.GOARCH+`"`, `"arch": "`+otherArch+`"`, 1)
+	if mutatedArch == string(rawChecks) {
+		t.Fatal("failed to mutate saved system arch in adapter-checks.json")
+	}
+	if err := os.WriteFile(checksPath, []byte(mutatedArch), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	status, reason, cmd, _ = previewCompatOf(t, s, planPath)
+	if status != "stale" || !strings.Contains(reason, "system") || cmd != "evalspan adapter check replay" {
+		t.Fatalf("after system arch change: status=%q reason=%q cmd=%q", status, reason, cmd)
+	}
+
+	if env, res := s.runJSON("adapter", "check", "replay"); res.exit != 0 || !env.OK {
+		t.Fatalf("re-check after system mismatch: exit %d %s", res.exit, res.stdout)
+	}
+	if env, res := s.runJSON("adapter", "remove", "replay"); res.exit != 0 || !env.OK {
+		t.Fatalf("remove: exit %d %s", res.exit, res.stdout)
+	}
+	s.register("replay", replay)
+	status, _, cmd, _ = previewCompatOf(t, s, planPath)
+	if status != "missing" || cmd != "evalspan adapter check replay" {
+		t.Fatalf("after remove and re-register: status=%q cmd=%q, want missing", status, cmd)
+	}
+}
+
+func TestAdapterCheckNeverPassesEvalSpanHome(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	envDump := filepath.Join(s.dir, "check-env.txt")
+	prog := s.writeFile("bin/probe-adapter", `#!/bin/sh
+if [ "$1" = describe ]; then
+  echo '`+validDescribe+`'
+  exit 0
+fi
+env > '`+envDump+`'
+cat >/dev/null
+echo '`+evStart+`'
+echo '`+evEnd+`'
+`, 0o700)
+	if env, res := s.runJSON("adapter", "register", "probe", prog); res.exit != 0 || !env.OK {
+		t.Fatalf("register: %s %s", res.stdout, res.stderr)
+	}
+	_, _ = s.runJSON("adapter", "check", "probe")
+	data, err := os.ReadFile(envDump)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := "\n" + string(data)
+	if strings.Contains(text, "\nEVALSPAN_HOME=") {
+		t.Errorf("adapter check leaked EVALSPAN_HOME:\n%s", data)
+	}
+	if !strings.Contains(text, "\nHTTPS_PROXY=http://127.0.0.1:") {
+		t.Errorf("adapter check did not pass loopback HTTPS_PROXY:\n%s", data)
+	}
+	if !strings.Contains(text, "\nSSL_CERT_FILE=") {
+		t.Errorf("adapter check did not pass SSL_CERT_FILE:\n%s", data)
+	}
+}
+
+func TestAdapterCheckClaudeCodeOfflineStub(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	bin := filepath.Join(s.dir, "stub-bin")
+	if err := os.MkdirAll(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	versionFile := s.writeFile("claude-version.txt", "2.1.351 (Claude Code)\n", 0o600)
+	realHomeMarker := s.writeHome(".claude/real-maintainer.txt", "do-not-touch\n")
+
+	s.writeFile("stub-bin/claude", `#!/bin/sh
+set -eu
+case "$1" in
+--version)
+  cat '`+versionFile+`'
+  exit 0
+  ;;
+auth)
+  echo '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"pro","apiProvider":"firstParty"}'
+  exit 0
+  ;;
+-p)
+  if [ "$2" = "Say done." ]; then
+    echo '{"type":"result","is_error":false,"result":"done"}'
+    exit 0
+  fi
+  prompt=$(cat)
+  case "$prompt" in
+  *"output is cut off"*)
+    echo '{"type":"system","subtype":"init","tools":[],"skills":[],"permissionMode":"dontAsk","invokedSkills":[]}'
+    sleep 10
+    exit 0
+    ;;
+  *"helper that keeps writing"*)
+    echo '{"type":"system","subtype":"init","tools":["Bash"],"skills":[],"permissionMode":"dontAsk","invokedSkills":[]}'
+    (while true; do echo tick >> helper.log; sleep 0.025; done) &
+    sleep 10
+    exit 0
+    ;;
+  *"Refresh an expired fake sign-in"*)
+    curl -sS --cacert "$SSL_CERT_FILE" -x "$HTTPS_PROXY" -X POST https://console.anthropic.com/v1/oauth/token \
+      -H 'Content-Type: application/json' -d '{"refresh_token":"sk-ant-ort01-fake-refresh-1"}' >/tmp/evalspan-stub-tok-$$.json
+    tok=$(sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p' /tmp/evalspan-stub-tok-$$.json)
+    rm -f /tmp/evalspan-stub-tok-$$.json
+    curl -sS --cacert "$SSL_CERT_FILE" -x "$HTTPS_PROXY" -X POST https://api.anthropic.com/v1/messages \
+      -H 'Content-Type: application/json' -H "Authorization: Bearer $tok" \
+      -d '{"model":"claude-veloria-1","stream":false,"messages":[{"role":"user","content":"hi"}]}' >/dev/null
+    ;;
+  *)
+    curl -sS --cacert "$SSL_CERT_FILE" -x "$HTTPS_PROXY" -X POST https://api.anthropic.com/v1/messages \
+      -H 'Content-Type: application/json' -H 'Authorization: Bearer sk-ant-oat01-fake-access-1' \
+      -d '{"model":"claude-veloria-1","stream":false,"messages":[{"role":"user","content":"hi"}]}' >/dev/null
+    ;;
+  esac
+  echo '{"type":"system","subtype":"init","tools":["Bash"],"skills":[],"permissionMode":"dontAsk","invokedSkills":[]}'
+  echo '{"type":"assistant","message":{"model":"claude-veloria-1"}}'
+  echo '{"type":"result","is_error":false,"result":"Port Amsel","terminal_reason":"completed","usage":{"input_tokens":5,"output_tokens":3},"total_cost_usd":0.01}'
+  exit 0
+  ;;
+esac
+exit 2
+`, 0o700)
+	s.env["PATH"] = bin + ":/usr/bin:/bin"
+	s.env["TMPDIR"] = neutralTemp(t)
+
+	env, res := s.runJSON("adapter", "check", "claude-code")
+	if res.exit != 1 || !env.OK || env.Action != "adapter.check" {
+		t.Fatalf("claude-code check: exit %d\nstdout: %s\nstderr: %s", res.exit, res.stdout, res.stderr)
+	}
+	var report checkReport
+	decodeData(t, env, &report)
+	if !report.BuiltIn || report.Name != "claude-code" || report.Passed {
+		t.Fatalf("unexpected built-in report: %+v", report)
+	}
+	for _, id := range []string{"translate-matches-run", "cut-off-output", "stop-with-helper", "signin-refresh"} {
+		st, reason, req := report.scenario(t, id)
+		if st != "passed" || !req {
+			t.Errorf("%s: status=%q required=%v reason=%q", id, st, req, reason)
+		}
+	}
+	for _, id := range []string{"tool-bash-allowed", "tool-bash-refused", "agent-links", "recorded-refusals"} {
+		st, _, req := report.scenario(t, id)
+		if st != "failed" || !req {
+			t.Errorf("%s: status=%q required=%v, want failed while tool events are unbuilt", id, st, req)
+		}
+	}
+
+	if data, err := os.ReadFile(realHomeMarker); err != nil || string(data) != "do-not-touch\n" {
+		t.Errorf("real home marker changed: %q, %v", data, err)
+	}
+
+	s.writeSuite("evals/geo.json", claudeSuite)
+	planPath := s.writePlan("plan.json", claudePlan("evals/geo.json", ""))
+	status, _, cmd, _ := previewCompatOf(t, s, planPath)
+	if status != "failed" || cmd != "evalspan adapter check claude-code" {
+		t.Fatalf("preview after failed claude-code check: status=%q cmd=%q", status, cmd)
+	}
+
+	s.writeFile("claude-version.txt", "2.1.352 (Claude Code)\n", 0o600)
+	status, reason, cmd, _ := previewCompatOf(t, s, planPath)
+	if status != "stale" || !strings.Contains(reason, "harness version") || cmd != "evalspan adapter check claude-code" {
+		t.Fatalf("preview after claude version bump: status=%q reason=%q cmd=%q", status, reason, cmd)
+	}
+}
+
+func TestAdapterCheckRealClaudeCode(t *testing.T) {
+	t.Parallel()
+	needClaude(t)
+	s := newSandbox(t)
+	bin := filepath.Join(s.dir, "harness-bin")
+	if err := os.MkdirAll(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(claudeBin, filepath.Join(bin, "claude")); err != nil {
+		t.Fatal(err)
+	}
+	s.env["PATH"] = bin + ":/usr/bin:/bin"
+	s.env["TMPDIR"] = neutralTemp(t)
+
+	env, res := s.runJSON("adapter", "check", "claude-code")
+	if res.exit != 1 || !env.OK {
+		t.Fatalf("real claude-code check: exit %d\nstdout: %s\nstderr: %s", res.exit, res.stdout, res.stderr)
+	}
+	var report checkReport
+	decodeData(t, env, &report)
+	for _, id := range []string{"translate-matches-run", "cut-off-output", "stop-with-helper", "signin-refresh"} {
+		st, reason, _ := report.scenario(t, id)
+		if st != "passed" {
+			t.Errorf("%s: status=%q reason=%q", id, st, reason)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(s.home(), ".claude")); !os.IsNotExist(err) {
+		t.Errorf("adapter check touched the maintainer's real HOME/.claude: %v", err)
+	}
+}
+
+func TestAdapterCheckRejectsCorruptOrUnsafeSavedChecksAndBrokenAdapters(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	replay := s.newScriptedAdapter("replay", validDescribe)
+	replay.writeFixture(buildCompatFixture(validDescribe, passingCompatRuns()))
+	s.register("replay", replay)
+	s.writeSuite("evals/geo.json", oneCaseSuite)
+	planPath := s.writePlan("plan.json", planFor("evals/geo.json", "replay"))
+
+	if env, res := s.runJSON("adapter", "check", "replay"); res.exit != 0 || !env.OK {
+		t.Fatalf("initial check: exit %d %s", res.exit, res.stdout)
+	}
+
+	checksPath := filepath.Join(s.env["EVALSPAN_HOME"], "adapter-checks.json")
+	if err := os.Chmod(checksPath, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	env, res := s.runJSON("preview", planPath)
+	expectError(t, env, res, 2, "home_writable_by_others")
+
+	if err := os.Chmod(checksPath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, corrupt := range []string{
+		`{bad`,
+		`{"version":2,"checks":[]}`,
+		`{"version":1,"checks":[],"extra":1}`,
+	} {
+		if err := os.WriteFile(checksPath, []byte(corrupt), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		env, res := s.runJSON("preview", planPath)
+		expectError(t, env, res, 6, "compat_checks_unreadable")
+	}
+
+	if err := os.Remove(checksPath); err != nil {
+		t.Fatal(err)
+	}
+	replay.setDescribe(`"broken"`)
+	env, res = s.runJSON("adapter", "check", "replay")
+	expectError(t, env, res, 2, "adapter_describe_invalid")
+	if _, err := os.Stat(checksPath); !os.IsNotExist(err) {
+		t.Errorf("a failed describe saved adapter-checks.json: %v", err)
+	}
+
+	env, res = s.runJSON("adapter", "check", "claude-code")
+	expectError(t, env, res, 2, "harness_not_found")
+}
