@@ -222,12 +222,13 @@ func Read(path string) (*Plan, error) {
 		p.Cases = append(p.Cases, cases...)
 	}
 
+	privateFiles := privateInfos(p.PrivateFiles)
 	for _, c := range p.Cases {
 		for i := range c.Inputs {
 			if err := c.Inputs[i].protect(protected); err != nil {
 				return fail("case %s: %v", c.Ref(), err)
 			}
-			if private := c.Inputs[i].touches(p.PrivateFiles); private != "" {
+			if private := c.Inputs[i].touches(p.PrivateFiles, privateFiles); private != "" {
 				return nil, &Error{Code: "case_needs_private_file", Field: "privateFiles",
 					Message: fmt.Sprintf("plan %s: case %s needs input %q, which holds or sits in %s, a file the plan marks private. A trial is never given a private file", path, c.Ref(), c.Inputs[i].Entry, private)}
 			}

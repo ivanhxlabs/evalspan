@@ -153,18 +153,37 @@ func readPrivate(dir, entry string) (string, error) {
 	return real, nil
 }
 
-func (in Input) touches(private []string) string {
-	for _, p := range private {
+type privateFile struct {
+	path string
+	info os.FileInfo
+}
+
+func privateInfos(private []string) [][]privateFile {
+	files := make([][]privateFile, len(private))
+	for i, p := range private {
+		_ = filepath.WalkDir(p, func(name string, _ fs.DirEntry, err error) error {
+			if err != nil {
+				return nil
+			}
+			if info, err := os.Stat(name); err == nil && !info.IsDir() {
+				files[i] = append(files[i], privateFile{path: name, info: info})
+			}
+			return nil
+		})
+	}
+	return files
+}
+
+func (in Input) touches(private []string, files [][]privateFile) string {
+	for i, p := range private {
 		if overlaps(in.From, p) {
 			return p
 		}
-		info, err := os.Stat(p)
-		if err != nil {
-			continue
-		}
-		for _, seen := range in.previewed {
-			if os.SameFile(seen, info) {
-				return p
+		for _, f := range files[i] {
+			for _, seen := range in.previewed {
+				if os.SameFile(seen, f.info) {
+					return f.path
+				}
 			}
 		}
 	}

@@ -344,13 +344,15 @@ func TestTheDeniedFoldersTheModelWasToldAreSavedWithTheTrial(t *testing.T) {
 func TestATrialThatNeedsAPrivateFileIsBlocked(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, files string
-		blocked     bool
+		name, files, private string
+		blocked              bool
 	}{
 		{name: "the private file itself", files: `"files": ["notes/answers.md"],`, blocked: true},
 		{name: "a folder that holds it", files: `"files": ["notes"],`, blocked: true},
 		{name: "a hard link to it", files: `"files": ["copy.md"],`, blocked: true},
 		{name: "another file (control)", files: `"files": ["public.md"],`},
+		{name: "a hard link to a file in a private folder", files: `"files": ["copy.md"],`, private: "evals/notes", blocked: true},
+		{name: "another file beside a private folder (control)", files: `"files": ["public.md"],`, private: "evals/notes"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -363,7 +365,11 @@ func TestATrialThatNeedsAPrivateFileIsBlocked(t *testing.T) {
 				t.Fatal(err)
 			}
 			s.writeSuite("evals/geo.json", strings.Replace(oneCaseSuite, `"id": 7,`, `"id": 7, `+tc.files, 1))
-			plan := strings.Replace(planFor("evals/geo.json", "replay"), `"version": 1,`, `"version": 1, "policy": {"privateFiles": ["evals/notes/answers.md"]},`, 1)
+			private := tc.private
+			if private == "" {
+				private = "evals/notes/answers.md"
+			}
+			plan := strings.Replace(planFor("evals/geo.json", "replay"), `"version": 1,`, `"version": 1, "policy": {"privateFiles": ["`+private+`"]},`, 1)
 			planPath := s.writePlan("plan.json", plan)
 			env, res := s.runJSON("preview", planPath)
 			answered := s.runAnswering("y\n", "--json", "1", "run", planPath)
