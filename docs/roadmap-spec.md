@@ -1,0 +1,119 @@
+# EvalSpan roadmap: v0.2 and v1.0
+
+This specification defines what follows [EvalSpan's first release (v0.1)](first-release-spec.md), in the words of [the glossary](../GLOSSARY.md). v0.1 ships the reshaped CLI evaluation and comparison loop (including `command` checks, statistical uncertainty and reliability, negative-control activation metrics and passive `contextFiles`). This file specifies **v0.2 (Capture, diagnose and calibrate)** and **v1.0 (Isolated scale, CI gating and open exports)**.
+
+## Non-negotiable invariants across all releases
+
+- **Single native Go executable** for core local usage, with no mandatory Python, Node, Docker or database.
+- **Local-first forever:** no EvalSpan account, hosted dashboard or telemetry.
+- **EvalSpan owns its runner and grading:** no wrapping or copying Promptfoo, DeepEval, Inspect AI, Caliper, Coder Eval or MLflow.
+- **EvalSpan never reads credentials or runs a credential-injecting gateway.** Personal subscription runs always require an interactive confirmation at a terminal.
+- **Epistemic honesty:** silence counts as absence only with `coverage`; unknowns are explicit `null` with reasons; EvalSpan reports evidence and uncertainty, never rankings or "adopt/hold" advice.
+
+---
+
+## v0.2: Capture, diagnose and calibrate
+
+v0.2 turns EvalSpan from a CLI measurement and comparison tool into a fast local improvement loop with calibrated judges, structured error analysis, visual inspection and case conversion.
+
+### Calibrating judges from saved human reviews
+
+`evalspan judge calibrate BATCH... --check NAME --to FILE` turns human grades saved through `review` into a measured, version-controlled calibration artifact.
+
+- **Holdout split:** EvalSpan splits saved human reviews for that check into **few-shot examples** (drawn only from reviews that carry a written `--reason`) and a **held-out validation set** (using all reviewed grades, with or without a reason). Judge accuracy is measured strictly on the holdout, never on the examples pasted into the prompt.
+- **Metrics reported:** true-positive rate (percentage of real failures the judge catches), true-negative rate (percentage of real passes the judge clears), false-positive/false-negative counts and Cohen's $\kappa$ — never raw agreement alone. When held-out labels exist on a batch, `show` and `compare` also report bias-corrected pass rates and intervals alongside raw judge counts.
+- **Explicit, Git-pinned calibration file:** `judge calibrate` writes a scrubbed JSON file containing the chosen few-shot examples, the measured holdout TPR/TNR/$\kappa$, the judge model/settings tested and a content fingerprint. The maintainer commits this file and pins it on a `judge` or check in the plan. EvalSpan never silently pulls unpinned reviews from `~/.evalspan` into future runs, so comparisons stay reproducible across machines.
+- **Grade labels:** grades from a judge pinned to a matching calibration file carry `calibrated` with the measured holdout TPR/TNR and sample size; grades without a matching calibration file remain marked `uncalibrated`.
+- **Confirmation:** running the judge against the holdout set launches judge votes and therefore follows the same preview and terminal confirmation rules as `run` and `regrade`.
+
+### Capturing real failures as draft regression cases
+
+`evalspan capture SOURCE --to FILE` turns a real failed Claude Code, Pi or Codex CLI session log on disk into a self-contained draft native case.
+
+- **Always a draft:** `capture` writes a new file (refusing to overwrite an existing one) containing the extracted `prompt`, optional sanitized `history` (saved conversation), minimal workspace inputs/diff and suggested draft checks. It never edits an existing suite and never launches a trial.
+- **Scrubbed by default:** all captured prompts, history turns and suggested patterns pass through EvalSpan's secret scrubber, leaving visible labels where secrets were removed so the maintainer inspects and approves the case before committing it.
+- **Unsupported parts named:** if the source session contains parts the saved conversation format cannot hold (such as images or unlinked background turns), `capture` names them plainly instead of silently dropping them.
+
+### Error-analysis annotations
+
+`evalspan annotate FINDING_ID --tag LABEL [--note TEXT]` and `evalspan annotate list BATCH` support rapid human open and axial coding over saved findings.
+
+- **Private storage boundary:** raw annotations live inside `~/.evalspan/batches/<id>/` beside `review` grades (`0600`, never inside Git), so un-scrubbed local notes and batch IDs never leak into a repository.
+- **Grouping and summaries:** maintainers can map open notes into axial failure categories, assign severity weights and print frequency $\times$ severity tables. Only scrubbed taxonomy summaries (never raw transcripts or un-scrubbed notes) leave the batch folder via export or handoff.
+
+### Causal stage funnels and zero-cost trace-health warnings
+
+Computed deterministically from EvalSpan's saved 9-event stream and workspace diff, with zero extra model calls:
+
+- **Causal stage funnels (`show` and `compare`):** group each trial's checks into ordered stages (`Setup/Sandbox → Activation → Policy/Authorization → Process/Adherence → Outcome/Correctness`) so `compare` shows *which* stage regressed or uncensored downstream passes, rather than only flat pass/fail totals.
+- **Advisory trace-health warnings:**
+  - **Loop / thrashing warning:** sliding-window Shannon entropy over tool-call sequences flags repetitive meltdown loops.
+  - **Out-of-scope file edit warning:** flags unexpected file edits or deletions outside a case's optional `expectedScope` globs.
+  - **Compute anomaly warning:** flags trials whose token or turn count exceeds a configurable multiple (default $3\times$) of the evaluation median.
+  - **Multi-agent coordination warnings:** uses EvalSpan's `actor` attribution to flag repeated identical delegations, ignored sub-agent results or caller actions duplicating delegated work.
+- **Never alters pass/fail:** trace-health warnings are advisory diagnostics in `show`, `compare`, the dashboard and companion handoffs. They never fail a check unless the case explicitly defines a check for them.
+
+### Companion diagnosis handoff
+
+`evalspan handoff ID [--against OTHER_ID]` generates a compact, scrubbed, token-budgeted diagnosis bundle (Markdown or `--json 1`) for the Companion skill.
+
+- Combines the causal stage funnel, top error-analysis failure clusters (if annotated), stable regressions separated from baseline flakes, trace-health warnings, judge calibration status and exact finding IDs for targeted `show` lookups.
+- Lets a coding agent understand what regressed in one read instead of paginating large raw JSON result sets, while still keeping the Companion read-only (never confirming runs, deleting batches or silently editing skills).
+
+### Single-step decision probes
+
+Cases may set `"mode": "single-step"` for fast, low-cost activation, tool-selection and refusal sweeps across dozens or hundreds of prompts.
+
+- **Execution:** where a harness adapter streams events live, EvalSpan stops the harness process as soon as the caller emits its first tool request or first text reply.
+- **Epistemic honesty in `preview`:** on any harness where the adapter cannot stop before tool execution, `preview` marks `single-step` unsupported rather than silently running full turns. Any check requiring post-execution results or workspace changes (`result: succeeded`, `file_exists`, `command`, `regex` on files) is marked unsupported on a `single-step` case.
+
+### Local read-only web dashboard
+
+Deferred from v0.1 (`#161`, `#164`) so it is built once with all v0.2 surfaces included.
+
+- Runs in the foreground until Ctrl-C, listens only on loopback, validates the `Host` header and requires a random token in its URL. Evidence renders as untrusted text with no external scripts, styles or fonts.
+- Four read-only pages — **History**, **Evaluation**, **Finding** and **Compare** — updated on reload, matching CLI results and showing the exact matching CLI command on every page.
+- Displays v0.1 statistics and reliability, v0.2 stage funnels, trace-health warnings, judge calibration badges and error-analysis tags. Nothing can be launched, graded or deleted from a page.
+
+### Converting plugin-evals cases
+
+Deferred from v0.1 (`#136`). `evalspan convert SOURCE... --to FILE` writes one native JSON suite offline from `case.yaml`, `prompt.md` and `graders/*.md` without modifying originals:
+
+- Refuses to overwrite an existing output file (exit 5); leaves setup scripts and input folders in place (refusing an output path outside their containing folder); writes saved conversations beside the suite.
+- Writes out effective merged values and `plugin-evals` defaults (`runs: 3`, `max_turns: 10`, `timeout_seconds: 300`).
+- Reads every written case back and compares it against the source before keeping it; names any case that cannot be converted with its reason while writing the rest (exit 3; exit 0 if all converted; exit 2 for invalid source).
+- Prints what belongs in the plan (selected plugins with skills/agents, pinned models) and maps each old case name to its new `SUITE:ID`, noting that results before and after conversion are not paired in comparisons.
+
+---
+
+## v1.0: Isolated scale, CI gating and open exports
+
+v1.0 adds strong optional container/microVM isolation, safe unattended CI execution for non-subscription targets and vendor-neutral trace interoperability.
+
+### Opt-in container or microVM isolation backend
+
+Host-OS execution remains the zero-dependency default. Plans or CLI flags may select `--sandbox container` (backed by an installed OCI container or microVM runtime such as Docker, Podman or OrbStack).
+
+- **What it solves:** gives Pi a real filesystem and network sandbox; eliminates the denied-path eval-awareness disclosure because protected files, suites, original skills and `overlay` files are simply never mounted inside the container; stabilizes CPU and memory limits across runs; and isolates post-trial `command` checks cleanly.
+- **Credential and network boundary:** EvalSpan still never reads credentials or runs a credential-injecting model gateway. Container execution supports file-backed sign-ins (Linux `.claude`, Codex `auth.json`, Pi `auth.json`), API keys and local models, while macOS Keychain subscription runs remain on host-OS mode. All container egress routes through a minimal host-side allowlist proxy that permits *only* the target harness's model-provider endpoints and blocks all other internet traffic.
+- **Launch check:** runs the same effect-based launch check inside the container (marker, outside-workspace write failure, non-provider listener blocked, declared fakes active, unmounted protected paths unreachable).
+
+### Opt-in unattended CI mode
+
+`evalspan run PLAN --non-interactive` and `evalspan compare BASE CANDIDATE --change KIND --fail-on-regression` enable automated regression gates on pull requests without weakening subscription safety.
+
+- **Fail-closed billing enforcement:** `--non-interactive` refuses execution (exit 5) unless **every** selected target's adapter positively confirms API-key or local-model billing (via `describe` or sign-in status) *and* the plan sets explicit hard `attempts`, `judgeAttempts` and `activeSeconds` limits. Any confirmed subscription or `"billing type not reported"` target is always refused without an interactive human at a terminal.
+- **Flake-resistant regression gating:** default `run` and `compare` exit codes remain unchanged. Passing `--fail-on-regression` exits `1` only when `compare` detects a statistically separated regression (such as a `stable` baseline case regressing or non-overlapping credible intervals), preventing baseline flakes from causing spurious CI failures.
+
+### Open-format trace export
+
+`evalspan export ID --format otel` converts EvalSpan's saved 9-event stream into OpenTelemetry GenAI semantic-convention spans (`gen_ai` / `invoke_agent` / `execute_tool`), enabling inspection in standard trace viewers (such as Arize Phoenix, Langfuse, Laminar or trace differs).
+
+- **Scrubbed by default:** passes through the same secret scrubber as Markdown reports (failing safely if scrubbing fails).
+- **Deferred formats:** portable benchmark/RL-environment manifests (Harbor/`verifiers`) and Behavior Specs (`agentbehavior.dev`) imports are deferred beyond v1.0 until community schemas stabilize.
+
+---
+
+## Testing and acceptance
+
+Every v0.2 and v1.0 feature follows the same testing discipline as [first-release-spec.md](first-release-spec.md#testing-decisions): one black-box seam (the built `evalspan` executable), invented offline fixtures, positive and negative controls, effect-based checks, and explicit maintainer approval before any live harness run.

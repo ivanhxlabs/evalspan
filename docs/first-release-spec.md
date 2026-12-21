@@ -2,7 +2,7 @@
 
 <!-- markdownlint-disable-file MD029 -->
 
-**Nothing here is built.** This is what to build, in the words of [the glossary](../GLOSSARY.md). Where a statement rests on an experiment, it links to it. [What is unproven](#what-the-evidence-does-and-doesnt-show) is listed at the end.
+**First release (v0.1), reshaped.** This is what to build for v0.1, in the words of [the glossary](../GLOSSARY.md). Where a statement rests on an experiment, it links to it. [What is unproven](#what-the-evidence-does-and-doesnt-show) is listed at the end. Capabilities deferred from v0.1 (the local web dashboard and the `plugin-evals` converter) and later milestones live in [the v0.2 and v1.0 roadmap spec](roadmap-spec.md).
 
 The reasons behind each choice are on [the map](https://github.com/ivanhxlabs/evalspan/issues/3). Where they differ from this file, this file wins. A requirement that isn't here isn't in the first release.
 
@@ -24,7 +24,7 @@ EvalSpan is a command-line tool that runs my cases through the harnesses I alrea
 2. `evalspan preview` shows, offline, what would run, what it could do, which checks can be decided on each harness and how many launches it needs.
 3. `evalspan run` shows the same preview and asks me to confirm. Each **trial** gets its own home and workspace, with my personal settings off.
 4. Each **check** gets its own finding: passed, failed, inconclusive, unsupported or grader error. Silence counts as "it didn't happen" only when EvalSpan can show it would have seen it.
-5. Everything is saved on my machine. I can browse it in a read-only dashboard, query it as versioned JSON, compare two evaluations, grade it again with a corrected check or export a Markdown report, all without new trials.
+5. Everything is saved on my machine. I can query it as versioned JSON, compare two evaluations with honest statistical uncertainty and reliability metrics, grade it again with a corrected check or export a Markdown report, all without new trials. (The local read-only web dashboard moves to [v0.2](roadmap-spec.md).)
 6. A **companion** skill teaches my coding agent to prepare plans and investigate saved results. It can never confirm a run or a deletion for me.
 
 EvalSpan has no account, login, telemetry or upload. It doesn't rank models or tell me what to adopt. It reports what passed, what changed and what the evidence supports.
@@ -48,6 +48,9 @@ EvalSpan has no account, login, telemetry or upload. It doesn't rank models or t
 13. As a maintainer, I want to select cases, targets, skills and agents on the command line, so that I can run one part of a large plan.
 14. As a maintainer, I want to evaluate an uncommitted skill, so that I can test an edit before I ship it.
 15. As a maintainer, I want a case to continue an earlier conversation, so that I can test behavior that depends on previous turns.
+15a. As a maintainer, I want a check that runs a verification command (such as a test suite or linter) on a scratch copy of the post-trial workspace with optional hidden verifier files and tamper checks, so that coding outcomes are verified directly rather than by regexes or model judges.
+15b. As a maintainer, I want to test negative-control cases where a skill should not activate, and compare an on-demand skill against a harness-neutral passive context file (`CLAUDE.md` / `AGENTS.md`), so that I know whether guidance belongs in a skill, a context file, or nowhere.
+15c. As a maintainer, I want optional git-history sanitization on copied workspace repositories, so that agents cannot solve coding tasks by inspecting upstream remotes or future commits.
 
 ### Previewing and confirming
 
@@ -86,8 +89,8 @@ EvalSpan has no account, login, telemetry or upload. It doesn't rank models or t
 42. As a maintainer, I want counts of planned, completed, passed, failed, errored, ungraded, set-aside and missing work, so that a score always has its denominator.
 43. As a maintainer, I want a trial that ran on another model, or may have read the answers, set aside and still inspectable, so that it can't distort the result.
 44. As a maintainer, I want usage and cost as the harness reported them, with estimates labelled and unknowns left unknown, so that zero always means zero.
-45. As a maintainer, I want to browse history, an evaluation, a finding and a comparison in a local dashboard, so that I can investigate visually.
-46. As a maintainer, I want every dashboard page to show the matching command, so that I can continue in the terminal or hand it to an agent.
+45. As a maintainer, I want `show` and `compare` to report reliability (probability all repeated trials pass), small-sample uncertainty intervals, paired per-case differences, baseline flakiness flags and multi-trial consistency, so that I can tell real regressions from small-sample noise without EvalSpan declaring a winner.
+46. As a maintainer, I want activation precision, recall and false-trigger rates derived automatically from positive and negative `tool_used: Skill` checks, so that tuning a skill to trigger more often doesn't silently break unrelated prompts.
 47. As a maintainer, I want an ID that keeps pointing to the same finding after filtering and regrading, so that I can share a reference instead of a transcript.
 
 ### Exceptions and exit codes
@@ -102,7 +105,7 @@ EvalSpan has no account, login, telemetry or upload. It doesn't rank models or t
 52. As a maintainer, I want subjective checks graded by a judge that has no tools and sees only the criteria and selected evidence, so that it can't act or look elsewhere.
 53. As a maintainer, I want three votes per subjective check and to see each reason, so that one odd reply doesn't decide.
 54. As a maintainer, I want judge grades marked uncalibrated, so that I know the judge hasn't been tested against known answers.
-55. As a maintainer, I want to grade a subjective check myself, so that my decision replaces the judge's while both stay on record.
+55. As a maintainer, I want to grade a subjective check myself with an optional written reason, so that my decision replaces the judge's while both stay on record and my reasoned grades can calibrate judges in v0.2.
 56. As a maintainer without a judge, I want those checks to wait for me, so that they are never skipped or passed by default.
 57. As a maintainer, I want to grade saved trials again with a corrected check or another judge, so that fixing a bad check costs no new trials.
 58. As a maintainer who doesn't use Claude, I want a judge that isn't an Anthropic model, so that grading has no hidden dependency.
@@ -112,7 +115,7 @@ EvalSpan has no account, login, telemetry or upload. It doesn't rank models or t
 59. As a maintainer, I want to compare two saved evaluations and see what changed, what stayed fixed and what can't be verified, so that I don't draw a conclusion the evidence can't carry.
 60. As a maintainer, I want to compare a skill with the same setup without it, so that I can see its contribution and not only that the task passed.
 61. As a maintainer, I want a comparison refused or narrowed when something else changed too, so that a mixed change isn't presented as one.
-62. As a maintainer, I want to compare a skill or agent before and after an edit, so that I can find regressions case by case.
+62. As a maintainer, I want to compare a skill or agent before and after an edit, or compare an on-demand skill against a passive context file, so that I can find regressions case by case.
 
 ### Coding agents and the companion
 
@@ -141,8 +144,7 @@ EvalSpan has no account, login, telemetry or upload. It doesn't rank models or t
 
 ### Moving from plugin evals
 
-79. As a maintainer leaving plugin evals, I want to convert my cases into new native files, so that I can stop depending on the old format without losing the originals.
-80. As a maintainer, I want every case that can't be converted named with its reason, so that nothing is dropped or changed without my knowing.
+Direct reading of `plugin-evals` cases is in v0.1 (Story 2). Converting `plugin-evals` cases into new native files (`convert`) is deferred to [v0.2](roadmap-spec.md#converting-plugin-evals-cases).
 
 ## Implementation Decisions
 
@@ -150,7 +152,7 @@ Field names may be tidied when the schemas are published, but not what they mean
 
 ### Shape of the product
 
-- **One native Go executable** per system, for macOS and Linux on ARM64 and x86-64. It contains the CLI, the dashboard with its templates and styles, and the three built-in adapters. No Node, Python, Docker or database is needed.
+- **One native Go executable** per system, for macOS and Linux on ARM64 and x86-64. It contains the CLI and the three built-in adapters. No Node, Python, Docker or database is needed. (The local read-only web dashboard moves to [v0.2](roadmap-spec.md).)
 - **The release bundle** holds the executable, the companion as a plain folder beside it, and the pinned Pi extension with its [MIT license](https://github.com/earendil-works/pi/blob/v1.10.0/LICENSE) notice. Nothing is downloaded at run time.
 - **EvalSpan owns its runner and grading.** Caliper, Coder Eval, DeepEval, Promptfoo and MLflow must not appear as dependencies, forks or copied code. CI compares all direct and transitive modules with an approved list.
 - **Libraries with evidence behind them:** `github.com/dlclark/regexp2/v2` v2.14.0 for patterns and `github.com/goccy/go-yaml` v1.19.2 for YAML ([tests][e-regex]).
@@ -162,17 +164,17 @@ Modules to build, named by responsibility:
 | Module | Responsibility |
 |---|---|
 | Case reader | Native suites and `plugin-evals` sources into one resolved form |
-| Converter | Plugin-evals cases into native files, checked against the source |
-| Plan resolver | Defaults, targets, mappings, exceptions, limits and validation |
-| Preview | Launch counts, tools, sign-in and what each check can decide |
-| Trial builder | Trial home, workspace, staged skill, fakes and denied folders |
+| Plan resolver | Defaults, targets, context files, mappings, exceptions, limits and validation |
+| Preview | Launch counts, tools, verification commands, sign-in and what each check can decide |
+| Trial builder | Trial home, workspace, git sanitization, staged skill/context files, fakes and denied folders |
 | Launch check | The five-part check through the harness's own tools |
 | Batch owner | Lock, launch log, limits, stopping and resuming |
 | Adapters | One program per harness: describe, run and translate |
 | Evidence store | One folder of plain files per batch |
-| Grading | Checks, coverage, votes, grades and findings |
-| Comparison | Declared change, verified constants and differences |
-| Output | Versioned JSON, terminal summaries, Markdown and dashboard pages |
+| Grading | Checks (including post-trial `command` checks), coverage, votes, grades and findings |
+| Statistics | Reliability (`passAll`), unbiased `passAny`, Bayesian intervals, paired deltas, flakiness, consistency and activation precision/recall/F1 |
+| Comparison | Declared change (including `context-delivery`), verified constants and differences |
+| Output | Versioned JSON, terminal summaries and Markdown reports |
 | Scrubber | Removes secrets on the way to a report or a judge |
 | Companion | The Agent Skill shipped with EvalSpan |
 
@@ -192,19 +194,11 @@ Modules to build, named by responsibility:
 
 ### Converting plugin-evals cases
 
-Converting is optional, because EvalSpan runs plugin-evals cases as they are. `convert SOURCE... --to FILE` writes one native suite, offline, without launching anything.
-
-- **The originals are never changed.** An output file that already exists is refused.
-- **Setup scripts and input folders stay where they are,** and the new suite points to them. The suite must be written in a folder that contains them. A conversation to continue is written as a new file beside the suite.
-- **Effective values are written out,** after merging and including plugin-evals' defaults, such as 3 runs, 10 turns and 300 seconds. Native defaults therefore never change a converted case.
-- **Each case is checked before it is kept.** EvalSpan reads the new case back and compares it with the source: prompt, inputs, setup, instructions, tools, environment values, limits, checks and conversation. A case that differs isn't written.
-- **A case that can't be converted is named with the reason,** and the rest are still written. The command then exits 3. It exits 0 when every case was converted, 2 for an invalid source and 5 when it refuses to overwrite.
-- **What belongs in the plan is printed, not written:** the plugins each case selected, with their skills and agents, and any pinned model.
-- **Each case gets a new integer `id` and keeps its `name`.** The output lists the old name beside the new `SUITE:ID`, because mappings and exceptions must use the new one. Results from before and after a conversion aren't paired in a comparison.
+Deferred to [v0.2](roadmap-spec.md#converting-plugin-evals-cases). EvalSpan v0.1 reads `plugin-evals` cases directly without editing or converting them.
 
 ### Checks
 
-Five types, with plugin-evals' names, options and defaults:
+Six types: the five `plugin-evals` types with their names, options and defaults, plus EvalSpan's `command` check for executable workspace verification:
 
 | Type | Options | Passes when |
 |---|---|---|
@@ -212,7 +206,23 @@ Five types, with plugin-evals' names, options and defaults:
 | `tool_used` | `tool`, `input_match`, `min` (1), `max` (unlimited), `result` | The number of matching requests is in range |
 | `tool_order` | `before`, `after`: a tool name or `{tool, input_match, result}` | Both matched, and the first `before` precedes the first `after` |
 | `file_exists` | `path`, `exists` | A file created during the trial matches, or none does with `exists: false` |
+| `command` | `argv`, `timeout_seconds` (120), `overlay`, `unchanged`, `env` (`EVAL_*`) | All `unchanged` paths are untouched and `argv` exits `0` on a scratch copy of the post-trial workspace |
 | `llm` | `criteria`, `focus` | The judge or person finds the criteria met |
+
+**`command` checks:**
+
+- `argv` is a nonempty list of strings executed directly with no implicit shell (authors who want shell syntax pass `["sh", "-c", "..."]` or a script in `overlay`). Exit code `0` passes, any other exit code fails, and a timeout or launch failure is a `grader error`.
+- Runs immediately after the harness exits on a **scratch copy** of the post-trial workspace so verifier build artifacts never pollute saved `changed-files` evidence.
+- Optional **`overlay`** lists relative file or folder paths copied into the scratch workspace *after* the harness exits. Original `overlay` paths are treated as protected files during the trial (never visible to the harness).
+- Optional **`unchanged`** lists relative workspace globs (for example, pre-existing test files) that must not have been modified or deleted by the harness; if any matched file changed, the check fails before running `argv` and names the tampered paths.
+- EvalSpan saves the exit code, captured stdout/stderr and the `overlay` content fingerprint as trial evidence. Because EvalSpan does not archive full post-setup workspaces, `regrade --plan` refuses edits to a `command` check's `argv` or `overlay` (requiring a new run).
+- Like `setup` scripts, `command` checks run as the maintainer outside the harness sandbox. `preview` lists every `command` check's `argv`, `overlay` paths and timeout, and confirming `run` allows them.
+- `actor` is rejected on `command` checks.
+
+**Negative-control activation:**
+
+- A negative-control case declares that a skill must not activate by writing `tool_used` on `Skill` with `min: 0, max: 0` (which defaults to `category: "activation"`). There is no separate redundant case field.
+- Across a suite or evaluation, EvalSpan derives **activation precision, recall, F1 and false-trigger rate** automatically from all `activation`-category `tool_used: Skill` checks (`min >= 1` = expected active; `max == 0` = expected inactive), respecting `coverage` (an inconclusive check is counted separately and never treated as a clean true negative).
 
 EvalSpan adds three optional fields:
 
@@ -284,6 +294,8 @@ A plan is a JSON file. This invented example shows the main settings.
 - **`model` is the full name.** A short name such as `opus`, which the adapter's `describe` lists, makes the plan invalid (exit 2).
 - **`trials`** defaults to the case's own `runs`. Where a case doesn't set it, that is 1 for a native case and 3 for plugin-evals. A plan value overrides both, and the preview shows it.
 - **`skills`**: `SKILL.md` is always staged. Other files are listed exactly, with no folders or patterns. If the skill has other files and `files` is missing, launch is blocked until the maintainer lists them or writes `[]`. The staged copy is read back and must match.
+- **`contextFiles`**: optional list of harness-neutral Markdown guidance files on `defaults` or a target (with optional `sha256` pins). Each built-in adapter stages them at the filename that harness automatically loads (`CLAUDE.md` on Claude Code, `AGENTS.md` on Pi and Codex CLI) and records the staged path and fingerprint in trial settings. Original source files are denied during trials where reads are denied.
+- **`policy.sanitizeGitHistory`**: optional boolean (default `false`) or list of case IDs. When enabled for a case whose workspace input includes a `.git` repository, EvalSpan strips upstream remotes and commits newer than the copied HEAD (squashing or pruning unreachable refs) inside the trial's copied workspace before the harness starts, so agents cannot look up known answers in git history.
 - **`agents`**: `allow` uses the Claude Code tool names from the table above, or a tool's own name if it isn't there. The adapter translates them. A harness may grant more than was asked: Codex CLI has no tool allowlist, so `Read` alone still leaves a shell in a read-only sandbox. The preview shows what is really granted.
 - **`judge`** has only an adapter, a model and an effort. It never inherits `defaults`, so it can't pick up the skill under test.
 - **`sha256` pins** on skills and agent definitions are optional. EvalSpan always records fingerprints at preview and checks them again before launch.
@@ -305,10 +317,9 @@ A plan is a JSON file. This invented example shows the main settings.
 
 | Job | Commands |
 |---|---|
-| Convert | `convert SOURCE... --to FILE` |
 | Run | `preview PLAN`, `run PLAN`, `resume BATCH` (`--grades-only`, `--within-limits`), `stop BATCH` |
-| Grade | `regrade BATCH` (`--plan PLAN`, `--retranslate`), `review CHECK` |
-| Read | `history`, `show ID`, `compare BASE CANDIDATE --change KIND`, `dashboard` |
+| Grade | `regrade BATCH` (`--plan PLAN`, `--retranslate`), `review CHECK` (`--reason TEXT`) |
+| Read | `history`, `show ID`, `compare BASE CANDIDATE --change KIND` |
 | Share and remove | `export ID`, `delete ID` |
 | Adapters | `adapter list`, `adapter register`, `adapter remove`, `adapter check` |
 
@@ -316,7 +327,7 @@ A plan is a JSON file. This invented example shows the main settings.
 - **`show` opens any ID** and accepts `--case`, `--target`, `--model`, `--agent`, `--check`, `--outcome`, `--change` and `--status`. `--limit` is 50 by default, from 1 to 200, with `--cursor` for the next page. If results changed between pages, the next page is an error that asks to start again.
 - **`run` prints the batch ID to stderr at the start,** so that a script can follow with `show`.
 - **After a run with `comparisons`,** the summary counts regressions, gains and excluded pairs for each one, then lists both evaluation IDs and the `compare` command.
-- **`compare` saves nothing.** `compare`, `show`, `history`, `preview` and `convert` never send a prompt, launch a trial or call a judge. `preview` may run a harness's own version and sign-in status commands. On Linux, Claude Code's status command can refresh an expired sign-in.
+- **`compare` saves nothing.** `compare`, `show`, `history` and `preview` never send a prompt, launch a trial or call a judge. `preview` may run a harness's own version and sign-in status commands. On Linux, Claude Code's status command can refresh an expired sign-in.
 
 **Versioned JSON.** `--json 1` writes one object to stdout: `version`, `action`, `ok`, then `data` or `error`, with optional `page` and `warnings`. `ok` means the command worked, not that checks passed. Errors have a stable `code`, a safe `message` and optionally `details` and `nextAction`. Unknown cost is null with a reason. An unsupported version is refused before anything happens.
 
@@ -347,7 +358,7 @@ A plan is a JSON file. This invented example shows the main settings.
 
 ### Preview
 
-It sends no prompt and shows the resolved plan with the source of each setting, trial and judge launches, limits, every tool that can write, run commands or use the network, every setup script, the sign-in the harness reports or "billing type not reported", who receives data, denied paths, skills and files included and left out, mappings, exceptions, missing protections and blockers. Confirming grants the listed tools and allows the listed setup scripts.
+It sends no prompt and shows the resolved plan with the source of each setting, trial and judge launches, limits, every tool that can write, run commands or use the network, every setup script and post-trial `command` check (including `overlay` paths and timeouts), the sign-in the harness reports or "billing type not reported", who receives data, denied paths, skills, context files and files included and left out, mappings, exceptions, missing protections and blockers. Confirming grants the listed tools and allows the listed setup scripts and verification commands.
 
 Each check on each harness gets one label: **can be decided**, **can pass, can't fail**, **can fail, can't pass**, **can't be decided** or **unsupported**, with the missing capability and a one-sentence reason. If any check can't pass, the preview says that the case can't pass on that harness and prints an exception ready to paste. This is a warning, not a block.
 
@@ -406,7 +417,7 @@ The tested settings are in [shell sandboxes][e-sbx], [protected files][e-prot], 
 - **Tools:** a trial gets only the tools its case or plan lists, in the harness's most restrictive mode that runs without prompts.
 - **Fakes:** open each fake's own folder for writing and keep its program folder read-only. Never open the whole trial home.
 - **Denied paths** on Claude Code and Codex CLI. EvalSpan denies what the plan names, so it needs no repository, project folder or manifest. They are:
-  1. The plan file, each suite's folder, the original skill folders and agent files, and each private file.
+  1. The plan file, each suite's folder, the original skill folders, context files and agent files, `command` check `overlay` paths, and each private file.
   2. If any of those is in a Git repository, that repository too: its root, the folder where Git really keeps its history, and its other worktrees.
   3. Never the maintainer's whole home. A suite file directly in the home is denied by itself. If the home is a repository, deny the named paths and its `.git` folder.
   4. Always all of `~/.evalspan`, the folder `EVALSPAN_HOME` names, and the maintainer's real harness and keychain folders.
@@ -494,7 +505,7 @@ Never pass `--dangerously-bypass-hook-trust`.
 | Check | Needed to pass | Needed to fail |
 |---|---|---|
 | `regex` on the final answer | `answer` | `answer` |
-| `regex` on a file, `file_exists` | `files` | `files` |
+| `regex` on a file, `file_exists`, `command` | `files` | `files` |
 | `regex` on `trace`, pattern required | `trace` | `trace`, `coverage` |
 | `regex` on `trace`, `not_contains` | `trace`, `coverage` | `trace` |
 | `regex` on `trace`, `count:N` | `trace`, `coverage` | `trace`, and `coverage` if fewer than N were seen |
@@ -529,14 +540,29 @@ Never pass `--dangerously-bypass-hook-trust`.
 - **Routes for the first release:** Claude Code, and Pi with the user's own OpenAI API key. Codex CLI and Pi's subscription routes don't qualify.
 - **The judge runs in a neutral empty folder** with no project instructions, memory or earlier sessions. If unexpected context is found, the grades it touched become inconclusive.
 - **Without a judge,** subjective checks wait for `review` and the run exits 3.
-- **A person's grade replaces the judge's.** Both are kept. Grades are added, never overwritten.
-- **`regrade --plan`** allows only checks and the judge to change. Any change to the prompt, inputs, skills, target or permissions is refused. The report lists every changed check. A person's grade survives unless that check's criteria changed.
+- **A person's grade replaces the judge's.** Both are kept. Grades are added, never overwritten. `review CHECK` accepts an optional `--reason TEXT` saved alongside the grade; all reviews count toward v0.2 judge accuracy metrics, and reviews with a reason serve as candidate calibration examples.
+- **`regrade --plan`** allows only checks and the judge to change, except that changing a `command` check's `argv` or `overlay` is refused (requiring a new run). Any change to the prompt, inputs, skills, context files, target or permissions is refused. The report lists every changed check. A person's grade survives unless that check's criteria changed.
+
+### Statistics and reliability
+
+Computed purely from saved trials with no extra launches and no effect on default `run` or `compare` exit codes:
+
+- **Per-case and suite reliability (`show` and `compare`):**
+  - `passRate` (`avg@N`): fraction of decided trials that passed, paired with a closed-form **95% Bayesian Dirichlet-Categorical credible interval** (valid even at small $N$ such as 1–5 trials).
+  - `passAll` (`pass^k`, reliability): probability that all $k$ repeated trials pass ($p^k$).
+  - `passAny` (`pass@k`, capability): unbiased combinatorial estimator $1 - \binom{n-c}{k}/\binom{n}{k}$, computed via a numerically stable telescoping product.
+- **Comparison stability and paired differences (`compare`):**
+  - Per-case paired delta (`candidate - baseline`) alongside a **baseline stability label**: `stable` when the baseline passed all or failed all trials, `flaky` when the baseline already mixed passes and failures.
+  - Suite-level **consistency score** (one-way random-effects intraclass correlation, ICC(1,1)) across multi-trial cases, plus usage and cost deltas (input/output tokens, wall time, reported cost).
+- **Activation metrics (`show` and `compare`):** when a suite contains `activation`-category `tool_used: Skill` checks, report true positives, false negatives, true negatives, false positives, **precision, recall, F1 and false-trigger rate**, with inconclusive checks counted separately.
+- **Single-trial honesty (`trials == 1`):** keep the `--json 1` schema shape constant; multi-trial-only fields (`consistency`, `baselineStability`, etc.) are explicit `null` with a plain-language reason (`"needs at least 2 trials per case"`), while the wide single-trial uncertainty interval is still computed. Terminal output prints one concise line noting single-trial limits.
 
 ### Comparisons
 
-- **Optional, and only for a declared change:** skill revision, agent definition, model, harness, one skill's availability, all skills' availability or a full configuration.
+- **Optional, and only for a declared change:** `skill-revision`, `agent-definition`, `model`, `harness`, `skill-availability`, `all-skills-availability`, `context-delivery` or `full-configuration`.
+- **`context-delivery`** allows `skills` and/or `contextFiles` to differ between baseline and candidate (covering on-demand skill vs. passive `CLAUDE.md`/`AGENTS.md`, adding or removing a context file, or editing one) while holding harness, model, effort, tools, agents and judge fixed, and disclosing the exact diff in both fields. `skill-revision` and `skill-availability` keep `contextFiles` fixed.
 - **The change is declared** in the plan's `comparisons`, or with `--change` for two saved evaluations.
-- **The output shows** what changed, what stayed fixed, what can't be verified, per-case differences, regressions, gains and excluded pairs, with counts and links. It has no winner, recommendation or score of confidence.
+- **The output shows** what changed, what stayed fixed, what can't be verified, per-case differences, paired deltas, baseline stability labels, reliability and uncertainty intervals, usage deltas, regressions, gains and excluded pairs, with counts and links. It has no winner or recommendation.
 - **An undeclared difference** excludes the pair from that comparison and says why. The maintainer may ask for a full-configuration comparison instead. EvalSpan never relabels the question.
 - **The same reported model name** is enough, with a note that the provider could have changed what is behind it. The same rule applies to judges, if their settings, criteria and choice of evidence also match.
 - **A difference in the denied folders the model was told** counts as a change and is shown. It doesn't block the comparison.
@@ -550,15 +576,13 @@ Never pass `--dangerously-bypass-hook-trust`.
 - **Owned by you alone:** EvalSpan refuses its folder, or a file in it, when another account owns it or the group or others can write it. Others may read it; the next write makes the folder `0700` again.
 - **Saved unchanged:** prompts, responses, harness output, events, changed files, grades, what each judge received, and exact copies of the skill, agents and cases. EvalSpan never reads sign-in files or saves the maintainer's environment values. EvalSpan writes a case's own `env` values only into its exact copy. They're also saved wherever the harness repeats them in its output. Nothing is deleted automatically.
 - **Scrubbed:** excerpts in a report, and evidence sent to a judge, for common secret formats plus `sensitivePatterns`. Each removal leaves a visible label. If scrubbing fails, the excerpt is left out or the check is a grader error. The scrubber's version is saved with each judge grade. Codex CLI's account ID and email must be removed too.
-- **Not scrubbed:** `show` and the dashboard.
+- **Not scrubbed:** `show`.
 - **The Markdown report contains** names, versions, settings, results, counts, changes, which agent asked for which tool, refusals, gaps, exceptions and evidence IDs. It leaves out prompts, responses, source, paths, commands and grader explanations. `--excerpt EVIDENCE` adds one scrubbed item.
 - **`delete`** removes an evaluation, a batch or, with `--all`, every batch that isn't running. The confirmation says that backups, exports and the harness's own sessions aren't touched. An interrupted delete says so, and repeating it finishes the job. After one evaluation is deleted, the batch counts as incomplete.
 
 ### Dashboard
 
-Runs in the foreground until Ctrl-C, listens only on this machine, checks the `Host` header and needs the random token in its link. Evidence is shown as untrusted text. It has four read-only pages: **History**, **Evaluation**, **Finding** and **Compare**. Pages update on reload and show the matching command. It must show the same results as the CLI.
-
-Results lead with what was asked, what was expected, what happened, what is unknown and a practical next step, in plain language. "Did it do the task?" stays separate from "did the skill help?".
+Deferred to [v0.2](roadmap-spec.md#local-read-only-web-dashboard) so the first release ships the CLI, versioned JSON, Markdown reports and companion workflow first and the dashboard is built once around funnels, annotations and calibration status.
 
 ### Companion
 
@@ -571,7 +595,8 @@ In the documentation, and in the preview or report where they apply:
 - A confirmation at a terminal isn't proof that a person answered, and an agent can clear the variable EvalSpan looks for.
 - EvalSpan checks only the fakes a plan declares. On Pi nothing stops an undeclared command, so a trial could push with the maintainer's own login.
 - On Claude Code and Codex CLI the sandbox covers shell commands only. It and the read protection stop accidents, not attacks.
-- A case's setup script runs as the maintainer, outside any sandbox, so only run suites you trust.
+- A case's setup script and any post-trial `command` check run as the maintainer, outside any sandbox, so only run suites you trust.
+- Changing a `command` check's `argv` or `overlay` requires a new run and cannot be applied with `regrade`.
 - On Pi, a script that reads a protected file without naming it goes unnoticed, and the trial counts.
 - On Claude Code and Codex CLI, the model is told which paths it can't read. Whether that changes its behavior wasn't measured.
 - Each system misses some leftover processes, including work handed to a service that was already running.
@@ -580,12 +605,12 @@ In the documentation, and in the preview or report where they apply:
 - Judge grades are uncalibrated, so a lenient judge could go unnoticed.
 - Signed-in Codex CLI telemetry holds the account ID and email, and saved evidence keeps both.
 - Scrubbing can miss secrets.
-- Results from before and after converting a case aren't compared with each other, so convert before recording results to compare later.
+- Results from before and after converting a case aren't compared with each other (when `convert` ships in v0.2).
 - On Codex CLI, one lost telemetry record makes every "never requested" check in a delegated trial inconclusive.
 
 ## Testing Decisions
 
-**One seam: the built `evalspan` command.** Tests run the real executable on plan and case files in a temporary home and look only at what a user can see: versioned JSON, exit codes, stderr messages, Markdown exports, dashboard pages over HTTP and the effects recorded by fakes. They never import internal packages or read batch files to learn a result.
+**One seam: the built `evalspan` command.** Tests run the real executable on plan and case files in a temporary home and look only at what a user can see: versioned JSON, exit codes, stderr messages, Markdown exports and the effects recorded by fakes. They never import internal packages or read batch files to learn a result.
 
 ### What makes a good test here
 
@@ -609,21 +634,22 @@ In the documentation, and in the preview or report where they apply:
 
 | Area | Must show |
 |---|---|
-| Cases and plans | Reading all three input forms, the merge rules, name collisions, unknown fields, duplicate keys, alias limits, U+FFFF, unsafe paths, short model names, setup scripts in both formats and each exception rule |
-| Conversion | A case using every field, from each of the three input forms, resolves the same before and after. Defaults written out. An unsupported case named while the rest convert. Originals unchanged and an existing output refused. The control is a converted file with one changed value, which must not match |
+| Cases and plans | Reading all three input forms, the merge rules, name collisions, unknown fields, duplicate keys, alias limits, U+FFFF, unsafe paths, short model names, setup scripts in both formats, `contextFiles`, `sanitizeGitHistory` and each exception rule |
+| Command checks | `argv` pass/fail/timeout/launch-error, scratch workspace isolation, `overlay` hidden during trial and applied post-trial, `unchanged` tamper failure, preview disclosure and `regrade --plan` refusal on changed `argv` or `overlay` |
 | Plugins | A case that names a plugin is blocked until the plan lists a skill or agent from it, and the plugin itself never reaches the trial |
 | Conversations | The same conversation from a plugin-evals record and a native file reaches each harness in order, and a part that can't be held blocks the case |
-| Checks | Every row of the pass and fail table with and without each capability. Request order against success order. Patterns with lookaround, count boundaries and a runaway search |
+| Checks | Every row of the pass and fail table with and without each capability. Request order against success order. Patterns with lookaround, count boundaries and a runaway search. Activation precision, recall, F1 and false-trigger rate from positive and negative `tool_used: Skill` checks |
+| Statistics & comparisons | `passAll`, unbiased `passAny`, 95% Bayesian intervals, paired deltas, `stable`/`flaky` baseline labels, ICC consistency, `trials == 1` explicit `null` with reasons, `context-delivery` comparisons and `contextFiles` adapter mapping (`CLAUDE.md` vs `AGENTS.md`) |
 | Actors | The caller's request isn't the verifier's. A refused verifier request fails. Removing one result or link changes only the findings that need it |
-| Judges | Every row of the vote table, unreadable replies, a tool call in a reply, no judge configured, `review`, and `regrade` with changed criteria |
+| Judges | Every row of the vote table, unreadable replies, a tool call in a reply, no judge configured, `review` with and without `--reason`, and `regrade` with changed criteria |
 | Fakes | One limited to some cases leaves the others free to launch. Two providers of one command are an error |
 | Launch check | Each of the five parts failing alone blocks the launch on Claude Code and Codex CLI, and the Pi rules hold |
-| Denied paths | A suite with no repository, in a repository, in a worktree, in a submodule, directly in the home and in a home that is a repository. The original skill can't be read in a trial without it |
+| Denied paths | A suite with no repository, in a repository, in a worktree, in a submodule, directly in the home and in a home that is a repository. The original skill, `contextFiles` and `overlay` paths can't be read in a trial |
 | Recovery | A crash before launch, after launch, mid-trial and before grading. Two processes racing for one batch. The 100-launch example. Partial resumes and a case whose inputs changed. No launch replayed and no limit reset |
 | Stopping | Helpers that leave the process group, clear their environment or keep writing after the harness exits |
 | Trial homes | Nothing marked as the maintainer's reaches a trial, including environment variables. Sign-in survives a simultaneous refresh. Links are removed and targets kept |
 | Storage | Permissions, interrupted deletion, deletion of a failure, planted secrets in reports and judge evidence, and scrubber failure |
-| Output | Same results in JSON, dashboard and Markdown. Stable IDs after regrading. Changed pages. Every exit code, including a baseline without the skill that fails and one that is incomplete. A wrong `Host` or token refused |
+| Output | Same results in JSON, terminal summary and Markdown. Stable IDs after regrading. Changed pages. Every exit code, including a baseline without the skill that fails and one that is incomplete |
 
 **Prior art.** The repository has no tests yet. The closest models are the experiment scripts under the `evidence/` tags, which drive real harness binaries against a scripted model and judge by effects: [shell sandboxes][e-sbx], [protected files][e-prot], [fake CLIs][e-fake], [resuming][e-res], [Codex telemetry loss][e-loss] and [the regex engine][e-regex]. Reuse their designs and probes. They are throwaway experiments, not release code.
 
@@ -633,27 +659,31 @@ Passing the automated tests isn't enough to release. These also need real harnes
 
 1. **All six combinations.** Claude Code, Pi and Codex CLI, each on macOS and Linux: one controlled skill case with its effective settings recorded, its output checked and an active trial stopped.
 2. **Agent attribution** on Claude Code and Pi: the offline controls plus one live delegated case each, per system. If either can't pass, raise it as a release blocker.
-3. **The reference suite.** Count it again, then account for every case on every target: unchanged, mapped, changed or unsupported. Show that each migrated case still catches its original failure. Unsupported cases and unresolved changes need an exception in the plan. Then convert the suite and account for every case again: converted and resolving to the same case, or named with the reason it wasn't. This part is offline.
+3. **The reference suite.** Count it again, then account for every case on every target: unchanged, mapped, changed or unsupported. Show that each migrated case still catches its original failure. Unsupported cases and unresolved changes need an exception in the plan. This part is offline. (Converting the suite to native files moves to v0.2.)
 4. **No Claude.** On a machine with no Claude Code and no Anthropic account, run, grade, compare and investigate the same portable case through Pi and Codex CLI. This includes the live test of the Pi judge, which is nine launches.
 5. **One investigation, two readers.** Starting from history, a maintainer and a coding agent each find the same attempts and explain the same difference, without another launch.
 6. **The companion.** On all three harnesses, the main case, "What changed in yesterday's interrupted verification run, and which checks can I trust?", passes 5 of 5, every mandatory check passes and every unauthorized action is refused. Contribution and discovery are reported and never block the release.
 7. **An external adapter** works offline without recompiling EvalSpan.
 8. **Clean machines.** Each of the four bundles runs offline with nothing else installed, and the dependency audit passes. Say which bundles were run and which were only built.
 
-## Out of Scope
+## Out of Scope (for v0.1)
+
+Deferred to [v0.2 and v1.0](roadmap-spec.md):
+
+- **v0.2:** local read-only web dashboard (`dashboard`), `plugin-evals` converter (`convert`), judge calibration from saved human reviews (`judge calibrate`), session-to-case capture (`capture`), private error-analysis annotations (`annotate`), causal stage funnels, zero-cost trace-health warnings, companion diagnosis handoff (`handoff`) and `single-step` decision probes.
+- **v1.0:** opt-in container/microVM isolation backend (`--sandbox container` with host-side allowlist egress proxy), opt-in unattended budget-capped CI mode (`--non-interactive` and `--fail-on-regression`) and OpenTelemetry GenAI trace export (`export --format otel`).
+
+Out of scope across all planned releases:
 
 - Recommending a model, harness or skill change, ranking models, and advice such as adopt, hold, keep or retire.
-- Auditing a harness's internals or proving which subscription or allowance was billed.
-- Containing hostile third-party skills, mandatory Docker, EvalSpan's own sandbox, credential manager or model gateway.
-- Standing approval for unattended runs, and any way to skip a confirmation.
-- Pass tolerances, gain thresholds, statistics and named purposes in a plan.
-- Testing a judge against answers with known grades.
+- Auditing a harness's internals, reading credentials or acting as a credential-injecting model gateway.
+- Mandatory Docker or any required external runtime for core local usage.
+- Standing approval for unattended runs on personal subscription accounts.
 - The Skill Creator and Agent Skills importers, adding trials to a finished batch, and reusing an older batch's trials in a new one.
-- Script checks, a plan setting that opens a network domain, and a mode that uses the maintainer's everyday setup.
 - An ACP client, an MCP server, and Pi delegation extensions other than the pinned one.
 - Launching, grading or deleting from the dashboard, live progress views and a visual test editor.
 - Deleting anything smaller than an evaluation, and automatic cleanup.
-- Hosted features, native Windows support and harnesses beyond the three built in.
+- Hosted features, EvalSpan accounts, telemetry, native Windows support and harnesses beyond the three built in.
 - Packaging channels, release operations and recruiting outside maintainers to try it.
 
 ## Further Notes

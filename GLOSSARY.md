@@ -15,7 +15,10 @@ The program that runs a model and gives it instructions, skills and tools, such 
 _Avoid_: Client, runner, provider
 
 **Skill**:
-A reusable set of instructions that a harness makes available to an agent.
+A reusable set of instructions that a harness makes available to an agent on demand.
+
+**Context file**:
+A passive guidance file staged at the filename a harness auto-loads (`CLAUDE.md` on Claude Code, `AGENTS.md` on Pi and Codex CLI).
 
 **Agent**:
 A named worker with its own instructions and permissions. One trial can involve several, and several copies of one.
@@ -43,6 +46,12 @@ _Avoid_: Test, eval, scenario
 
 **Case input**:
 A file or folder a case names for copying into the trial workspace before setup. A folder includes all its files and subfolders, even empty ones.
+
+**Overlay**:
+Verifier-only files copied into a scratch copy of the trial workspace *after* the harness exits, so a `command` check can use them while the trial never sees them.
+
+**Single-step**:
+A case mode (v0.2) that stops a trial after the caller's first tool request or first text reply, for fast activation and routing sweeps.
 
 **Suite**:
 A named collection of cases.
@@ -93,6 +102,9 @@ The first matching request of one kind came before the first of another.
 
 **`file_exists`**:
 The trial created a file with a matching path, or created none.
+
+**`command`**:
+A verification command executed via `argv` on a scratch copy of the post-trial workspace, with optional `overlay` files and `unchanged` path assertions.
 
 **`llm`**:
 Evidence meets written criteria. Reports call it a subjective check.
@@ -248,6 +260,15 @@ _Avoid_: Unknown, borderline
 
 **Uncalibrated**:
 Said of a judge's grade when that judge hasn't been tested against answers whose correct grade is known.
+
+**Calibration file**:
+A scrubbed, version-controlled JSON file of human review examples (v0.2) validated on a holdout split and pinned in a plan.
+
+**Annotation**:
+A private human failure tag stored beside saved findings inside `~/.evalspan/batches/` (v0.2) for error analysis.
+
+**Handoff**:
+A compact, scrubbed diagnosis bundle generated from saved results (v0.2) so a coding agent can investigate without paginating raw JSON.
 
 **Finding**:
 What a check concluded about one trial, with the evidence behind it: passed, failed, inconclusive, unsupported or grader error.
