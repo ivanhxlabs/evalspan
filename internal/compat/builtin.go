@@ -495,13 +495,13 @@ func (r builtInRunner) runRefresh(parent context.Context, spec ScenarioSpec) (Sc
 
 	var ownErrCh chan error
 	res, err := w.runWithHooks(ctx, r.model, spec.Prompt, runHooks{
-		onPrepared: func(runCtx context.Context, _ context.CancelFunc, _ *trial.Folders) error {
+		onPrepared: func(_ context.Context, _ context.CancelFunc, _ *trial.Folders) error {
 			if err := w.writeSignIn(r.h.Name, true); err != nil {
 				return err
 			}
 			if r.h.Name == claudecode.Name {
 				ownErrCh = make(chan error, 1)
-				go func() { ownErrCh <- w.runOwnClaudeSession(runCtx, r.scratch, r.model) }()
+				go func() { ownErrCh <- w.runOwnClaudeSession(ctx, r.scratch, r.model) }()
 			}
 			return nil
 		},
