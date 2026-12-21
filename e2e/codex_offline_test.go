@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -401,20 +402,117 @@ func TestCodexKeepsProxyExclusionsAndAddsLoopback(t *testing.T) {
 	}
 }
 
+type previewDisclosure struct {
+	Name, Adapter string
+	Warning       *string
+}
+
+func checkTargetWarnings(t *testing.T, label, text string, targets []previewDisclosure) {
+	t.Helper()
+	blocks := strings.Split(text, "\nTarget ")[1:]
+	if len(blocks) != len(targets) {
+		t.Fatalf("%s: got %d target blocks, want %d:\n%s", label, len(blocks), len(targets), text)
+	}
+	for i, target := range targets {
+		block, _, _ := strings.Cut(blocks[i], "\n\n")
+		if !strings.HasPrefix(block, target.Name+": adapter "+target.Adapter+",") {
+			t.Fatalf("%s: expected target %s (%s), got %s", label, target.Name, target.Adapter, block)
+		}
+		var got, want []string
+		for line := range strings.SplitSeq(block, "\n") {
+			if warning, ok := strings.CutPrefix(line, "  warning: "); ok {
+				got = append(got, warning)
+			}
+		}
+		if target.Warning != nil {
+			want = []string{*target.Warning}
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s target %s: warnings %q, want %q", label, target.Name, got, want)
+		}
+	}
+}
+
 func TestPreviewNamesOnlyCodexTargetsWithShellAccess(t *testing.T) {
 	t.Parallel()
-	w, _ := offlineCodex(t, codexSignedInStatus, "")
-	w.newReplayAdapter("replay", answerEvents("Port Amsel"), "", 0).register("replay")
-	base := planFor("evals/geo.json", "replay")
-	mixed := strings.Replace(base, `"targets": {`, `"targets": {"shell": {"adapter":"codex-cli","model":"gpt-veloria-1"},`, 1)
-	for _, tc := range []struct{ plan, tools string }{
-		{base, "Tools granted: none"},
-		{mixed, "Tools granted: shell commands in the Codex CLI sandbox (targets: shell)"},
+	type target struct{ name, adapter, model string }
+	codex := func(name string) target { return target{name, "codex-cli", "gpt-veloria-1"} }
+	replay := func(name string) target { return target{name, "replay", "replay-model-1"} }
+	for _, tc := range []struct {
+		name          string
+		targets       []target
+		tools         string
+		codexLaunches int
+	}{
+		{name: "only the replay", targets: []target{replay("main")}, tools: "Tools granted: none"},
+		{name: "a codex target named shell", targets: []target{replay("main"), codex("shell")}, tools: "Tools granted: shell commands in the Codex CLI sandbox (targets: shell)", codexLaunches: 1},
+		{name: "a replay target named shell", targets: []target{replay("shell")}, tools: "Tools granted: none"},
+		{name: "a codex target with a plain name", targets: []target{replay("shell"), codex("plain")}, tools: "Tools granted: shell commands in the Codex CLI sandbox (targets: plain)", codexLaunches: 1},
+		{name: "two codex targets in preview order", targets: []target{codex("zeta"), replay("codex"), codex("alpha")}, tools: "Tools granted: shell commands in the Codex CLI sandbox (targets: alpha, zeta)", codexLaunches: 2},
 	} {
-		res := w.run("preview", w.writePlan("plan.json", tc.plan))
-		if res.exit != 0 || !strings.Contains(res.stdout, tc.tools+"\n") || strings.Count(res.stdout, "Tools granted:") != 1 {
-			t.Errorf("want %q, got exit %d: %s%s", tc.tools, res.exit, res.stdout, res.stderr)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, _ := offlineCodex(t, codexSignedInStatus, codexStream(threadStarted, `{"type":"item.completed","item":{"type":"agent_message","text":"Port Amsel"}}`, turnCompleted))
+			r := w.newReplayAdapter("replay", answerEvents("Port Amsel"), "", 0)
+			r.register("replay")
+			var entries []string
+			for _, tg := range tc.targets {
+				entries = append(entries, fmt.Sprintf(`%q: {"adapter":%q,"model":%q}`, tg.name, tg.adapter, tg.model))
+			}
+			planPath := w.writePlan("plan.json", `{"version": 1, "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}}, "targets": {`+strings.Join(entries, ",")+`}}`)
+
+			plain := w.run("preview", planPath)
+			env, res := w.runJSON("preview", planPath)
+			refused := w.runAnswering("n\n", "--json", "1", "run", planPath)
+			if plain.exit != 0 || res.exit != 0 || refused.exit != 5 {
+				t.Fatalf("exits: preview %d, preview --json %d, refused run %d\n%s%s", plain.exit, res.exit, refused.exit, plain.stdout, plain.stderr)
+			}
+			var data struct {
+				Targets []previewDisclosure `json:"targets"`
+			}
+			decodeData(t, env, &data)
+			if len(data.Targets) != len(tc.targets) {
+				t.Fatalf("JSON preview: got %d targets, want %d\n%s", len(data.Targets), len(tc.targets), res.stdout)
+			}
+			slices.SortFunc(tc.targets, func(a, b target) int { return strings.Compare(a.name, b.name) })
+			for i, want := range tc.targets {
+				got := data.Targets[i]
+				if got.Name != want.name || got.Adapter != want.adapter {
+					t.Fatalf("JSON target %d: got %s (%s), want %s (%s)", i, got.Name, got.Adapter, want.name, want.adapter)
+				}
+				if want.adapter == "replay" {
+					if got.Warning != nil {
+						t.Fatalf("replay target %s has a warning: %q", want.name, *got.Warning)
+					}
+					continue
+				}
+				if got.Warning == nil {
+					t.Fatalf("Codex CLI target %s has no JSON warning", want.name)
+				}
+				for _, disclosure := range []string{"no tool allowlist, so its model can always run commands in its sandbox", "account ID and email", "the one Codex CLI requested"} {
+					if !strings.Contains(*got.Warning, disclosure) {
+						t.Errorf("target %s warning %q lacks %q", want.name, *got.Warning, disclosure)
+					}
+				}
+			}
+			for label, text := range map[string]string{"preview": plain.stdout, "run confirmation": refused.terminal} {
+				if !strings.Contains(text, tc.tools+"\n") || strings.Count(text, "Tools granted:") != 1 {
+					t.Errorf("%s: want one %q:\n%s", label, tc.tools, text)
+				}
+				checkTargetWarnings(t, label, text, data.Targets)
+			}
+			prompts := filepath.Join(w.bin, "prompts")
+			codexRuns, replayRuns, requests := countLaunches(t, prompts), r.runs(), len(r.requestsSent())
+			if codexRuns != 0 || replayRuns != 0 || requests != 0 {
+				t.Fatalf("preview or refused run: codex launches %d, replay launches %d, replay requests %d; want all zero", codexRuns, replayRuns, requests)
+			}
+			confirmed := w.runAnswering("y\n", "--json", "1", "run", planPath)
+			wantReplay := len(tc.targets) - tc.codexLaunches
+			codexRuns, replayRuns, requests = countLaunches(t, prompts), r.runs(), len(r.requestsSent())
+			if confirmed.exit != 0 || codexRuns != tc.codexLaunches || replayRuns != wantReplay || requests != wantReplay {
+				t.Errorf("confirmed run: exit %d, codex launches %d want %d, replay launches %d and requests %d want %d each\n%s", confirmed.exit, codexRuns, tc.codexLaunches, replayRuns, requests, wantReplay, confirmed.stdout)
+			}
+		})
 	}
 }
 
