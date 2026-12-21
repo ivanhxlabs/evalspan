@@ -514,11 +514,12 @@ func (p *Prepared) runCheck(ctx context.Context, exports map[string]string, args
 		return err
 	}
 	err := cmd.Wait()
-	for deadline := time.Now().Add(time.Second); unix.Kill(-cmd.Process.Pid, 0) == nil && time.Now().Before(deadline); {
-		time.Sleep(20 * time.Millisecond)
-	}
+	live := liveMembers(cmd.Process.Pid)
 	if killErr := cmd.Cancel(); killErr != nil && !errors.Is(killErr, unix.ESRCH) {
 		err = errors.Join(err, killErr)
+	}
+	if live {
+		err = errors.Join(err, errors.New("the launch check left processes running"))
 	}
 	return err
 }
@@ -576,11 +577,12 @@ func (p *Prepared) Run(ctx context.Context, events io.Writer) error {
 		scanned <- err
 	}()
 	waitErr := cmd.Wait()
+	live := liveMembers(cmd.Process.Pid)
 	var groupErr error
-	if err := cmd.Cancel(); err == nil {
-		groupErr = errors.New("the " + p.h.Label + " process group still had members after exit")
-	} else if !errors.Is(err, unix.ESRCH) {
+	if err := cmd.Cancel(); err != nil && !errors.Is(err, unix.ESRCH) {
 		groupErr = fmt.Errorf("terminate %s process group: %w", p.h.Label, err)
+	} else if live {
+		groupErr = errors.New("the " + p.h.Label + " process group still had members after exit")
 	}
 	deadlineErr := reader.SetReadDeadline(time.Now().Add(cmd.WaitDelay))
 	if deadlineErr != nil {
