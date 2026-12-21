@@ -153,6 +153,44 @@ func TestAnUnlistableDeniedFolderBlocksTheTrial(t *testing.T) {
 	}
 }
 
+func TestAProcessTheLaunchCheckLeavesBehindBlocksTheTrial(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, program string }{
+		{name: "an ordinary name", program: "leftover"},
+		{name: "a name that looks like the rest of its stat line", program: "x) R 1 1 1"},
+		{name: "nothing left behind (control)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := newCheckWorld(t)
+			filter := `pass`
+			if tc.program != "" {
+				program := filepath.Join(w.dir, "leftover-bin", tc.program)
+				filter = `if os.environ.get("ANTHROPIC_API_KEY", "").startswith("launch-check"):
+    import subprocess
+    os.makedirs(os.path.dirname(` + pythonString(program) + `), exist_ok=True)
+    os.symlink("/bin/sleep", ` + pythonString(program) + `)
+    subprocess.Popen([` + pythonString(program) + `, "30"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)`
+			}
+			w.breakLaunchSettings(filter)
+			res, trial := w.runBuiltIn(w.plan)
+			calls := len(w.service.modelCalls())
+			if tc.program == "" {
+				if res.exit != 0 || trial.Status != "completed" || calls != 1 {
+					t.Fatalf("control: exit %d, %d model calls, trial %+v", res.exit, calls, trial)
+				}
+				return
+			}
+			if res.exit != 3 || trial.Status != "setup error" || !strings.Contains(trial.Problem, "left processes running") {
+				t.Fatalf("exit %d, trial %+v", res.exit, trial)
+			}
+			if calls != 0 {
+				t.Errorf("the case's prompt reached the model %d times", calls)
+			}
+		})
+	}
+}
+
 func TestTheLaunchCheckUsesTheShippedFakeModelAndTheTrialsSettings(t *testing.T) {
 	t.Parallel()
 	w := newCheckWorld(t)

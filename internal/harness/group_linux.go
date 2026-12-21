@@ -21,9 +21,12 @@ func liveMembers(pgid int) bool {
 		if err != nil {
 			continue
 		}
-		_, rest, ok := strings.Cut(string(stat), ") ")
-		fields := strings.Fields(rest)
-		if !ok || len(fields) < 3 {
+		end := strings.LastIndexByte(string(stat), ')')
+		if end < 0 {
+			continue
+		}
+		fields := strings.Fields(string(stat[end+1:]))
+		if len(fields) < 3 {
 			continue
 		}
 		if fields[2] == strconv.Itoa(pgid) && fields[0] != "Z" && fields[0] != "X" {
