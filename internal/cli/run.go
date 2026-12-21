@@ -442,25 +442,25 @@ func formatPreview(p previewData) string {
 		}
 	}
 	fmt.Fprintf(&b, "\nLaunches: %d trial(s), %d judge vote(s), %d in total\n", p.Launches.Trials, p.Launches.Judge, p.Launches.Total)
-	var grants []string
+	var grantDescriptions []string
 	shellTargets := map[string][]string{}
 	for _, target := range p.Targets {
 		if target.shell == nil {
 			continue
 		}
 		if _, seen := shellTargets[target.shell.Grant]; !seen {
-			grants = append(grants, target.shell.Grant)
+			grantDescriptions = append(grantDescriptions, target.shell.Grant)
 		}
 		shellTargets[target.shell.Grant] = append(shellTargets[target.shell.Grant], terminalText(target.Name))
 	}
-	if len(grants) == 0 {
+	if len(grantDescriptions) == 0 {
 		b.WriteString("Tools granted: none\n")
 	} else {
-		var granted []string
-		for _, grant := range grants {
-			granted = append(granted, fmt.Sprintf("%s (targets: %s)", grant, strings.Join(shellTargets[grant], ", ")))
+		var grantSummaries []string
+		for _, grant := range grantDescriptions {
+			grantSummaries = append(grantSummaries, fmt.Sprintf("%s (targets: %s)", grant, strings.Join(shellTargets[grant], ", ")))
 		}
-		fmt.Fprintf(&b, "Tools granted: %s\n", strings.Join(granted, "; "))
+		fmt.Fprintf(&b, "Tools granted: %s\n", strings.Join(grantSummaries, "; "))
 	}
 	scripts := 0
 	for _, cs := range p.Cases {
