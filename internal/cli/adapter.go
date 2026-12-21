@@ -203,7 +203,7 @@ func adapterRemove(c commandContext) int {
 		return c.fail(registryError(err))
 	}
 	if err := compat.Remove(folder, name); err != nil {
-		return c.fail(compatError(err))
+		return c.fail(compatSaveError(err))
 	}
 	entry := adapterEntry{Registration: removed}
 	return c.out.success(c.action, entry, fmt.Sprintf("Removed adapter %s.\n", name))
@@ -272,7 +272,7 @@ func adapterCheck(c commandContext) int {
 		}
 	}
 	if err := compat.Save(folder, rec); err != nil {
-		return c.fail(compatError(err))
+		return c.fail(compatSaveError(err))
 	}
 	if code := c.out.success(c.action, rec, formatCheck(rec)); code != exitOK {
 		return code
@@ -284,11 +284,19 @@ func adapterCheck(c commandContext) int {
 }
 
 func compatError(err error) *Error {
+	return compatStoreError("compat_checks_unreadable", err)
+}
+
+func compatSaveError(err error) *Error {
+	return compatStoreError("compat_checks_unwritable", err)
+}
+
+func compatStoreError(code string, err error) *Error {
 	var unsafe *home.UnsafeError
 	if errors.As(err, &unsafe) {
 		return unsafeHome(unsafe)
 	}
-	return internal("compat_checks_unreadable", "%v", err)
+	return internal(code, "%v", err)
 }
 
 func compatRunError(err error) *Error {

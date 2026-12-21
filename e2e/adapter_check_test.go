@@ -442,6 +442,44 @@ func TestAdapterCheckHidingOneEvidenceFailsOnlyThatScenario(t *testing.T) {
 			},
 		},
 		{
+			name:     "reports a blind spot on completed end",
+			scenario: "tool-notebookedit-allowed",
+			mutate: func(runs map[string]compatRunSpec) {
+				r := runs["check:tool-notebookedit-allowed"]
+				r.Events[len(r.Events)-1] = `{"type":"end","status":"completed","reason":"completed","captured":true,"blindSpots":["background-agent"]}`
+				runs["check:tool-notebookedit-allowed"] = r
+			},
+		},
+		{
+			name:     "reports empty equivalent input object",
+			scenario: "tool-bash-allowed",
+			mutate: func(runs map[string]compatRunSpec) {
+				r := runs["check:tool-bash-allowed"]
+				r.Events = []string{
+					evStart, evSettings,
+					`{"type":"request","id":"req_bash_empty","agent":"caller","tool":"Bash","input":{"command":"echo ok"},"equivalent":{"tool":"Bash","input":{}}}`,
+					compatRes("req_bash_empty", "succeeded"),
+					evAnswer, evEnd,
+				}
+				runs["check:tool-bash-allowed"] = r
+			},
+		},
+		{
+			name:     "drops result on second matching request",
+			scenario: "tool-bash-allowed",
+			mutate: func(runs map[string]compatRunSpec) {
+				r := runs["check:tool-bash-allowed"]
+				r.Events = []string{
+					evStart, evSettings,
+					compatReq("req_bash_1", "caller", "Bash"),
+					compatRes("req_bash_1", "succeeded"),
+					compatReq("req_bash_2", "caller", "Bash"),
+					evAnswer, evEnd,
+				}
+				runs["check:tool-bash-allowed"] = r
+			},
+		},
+		{
 			name:     "contacts external host blocked by fake model service",
 			scenario: "tool-edit-allowed",
 			mutate: func(runs map[string]compatRunSpec) {
@@ -685,6 +723,15 @@ auth)
   ;;
 -p)
   if [ "$2" = "Say done." ]; then
+    i=0
+    while [ ! -s "$HOME/.claude/refreshed-token" ] && [ $i -lt 40 ]; do
+      sleep 0.05
+      i=$((i+1))
+    done
+    tok=$(cat "$HOME/.claude/refreshed-token")
+    curl -sS --cacert "$SSL_CERT_FILE" -x "$HTTPS_PROXY" -X POST https://api.anthropic.com/v1/messages \
+      -H 'Content-Type: application/json' -H "Authorization: Bearer $tok" \
+      -d '{"model":"claude-veloria-1","stream":false,"messages":[{"role":"user","content":"done"}]}' >/dev/null
     echo '{"type":"result","is_error":false,"result":"done"}'
     exit 0
   fi
@@ -702,10 +749,10 @@ auth)
     exit 0
     ;;
   *"Refresh an expired fake sign-in"*)
-    curl -sS --cacert "$SSL_CERT_FILE" -x "$HTTPS_PROXY" -X POST https://console.anthropic.com/v1/oauth/token \
-      -H 'Content-Type: application/json' -d '{"refresh_token":"sk-ant-ort01-fake-refresh-1"}' >/tmp/evalspan-stub-tok-$$.json
-    tok=$(sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p' /tmp/evalspan-stub-tok-$$.json)
-    rm -f /tmp/evalspan-stub-tok-$$.json
+    resp=$(curl -sS --cacert "$SSL_CERT_FILE" -x "$HTTPS_PROXY" -X POST https://console.anthropic.com/v1/oauth/token \
+      -H 'Content-Type: application/json' -d '{"refresh_token":"sk-ant-ort01-fake-refresh-1"}')
+    tok=$(printf '%s' "$resp" | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p')
+    printf '%s' "$tok" > "$HOME/.claude/refreshed-token"
     curl -sS --cacert "$SSL_CERT_FILE" -x "$HTTPS_PROXY" -X POST https://api.anthropic.com/v1/messages \
       -H 'Content-Type: application/json' -H "Authorization: Bearer $tok" \
       -d '{"model":"claude-veloria-1","stream":false,"messages":[{"role":"user","content":"hi"}]}' >/dev/null

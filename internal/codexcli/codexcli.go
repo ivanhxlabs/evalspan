@@ -143,8 +143,10 @@ func translateExtras(stream harness.Stream, extras map[string][]byte) error {
 	for _, name := range names {
 		starts, err := decodeBatch(extras[name])
 		if err != nil {
-			tr.telemetryErr = err
-			return nil
+			if tr.telemetryErr == nil || errors.Is(err, errAttributeConflict) {
+				tr.telemetryErr = err
+			}
+			continue
 		}
 		tr.telemetry = append(tr.telemetry, starts...)
 	}

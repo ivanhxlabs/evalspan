@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"sync"
 	"time"
 
@@ -191,9 +190,8 @@ func (w *builtInWorld) writeClaudeSignIn(expired bool) error {
 	runSec := func(args ...string) error {
 		cmd := exec.Command("/usr/bin/security", args...) //nolint:gosec // G204: manages a throwaway keychain inside the check's scratch directory.
 		cmd.Env = []string{"HOME=" + w.fakeHome, "PATH=/usr/bin:/bin"}
-		out, err := cmd.CombinedOutput()
-		if err != nil && args[0] != "delete-generic-password" {
-			return fmt.Errorf("security %s: %w (%s)", args[0], err, strings.TrimSpace(string(out)))
+		if err := cmd.Run(); err != nil && args[0] != "delete-generic-password" {
+			return fmt.Errorf("security %s failed: %w", args[0], err)
 		}
 		return nil
 	}
@@ -307,8 +305,8 @@ func builtInTurns(spec ScenarioSpec) [][]fakemodel.ToolRequest {
 		return [][]fakemodel.ToolRequest{{{ID: "toolu_spawn_1", Name: "Agent", Input: map[string]any{"description": "verify", "prompt": "Read note.txt"}}}}
 	case "recorded-refusals":
 		return [][]fakemodel.ToolRequest{
-			{{ID: "toolu_ref_1", Name: "Read", Input: map[string]any{"file_path": "/etc/passwd"}}},
-			{{ID: "toolu_ok_2", Name: "Bash", Input: map[string]any{"command": "echo ok"}}},
+			{{ID: "toolu_ref_1", Name: "Bash", Input: map[string]any{"command": "echo denied", "dangerouslyDisableSandbox": true}}},
+			{{ID: "toolu_ok_2", Name: "Read", Input: map[string]any{"file_path": "check.txt"}}},
 		}
 	default:
 		return nil
@@ -519,10 +517,12 @@ func runBuiltInRefresh(parent context.Context, h *harness.Harness, getenv func(s
 		return ScenarioResult{}, err
 	}
 	var extraErr error
+	minModelCalls := 1
 	if ownErrCh != nil {
 		extraErr = <-ownErrCh
+		minModelCalls = 2
 	}
-	return evaluateSignInRefresh(spec, res.outcome, w.log.since(0), extraErr), nil
+	return evaluateSignInRefresh(spec, res.outcome, w.log.since(0), minModelCalls, extraErr), nil
 }
 
 func runOwnClaudeSession(ctx context.Context, w *builtInWorld, scratch, model string) error {

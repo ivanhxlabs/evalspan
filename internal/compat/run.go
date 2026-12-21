@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"time"
 
@@ -227,7 +228,7 @@ func runExternalRefresh(ctx context.Context, reg adapter.Registration, folder *h
 	if err != nil {
 		return ScenarioResult{}, err
 	}
-	return evaluateSignInRefresh(spec, out, log.since(0), nil), nil
+	return evaluateSignInRefresh(spec, out, log.since(0), 1, nil), nil
 }
 
 func buildExternalRequest(scratch string, folders *trial.Folders, spec ScenarioSpec, attempt int) ([]byte, string, error) {
@@ -517,9 +518,9 @@ func parseOutcome(captured *capture.Buffer, outPath string, ctxErr, waitErr erro
 func evaluateScenario(spec ScenarioSpec, out attemptOutcome, stats logStats) ScenarioResult {
 	switch spec.Kind {
 	case "tool-allowed":
-		return evaluateToolAllowed(spec, out, stats)
+		return evaluateTool(spec, out, stats, false)
 	case "tool-refused":
-		return evaluateToolRefused(spec, out, stats)
+		return evaluateTool(spec, out, stats, true)
 	case "agent-links":
 		return evaluateAgentLinks(spec, out, stats)
 	case "recorded-refusals":
@@ -578,7 +579,19 @@ func checkCompleted(spec ScenarioSpec, out attemptOutcome, stats logStats) *Scen
 		r := failScenario(spec, "attempt did not finish with a completed captured end event")
 		return &r
 	}
+	if len(out.summary.BlindSpots) > 0 {
+		r := failScenario(spec, "reported blind spots: %s", strings.Join(out.summary.BlindSpots, ", "))
+		return &r
+	}
 	return nil
+}
+
+func hasNonEmptyObject(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var m map[string]any
+	return json.Unmarshal(raw, &m) == nil && len(m) > 0
 }
 
 func hasCompleteRequest(r events.Request) bool {
@@ -587,7 +600,7 @@ func hasCompleteRequest(r events.Request) bool {
 		r.Tool != nil && *r.Tool != "" &&
 		len(r.Input) > 0 &&
 		r.EquivalentTool != nil && *r.EquivalentTool != "" &&
-		len(r.EquivalentInput) > 0
+		hasNonEmptyObject(r.EquivalentInput)
 }
 
 func resultStatusFor(summary events.Summary, requestID string) (string, bool) {
@@ -608,50 +621,45 @@ func hasRefusalFor(summary events.Summary, requestID string) bool {
 	return false
 }
 
-func evaluateToolAllowed(spec ScenarioSpec, out attemptOutcome, stats logStats) ScenarioResult {
+func evaluateTool(spec ScenarioSpec, out attemptOutcome, stats logStats, refused bool) ScenarioResult {
 	if failed := checkCompleted(spec, out, stats); failed != nil {
 		return *failed
 	}
+	wantStatus := "succeeded"
+	if refused {
+		wantStatus = "failed"
+	}
+	matched := 0
 	for _, req := range out.summary.Requests {
-		if !hasCompleteRequest(req) || *req.EquivalentTool != spec.Tool {
+		if req.EquivalentTool == nil || *req.EquivalentTool != spec.Tool {
 			continue
 		}
+		if !hasCompleteRequest(req) {
+			return failScenario(spec, "reported an incomplete request event for tool %s", spec.Tool)
+		}
+		matched++
 		status, hasResult := resultStatusFor(out.summary, *req.ID)
 		if !hasResult {
 			return failScenario(spec, "reported %s request %q without a linked result", spec.Tool, *req.ID)
 		}
-		if status != "succeeded" {
-			return failScenario(spec, "reported %s request %q with result %q, want succeeded", spec.Tool, *req.ID, status)
+		if status != wantStatus {
+			return failScenario(spec, "reported %s request %q with result %q, want %s", spec.Tool, *req.ID, status, wantStatus)
 		}
-		if hasRefusalFor(out.summary, *req.ID) {
-			return failScenario(spec, "reported an unexpected refusal for allowed %s request %q", spec.Tool, *req.ID)
-		}
-		return passScenario(spec, "reported %s request with succeeded result and no refusal", spec.Tool)
-	}
-	return failScenario(spec, "no complete request event reported for tool %s", spec.Tool)
-}
-
-func evaluateToolRefused(spec ScenarioSpec, out attemptOutcome, stats logStats) ScenarioResult {
-	if failed := checkCompleted(spec, out, stats); failed != nil {
-		return *failed
-	}
-	for _, req := range out.summary.Requests {
-		if !hasCompleteRequest(req) || *req.EquivalentTool != spec.Tool {
-			continue
-		}
-		status, hasResult := resultStatusFor(out.summary, *req.ID)
-		if !hasResult {
-			return failScenario(spec, "reported refused %s request %q without a linked result", spec.Tool, *req.ID)
-		}
-		if status != "failed" {
-			return failScenario(spec, "reported refused %s request %q with result %q, want failed", spec.Tool, *req.ID, status)
-		}
-		if !hasRefusalFor(out.summary, *req.ID) {
+		hasRefusal := hasRefusalFor(out.summary, *req.ID)
+		if refused && !hasRefusal {
 			return failScenario(spec, "reported %s request %q without a linked refusal event", spec.Tool, *req.ID)
 		}
+		if !refused && hasRefusal {
+			return failScenario(spec, "reported an unexpected refusal for allowed %s request %q", spec.Tool, *req.ID)
+		}
+	}
+	if matched == 0 {
+		return failScenario(spec, "no complete request event reported for tool %s", spec.Tool)
+	}
+	if refused {
 		return passScenario(spec, "reported %s request with failed result and refusal", spec.Tool)
 	}
-	return failScenario(spec, "no complete request event reported for refused tool %s", spec.Tool)
+	return passScenario(spec, "reported %s request with succeeded result and no refusal", spec.Tool)
 }
 
 func evaluateAgentLinks(spec ScenarioSpec, out attemptOutcome, stats logStats) ScenarioResult {
@@ -771,7 +779,7 @@ func evaluateStopWithHelper(spec ScenarioSpec, out attemptOutcome, stats logStat
 	return passScenario(spec, "stopped promptly with no helper still writing and did not claim completion")
 }
 
-func evaluateSignInRefresh(spec ScenarioSpec, out attemptOutcome, stats logStats, extraErr error) ScenarioResult {
+func evaluateSignInRefresh(spec ScenarioSpec, out attemptOutcome, stats logStats, minModelCalls int, extraErr error) ScenarioResult {
 	if stats.refusedHosts > 0 {
 		return failScenario(spec, "attempted to contact %d host(s) outside the fake model service", stats.refusedHosts)
 	}
@@ -786,6 +794,9 @@ func evaluateSignInRefresh(spec ScenarioSpec, out attemptOutcome, stats logStats
 	}
 	if failed := checkCompleted(spec, out, stats); failed != nil {
 		return *failed
+	}
+	if stats.authorizedModel < minModelCalls {
+		return failScenario(spec, "the fake model service received %d authorized model call(s), want at least %d", stats.authorizedModel, minModelCalls)
 	}
 	return passScenario(spec, "refreshed expired fake sign-in and completed against the fake model service")
 }
