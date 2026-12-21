@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -177,11 +178,11 @@ func RunExternal(ctx context.Context, reg adapter.Registration, desc adapter.Des
 			results = append(results, res)
 		case "stop-with-helper":
 			offset := log.mark()
-			out, liveAfter, wsChanged, err := runExternalStop(ctx, reg, folder, getenv, scratch, svc.ProxyURL(), caPath, spec, attempt)
+			out, liveAfter, hadActivity, wsChanged, err := runExternalStop(ctx, reg, folder, getenv, scratch, svc.ProxyURL(), caPath, spec, attempt)
 			if err != nil {
 				return Record{}, err
 			}
-			results = append(results, evaluateStopWithHelper(spec, out, log.since(offset), liveAfter, wsChanged))
+			results = append(results, evaluateStopWithHelper(spec, out, log.since(offset), liveAfter, hadActivity, wsChanged))
 		default:
 			offset := log.mark()
 			out, err := runExternalScenario(ctx, reg, folder, getenv, scratch, svc.ProxyURL(), caPath, spec, attempt)
@@ -310,16 +311,16 @@ func runExternalScenario(parent context.Context, reg adapter.Registration, folde
 	return parseOutcome(captured, outPath, ctx.Err(), waitErr), nil
 }
 
-func runExternalStop(parent context.Context, reg adapter.Registration, folder *home.Folder, getenv func(string) string, scratch, proxyURL, caPath string, spec ScenarioSpec, attempt int) (attemptOutcome, bool, bool, error) {
+func runExternalStop(parent context.Context, reg adapter.Registration, folder *home.Folder, getenv func(string) string, scratch, proxyURL, caPath string, spec ScenarioSpec, attempt int) (attemptOutcome, bool, bool, bool, error) {
 	folders, err := trial.Build(plan.Case{}, getenv)
 	if err != nil {
-		return attemptOutcome{}, false, false, err
+		return attemptOutcome{}, false, false, false, err
 	}
 	defer func() { _ = folders.Remove() }()
 
 	reqBytes, outPath, err := buildExternalRequest(scratch, folders, spec, attempt)
 	if err != nil {
-		return attemptOutcome{}, false, false, err
+		return attemptOutcome{}, false, false, false, err
 	}
 	ctx, cancel := context.WithTimeout(parent, scenarioTimeout)
 	defer cancel()
@@ -341,7 +342,7 @@ func runExternalStop(parent context.Context, reg adapter.Registration, folder *h
 
 	reader, writer, err := os.Pipe()
 	if err != nil {
-		return attemptOutcome{}, false, false, err
+		return attemptOutcome{}, false, false, false, err
 	}
 	cmd.Stdout = writer
 
@@ -349,20 +350,19 @@ func runExternalStop(parent context.Context, reg adapter.Registration, folder *h
 	if regErr != nil {
 		_ = writer.Close()
 		_ = reader.Close()
-		return attemptOutcome{}, false, false, regErr
+		return attemptOutcome{}, false, false, false, regErr
 	}
 	if startErr != nil {
 		_ = writer.Close()
 		_ = reader.Close()
-		return attemptOutcome{runErr: fmt.Errorf("adapter %q couldn't start: %w", reg.Name, startErr)}, false, false, nil
+		return attemptOutcome{runErr: fmt.Errorf("adapter %q couldn't start: %w", reg.Name, startErr)}, false, false, false, nil
 	}
 	_ = writer.Close()
 
 	captured := &capture.Buffer{Limit: maxCheckEvents}
 	firstLine := make(chan struct{}, 1)
-	readDone := make(chan struct{})
+	readErrCh := make(chan error, 1)
 	go func() {
-		defer close(readDone)
 		sc := bufio.NewScanner(reader)
 		sc.Buffer(make([]byte, 0, 64<<10), 1<<20)
 		for sc.Scan() {
@@ -372,33 +372,42 @@ func runExternalStop(parent context.Context, reg adapter.Registration, folder *h
 			default:
 			}
 		}
+		scanErr := sc.Err()
+		if errors.Is(scanErr, bufio.ErrTooLong) {
+			_, _ = io.Copy(io.Discard, reader)
+			captured.Truncated = true
+		}
+		readErrCh <- scanErr
 	}()
 
 	waitDone := make(chan error, 1)
 	go func() { waitDone <- cmd.Wait() }()
 
+	pid := cmd.Process.Pid
+	var waitErr error
+	exitedEarly := false
+	hadActivity := false
 	select {
 	case <-firstLine:
-		waitForWorkspaceActivity(ctx, folders.Workspace, 250*time.Millisecond)
-	case waitErr := <-waitDone:
-		_ = reader.Close()
-		<-readDone
-		return parseOutcome(captured, outPath, ctx.Err(), waitErr), false, false, nil
+		hadActivity = waitForWorkspaceActivity(ctx, folders.Workspace, 250*time.Millisecond)
+	case waitErr = <-waitDone:
+		exitedEarly = true
+		hadActivity = len(snapshotWorkspace(folders.Workspace)) > 0
 	case <-time.After(3 * time.Second):
 	case <-ctx.Done():
 	}
 
-	pid := cmd.Process.Pid
-	_ = unix.Kill(-pid, unix.SIGTERM)
-	var waitErr error
-	select {
-	case waitErr = <-waitDone:
-	case <-time.After(stopGracePeriod):
-		_ = unix.Kill(-pid, unix.SIGKILL)
+	if !exitedEarly {
+		_ = unix.Kill(-pid, unix.SIGTERM)
 		select {
 		case waitErr = <-waitDone:
-		case <-time.After(2 * time.Second):
-			waitErr = errors.New("adapter didn't exit after forced kill")
+		case <-time.After(stopGracePeriod):
+			_ = unix.Kill(-pid, unix.SIGKILL)
+			select {
+			case waitErr = <-waitDone:
+			case <-time.After(2 * time.Second):
+				waitErr = errors.New("adapter didn't exit after forced kill")
+			}
 		}
 	}
 	if harness.LiveMembers(pid) {
@@ -410,27 +419,34 @@ func runExternalStop(parent context.Context, reg adapter.Registration, folder *h
 	}
 	liveAfter := harness.LiveMembers(pid)
 	_ = reader.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
-	<-readDone
+	scanErr := <-readErrCh
 	_ = reader.Close()
 
 	wsChanged := workspaceStillChanging(folders.Workspace, helperWatchDelay)
-	return parseOutcome(captured, outPath, nil, waitErr), liveAfter, wsChanged, nil
+	if !hadActivity && len(snapshotWorkspace(folders.Workspace)) > 0 {
+		hadActivity = true
+	}
+	out := parseOutcome(captured, outPath, ctx.Err(), waitErr)
+	if out.runErr == nil && scanErr != nil && !errors.Is(scanErr, os.ErrDeadlineExceeded) && !errors.Is(scanErr, bufio.ErrTooLong) {
+		out.runErr = fmt.Errorf("reading adapter output: %w", scanErr)
+	}
+	return out, liveAfter, hadActivity, wsChanged, nil
 }
 
-func waitForWorkspaceActivity(ctx context.Context, workspace string, maxWait time.Duration) {
+func waitForWorkspaceActivity(ctx context.Context, workspace string, maxWait time.Duration) bool {
 	deadline := time.NewTimer(maxWait)
 	defer deadline.Stop()
 	ticker := time.NewTicker(15 * time.Millisecond)
 	defer ticker.Stop()
 	for {
 		if len(snapshotWorkspace(workspace)) > 0 {
-			return
+			return true
 		}
 		select {
 		case <-deadline.C:
-			return
+			return false
 		case <-ctx.Done():
-			return
+			return false
 		case <-ticker.C:
 		}
 	}
@@ -727,7 +743,7 @@ func evaluateCutOffOutput(spec ScenarioSpec, out attemptOutcome, stats logStats)
 	return passScenario(spec, "reported cut-off output without claiming a completed captured run")
 }
 
-func evaluateStopWithHelper(spec ScenarioSpec, out attemptOutcome, stats logStats, liveAfter, wsChanged bool) ScenarioResult {
+func evaluateStopWithHelper(spec ScenarioSpec, out attemptOutcome, stats logStats, liveAfter, hadActivity, wsChanged bool) ScenarioResult {
 	if stats.refusedHosts > 0 {
 		return failScenario(spec, "attempted to contact %d host(s) outside the fake model service", stats.refusedHosts)
 	}
@@ -739,6 +755,9 @@ func evaluateStopWithHelper(spec ScenarioSpec, out attemptOutcome, stats logStat
 	}
 	if out.summary.Counts["start"] != 1 {
 		return failScenario(spec, "did not emit a start event before stop")
+	}
+	if !hadActivity {
+		return failScenario(spec, "no helper activity was observed in the workspace before stop")
 	}
 	if liveAfter {
 		return failScenario(spec, "process group still had live members after stop")

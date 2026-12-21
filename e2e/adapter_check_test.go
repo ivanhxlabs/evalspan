@@ -374,6 +374,24 @@ func TestAdapterCheckHidingOneEvidenceFailsOnlyThatScenario(t *testing.T) {
 			},
 		},
 		{
+			name:     "exits early leaving detached helper writing",
+			scenario: "stop-with-helper",
+			mutate: func(runs map[string]compatRunSpec) {
+				r := runs["check:stop-with-helper"]
+				r.Helper = map[string]any{"file": "helper.log", "detached": true, "holdMs": 1}
+				runs["check:stop-with-helper"] = r
+			},
+		},
+		{
+			name:     "never starts a helper before stop",
+			scenario: "stop-with-helper",
+			mutate: func(runs map[string]compatRunSpec) {
+				r := runs["check:stop-with-helper"]
+				r.Helper = nil
+				runs["check:stop-with-helper"] = r
+			},
+		},
+		{
 			name:     "claims completed captured end after stop",
 			scenario: "stop-with-helper",
 			mutate: func(runs map[string]compatRunSpec) {

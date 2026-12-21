@@ -477,17 +477,19 @@ func runBuiltInStop(parent context.Context, h *harness.Harness, getenv func(stri
 
 	runCtx, runCancel := context.WithCancel(ctx)
 	defer runCancel()
+	activity := make(chan bool, 1)
 	go func() {
-		waitForWorkspaceActivity(runCtx, folders.Workspace, 3*time.Second)
+		activity <- waitForWorkspaceActivity(runCtx, folders.Workspace, 3*time.Second)
 		runCancel()
 	}()
 
 	captured := &capture.Buffer{Limit: maxCheckEvents}
 	runErr := prep.Run(runCtx, captured)
+	hadActivity := <-activity || len(snapshotWorkspace(folders.Workspace)) > 0
 	wsChanged := workspaceStillChanging(folders.Workspace, helperWatchDelay)
 	out := attemptOutcome{rawEvents: captured.Bytes(), harnessOutput: rawOut.Bytes(), runErr: runErr}
 	out.summary, out.readErr = events.Read(bytes.NewReader(out.rawEvents))
-	return evaluateStopWithHelper(spec, out, w.log.since(0), false, wsChanged), nil
+	return evaluateStopWithHelper(spec, out, w.log.since(0), false, hadActivity, wsChanged), nil
 }
 
 func runBuiltInRefresh(parent context.Context, h *harness.Harness, getenv func(string) string, scratch, model string, spec ScenarioSpec) (ScenarioResult, error) {
