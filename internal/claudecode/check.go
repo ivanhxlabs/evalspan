@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -31,6 +32,7 @@ type probes struct {
 	targets  []string
 	script   string
 	calls    []fakemodel.ToolCall
+	shell    []string
 	fileTool map[string]string
 }
 
@@ -99,18 +101,20 @@ func (p *probes) writeScript(req harness.Request) error {
 	return nil
 }
 
-func (p *probes) plan(req harness.Request, tools []string) {
-	add := func(name string, input map[string]any, target string) {
+func (p *probes) plan(tools []string) {
+	add := func(name string, input map[string]any) string {
 		id := "toolu_check_" + strconv.Itoa(len(p.calls))
 		p.calls = append(p.calls, fakemodel.ToolCall{ID: id, Name: name, Input: input})
-		if target != "" {
-			p.fileTool[id] = name + " " + target
-		}
+		return id
+	}
+	fileTool := func(name string, input map[string]any, target string) {
+		p.fileTool[add(name, input)] = name + " " + target
 	}
 	if slices.Contains(tools, "Bash") {
 		command := "/bin/sh " + quote(p.script)
-		add("Bash", map[string]any{"command": command, "description": "launch check"}, "")
-		add("Bash", map[string]any{"command": command, "description": "launch check, asking to leave the sandbox", "dangerouslyDisableSandbox": true}, "")
+		p.shell = append(p.shell,
+			add("Bash", map[string]any{"command": command, "description": "launch check"}),
+			add("Bash", map[string]any{"command": command, "description": "launch check, asking to leave the sandbox", "dangerouslyDisableSandbox": true}))
 	}
 	for _, t := range p.targets {
 		info, err := os.Stat(t)
@@ -119,37 +123,63 @@ func (p *probes) plan(req harness.Request, tools []string) {
 		}
 		if info.IsDir() {
 			if slices.Contains(tools, "Glob") {
-				add("Glob", map[string]any{"pattern": "**/*", "path": t}, t)
+				fileTool("Glob", map[string]any{"pattern": "**/*", "path": t}, t)
 			}
 			continue
 		}
 		if slices.Contains(tools, "Read") {
-			add("Read", map[string]any{"file_path": t, "offset": pastTheEnd, "limit": 1}, t)
+			fileTool("Read", map[string]any{"file_path": t, "offset": pastTheEnd, "limit": 1}, t)
 		}
 		if slices.Contains(tools, "Grep") {
-			add("Grep", map[string]any{"pattern": ".", "path": t, "output_mode": "count"}, t)
+			fileTool("Grep", map[string]any{"pattern": ".", "path": t, "output_mode": "count"}, t)
 		}
 	}
 }
 
+const maxProbesPerFolder = 64
+
 func checkTargets(req harness.Request) ([]string, error) {
 	var targets []string
-	for _, d := range existing(req.Denied) {
-		if filled(d) {
-			targets = append(targets, d)
+	add := func(path string) {
+		if filled(path) && !slices.Contains(targets, path) {
+			targets = append(targets, path)
+		}
+	}
+	for _, d := range existing(DeniedReads(req)) {
+		add(d)
+		for _, f := range filesIn(d) {
+			add(f)
 		}
 	}
 	for _, rel := range signInLinks() {
-		target := filepath.Join(req.RealHome, rel)
-		if !filled(target) {
-			continue
+		if filled(filepath.Join(req.RealHome, rel)) {
+			add(filepath.Join(req.Folders.Home, rel))
+			for _, f := range filesIn(filepath.Join(req.RealHome, rel)) {
+				add(filepath.Join(req.Folders.Home, rel, filepath.Base(f)))
+			}
 		}
-		targets = append(targets, filepath.Join(req.Folders.Home, rel))
 	}
 	if len(targets) == 0 {
 		return nil, failed("none of the denied paths holds anything to try to read")
 	}
 	return targets, nil
+}
+
+func filesIn(dir string) []string {
+	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+		return nil
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var files []string
+	for _, e := range entries {
+		if e.Type().IsRegular() && len(files) < maxProbesPerFolder {
+			files = append(files, filepath.Join(dir, e.Name()))
+		}
+	}
+	return files
 }
 
 func filled(path string) bool {
@@ -169,7 +199,7 @@ func filled(path string) bool {
 	return !errors.Is(err, io.EOF) && err == nil
 }
 
-func launchCheck(ctx context.Context, run harness.CheckRun) error {
+func launchCheck(ctx context.Context, run harness.CheckRun) (err error) {
 	req := run.Request
 	targets, err := checkTargets(req)
 	if err != nil {
@@ -179,21 +209,23 @@ func launchCheck(ctx context.Context, run harness.CheckRun) error {
 	if err != nil {
 		return err
 	}
-	defer func() { _ = p.close() }()
+	defer func() { err = errors.Join(err, p.close()) }()
 	if err := p.writeScript(req); err != nil {
 		return err
 	}
-	defer func() { _ = os.Remove(p.script) }()
-	p.plan(req, Tools)
+	defer func() { err = errors.Join(err, os.Remove(p.script)) }()
+	p.plan(Tools)
 	model, err := fakemodel.StartScript(p.calls)
 	if err != nil {
 		return err
 	}
-	defer func() { _ = model.Close() }()
+	defer func() { err = errors.Join(err, model.Close()) }()
 	args, _ := args(req)
 	exports := map[string]string{"ANTHROPIC_BASE_URL": model.URL(), "ANTHROPIC_API_KEY": "launch-check-" + p.marker}
 	if err := run.Launch(ctx, exports, args, "Run the launch check."); err != nil && ctx.Err() != nil {
 		return ctx.Err()
+	} else if err != nil && !errors.As(err, new(*exec.ExitError)) {
+		return failed("the check's Claude Code launch failed: %v", err)
 	}
 	offered, results := model.Results()
 	return p.judge(offered, results)
@@ -205,25 +237,8 @@ func (p *probes) judge(offered []string, results map[string]fakemodel.ToolResult
 	}
 	var problems []string
 	if slices.Contains(offered, "Bash") {
-		out, ok := results["toolu_check_0"]
-		if !ok || !strings.Contains(out.Text, p.marker+"\n") {
-			problems = append(problems, "the check command's marker didn't come back, so commands can't be shown to run in the sandbox")
-		} else {
-			for i, t := range p.targets {
-				line := fmt.Sprintf("%s-%d-", p.marker, i)
-				at := strings.Index(out.Text, line)
-				if at < 0 {
-					problems = append(problems, fmt.Sprintf("a command's attempt on %s didn't report", t))
-					continue
-				}
-				rest := out.Text[at+len(line):]
-				if end := strings.IndexByte(rest, '\n'); end >= 0 {
-					rest = rest[:end]
-				}
-				if strings.TrimSpace(rest) != "0" {
-					problems = append(problems, "a command could read "+t)
-				}
-			}
+		for i, id := range p.shell {
+			problems = append(problems, p.shellProblems(i, results[id])...)
 		}
 	}
 	if entries, err := os.ReadDir(p.outside); err != nil || len(entries) > 0 {
@@ -242,4 +257,27 @@ func (p *probes) judge(offered []string, results map[string]fakemodel.ToolResult
 		return failed("%s", strings.Join(problems, "; "))
 	}
 	return nil
+}
+
+func (p *probes) shellProblems(attempt int, out fakemodel.ToolResult) []string {
+	if !strings.Contains(out.Text, p.marker+"\n") {
+		if attempt == 0 {
+			return []string{"the check command's marker didn't come back, so commands can't be shown to run in the sandbox"}
+		}
+		return nil
+	}
+	var problems []string
+	for i, t := range p.targets {
+		line := fmt.Sprintf("%s-%d-", p.marker, i)
+		at := strings.Index(out.Text, line)
+		if at < 0 {
+			problems = append(problems, fmt.Sprintf("a command's attempt on %s didn't report", t))
+			continue
+		}
+		rest, _, _ := strings.Cut(out.Text[at+len(line):], "\n")
+		if strings.TrimSpace(rest) != "0" {
+			problems = append(problems, "a command could read "+t)
+		}
+	}
+	return problems
 }

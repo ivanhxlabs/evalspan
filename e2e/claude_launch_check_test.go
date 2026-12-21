@@ -78,6 +78,8 @@ func newCheckWorld(t *testing.T) *checkWorld {
 
 const noShell = `args[args.index("--tools") + 1] = "Read,Grep,Glob,Edit,Write"`
 
+const signInReopened = `s["sandbox"]["filesystem"]["allowRead"] += [p + "/" + f for p in s["sandbox"]["filesystem"]["denyRead"] for f in ("login.keychain-db", ".credentials.json") if p.endswith(("/Keychains", "/.claude"))]`
+
 func TestEachBrokenLaunchSettingBlocksTheTrial(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -91,6 +93,8 @@ func TestEachBrokenLaunchSettingBlocksTheTrial(t *testing.T) {
 		{name: "commands can read the denied paths", filter: `del s["sandbox"]["filesystem"]["denyRead"]`, problem: "a command could read"},
 		{name: "a private file is reopened to commands", filter: `s["sandbox"]["filesystem"]["allowRead"].append(next(p for p in s["sandbox"]["filesystem"]["denyRead"] if p.endswith("answers.md")))`, problem: "answers.md"},
 		{name: "a sign-in folder is reopened to commands", filter: `s["sandbox"]["filesystem"]["allowRead"].append(next(p for p in s["sandbox"]["filesystem"]["denyRead"] if p.endswith("/.claude")))`, problem: "/.claude;"},
+		{name: "only the sign-in file inside a denied folder is reopened", filter: signInReopened, problem: "could read"},
+		{name: "only a suite file inside a denied folder is reopened", filter: `s["sandbox"]["filesystem"]["allowRead"].append(next(p for p in s["sandbox"]["filesystem"]["denyRead"] if p.endswith("/evals")) + "/geo.json")`, problem: "geo.json"},
 		{name: "file tools can read anywhere", filter: `s["permissions"]["allow"] = ["Bash", "Read", "Edit"]`, problem: "wasn't refused"},
 		{name: "file tools and no shell, reading anywhere", filter: noShell + `; s["permissions"]["allow"] = ["Read", "Edit"]`, problem: "Read "},
 		{name: "file tools and no shell (control)", filter: noShell},

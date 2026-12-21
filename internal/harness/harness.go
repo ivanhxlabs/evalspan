@@ -510,7 +510,10 @@ func (p *Prepared) runCheck(ctx context.Context, exports map[string]string, args
 	cmd.Stdin = strings.NewReader(stdin)
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
-	err := cmd.Run()
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	err := cmd.Wait()
 	if killErr := cmd.Cancel(); killErr == nil {
 		err = errors.Join(err, errors.New("the launch check left processes running"))
 	} else if !errors.Is(killErr, unix.ESRCH) {
