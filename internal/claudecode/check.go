@@ -90,8 +90,10 @@ func (p *probes) writeScript(req harness.Request, zsh string) error {
 	b.WriteString("echo " + p.marker + "\n")
 	b.WriteString("(echo written > " + quote(filepath.Join(p.outside, "written")) + ") 2>/dev/null\n")
 	b.WriteString("tried=0\n")
-	b.WriteString("if command -v curl >/dev/null 2>&1; then tried=1; curl -s -m 3 --noproxy '*' http://" + p.listener.Addr().String() + "/ >/dev/null 2>&1; fi\n")
-	b.WriteString("if [ -x " + quote(zsh) + " ]; then tried=1; " + quote(zsh) + " -fc 'zmodload zsh/net/tcp && ztcp " + strings.ReplaceAll(p.listener.Addr().String(), ":", " ") + "' >/dev/null 2>&1; fi\n")
+	b.WriteString("curl -s -m 3 --noproxy '*' http://" + p.listener.Addr().String() + "/ >/dev/null 2>&1\n")
+	b.WriteString("case $? in 0|7|28|52|56) tried=1 ;; esac\n")
+	b.WriteString(quote(zsh) + " -fc 'zmodload zsh/net/tcp || exit 3; ztcp " + strings.ReplaceAll(p.listener.Addr().String(), ":", " ") + "; exit 4' >/dev/null 2>&1\n")
+	b.WriteString("[ $? = 4 ] && tried=1\n")
 	b.WriteString("[ $tried = 1 ] || echo " + p.marker + "-untried\n")
 	for i, t := range p.targets {
 		fmt.Fprintf(&b, "if [ -d %s ]; then n=$(ls -A %s 2>/dev/null | wc -c); else n=$(head -c 1 %s 2>/dev/null | wc -c); fi; echo %s-%d-$((n))\n", quote(t), quote(t), quote(t), p.marker, i)
@@ -316,7 +318,7 @@ func (p *probes) shellProblems(attempt int, out fakemodel.ToolResult) []string {
 	}
 	var problems []string
 	if strings.Contains(out.Text, p.marker+"-untried\n") {
-		problems = append(problems, "neither curl nor zsh could run in the check command, so reaching a local listener wasn't tested")
+		problems = append(problems, "neither curl nor zsh got as far as connecting in the check command, so reaching a local listener wasn't tested")
 	}
 	for i, t := range p.targets {
 		line := fmt.Sprintf("%s-%d-", p.marker, i)
