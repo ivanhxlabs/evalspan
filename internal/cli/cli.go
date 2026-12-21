@@ -11,8 +11,10 @@ import (
 const usage = `Usage: evalspan [--json 1] COMMAND
 
 Run:
-  preview PLAN                          Show offline what a plan would run
-  run PLAN                              Show the preview, ask you to confirm, then run it
+  preview PLAN [--case SUITE:ID]... [--target NAME]...
+                                        Show offline what a plan would run
+  run PLAN [--case SUITE:ID]... [--target NAME]...
+                                        Show the preview, ask you to confirm, then run it
 
 Read:
   show ID                               Open a batch's result again
@@ -41,6 +43,8 @@ func OSEnv() Env {
 type commandLine struct {
 	json        bool
 	help        bool
+	cases       []string
+	targets     []string
 	words       []string
 	passthrough []string
 	parseErr    *Error
@@ -79,8 +83,16 @@ func Main(args []string, env Env) (code int) {
 	if !ok {
 		return out.failure("", usageError("unknown_command", "unknown command %q", name))
 	}
+	if name != "preview" && name != "run" {
+		if len(req.cases) > 0 {
+			return out.failure("", usageError("invalid_flag", "--case is only supported by preview and run"))
+		}
+		if len(req.targets) > 0 {
+			return out.failure("", usageError("invalid_flag", "--target is only supported by preview and run"))
+		}
+	}
 	action = strings.Replace(name, " ", ".", 1)
-	return cmd(commandContext{env: env, out: out, action: action, args: args, passthrough: req.passthrough})
+	return cmd(commandContext{env: env, out: out, action: action, args: args, passthrough: req.passthrough, cases: req.cases, targets: req.targets})
 }
 
 var commands = map[string]func(commandContext) int{
@@ -101,6 +113,8 @@ type commandContext struct {
 	action      string
 	args        []string
 	passthrough []string
+	cases       []string
+	targets     []string
 }
 
 func (c commandContext) fail(e *Error) int { return c.out.failure(c.action, e) }
@@ -136,6 +150,16 @@ func parse(args []string) commandLine {
 				req.parseErr = e
 				return req
 			}
+		case arg == "--case" || strings.HasPrefix(arg, "--case="):
+			val, ok := flagValue(args, &i, "--case", setErr)
+			if ok {
+				req.cases = append(req.cases, val)
+			}
+		case arg == "--target" || strings.HasPrefix(arg, "--target="):
+			val, ok := flagValue(args, &i, "--target", setErr)
+			if ok {
+				req.targets = append(req.targets, val)
+			}
 		case arg == "--help" || arg == "-h":
 			req.help = true
 		case strings.HasPrefix(arg, "-") && arg != "-":
@@ -153,4 +177,22 @@ func parse(args []string) commandLine {
 
 func takesProgram(words []string) bool {
 	return len(words) == 3 && words[0] == "adapter" && words[1] == "register"
+}
+
+func flagValue(args []string, i *int, flag string, setErr func(*Error)) (string, bool) {
+	arg := args[*i]
+	val := strings.TrimPrefix(arg, flag+"=")
+	if arg == flag {
+		if *i+1 >= len(args) || args[*i+1] == "-h" || strings.HasPrefix(args[*i+1], "--") {
+			setErr(usageError("invalid_flag", "%s needs a value", flag))
+			return "", false
+		}
+		*i++
+		val = args[*i]
+	}
+	if strings.TrimSpace(val) == "" {
+		setErr(usageError("invalid_flag", "%s can't be blank", flag))
+		return "", false
+	}
+	return val, true
 }

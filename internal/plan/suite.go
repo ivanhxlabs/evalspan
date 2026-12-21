@@ -82,6 +82,7 @@ type Case struct {
 	Name     string            `json:"name,omitempty"`
 	Prompt   string            `json:"prompt"`
 	Runs     int               `json:"runs"`
+	RunsSet  bool              `json:"-"`
 	Inputs   []Input           `json:"inputs"`
 	Setup    *Setup            `json:"setup"`
 	Env      map[string]string `json:"-"`
@@ -183,16 +184,18 @@ func readSuite(alias, where, dir string, data []byte) ([]Case, error) {
 			return fail(`%s needs a nonblank "prompt"`, at)
 		}
 		runs := 1
+		runsSet := false
 		if nc.Runs != nil {
 			if *nc.Runs < 1 {
 				return fail(`%s: "runs" must be at least 1`, at)
 			}
 			runs = *nc.Runs
+			runsSet = true
 		}
 		if nc.Checks == nil || len(*nc.Checks) == 0 {
 			return fail(`%s needs at least one entry in "checks"`, at)
 		}
-		c := Case{Suite: alias, ID: *nc.ID, Prompt: *nc.Prompt, Runs: runs, Inputs: []Input{}}
+		c := Case{Suite: alias, ID: *nc.ID, Prompt: *nc.Prompt, Runs: runs, RunsSet: runsSet, Inputs: []Input{}}
 		if nc.Name != nil {
 			c.Name = *nc.Name
 		}

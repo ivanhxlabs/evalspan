@@ -233,7 +233,7 @@ func TestSettingsAndChecksNotBuiltYetAreRefusedByName(t *testing.T) {
 		})
 	}
 	for _, setting := range []struct{ field, name string }{
-		{`"defaults": {}`, "defaults"}, {`"judge": {}`, "judge"}, {`"exceptions": []`, "exceptions"}, {`"limits": {}`, "limits"},
+		{`"judge": {}`, "judge"}, {`"exceptions": []`, "exceptions"}, {`"limits": {}`, "limits"},
 		{`"policy": {"fakes": []}`, "fakes"}, {`"policy": {"sensitivePatterns": []}`, "sensitivePatterns"}, {`"comparisons": []`, "comparisons"}, {`"mappings": []`, "mappings"},
 	} {
 		field, name := setting.field, setting.name
@@ -257,9 +257,9 @@ func TestSettingsAndChecksNotBuiltYetAreRefusedByName(t *testing.T) {
 		t.Parallel()
 		previewError(t, plan, strings.Replace(oneCaseSuite, `"pattern": "Port Amsel"`, `"pattern": "Port Amsel", "weight": null`, 1), "check_field_not_built", "weight")
 	})
-	t.Run("target setting effort on a registered adapter", func(t *testing.T) {
+	t.Run("target setting contextFiles", func(t *testing.T) {
 		t.Parallel()
-		previewError(t, strings.Replace(plan, `"model": "replay-model-1"`, `"model": "replay-model-1", "effort": "high"`, 1), oneCaseSuite, "plan_setting_not_built", "effort")
+		previewError(t, strings.Replace(plan, `"model": "replay-model-1"`, `"model": "replay-model-1", "contextFiles": []`, 1), oneCaseSuite, "plan_setting_not_built", "contextFiles")
 	})
 	t.Run("plugin-evals suite", func(t *testing.T) {
 		t.Parallel()

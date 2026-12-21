@@ -135,6 +135,24 @@ func TestListShowsWhatDescribeReports(t *testing.T) {
 	}
 }
 
+func TestListDistinguishesEffortValues(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	replay := s.newScriptedAdapter("replay", validDescribe)
+	s.register("replay", replay)
+	for _, tc := range []struct{ setting, want string }{
+		{`{"name":"effort"}`, "effort"},
+		{`{"name":"effort","values":[]}`, "effort (no values accepted)"},
+		{`{"name":"effort","values":["low","high"]}`, "effort (low, high)"},
+	} {
+		replay.setDescribe(strings.Replace(validDescribe, `{"name": "effort", "values": ["low", "high"]}`, tc.setting, 1))
+		res := s.run("adapter", "list")
+		if res.exit != 0 || !strings.Contains(res.stdout, "  settings: "+tc.want+"\n") {
+			t.Errorf("setting %s: want %q, got exit %d\n%s%s", tc.setting, tc.want, res.exit, res.stdout, res.stderr)
+		}
+	}
+}
+
 func TestDescribeIsReadStrictly(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -148,6 +166,8 @@ func TestDescribeIsReadStrictly(t *testing.T) {
 		{"null version", strings.Replace(validDescribe, `"7.2.0"`, `null`, 1), "adapter_describe_invalid", "$.harness.version"},
 		{"null contract version", strings.Replace(validDescribe, `[1]`, `[1, null]`, 1), "adapter_describe_invalid", "$.contractVersions[1]"},
 		{"null setting value", strings.Replace(validDescribe, `"low"`, `null`, 1), "adapter_describe_invalid", "$.settings[0].values[0]"},
+		{"blank setting value", strings.Replace(validDescribe, `"low"`, `"  "`, 1), "adapter_describe_invalid", `blank value for setting "effort"`},
+		{"duplicate setting value", strings.Replace(validDescribe, `"high"`, `"low"`, 1), "adapter_describe_invalid", `value "low" twice for setting "effort"`},
 		{"missing harness version", strings.Replace(validDescribe, `, "version": "7.2.0"`, ``, 1), "adapter_describe_invalid", "missing harness.version"},
 		{"missing short model names", strings.Replace(validDescribe, `,
   "shortModelNames": ["swift", "steady"]`, ``, 1), "adapter_describe_invalid", "missing shortModelNames"},

@@ -29,22 +29,36 @@ func (a *replayAdapter) setRun(events []string, harnessOutput string, exit int) 
 
 func (a *replayAdapter) setRunWith(events []string, run map[string]any) {
 	a.s.t.Helper()
-	var raw []json.RawMessage
-	for _, e := range events {
-		if json.Valid([]byte(e)) {
-			raw = append(raw, json.RawMessage(e))
+	run["events"] = rawEvents(events)
+	a.setFixtureRuns(nil, run)
+}
+
+func rawEvents(events []string) []any {
+	raw := make([]any, len(events))
+	for i, line := range events {
+		if json.Valid([]byte(line)) {
+			raw[i] = json.RawMessage(line)
 		} else {
-			quoted, _ := json.Marshal(e)
-			raw = append(raw, quoted)
+			raw[i] = line
 		}
 	}
-	run["events"] = raw
-	encoded, err := json.Marshal(run)
+	return raw
+}
+
+func (a *replayAdapter) setFixtureRuns(runs []map[string]any, fallback map[string]any) {
+	a.s.t.Helper()
+	fx := map[string]any{"describe": json.RawMessage(validDescribe)}
+	if len(runs) > 0 {
+		fx["runs"] = runs
+	}
+	if fallback != nil {
+		fx["run"] = fallback
+	}
+	encoded, err := json.Marshal(fx)
 	if err != nil {
 		a.s.t.Fatal(err)
 	}
-	rel, _ := filepath.Rel(a.s.dir, a.fixture)
-	a.s.writeFile(rel, `{"describe": `+validDescribe+`, "run": `+string(encoded)+`}`, 0o600)
+	a.writeFixture(string(encoded))
 }
 
 func (a *replayAdapter) command() []string {
@@ -85,10 +99,16 @@ func (a *replayAdapter) requestsSent() []string {
 }
 
 func answerEvents(answer string) []string {
+	return answerEventsFor("replay-model-1", "low", answer)
+}
+
+func answerEventsFor(model, effort, answer string) []string {
 	text, _ := json.Marshal(answer)
+	m, _ := json.Marshal(model)
+	e, _ := json.Marshal(effort)
 	return []string{
 		`{"type":"start","contract":1,"adapter":{"name":"scripted","version":"0.3.1"},"harness":{"name":"Replay Harness","version":"7.2.0"}}`,
-		`{"type":"settings","model":"replay-model-1","effort":"low","tools":[],"skills":[],"permissionMode":"default","invokedSkills":[]}`,
+		`{"type":"settings","model":` + string(m) + `,"effort":` + string(e) + `,"tools":[],"skills":[],"permissionMode":"default","invokedSkills":[]}`,
 		`{"type":"message","agent":"caller","text":` + string(text) + `,"final":true}`,
 		`{"type":"usage","inputTokens":12,"outputTokens":7,"cost":0,"estimated":false}`,
 		`{"type":"end","status":"completed","reason":"finished","captured":true,"blindSpots":[]}`,

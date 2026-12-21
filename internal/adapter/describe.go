@@ -44,8 +44,8 @@ type Version struct {
 }
 
 type Setting struct {
-	Name   string   `json:"name"`
-	Values []string `json:"values,omitempty"`
+	Name   string    `json:"name"`
+	Values *[]string `json:"values,omitempty"`
 }
 
 type DescribeError struct {
@@ -202,6 +202,16 @@ func ParseDescription(name string, data []byte) (Description, error) {
 	for i, s := range *d.Settings {
 		if strings.TrimSpace(s.Name) == "" {
 			return invalid("lists a setting without a name")
+		}
+		if s.Values != nil {
+			for _, v := range *s.Values {
+				if strings.TrimSpace(v) == "" {
+					return invalid("lists a blank value for setting %q", s.Name)
+				}
+			}
+			if v, ok := repeated(*s.Values); ok {
+				return invalid("lists value %q twice for setting %q", v, s.Name)
+			}
 		}
 		settingNames[i] = s.Name
 	}

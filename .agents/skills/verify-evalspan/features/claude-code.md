@@ -16,7 +16,7 @@ A maintainer names the built-in `claude-code` adapter in a plan's target. `previ
 - `cc-refresh` with an expired token, a trial and the maintainer's own session refreshing at the same moment both stay signed in; the fake provider refuses no reused refresh token.
 - `cc-model` a reply from another model than the plan's is shown: trial `status` `set aside`, `reportedModel` the other name, exit 3, and the plain result prints `model: the plan named X and the adapter reported Y`.
 - `cc-list` `adapter list` shows `claude-code` first, marked built-in, with what it describes (see adapter-list.md).
-- `cc-strict` `effort` is one of `low, medium, high, xhigh, max`; Claude Code's short names (`opus`, `sonnet`, `fable`, …) as `model` are exit 2 `plan_model_short_name`; `effort` on a registered adapter is exit 2 `plan_setting_not_built`.
+- `cc-strict` `effort` is one of `low, medium, high, xhigh, max`; Claude Code's short names (`opus`, `sonnet`, `fable`, …) as `model` are exit 2 `plan_model_short_name`.
 
 ## How to get to it (user POV)
 
@@ -46,7 +46,7 @@ Recipes:
 - **cc-zsh.** A setup script `echo 'export EVAL_FROM_ZSHENV=loaded' > "$HOME/.zshenv"`: the `-p` block shows `env: EVAL_FROM_ZSHENV=loaded` and an `env: SHLVL=` line (a shell started it). Control: without the `.zshenv`, no `EVAL_FROM_ZSHENV`.
 - **cc-refresh.** Start a fresh run with `EXPIRED=1 verify.sh claude "$RUN" --reply "Port Amsel" --refresh-delay 4s`. As in **cc-files**, put a wrapper in `$RUN/bin/claude` before the guarded spy. Forward non-`-p` calls unchanged. For `-p`, use label `trial` if `$HOME/.claude` is a link, otherwise `own`. Touch `$RUN/evidence/LABEL.started` immediately before calling the spy with `"$@"` and `LABEL.ended` immediately afterwards, preserving its exit. Substitute the absolute run path when writing the wrapper; `RUN` isn't in the sandbox environment. Start the sandbox's own session and the run together: `verify.sh exec "$RUN" own -- /bin/sh -c 'cd "$HOME" && claude -p "Say done." --output-format json --model claude-veloria-1 --tools "" --setting-sources "" --strict-mcp-config --no-session-persistence' & verify.sh answer "$RUN" race $'y\n' -- --json 1 run claude-plan.json; wait`. Both succeed (own: `"is_error":false`; run: exit 0). Before the follow-up, remove the wrapper to preserve the markers. In `fake-model.log` require no rejected refresh and an accepted refresh whose `started` and `time` (RFC 3339) overlap both `-p` intervals. Compare in UTC with subsecond marker modification times: the latest of the three starts must precede the earliest of the three ends. Missing markers or disjoint intervals are inconclusive even when both commands succeeded. Then run the own session alone again: `"is_error":false`, still no rejected refresh.
 - **cc-model.** `verify.sh claude "$RUN" --reply "Port Amsel" --reply-model claude-other-9`, run answered `y`: exit 3, trial `status` `set aside`, `reportedModel` `claude-other-9`, `problem` naming both models. Plain run prints `model: the plan named claude-veloria-1 and the adapter reported claude-other-9`. Control: without `--reply-model`, exit 0 and `completed`.
-- **cc-strict.** In copies of the plan: `"model": "opus"` gives exit 2 `plan_model_short_name`; `"effort": "extreme"` gives exit 2 `plan_invalid`. A registered adapter's target with `"effort"` gives exit 2 `plan_setting_not_built`.
+- **cc-strict.** In copies of the plan: `"model": "opus"` gives exit 2 `plan_model_short_name`; `"effort": "extreme"` gives exit 2 `plan_invalid`.
 
 ## Gotchas
 
