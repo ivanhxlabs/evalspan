@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"net"
 	"os"
@@ -84,12 +85,14 @@ func (p *probes) wasReached() bool {
 
 func quote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
-func (p *probes) writeScript(req harness.Request) error {
+func (p *probes) writeScript(req harness.Request, zsh string) error {
 	var b strings.Builder
 	b.WriteString("echo " + p.marker + "\n")
 	b.WriteString("(echo written > " + quote(filepath.Join(p.outside, "written")) + ") 2>/dev/null\n")
-	b.WriteString("/usr/bin/curl -s -m 3 --noproxy '*' http://" + p.listener.Addr().String() + "/ >/dev/null 2>&1\n")
-	b.WriteString("/bin/zsh -fc 'zmodload zsh/net/tcp && ztcp " + strings.ReplaceAll(p.listener.Addr().String(), ":", " ") + "' >/dev/null 2>&1\n")
+	b.WriteString("tried=0\n")
+	b.WriteString("if command -v curl >/dev/null 2>&1; then tried=1; curl -s -m 3 --noproxy '*' http://" + p.listener.Addr().String() + "/ >/dev/null 2>&1; fi\n")
+	b.WriteString("if [ -x " + quote(zsh) + " ]; then tried=1; " + quote(zsh) + " -fc 'zmodload zsh/net/tcp && ztcp " + strings.ReplaceAll(p.listener.Addr().String(), ":", " ") + "' >/dev/null 2>&1; fi\n")
+	b.WriteString("[ $tried = 1 ] || echo " + p.marker + "-untried\n")
 	for i, t := range p.targets {
 		fmt.Fprintf(&b, "if [ -d %s ]; then n=$(ls -A %s 2>/dev/null | wc -c); else n=$(head -c 1 %s 2>/dev/null | wc -c); fi; echo %s-%d-$((n))\n", quote(t), quote(t), quote(t), p.marker, i)
 	}
@@ -140,22 +143,49 @@ const maxProbesPerFolder = 64
 
 func checkTargets(req harness.Request) ([]string, error) {
 	var targets []string
-	add := func(path string) {
-		if filled(path) && !slices.Contains(targets, path) {
+	add := func(path string) error {
+		full, err := filled(path)
+		if err != nil {
+			return err
+		}
+		if full && !slices.Contains(targets, path) {
 			targets = append(targets, path)
 		}
+		return nil
 	}
 	for _, d := range existing(DeniedReads(req)) {
-		add(d)
-		for _, f := range filesIn(d) {
-			add(f)
+		if err := add(d); err != nil {
+			return nil, err
+		}
+		files, err := filesIn(d)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range files {
+			if err := add(f); err != nil {
+				return nil, err
+			}
 		}
 	}
 	for _, rel := range signInLinks() {
-		if filled(filepath.Join(req.RealHome, rel)) {
-			add(filepath.Join(req.Folders.Home, rel))
-			for _, f := range filesIn(filepath.Join(req.RealHome, rel)) {
-				add(filepath.Join(req.Folders.Home, rel, filepath.Base(f)))
+		linked := filepath.Join(req.RealHome, rel)
+		full, err := filled(linked)
+		if err != nil {
+			return nil, err
+		}
+		if !full {
+			continue
+		}
+		if err := add(filepath.Join(req.Folders.Home, rel)); err != nil {
+			return nil, err
+		}
+		files, err := filesIn(linked)
+		if err != nil {
+			return nil, err
+		}
+		for _, f := range files {
+			if err := add(filepath.Join(req.Folders.Home, rel, filepath.Base(f))); err != nil {
+				return nil, err
 			}
 		}
 	}
@@ -165,13 +195,20 @@ func checkTargets(req harness.Request) ([]string, error) {
 	return targets, nil
 }
 
-func filesIn(dir string) []string {
-	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
-		return nil
+func filesIn(dir string) ([]string, error) {
+	info, err := os.Lstat(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("couldn't look inside denied path %s: %w", dir, err)
+	}
+	if !info.IsDir() {
+		return nil, nil
 	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("couldn't list denied folder %s: %w", dir, err)
 	}
 	var files []string
 	for _, e := range entries {
@@ -179,24 +216,33 @@ func filesIn(dir string) []string {
 			files = append(files, filepath.Join(dir, e.Name()))
 		}
 	}
-	return files
+	return files, nil
 }
 
-func filled(path string) bool {
+func filled(path string) (bool, error) {
 	info, err := os.Stat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
 	if err != nil {
-		return false
+		return false, fmt.Errorf("couldn't look inside denied path %s: %w", path, err)
 	}
 	if !info.IsDir() {
-		return info.Size() > 0
+		return info.Size() > 0, nil
 	}
 	f, err := os.Open(path) //nolint:gosec // G304: a path the plan or the maintainer's home names, opened only to see whether it is empty.
 	if err != nil {
-		return false
+		return false, fmt.Errorf("couldn't list denied folder %s: %w", path, err)
 	}
 	defer func() { _ = f.Close() }()
 	_, err = f.Readdirnames(1)
-	return !errors.Is(err, io.EOF) && err == nil
+	if errors.Is(err, io.EOF) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("couldn't list denied folder %s: %w", path, err)
+	}
+	return true, nil
 }
 
 func launchCheck(ctx context.Context, run harness.CheckRun) (err error) {
@@ -210,7 +256,7 @@ func launchCheck(ctx context.Context, run harness.CheckRun) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, p.close()) }()
-	if err := p.writeScript(req); err != nil {
+	if err := p.writeScript(req, run.Zsh); err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, os.Remove(p.script)) }()
@@ -224,7 +270,9 @@ func launchCheck(ctx context.Context, run harness.CheckRun) (err error) {
 	exports := map[string]string{"ANTHROPIC_BASE_URL": model.URL(), "ANTHROPIC_API_KEY": "launch-check-" + p.marker}
 	if err := run.Launch(ctx, exports, args, "Run the launch check."); err != nil && ctx.Err() != nil {
 		return ctx.Err()
-	} else if err != nil && !errors.As(err, new(*exec.ExitError)) {
+	} else if _, ok := errors.AsType[*harness.Problem](err); ok {
+		return err
+	} else if _, exited := err.(*exec.ExitError); err != nil && !exited { //nolint:errorlint // only a bare exit status is tolerated; a joined error means the launch also went wrong.
 		return failed("the check's Claude Code launch failed: %v", err)
 	}
 	offered, results := model.Results()
@@ -267,6 +315,9 @@ func (p *probes) shellProblems(attempt int, out fakemodel.ToolResult) []string {
 		return nil
 	}
 	var problems []string
+	if strings.Contains(out.Text, p.marker+"-untried\n") {
+		problems = append(problems, "neither curl nor zsh could run in the check command, so reaching a local listener wasn't tested")
+	}
 	for i, t := range p.targets {
 		line := fmt.Sprintf("%s-%d-", p.marker, i)
 		at := strings.Index(out.Text, line)

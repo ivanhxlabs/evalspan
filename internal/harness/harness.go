@@ -53,6 +53,7 @@ type Spec struct {
 
 type CheckRun struct {
 	Request Request
+	Zsh     string
 	Launch  func(ctx context.Context, exports map[string]string, args []string, stdin string) error
 }
 
@@ -498,7 +499,7 @@ func (p *Prepared) LaunchCheck(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
-	err := p.h.LaunchCheck(ctx, CheckRun{Request: p.req, Launch: p.runCheck})
+	err := p.h.LaunchCheck(ctx, CheckRun{Request: p.req, Zsh: p.h.Zsh, Launch: p.runCheck})
 	if err != nil && ctx.Err() == context.DeadlineExceeded {
 		return &Problem{Code: "launch_check_failed", Message: fmt.Sprintf("the launch check didn't finish within %s, so %s wasn't started", checkTimeout, p.h.Label)}
 	}
@@ -513,15 +514,16 @@ func (p *Prepared) runCheck(ctx context.Context, exports map[string]string, args
 	if err := cmd.Start(); err != nil {
 		return err
 	}
-	err := cmd.Wait()
+	waitErr := cmd.Wait()
 	live := liveMembers(cmd.Process.Pid)
-	if killErr := cmd.Cancel(); killErr != nil && !errors.Is(killErr, unix.ESRCH) {
-		err = errors.Join(err, killErr)
+	var killErr error
+	if err := cmd.Cancel(); err != nil && !errors.Is(err, unix.ESRCH) {
+		killErr = err
 	}
 	if live {
-		err = errors.Join(err, errors.New("the launch check left processes running"))
+		return errors.Join(&Problem{Code: "launch_check_failed", Message: "the launch check left processes running, so " + p.h.Label + " wasn't started"}, killErr)
 	}
-	return err
+	return errors.Join(waitErr, killErr)
 }
 
 func (p *Prepared) Close() error {

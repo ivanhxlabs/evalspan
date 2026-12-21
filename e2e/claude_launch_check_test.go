@@ -132,6 +132,27 @@ func runBrokenSettings(t *testing.T, cases []brokenSetting) {
 	}
 }
 
+func TestAnUnlistableDeniedFolderBlocksTheTrial(t *testing.T) {
+	t.Parallel()
+	if os.Getuid() == 0 {
+		t.Skip("root can list a folder whatever its mode")
+	}
+	w := newCheckWorld(t)
+	notes := filepath.Dir(w.private)
+	plan := w.writePlan("plan.json", strings.Replace(w.planText(), `"notes/answers.md"`, `"notes"`, 1))
+	if err := os.Chmod(notes, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(notes, 0o700) })
+	res, trial := w.runBuiltIn(plan)
+	if res.exit != 3 || trial.Status != "setup error" || !strings.Contains(trial.Problem, "couldn't list denied folder "+notes) {
+		t.Fatalf("exit %d, trial %+v", res.exit, trial)
+	}
+	if calls := len(w.service.modelCalls()); calls != 0 {
+		t.Errorf("the case's prompt reached the model %d times", calls)
+	}
+}
+
 func TestTheLaunchCheckUsesTheShippedFakeModelAndTheTrialsSettings(t *testing.T) {
 	t.Parallel()
 	w := newCheckWorld(t)
