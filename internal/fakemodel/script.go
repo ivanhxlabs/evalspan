@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-type ToolCall struct {
+type ToolRequest struct {
 	ID    string         `json:"id"`
 	Name  string         `json:"name"`
 	Input map[string]any `json:"input"`
@@ -25,7 +25,7 @@ type ToolResult struct {
 }
 
 type turns struct {
-	calls [][]ToolCall
+	requests [][]ToolRequest
 }
 
 type messagesRequest struct {
@@ -64,18 +64,18 @@ func (r messagesRequest) results() (answered int, results map[string]ToolResult)
 	return answered, results
 }
 
-func (t turns) next(r messagesRequest) (id string, calls []ToolCall) {
+func (t turns) next(r messagesRequest) (id string, requests []ToolRequest) {
 	answered, _ := r.results()
 	id = "msg_fake_" + strconv.Itoa(answered)
-	if len(r.Tools) == 0 || answered >= len(t.calls) {
+	if len(r.Tools) == 0 || answered >= len(t.requests) {
 		return id, nil
 	}
-	return id, t.calls[answered]
+	return id, t.requests[answered]
 }
 
-func toolUseEvents(calls []ToolCall) []map[string]any {
+func toolUseEvents(requests []ToolRequest) []map[string]any {
 	var events []map[string]any
-	for i, c := range calls {
+	for i, c := range requests {
 		input, _ := json.Marshal(c.Input)
 		events = append(events,
 			map[string]any{"type": "content_block_start", "index": i, "content_block": map[string]any{"type": "tool_use", "id": c.ID, "name": c.Name, "input": map[string]any{}}},
@@ -85,12 +85,12 @@ func toolUseEvents(calls []ToolCall) []map[string]any {
 	return events
 }
 
-func messageEvents(id, model string, usage map[string]any, text string, calls []ToolCall) []map[string]any {
+func messageEvents(id, model string, usage map[string]any, text string, requests []ToolRequest) []map[string]any {
 	events := []map[string]any{{"type": "message_start", "message": map[string]any{"id": id, "type": "message", "role": "assistant", "model": model, "content": []any{}, "stop_reason": nil, "stop_sequence": nil, "usage": usage}}}
 	stop := "end_turn"
-	if len(calls) > 0 {
+	if len(requests) > 0 {
 		stop = "tool_use"
-		events = append(events, toolUseEvents(calls)...)
+		events = append(events, toolUseEvents(requests)...)
 	} else {
 		events = append(events,
 			map[string]any{"type": "content_block_start", "index": 0, "content_block": map[string]any{"type": "text", "text": ""}},
@@ -112,12 +112,12 @@ type Script struct {
 	results map[string]ToolResult
 }
 
-func StartScript(calls ...[]ToolCall) (*Script, error) {
+func StartScript(requests ...[]ToolRequest) (*Script, error) {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		return nil, err
 	}
-	s := &Script{turns: turns{calls: calls}, listener: l, results: map[string]ToolResult{}}
+	s := &Script{turns: turns{requests: requests}, listener: l, results: map[string]ToolResult{}}
 	s.server = &http.Server{Handler: http.HandlerFunc(s.serve), ReadHeaderTimeout: 10 * time.Second}
 	go func() { _ = s.server.Serve(l) }()
 	return s, nil
@@ -159,8 +159,8 @@ func (s *Script) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Unlock()
 	usage := map[string]any{"input_tokens": 1, "output_tokens": 1}
-	id, calls := s.turns.next(req)
-	_, contentType, out := eventStream(messageEvents(id, *req.Model, usage, "Done.", calls))
+	id, requests := s.turns.next(req)
+	_, contentType, out := eventStream(messageEvents(id, *req.Model, usage, "Done.", requests))
 	w.Header().Set("Content-Type", contentType)
 	_, _ = w.Write(out)
 }

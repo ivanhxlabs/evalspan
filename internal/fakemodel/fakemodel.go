@@ -41,7 +41,7 @@ type Config struct {
 	RefreshDelay time.Duration
 	RefuseModel  bool
 	Command      string
-	Turns        [][]ToolCall
+	Turns        [][]ToolRequest
 	Log          io.Writer
 }
 
@@ -298,7 +298,7 @@ func (s *Service) messages(host string, r *http.Request, body []byte) (int, stri
 	}
 	var scripted messagesRequest
 	_ = json.Unmarshal(body, &scripted)
-	id, calls := turns{calls: s.cfg.Turns}.next(scripted)
+	id, requests := turns{requests: s.cfg.Turns}.next(scripted)
 	if !*req.Stream {
 		return jsonReply(http.StatusOK, map[string]any{
 			"id": "msg_fake", "type": "message", "role": "assistant", "model": model,
@@ -306,7 +306,7 @@ func (s *Service) messages(host string, r *http.Request, body []byte) (int, stri
 			"stop_reason": "end_turn", "stop_sequence": nil, "usage": usage,
 		})
 	}
-	return eventStream(messageEvents(id, model, usage, reply.Text, calls))
+	return eventStream(messageEvents(id, model, usage, reply.Text, requests))
 }
 
 func responses(reply Reply, model string, usage map[string]any) (int, string, []byte) {

@@ -30,7 +30,7 @@ func run(args []string, stop <-chan os.Signal, stdout, stderr io.Writer) int {
 	command := flags.String("command", "", "shell command Codex CLI is asked to run once before it answers")
 	codexAuth := flags.String("codex-auth", "", "file to write a Codex CLI sign-in for this service to")
 	codexExpired := flags.Bool("codex-expired", false, "make the Codex CLI sign-in's access token expired")
-	toolCalls := flags.String("tool-calls", "", "JSON file of turns, each a list of {id, name, input} tool calls Claude Code is asked to make before it answers")
+	toolCalls := flags.String("tool-calls", "", "JSON file of turns, each a list of {id, name, input} tool requests Claude Code is asked to make before it answers")
 	logPath := flags.String("log", "", "file that records every request, one JSON object per line")
 	caPath := flags.String("ca", "", "file to write the throwaway certificate authority to (required)")
 	readyPath := flags.String("ready", "", "file to write the ready line to, as well as stdout")

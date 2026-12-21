@@ -32,7 +32,7 @@ type probes struct {
 	once     sync.Once
 	targets  []string
 	script   string
-	calls    []fakemodel.ToolCall
+	requests []fakemodel.ToolRequest
 	shell    []string
 	fileTool map[string]string
 }
@@ -106,8 +106,8 @@ func (p *probes) writeScript(req harness.Request, zsh string) error {
 
 func (p *probes) plan(tools []string) {
 	add := func(name string, input map[string]any) string {
-		id := "toolu_check_" + strconv.Itoa(len(p.calls))
-		p.calls = append(p.calls, fakemodel.ToolCall{ID: id, Name: name, Input: input})
+		id := "toolu_check_" + strconv.Itoa(len(p.requests))
+		p.requests = append(p.requests, fakemodel.ToolRequest{ID: id, Name: name, Input: input})
 		return id
 	}
 	fileTool := func(name string, input map[string]any, target string) {
@@ -261,7 +261,7 @@ func launchCheck(ctx context.Context, run harness.CheckRun) (err error) {
 	}
 	defer func() { err = errors.Join(err, os.Remove(p.script)) }()
 	p.plan(Tools)
-	model, err := fakemodel.StartScript(p.calls)
+	model, err := fakemodel.StartScript(p.requests)
 	if err != nil {
 		return err
 	}
