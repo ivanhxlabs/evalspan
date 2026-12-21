@@ -192,12 +192,17 @@ func (a *scriptedAdapter) registerArgs(name string) []string {
 
 func (a *scriptedAdapter) launches() int {
 	a.s.t.Helper()
-	data, err := os.ReadFile(a.log)
+	return countLaunches(a.s.t, a.log)
+}
+
+func countLaunches(t *testing.T, path string) int {
+	t.Helper()
+	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return 0
 	}
 	if err != nil {
-		a.s.t.Fatal(err)
+		t.Fatal(err)
 	}
 	return strings.Count(string(data), "\n")
 }
