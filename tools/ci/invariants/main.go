@@ -243,14 +243,19 @@ func checkStrictJSON(fset *token.FileSet, rel string, file *ast.File) ([]string,
 
 	skipIdent := map[*ast.Ident]bool{}
 	var violations []string
+	report := func(pos token.Pos, pkg, sym string) {
+		if isForbiddenJSONSymbol(pkg, sym) && !isAllowlistedJSON(rel, sym) {
+			line := fset.Position(pos).Line
+			violations = append(violations, fmt.Sprintf("%s:%d: raw %s.%s is forbidden here; use internal/strictjson", rel, line, pkg, sym))
+		}
+	}
 	ast.Inspect(file, func(node ast.Node) bool {
 		switch n := node.(type) {
 		case *ast.SelectorExpr:
 			skipIdent[n.Sel] = true
 			if x, ok := n.X.(*ast.Ident); ok && x.Obj == nil {
-				if pkg, ok := jsonAliases[x.Name]; ok && isForbiddenJSONSymbol(pkg, n.Sel.Name) && !isAllowlistedJSON(rel, n.Sel.Name) {
-					line := fset.Position(n.Sel.Pos()).Line
-					violations = append(violations, fmt.Sprintf("%s:%d: raw %s.%s is forbidden here; use internal/strictjson", rel, line, pkg, n.Sel.Name))
+				if pkg, ok := jsonAliases[x.Name]; ok {
+					report(n.Sel.Pos(), pkg, n.Sel.Name)
 				}
 			}
 		case *ast.KeyValueExpr:
@@ -287,13 +292,11 @@ func checkStrictJSON(fset *token.FileSet, rel string, file *ast.File) ([]string,
 			if (!dotV1 && !dotV2) || skipIdent[n] || n.Obj != nil {
 				return true
 			}
-			if dotV1 && isForbiddenJSONSymbol("encoding/json", n.Name) && !isAllowlistedJSON(rel, n.Name) {
-				line := fset.Position(n.Pos()).Line
-				violations = append(violations, fmt.Sprintf("%s:%d: raw encoding/json.%s is forbidden here; use internal/strictjson", rel, line, n.Name))
+			if dotV1 {
+				report(n.Pos(), "encoding/json", n.Name)
 			}
-			if dotV2 && isForbiddenJSONSymbol("encoding/json/v2", n.Name) && !isAllowlistedJSON(rel, n.Name) {
-				line := fset.Position(n.Pos()).Line
-				violations = append(violations, fmt.Sprintf("%s:%d: raw encoding/json/v2.%s is forbidden here; use internal/strictjson", rel, line, n.Name))
+			if dotV2 {
+				report(n.Pos(), "encoding/json/v2", n.Name)
 			}
 		}
 		return true
