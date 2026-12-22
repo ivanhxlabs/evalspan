@@ -5,7 +5,7 @@
 The [Go workflow](../.github/workflows/go.yml) keeps its path filters. Lint (including vet, golangci-lint and govulncheck) and the dependency audit run on every trigger. Times below are observations, not required-check budgets.
 
 | Event | Plain tests | Race detector | Cross-build |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | PR before | Ubuntu x86-64, macOS ARM64 | Ubuntu x86-64 | All four |
 | `main` before, former weekly and manual | All four | Ubuntu x86-64, macOS ARM64 | All four |
 | PR and `main` now | Ubuntu x86-64 `-short` | Ubuntu x86-64 focused | Deferred |
@@ -22,7 +22,7 @@ All four means Ubuntu 24.04 x86-64 and ARM64, macOS 15 ARM64 and Intel; builds t
 Successful observations with the [#219](https://github.com/ivanhxlabs/evalspan/issues/219) timeout fix, one each, not medians. `createdAt` to `updatedAt` of the completed workflow includes queueing and setup. The PR and merge revisions have identical trees. The earlier failed 655-second job isn't a green baseline.
 
 | Event | Revision / run | Workflow | Longest job | Other jobs (seconds) |
-|---|---|---:|---|---|
+| --- | --- | ---: | --- | --- |
 | PR | [ee93fbb](https://github.com/ivanhxlabs/evalspan/actions/runs/50522932790) | 558 s | Ubuntu race 554 s | Ubuntu 202, macOS 196, build 65, lint 49, audit 10 |
 | `main` | [6430a75](https://github.com/ivanhxlabs/evalspan/actions/runs/50524047695) | 799 s | macOS race 795 s | Ubuntu race 577, Ubuntu 192, Ubuntu ARM 169, macOS 210, Intel 235, build 54, lint 48, audit 12 |
 
@@ -33,7 +33,7 @@ In that merge's [macOS race job](https://github.com/ivanhxlabs/evalspan/actions/
 One diagnostic run on macOS ARM64, Go 1.27.5, Claude Code 2.1.352, `6430a75` binaries, `-count=1 -json` selecting the nine tests below together. All passed. A separate probe counted launches by putting a logging `exec` wrapper in front of each binary for one test at a time. Counts exclude grandchildren other than the scripted adapter. Parallel test times overlap; don't sum them.
 
 | Test | Seconds | Observation |
-|---|---:|---|
+| --- | ---: | --- |
 | `TestUsageBeforeIncompleteEvidenceIsKeptWithAWarning` | 5.43 | 50 CLI + 50 scripted-adapter launches |
 | `TestZeroCostMissingCostAndNoUsageStayApart` | 4.90 | 35 + 35 |
 | `TestOverflowingUsageIsNotCalledMissing` | 4.92 | 35 + 35 |

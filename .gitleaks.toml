@@ -1,0 +1,7 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Invented fake OAuth token used in offline adapter check tests"
+regexTarget = "secret"
+regexes = ['''^sk-ant-oat01-fake-access-1$''']

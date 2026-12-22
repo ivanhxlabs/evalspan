@@ -31,7 +31,7 @@ A finding is a _fix_ only when you can name the failing input or the broken rule
 Present one table, ordered by file:
 
 | # | Finding (title, `path:line`) | Source | Verdict | Reason | Proposed fix or reply |
-|---|---|---|---|---|---|
+| --- | --- | --- | --- | --- | --- |
 
 `Source` is `thread` or `body`. For a _fix_, the last column names the test that must fail first and the change that makes it pass. For a _decline_ or _defer_, it holds the reply as you would post it. Below the table, list the checks you'll run.
 
