@@ -12,7 +12,7 @@ if [ "${#files[@]}" -eq 0 ]; then
 	exit 1
 fi
 
-pattern='(^|://|[^A-Za-z0-9_./$}>-])/(Users|home)/[A-Za-z0-9_][A-Za-z0-9._-]*|(^|[^A-Za-z0-9_])[A-Za-z]:(\\|/)+Users(\\|/)+[A-Za-z0-9_][A-Za-z0-9._-]*'
+pattern='(^|://|file://localhost|[^A-Za-z0-9_/])/(Users|home)/[A-Za-z0-9_][A-Za-z0-9._-]*|(^|[^A-Za-z0-9_])[A-Za-z]:(\\|/)+Users(\\|/)+[A-Za-z0-9_][A-Za-z0-9._-]*'
 
 found=0
 i=0

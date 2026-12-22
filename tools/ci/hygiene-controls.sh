@@ -117,6 +117,12 @@ for sample in \
 	"${u_root}/alice/project" \
 	"HOME=${u_root}/alice" \
 	"file://${u_root}/alice/file.go" \
+	"file://localhost${u_root}/alice/file.go" \
+	"<b>${u_root}/alice/bar</b>" \
+	"foo-${u_root}/alice/bar" \
+	"foo}${u_root}/alice/bar" \
+	"foo.${u_root}/alice/bar" \
+	"\$${u_root}/alice/bar" \
 	"${h_root}/bob/project" \
 	"\"${h_root}/bob\"" \
 	"${win_root}\\alice\\project" \
