@@ -351,6 +351,8 @@ func TestPassAndFailTableWithAndWithoutEachCapability(t *testing.T) {
 	      "prompt": "Evidence present",
 	      "checks": [
 	        {"name": "ans-contains", "type": "regex", "pattern": "Port Amsel"},
+	        {"name": "file-created", "type": "file_exists", "path": "out.txt"},
+	        {"name": "file-regex", "type": "regex", "target": {"source": "file", "path": "out.txt"}, "pattern": "SAVED"},
 	        {"name": "trace-contains", "type": "regex", "target": "trace", "pattern": "MARKER"},
 	        {"name": "trace-not-contains", "type": "regex", "target": "trace", "pattern": "MARKER", "match": "not_contains"},
 	        {"name": "trace-count-over", "type": "regex", "target": "trace", "pattern": "MARKER", "match": "count:1"},
@@ -370,6 +372,9 @@ func TestPassAndFailTableWithAndWithoutEachCapability(t *testing.T) {
 	      "prompt": "Evidence absent",
 	      "checks": [
 	        {"name": "ans-contains", "type": "regex", "pattern": "Port Amsel"},
+	        {"name": "file-created", "type": "file_exists", "path": "out.txt"},
+	        {"name": "file-regex", "type": "regex", "target": {"source": "file", "path": "out.txt"}, "pattern": "SAVED"},
+	        {"name": "file-regex-not", "type": "regex", "target": {"source": "file", "path": "out.txt"}, "pattern": "SAVED", "match": "not_contains"},
 	        {"name": "trace-contains", "type": "regex", "target": "trace", "pattern": "MARKER"},
 	        {"name": "trace-not-contains", "type": "regex", "target": "trace", "pattern": "MARKER", "match": "not_contains"},
 	        {"name": "trace-count-zero", "type": "regex", "target": "trace", "pattern": "MARKER", "match": "count:0"},
@@ -387,6 +392,7 @@ func TestPassAndFailTableWithAndWithoutEachCapability(t *testing.T) {
 	presentRun := map[string]any{
 		"when":          map[string]any{"case": "tbl:1"},
 		"harnessOutput": "line1 MARKER\nline2 MARKER\n",
+		"writeFiles":    map[string]string{"out.txt": "SAVED\n"},
 		"events": rawEvents([]string{
 			evStart, evSettings,
 			`{"type":"request","id":"r-1","agent":"caller","tool":"read","input":{"file_path":"a.txt"},"equivalent":{"tool":"Read","input":{"file_path":"a.txt"}}}`,
@@ -424,13 +430,15 @@ func TestPassAndFailTableWithAndWithoutEachCapability(t *testing.T) {
 			describe: fullCapabilitiesDescribe("7.2.0"),
 			checked:  true,
 			wantCase1: map[string]string{
-				"ans-contains": "passed", "trace-contains": "passed", "trace-not-contains": "failed",
+				"ans-contains": "passed", "file-created": "passed", "file-regex": "passed",
+				"trace-contains": "passed", "trace-not-contains": "failed",
 				"trace-count-over": "failed", "trace-count-exact": "passed", "trace-count-under": "failed",
 				"tool-min": "passed", "tool-max-violated": "failed", "tool-agent": "passed",
 				"tool-result": "passed", "order-ok": "passed", "order-agent": "passed", "order-result": "passed",
 			},
 			wantCase2: map[string]string{
-				"ans-contains": "failed", "trace-contains": "failed", "trace-not-contains": "passed",
+				"ans-contains": "failed", "file-created": "failed", "file-regex": "failed", "file-regex-not": "inconclusive",
+				"trace-contains": "failed", "trace-not-contains": "passed",
 				"trace-count-zero": "passed", "trace-count-one": "failed",
 				"tool-min": "failed", "tool-max": "passed", "tool-agent-absent": "passed",
 				"tool-result-absent": "passed", "order-reversed": "failed",
@@ -441,13 +449,15 @@ func TestPassAndFailTableWithAndWithoutEachCapability(t *testing.T) {
 			describe: fullCapabilitiesDescribe("7.2.0"),
 			checked:  false,
 			wantCase1: map[string]string{
-				"ans-contains": "passed", "trace-contains": "passed", "trace-not-contains": "failed",
+				"ans-contains": "passed", "file-created": "passed", "file-regex": "passed",
+				"trace-contains": "passed", "trace-not-contains": "failed",
 				"trace-count-over": "failed", "trace-count-exact": "inconclusive", "trace-count-under": "inconclusive",
 				"tool-min": "passed", "tool-max-violated": "failed", "tool-agent": "passed",
 				"tool-result": "passed", "order-ok": "inconclusive", "order-agent": "inconclusive", "order-result": "inconclusive",
 			},
 			wantCase2: map[string]string{
-				"ans-contains": "failed", "trace-contains": "inconclusive", "trace-not-contains": "inconclusive",
+				"ans-contains": "failed", "file-created": "failed", "file-regex": "failed", "file-regex-not": "inconclusive",
+				"trace-contains": "inconclusive", "trace-not-contains": "inconclusive",
 				"trace-count-zero": "inconclusive", "trace-count-one": "inconclusive",
 				"tool-min": "inconclusive", "tool-max": "inconclusive", "tool-agent-absent": "inconclusive",
 				"tool-result-absent": "inconclusive", "order-reversed": "inconclusive",
@@ -475,10 +485,10 @@ func TestPassAndFailTableWithAndWithoutEachCapability(t *testing.T) {
 			checked:  true,
 			wantCase1: map[string]string{
 				"ans-contains": "passed", "trace-contains": "inconclusive", "trace-not-contains": "inconclusive",
-				"trace-count-over": "inconclusive", "trace-count-exact": "inconclusive", "tool-min": "passed",
+				"trace-count-over": "inconclusive", "trace-count-exact": "inconclusive", "trace-count-under": "inconclusive", "tool-min": "passed",
 			},
 			wantCase2: map[string]string{
-				"trace-contains": "inconclusive", "trace-not-contains": "inconclusive", "trace-count-zero": "inconclusive",
+				"trace-contains": "inconclusive", "trace-not-contains": "inconclusive", "trace-count-zero": "inconclusive", "trace-count-one": "inconclusive",
 			},
 			reasonHas: map[string]string{"trace-contains": "trace"},
 		},
