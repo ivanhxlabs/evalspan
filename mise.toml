@@ -14,3 +14,7 @@ if hooks=$(git config --get core.hooksPath); then
 fi
 git config --local core.hooksPath .githooks
 '''
+
+[tasks.check]
+description = "Run lint, golangci-lint and offline focused race tests"
+run = "tools/ci/check.sh"

@@ -36,6 +36,10 @@ Work on a branch and open a pull request into `main`. GitHub requires [verified 
 
 Run `mise run setup` once per clone to enable the [pre-push hook](.githooks/pre-push). This sets `core.hooksPath` to `.githooks` in that clone only. Git then uses the tracked hooks instead of `.git/hooks`, so check for any hooks you need to keep first. Future hook changes arrive with `git pull`. Verify the setup with `git hook run pre-push`.
 
-The hook runs `tools/ci/lint.sh`, the same Go checks as CI through `go vet`, including the [comment ratchet](docs/agents/comments.md). It checks the current working tree, so push from a clean checkout of the branch you want to check. Run `golangci-lint run ./...` separately before pushing. CI checks the pushed revision.
+The hook runs `tools/ci/lint.sh`, the same Go checks as CI through `go vet`, including the [comment ratchet](docs/agents/comments.md). It checks the current working tree, so push from a clean checkout of the branch you want to check. CI checks the pushed revision.
+
+Before going offline, install the pinned tools with `mise install` and populate the Go module cache with `mise exec -- go mod download`. Repeat after dependency changes. On a disconnected machine with the tools installed, you can instead restore a populated `GOMODCACHE` for this revision. A clean checkout can reuse that cache; an empty cache cannot supply the dependencies. The race tests also need zsh and a C compiler.
+
+Before requesting review or pushing, stage new files and run `mise run check`. It checks that Go can load the packages offline, runs `tools/ci/lint.sh` and `golangci-lint run ./...`, then runs the focused `-race` tests from `tools/ci/race-tests.txt` against freshly built `-race` binaries. The check ignores ambient `GOFLAGS`, disables Go downloads and needs no sign-in or quota.
 
 Keep the pull request focused. Summarize the change, how you checked it and any remaining uncertainty. For documentation, check links and label illustrative results as examples. Distinguish documentation or source review from an actual run.
