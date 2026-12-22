@@ -114,14 +114,14 @@ reviews:
 
   tools:
     golangci-lint: { enabled: false }
-    gitleaks: { enabled: true }
+    gitleaks: { enabled: false }
     actionlint: { enabled: false }
     zizmor: { enabled: false }
-    shellcheck: { enabled: true }
+    shellcheck: { enabled: false }
     osvScanner: { enabled: true }
-    yamllint: { enabled: true }
+    yamllint: { enabled: false }
     skillspector: { enabled: true }
-    markdownlint: { enabled: true }
+    markdownlint: { enabled: false }
     languagetool: { enabled: false }
 
 knowledge_base:

@@ -48,7 +48,7 @@ _Avoid_: Test, eval, scenario
 A file or folder a case names for copying into the trial workspace before setup. A folder includes all its files and subfolders, even empty ones.
 
 **Overlay**:
-Verifier-only files copied into a scratch copy of the trial workspace *after* the harness exits, so a `command` check can use them while the trial never sees them.
+Verifier-only files copied into a scratch copy of the trial workspace _after_ the harness exits, so a `command` check can use them while the trial never sees them.
 
 **Single-step**:
 A case mode (v0.2) that stops a trial after the caller's first tool request or first text reply, for fast activation and routing sweeps.

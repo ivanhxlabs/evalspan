@@ -162,7 +162,7 @@ Field names may be tidied when the schemas are published, but not what they mean
 Modules to build, named by responsibility:
 
 | Module | Responsibility |
-|---|---|
+| --- | --- |
 | Case reader | Native suites and `plugin-evals` sources into one resolved form |
 | Plan resolver | Defaults, targets, context files, mappings, exceptions, limits and validation |
 | Preview | Launch counts, tools, verification commands, sign-in and what each check can decide |
@@ -201,7 +201,7 @@ Deferred to [v0.2](roadmap-spec.md#converting-plugin-evals-cases). EvalSpan v0.1
 Six types: the five `plugin-evals` types with their names, options and defaults, plus EvalSpan's `command` check for executable workspace verification:
 
 | Type | Options | Passes when |
-|---|---|---|
+| --- | --- | --- |
 | `regex` | `pattern`, `flags`, `match`, `target` | The pattern is found. `not_contains` needs absence, `count:N` exactly N matches |
 | `tool_used` | `tool`, `input_match`, `min` (1), `max` (unlimited), `result` | The number of matching requests is in range |
 | `tool_order` | `before`, `after`: a tool name or `{tool, input_match, result}` | Both matched, and the first `before` precedes the first `after` |
@@ -237,7 +237,7 @@ EvalSpan adds three optional fields:
 **Tool names.** Each adapter reports the original request and its equivalent under the Claude Code tool name and input keys. Checks read the equivalent. A tool outside the table, such as an MCP tool, matches by its own name.
 
 | Claude Code | Pi | Codex CLI |
-|---|---|---|
+| --- | --- | --- |
 | `Skill` | `read` of that skill's `SKILL.md` | A command that only reads that `SKILL.md` |
 | `Agent` | The pinned extension's tool | Agent spawn |
 | `Bash` | `bash` | Command |
@@ -316,7 +316,7 @@ A plan is a JSON file. This invented example shows the main settings.
 ### Commands
 
 | Job | Commands |
-|---|---|
+| --- | --- |
 | Run | `preview PLAN`, `run PLAN`, `resume BATCH` (`--grades-only`, `--within-limits`), `stop BATCH` |
 | Grade | `regrade BATCH` (`--plan PLAN`, `--retranslate`), `review CHECK` (`--reason TEXT`) |
 | Read | `history`, `show ID`, `compare BASE CANDIDATE --change KIND` |
@@ -334,7 +334,7 @@ A plan is a JSON file. This invented example shows the main settings.
 **Exit codes for `run`, `resume` and `regrade`:**
 
 | Exit | Meaning |
-|---|---|
+| --- | --- |
 | 0 | Everything passed, apart from listed exceptions |
 | 1 | A check failed and nothing else is missing |
 | 2 | Invalid plan or request |
@@ -374,7 +374,7 @@ Each check on each harness gets one label: **can be decided**, **can pass, can't
 What `resume` does:
 
 | State | Action |
-|---|---|
+| --- | --- |
 | Trial finished, including a failure or one set aside | Keep it. Never replay it |
 | Finished, grade missing or errored | Grade from saved evidence |
 | Evidence can't decide a check | Leave it inconclusive. New evidence needs a new run |
@@ -404,7 +404,7 @@ Every harness follows this order:
 8. Afterwards, remove the links, never their targets.
 
 | | Claude Code | Pi | Codex CLI |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | Command | `claude -p`, streamed JSON | `pi -p`, JSON mode | `codex exec --json` |
 | Sign-in link | `.claude`, plus `Library/Keychains` on macOS. Leave `CLAUDE_CONFIG_DIR` unset | `.pi/agent/auth.json`. Leave `PI_CODING_AGENT_DIR` unset | `auth.json` in the trial's own `CODEX_HOME` |
 | Maintainer's settings off | No setting sources, strict MCP, no session persistence, auto memory off | No skills, extensions or context files except those staged. Always pass provider and model. Never `--approve` | `--ignore-user-config`, `--disable hooks`, `--disable apps` |
@@ -449,13 +449,13 @@ With the [tested settings][e-res], each trial gets a fresh copy of the record, b
 An adapter is a program that runs one harness. Built-in and external ones use the same interface:
 
 | Command | What it does | Required |
-|---|---|---|
+| --- | --- | --- |
 | `describe` | Prints versions, supported contract versions, capabilities, settings and short model names. Sends nothing to a model | Yes |
 | `run` | Reads one JSON request on stdin, runs the harness once, prints one JSON event per line | Yes |
 | `translate` | Rebuilds the events from saved harness output | Built-in only |
 
 | Event | Carries |
-|---|---|
+| --- | --- |
 | `start` | Contract, adapter and harness versions |
 | `settings` | What applied: model, effort, tools, skills, permission mode and any skill the prompt invoked |
 | `agent` | An agent copy: ID, defined name and the request that created it |
@@ -491,7 +491,7 @@ Never pass `--dangerously-bypass-hook-trust`.
 ### Deciding a check
 
 | Capability | Source |
-|---|---|
+| --- | --- |
 | `answer` | The caller's final `message` |
 | `files` | EvalSpan's own comparison of the workspace |
 | `trace` | Saved harness output, captured to the end |
@@ -503,7 +503,7 @@ Never pass `--dangerously-bypass-hook-trust`.
 `coverage` requires a full compatibility pass for the same adapter version, harness version and system, a normal trial end with complete capture, and no blind spot that could hide a matching request. For a tool in the table, the compatibility checks must have seen both its allowed and refused requests. [Tools outside the table](https://github.com/ivanhxlabs/evalspan/issues/139#issuecomment-7941148912), such as MCP tools, use the full pass without a per-tool scenario.
 
 | Check | Needed to pass | Needed to fail |
-|---|---|---|
+| --- | --- | --- |
 | `regex` on the final answer | `answer` | `answer` |
 | `regex` on a file, `file_exists`, `command` | `files` | `files` |
 | `regex` on `trace`, pattern required | `trace` | `trace`, `coverage` |
@@ -528,7 +528,7 @@ Never pass `--dangerously-bypass-hook-trust`.
 - **Three valid votes make a grade, and two matching passes or fails decide.**
 
 | Votes | Grade |
-|---|---|
+| --- | --- |
 | Pass, pass, fail | Pass |
 | Pass, pass, abstain | Pass |
 | Pass, fail, abstain | Inconclusive |
@@ -633,7 +633,7 @@ In the documentation, and in the preview or report where they apply:
 ### What the tests must cover
 
 | Area | Must show |
-|---|---|
+| --- | --- |
 | Cases and plans | Reading all three input forms, the merge rules, name collisions, unknown fields, duplicate keys, alias limits, U+FFFF, unsafe paths, short model names, setup scripts in both formats, `contextFiles`, `sanitizeGitHistory` and each exception rule |
 | Command checks | `argv` pass/fail/timeout/launch-error, scratch workspace isolation, `overlay` hidden during trial and applied post-trial, `unchanged` tamper failure, preview disclosure and `regrade --plan` refusal on changed `argv` or `overlay` |
 | Plugins | A case that names a plugin is blocked until the plan lists a skill or agent from it, and the plugin itself never reaches the trial |
