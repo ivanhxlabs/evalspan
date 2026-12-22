@@ -2,7 +2,7 @@
 set -euo pipefail
 export LC_ALL=C
 
-pattern='(^|:\\*/\\*/|file:\\*/\\*/localhost|\\[nrt]|[^A-Za-z0-9_/\\])\\*/(Users|home)\\*/[A-Za-z0-9_][A-Za-z0-9._-]*|(^|\\[nrt]|[^A-Za-z0-9_])[A-Za-z]:(\\|/)+Users(\\|/)+[A-Za-z0-9_][A-Za-z0-9._-]*'
+pattern='(^|:\\*/\\*/|file:\\*/\\*/localhost|\\[nrt]|\\u[0-9A-Fa-f]{4}|[^A-Za-z0-9_/\\])\\*/(Users|home)\\*/[A-Za-z0-9_][A-Za-z0-9._-]*|(^|\\[nrt]|\\u[0-9A-Fa-f]{4}|[^A-Za-z0-9_])[A-Za-z]:(\\|/)+Users(\\|/)+[A-Za-z0-9_][A-Za-z0-9._-]*'
 
 found=0
 scan() {

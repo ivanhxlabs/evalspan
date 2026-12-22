@@ -110,7 +110,7 @@ u_esc='\/Users'
 h_esc='\/home'
 cat >"$pp_ok/docs.md" <<EOF
 Placeholders: ${u_root}/<name>/project ${h_root}/<user>/repo file://${u_root}/<name>/x ${u_root}/\$USER/work ${h_root}/\${USER}/work ${win_root}\\<name>\\proj ${win_root}\\%USERNAME%\\proj
-Escaped: "error\n${u_root}/<name>/x" "https:\/\/example.test\/home\/docs" "\/Users\/<name>\/x"
+Escaped: "error\n${u_root}/<name>/x" "\u003e${u_root}/\u003cname\u003e/x" "https:\/\/example.test\/home\/docs" "\/Users\/<name>\/x"
 Nested: \$RUN/sandbox${h_root}/.codex <parent>${h_root}/.codex "${h_root}/.codex" https://example.test${h_root}/docs
 EOF
 ln -s "../sandbox${h_root}/docs" "$pp_ok/link"
@@ -137,6 +137,9 @@ for sample in \
 	"\"error\\r${u_root}/alice/project\"" \
 	"\"error\\t${h_root}/bob/project\"" \
 	"\"error\\n${win_esc}\\\\alice\"" \
+	"\"\\u003e${u_root}/alice/project\"" \
+	"\"\\u003E${h_root}/bob\"" \
+	"\"\\u0026${win_esc}\\\\alice\"" \
 	"\"${u_esc}\\/alice\\/project\"" \
 	"\"error\\n${h_esc}\\/bob\"" \
 	"\"file:\\/\\/${u_esc}\\/alice\"" \
