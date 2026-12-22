@@ -558,6 +558,38 @@ func TestActivationMetricsPrecisionRecallF1FalseTriggerRateAndInconclusive(t *te
 			t.Errorf("exit %d, activation = %+v, want nil", res.exit, r.Activation)
 		}
 	})
+
+	t.Run("over-triggered bounded positive check is not a false negative", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		twoSkillReq := []string{
+			evStart, evSettings,
+			`{"type":"request","id":"r-1","agent":"caller","tool":"skill","input":{"skill":"geo"},"equivalent":{"tool":"Skill","input":{"skill":"geo"}}}`,
+			`{"type":"result","request":"r-1","status":"succeeded"}`,
+			`{"type":"request","id":"r-2","agent":"caller","tool":"skill","input":{"skill":"geo"},"equivalent":{"tool":"Skill","input":{"skill":"geo"}}}`,
+			`{"type":"result","request":"r-2","status":"succeeded"}`,
+			evAnswer, evEnd,
+		}
+		s.newCheckedAdapter("replay", fullCapabilitiesDescribe("7.2.0"), []map[string]any{
+			{"when": map[string]any{"case": "act:1"}, "events": rawEvents(twoSkillReq), "harnessOutput": "ok\n"},
+			{"when": map[string]any{"case": "act:2"}, "events": rawEvents(noSkillReq), "harnessOutput": "ok\n"},
+		}, nil)
+		bounded := `{"version":1,"evals":[
+			{"id":1,"prompt":"Over-triggered","checks":[{"name":"once","type":"tool_used","tool":"Skill","min":1,"max":1}]},
+			{"id":2,"prompt":"Never triggered","checks":[{"name":"once","type":"tool_used","tool":"Skill","min":1,"max":1}]}
+		]}`
+		s.writeSuite("evals/act.json", bounded)
+		planPath := s.writePlan("plan.json", plan)
+
+		res := s.runAnswering("y\n", "--json", "1", "run", planPath)
+		if res.exit != 1 {
+			t.Fatalf("exit = %d, want 1\n%s", res.exit, res.stdout)
+		}
+		r := decodeSummary(t, res.stdout)
+		if r.Categories.Activation.Failed != 2 || r.Activation == nil || r.Activation.TruePositives != 1 || r.Activation.FalseNegatives != 1 {
+			t.Errorf("bounded positive = cat %+v act %+v", r.Categories.Activation, r.Activation)
+		}
+	})
 }
 
 func TestModelNotReportedCountsWhileWrongModelIsSetAside(t *testing.T) {

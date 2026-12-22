@@ -365,7 +365,11 @@ func summarizeTrials(trials []Trial, planned int) (Counts, CategorySummaries, bo
 					}
 				case check.Failed:
 					if *f.Activation == "positive" {
-						act.FalseNegatives++
+						if f.Matches != nil && *f.Matches > 0 && strings.Contains(f.Reason, "at most") {
+							act.TruePositives++
+						} else {
+							act.FalseNegatives++
+						}
 					} else {
 						act.FalsePositives++
 					}
