@@ -56,8 +56,12 @@ jobs:
         run: tools/ci/lint.sh
       - name: Check static invariant controls
         run: tools/ci/invariants-controls.sh
+      - name: Install zsh for test driver controls
+        run: sudo apt-get install -y --no-install-recommends zsh
       - name: Check test selection and nightly reporting controls
         run: tools/ci/test-controls.sh
+      - name: Check local pre-handoff gate controls
+        run: tools/ci/check-controls.sh
       - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.16.0
