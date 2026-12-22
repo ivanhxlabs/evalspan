@@ -13,7 +13,7 @@ init_repo() {
 	git -C "$1" init -q
 }
 
-commit_all() {
+stage_all() {
 	git -C "$1" add -A
 }
 
@@ -45,7 +45,7 @@ expect_fail() {
 sc_empty="$tmp/sc-empty"
 init_repo "$sc_empty"
 printf 'hello\n' >"$sc_empty/README.md"
-commit_all "$sc_empty"
+stage_all "$sc_empty"
 expect_fail "$sc_empty" "$shellcheck_bin" "no tracked shell scripts" "shellcheck fails closed when empty"
 
 sc_good="$tmp/sc-good"
@@ -73,14 +73,14 @@ cat >"$sc_good/.agents/skills/demo/scripts/helper.py" <<'EOF'
 #!/usr/bin/env python3
 print("not shell")
 EOF
-commit_all "$sc_good"
+stage_all "$sc_good"
 expect_pass "$sc_good" "$shellcheck_bin" "shellcheck accepts clean scripts and ignores python"
 
 cat >"$sc_good/.githooks/pre-push" <<'EOF'
 #!/bin/sh
 echo $1
 EOF
-commit_all "$sc_good"
+stage_all "$sc_good"
 expect_fail "$sc_good" "$shellcheck_bin" "SC2086" "shellcheck catches extensionless hook defect"
 
 cat >"$sc_good/.githooks/pre-push" <<'EOF'
@@ -92,7 +92,7 @@ cat >"$sc_good/.agents/skills/demo/scripts/run" <<'EOF'
 #!/usr/bin/env bash
 echo $1
 EOF
-commit_all "$sc_good"
+stage_all "$sc_good"
 expect_fail "$sc_good" "$shellcheck_bin" "SC2086" "shellcheck catches env-bash extensionless script defect"
 
 pp_empty="$tmp/pp-empty"
@@ -110,7 +110,7 @@ cat >"$pp_ok/docs.md" <<EOF
 Placeholders: ${u_root}/<name>/project ${h_root}/<user>/repo file://${u_root}/<name>/x ${u_root}/\$USER/work ${h_root}/\${USER}/work ${win_root}\\<name>\\proj ${win_root}\\%USERNAME%\\proj
 Nested: \$RUN/sandbox${h_root}/.codex <parent>${h_root}/.codex "${h_root}/.codex" https://example.test${h_root}/docs
 EOF
-commit_all "$pp_ok"
+stage_all "$pp_ok"
 expect_pass "$pp_ok" "$private_paths_bin" "private-paths allows placeholders and nested home paths"
 
 for sample in \
@@ -133,6 +133,6 @@ do
 	rm -rf "$pp_bad"
 	init_repo "$pp_bad"
 	printf 'header\nleaked: %s\n' "$sample" >"$pp_bad/leak.txt"
-	commit_all "$pp_bad"
+	stage_all "$pp_bad"
 	expect_fail "$pp_bad" "$private_paths_bin" "leak.txt:2:" "private-paths catches $sample"
 done
