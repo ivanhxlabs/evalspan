@@ -261,7 +261,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 				EffortSource *string   `json:"effortSource"`
 				DeniedReads  *[]string `json:"deniedReads"`
 			}
-			if err := strictjson.DecodeOpen(summary.Settings.Details, &details); err != nil {
+			if err := strictjson.Decode(summary.Settings.Details, &details); err != nil {
 				readErr = errors.Join(readErr, fmt.Errorf("invalid Claude Code settings details: %w", err))
 			} else {
 				if t.Effort != nil {
