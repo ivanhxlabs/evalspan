@@ -1,39 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 
-repo_root=$(cd "$(dirname "$0")/../.." && pwd -P)
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
-
-real_testcheck="$tmp/testcheck-bin"
-(cd "$repo_root" && go build -o "$real_testcheck" ./tools/ci/testcheck)
-
-run_testcheck() {
-	"$real_testcheck" "$@" >"$tmp/out" 2>"$tmp/err"
-}
-
-expect_pass() {
-	label=$1
-	shift
-	if ! run_testcheck "$@"; then
-		printf 'expected pass (%s), got failure:\nstdout:\n%s\nstderr:\n%s\n' "$label" "$(cat "$tmp/out")" "$(cat "$tmp/err")" >&2
-		exit 1
-	fi
-}
-
-expect_fail() {
-	label=$1
-	want=$2
-	shift 2
-	if run_testcheck "$@"; then
-		printf 'expected failure (%s), got pass:\nstdout:\n%s\n' "$label" "$(cat "$tmp/out")" >&2
-		exit 1
-	fi
-	if ! LC_ALL=C grep -aFq -- "$want" "$tmp/out" "$tmp/err"; then
-		printf 'failure (%s) did not mention %q:\nstdout:\n%s\nstderr:\n%s\n' "$label" "$want" "$(cat "$tmp/out")" "$(cat "$tmp/err")" >&2
-		exit 1
-	fi
-}
+# shellcheck source=testcheck-controls-lib.sh
+. "$(dirname "$0")/testcheck-controls-lib.sh"
 
 emit_event() {
 	printf '{"Package":"github.com/ivanhxlabs/evalspan/e2e","Test":%s,"Action":%s,"Output":%s}\n' "$1" "$2" "$3"

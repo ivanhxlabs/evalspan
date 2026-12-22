@@ -56,6 +56,8 @@ jobs:
         run: tools/ci/lint.sh
       - name: Check static invariant controls
         run: tools/ci/invariants-controls.sh
+      - name: Install zsh for test driver controls
+        run: sudo apt-get install -y --no-install-recommends zsh
       - name: Check test selection and nightly reporting controls
         run: tools/ci/test-controls.sh
       - name: Check local pre-handoff gate controls

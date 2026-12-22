@@ -2,8 +2,8 @@ package main
 
 import (
 	"bufio"
-	"bytes"
-	"encoding/json"
+	"encoding/json/jsontext"
+	"encoding/json/v2"
 	"errors"
 	"flag"
 	"fmt"
@@ -80,12 +80,15 @@ var modes = map[string]modePolicy{
 var skipLine = regexp.MustCompile(`^[^[:space:]:]+\.go:[0-9]+: (.+)$`)
 
 type testEvent struct {
-	Package    string   `json:"Package"`
-	Test       string   `json:"Test"`
-	Action     string   `json:"Action"`
-	Elapsed    *float64 `json:"Elapsed"`
-	Output     string   `json:"Output"`
-	OutputType string   `json:"OutputType"`
+	Time        string   `json:"Time"`
+	ImportPath  string   `json:"ImportPath"`
+	FailedBuild string   `json:"FailedBuild"`
+	Package     string   `json:"Package"`
+	Test        string   `json:"Test"`
+	Action      string   `json:"Action"`
+	Elapsed     *float64 `json:"Elapsed"`
+	Output      string   `json:"Output"`
+	OutputType  string   `json:"OutputType"`
 }
 
 type testKey struct {
@@ -190,7 +193,7 @@ func forEachEvent(path string, fn func(testEvent) error) error {
 		}
 		if line != "" {
 			var ev testEvent
-			if err := json.Unmarshal([]byte(line), &ev); err != nil {
+			if err := json.Unmarshal([]byte(line), &ev, json.RejectUnknownMembers(true)); err != nil {
 				return fmt.Errorf("invalid test event on line %d: %w", lineNo, err)
 			}
 			if ev.Action == "" {
@@ -358,28 +361,20 @@ func finishHosted(policy modePolicy, required []string, terminal map[testKey]str
 	testCount := 0
 	for _, ev := range results {
 		if ev.Test != "" {
-			line, err := formatCITest(ev)
+			line, err := json.Marshal([]any{ev.Package, ev.Test, ev.Action, ev.Elapsed}, jsontext.EscapeForJS(true))
 			if err != nil {
 				return err
 			}
-			fmt.Printf("CI_TEST %s\n", line)
+			if _, err := fmt.Printf("CI_TEST %s\n", line); err != nil {
+				return err
+			}
 			testCount++
-		} else {
-			fmt.Printf("%s %s %ss\n", ev.Action, ev.Package, formatElapsed(ev.Elapsed))
+		} else if _, err := fmt.Printf("%s %s %ss\n", ev.Action, ev.Package, formatElapsed(ev.Elapsed)); err != nil {
+			return err
 		}
 	}
-	fmt.Printf("CI_COUNT %d\n", testCount)
-	return nil
-}
-
-func formatCITest(ev testEvent) (string, error) {
-	var buf bytes.Buffer
-	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
-	if err := enc.Encode([]any{ev.Package, ev.Test, ev.Action, ev.Elapsed}); err != nil {
-		return "", err
-	}
-	return strings.TrimSuffix(buf.String(), "\n"), nil
+	_, err := fmt.Printf("CI_COUNT %d\n", testCount)
+	return err
 }
 
 func formatElapsed(elapsed *float64) string {

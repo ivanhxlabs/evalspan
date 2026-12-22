@@ -1,39 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 
-repo_root=$(cd "$(dirname "$0")/../.." && pwd -P)
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
-
-real_testcheck="$tmp/testcheck-bin"
-(cd "$repo_root" && go build -o "$real_testcheck" ./tools/ci/testcheck)
-
-run_testcheck() {
-	"$real_testcheck" "$@" >"$tmp/out" 2>"$tmp/err"
-}
-
-expect_pass() {
-	label=$1
-	shift
-	if ! run_testcheck "$@"; then
-		printf 'expected pass (%s), got failure:\nstdout:\n%s\nstderr:\n%s\n' "$label" "$(cat "$tmp/out")" "$(cat "$tmp/err")" >&2
-		exit 1
-	fi
-}
-
-expect_fail() {
-	label=$1
-	want=$2
-	shift 2
-	if run_testcheck "$@"; then
-		printf 'expected failure (%s), got pass:\nstdout:\n%s\n' "$label" "$(cat "$tmp/out")" >&2
-		exit 1
-	fi
-	if ! LC_ALL=C grep -aFq -- "$want" "$tmp/out" "$tmp/err"; then
-		printf 'failure (%s) did not mention %q:\nstdout:\n%s\nstderr:\n%s\n' "$label" "$want" "$(cat "$tmp/out")" "$(cat "$tmp/err")" >&2
-		exit 1
-	fi
-}
+# shellcheck source=testcheck-controls-lib.sh
+. "$(dirname "$0")/testcheck-controls-lib.sh"
 
 emit_event() {
 	printf '{"Package":%s,"Test":%s,"Action":%s,"Output":%s,"Elapsed":1}\n' "$1" "$2" "$3" "$4"
@@ -94,6 +63,22 @@ grep -Fxq 'skip github.com/ivanhxlabs/evalspan/tools/comments 0s' "$tmp/out"
 grep -Fxq 'CI_TEST ["github.com/ivanhxlabs/evalspan/e2e","TestInterruptedTrialCleansUpBeforeExiting","pass",1]' "$tmp/out"
 grep -Fxq 'pass github.com/ivanhxlabs/evalspan/e2e 0.01s' "$tmp/out"
 grep -Fxq 'CI_COUNT 1' "$tmp/out"
+status=0
+"$real_testcheck" --mode focused --focus "$tmp/focus" "$tmp/events" 1</dev/null 2>"$tmp/err" || status=$?
+if [ "$status" -ne 1 ] || [ ! -s "$tmp/err" ]; then
+	echo 'expected hosted output to fail with read-only stdout' >&2
+	exit 1
+fi
+
+for fields in '"action":"pass"' '"Action":"fail","action":"pass"' '"Action":"pass","action":"fail"' '"Action":"fail","Action":"pass"' '"Action":"pass","Test":"TestInterruptedTrialCleansUpBeforeExiting"'; do
+	printf '{"Package":"github.com/ivanhxlabs/evalspan/e2e","Test":"TestInterruptedTrialCleansUpBeforeExiting",%s}\n' "$fields" >"$tmp/bad-fields"
+	status=0
+	run_testcheck --mode focused --focus "$tmp/focus" "$tmp/bad-fields" || status=$?
+	if [ "$status" -ne 1 ] || [ -s "$tmp/out" ] || [ ! -s "$tmp/err" ]; then
+		printf 'expected invalid fields to fail without results: %s (status %s)\n' "$fields" "$status" >&2
+		exit 1
+	fi
+done
 
 printf '%s\n' TestTerminalTimeouts >>"$tmp/focus"
 expect_fail "focused missing second test" "missing race tests" --mode focused --focus "$tmp/focus" "$tmp/events"
@@ -284,14 +269,15 @@ for mode in focused short full race; do
 done
 
 {
-	printf '{"Action":"output","Output":"hosted line\\n"}\n'
-	printf '{"Action":"build-output","Output":"hosted compile err\\n"}\n'
+	printf '{"Time":"2026-01-01T00:00:00Z","Action":"output","Output":"hosted line\\n"}\n'
+	printf '{"ImportPath":"example.org/demo","Action":"build-output","Output":"hosted compile err\\n"}\n'
+	printf '{"Package":"example.org/demo","Action":"fail","FailedBuild":"example.org/demo"}\n'
 } >"$tmp/dump-src"
 expect_pass "dump-output prints output" --dump-output "$tmp/dump-src"
 grep -Fxq 'hosted line' "$tmp/out"
 grep -Fxq 'hosted compile err' "$tmp/out"
 printf '{bad\n' >>"$tmp/dump-src"
-expect_fail "dump-output rejects bad json" "invalid test event on line 3" --dump-output "$tmp/dump-src"
+expect_fail "dump-output rejects bad json" "invalid test event on line 4" --dump-output "$tmp/dump-src"
 
 test_script="$repo_root/tools/ci/test.sh"
 test_lib="$repo_root/tools/ci/test-lib.sh"
@@ -314,7 +300,7 @@ setup_fake_hosted() {
 	cp "$test_script" "$fake_repo/tools/ci/test.sh"
 	cp "$test_lib" "$fake_repo/tools/ci/test-lib.sh"
 	chmod +x "$fake_repo/tools/ci/test.sh"
-	printf '\nTestAlpha\n\nTestBeta\n\n' >"$fake_repo/tools/ci/race-tests.txt"
+	printf '\n TestAlpha\t\n  \n\tTestBeta \n\n' >"$fake_repo/tools/ci/race-tests.txt"
 
 	for b in evalspan scripted-adapter fake-model; do
 		printf '#!/bin/sh\nexit 0\n' >"$fake_runner/bin/$b"
@@ -403,6 +389,13 @@ grep -Fxq 'pass github.com/ivanhxlabs/evalspan/e2e 0.75s' "$tmp/hosted.out"
 grep -Fxq 'CI_COUNT 2' "$tmp/hosted.out"
 assert_hosted_tmp_cleaned "focused pass"
 
+setup_fake_hosted closed-stdout
+if run_fake_hosted /bin/sh -c 'exec "$@" >&-' sh "$fake_repo/tools/ci/test.sh" focused; then
+	echo 'expected hosted driver to fail with closed stdout' >&2
+	exit 1
+fi
+assert_hosted_tmp_cleaned "closed stdout"
+
 setup_fake_hosted custom-focus
 printf 'TestGamma\n' >"$tmp/custom-focus.txt"
 printf '{"Package":"github.com/ivanhxlabs/evalspan/e2e","Test":"TestGamma","Action":"pass","Elapsed":0.2}\n' >"$tmp/gamma-events"
@@ -431,6 +424,18 @@ if run_fake_hosted "$fake_repo/tools/ci/test.sh" focused "$tmp/blank-focus.txt";
 	exit 1
 fi
 grep -Fq 'empty race selection' "$tmp/hosted.err"
+
+setup_fake_hosted partial-focus
+printf '#!/bin/sh\necho TestAlpha\nexit 9\n' >"$fake_bin/awk"
+chmod +x "$fake_bin/awk"
+status=0
+run_fake_hosted "$fake_repo/tools/ci/test.sh" focused || status=$?
+test_status=0
+grep -Fq 'go test' "$fake_log" || test_status=$?
+if [ "$status" -ne 9 ] || [ "$test_status" -ne 1 ]; then
+	echo 'expected focus processing failure to stop the driver before go test' >&2
+	exit 1
+fi
 
 setup_fake_hosted focused-no-race
 if run_fake_hosted FAKE_NO_RACE=1 "$fake_repo/tools/ci/test.sh" focused; then

@@ -46,7 +46,16 @@ ci_focus_pattern() {
 		echo "missing race test selection: $ci_focus_file" >&2
 		return 1
 	fi
-	ci_pattern=$(sed 's/^[[:space:]]*//; s/[[:space:]]*$//' "$ci_focus_file" | grep -v '^$' | paste -sd '|' - || true)
+	ci_pattern=$(awk '
+		{
+			sub(/^[[:space:]]+/, "")
+			sub(/[[:space:]]+$/, "")
+		}
+		length($0) {
+			printf "%s%s", separator, $0
+			separator = "|"
+		}
+	' <"$ci_focus_file") || return "$?"
 	if [ -z "$ci_pattern" ]; then
 		echo 'empty race selection' >&2
 		return 1
@@ -71,7 +80,7 @@ ci_run_go_test() {
 		set -- "$@" -race -timeout=15m
 		;;
 	focused|local-focused)
-		ci_pattern=$(ci_focus_pattern "$ci_focus")
+		ci_pattern=$(ci_focus_pattern "$ci_focus") || return "$?"
 		export CGO_ENABLED=1
 		set -- "$@" -race -timeout=15m -run "^($ci_pattern)$"
 		;;
