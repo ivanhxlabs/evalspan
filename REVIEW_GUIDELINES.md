@@ -2,7 +2,7 @@
 
 EvalSpan is a local Go CLI that runs a maintainer's cases for skills and agents through installed harnesses and reports what the evidence supports. It has no web server, database, account system, login flow, or telemetry. Apply EvalSpan's threat model and invariants below instead of generic web-application review checklists.
 
-These guidelines apply to implementing agents, reviewing agents, and independent or cross-model reviews. Keep findings direct and brief, with no praise or filler. Name the [first-release spec](docs/first-release-spec.md) section, [GLOSSARY.md](GLOSSARY.md) term, ADR, or [AGENTS.md](AGENTS.md) rule behind each finding, and say explicitly when a finding is a guess.
+These guidelines apply to implementing agents, reviewing agents, and independent or cross-model reviews. The review workflow is harness-agnostic: implement with one agent and model, review in a fresh context with an independent model against these guidelines (with a second independent model pass on high-risk isolation or grading changes), and rely on GitHub Actions CI for all deterministic checks. Keep findings direct and brief, with no praise or filler. Name the [first-release spec](docs/first-release-spec.md) section, [GLOSSARY.md](GLOSSARY.md) term, ADR, or [AGENTS.md](AGENTS.md) rule behind each finding, and say explicitly when a finding is a guess.
 
 ## Threat model and adversarial lens
 
