@@ -41,6 +41,42 @@ var requiredHarness = map[string]string{
 	"TestPiSimultaneousRefresh":                                "pi",
 }
 
+type modePolicy struct {
+	local        bool
+	needsFocus   bool
+	allowedSkips map[string]string
+	requireSetup string
+}
+
+var modes = map[string]modePolicy{
+	"local-focused": {
+		local:      true,
+		needsFocus: true,
+	},
+	"focused": {
+		needsFocus: true,
+	},
+	"short": {
+		allowedSkips: map[string]string{
+			homeOwnerTest:    homeSkipReason,
+			setupTimeoutTest: setupSkipReason,
+		},
+		requireSetup: "skip",
+	},
+	"full": {
+		allowedSkips: map[string]string{
+			homeOwnerTest: homeSkipReason,
+		},
+		requireSetup: "pass",
+	},
+	"race": {
+		allowedSkips: map[string]string{
+			homeOwnerTest: homeSkipReason,
+		},
+		requireSetup: "pass",
+	},
+}
+
 var skipLine = regexp.MustCompile(`^[^[:space:]:]+\.go:[0-9]+: (.+)$`)
 
 type testEvent struct {
@@ -55,6 +91,57 @@ type testEvent struct {
 type testKey struct {
 	pkg  string
 	test string
+}
+
+type localTracker struct {
+	allowed        []string
+	skippedParents map[string]bool
+	usedHarnesses  map[string]bool
+}
+
+func (l *localTracker) checkSkip(ev testEvent, output string, match []string) error {
+	parent, _, _ := strings.Cut(ev.Test, "/")
+	harness := requiredHarness[parent]
+	if !slices.Contains(l.allowed, harness) || match == nil || match[1] != absentSkipReasons[harness] {
+		return unexpectedSkipError(ev.Package, ev.Test, output)
+	}
+	l.skippedParents[parent] = true
+	l.usedHarnesses[harness] = true
+	return nil
+}
+
+func (l *localTracker) finish(required []string, terminal map[testKey]string) error {
+	var missing, passed, skipped []string
+	for _, req := range required {
+		if terminal[testKey{pkg: e2ePackage, test: req}] == "" {
+			missing = append(missing, req)
+		} else if l.skippedParents[req] {
+			skipped = append(skipped, req)
+		} else {
+			passed = append(passed, req)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("missing race tests: %s", strings.Join(missing, ", "))
+	}
+	if len(passed) == 0 {
+		return errors.New("no focused race tests passed")
+	}
+
+	if len(skipped) == 0 {
+		fmt.Printf("focused race tests: %d passed, 0 skipped\n", len(passed))
+		return nil
+	}
+	harnesses := make([]string, 0, len(l.usedHarnesses))
+	for h := range l.usedHarnesses {
+		harnesses = append(harnesses, h)
+	}
+	slices.Sort(harnesses)
+	fmt.Printf("focused race tests: %d passed, %d skipped (absent local harnesses: %s)\n", len(passed), len(skipped), strings.Join(harnesses, ", "))
+	for _, name := range skipped {
+		fmt.Printf("skipped: %s\n", name)
+	}
+	return nil
 }
 
 func main() {
@@ -130,30 +217,32 @@ func dump(eventsPath string) error {
 }
 
 func verify(mode, focusPath, allowAbsentArg, eventsPath string) error {
-	switch mode {
-	case "local-focused", "focused", "short", "full", "race":
-	default:
+	policy, ok := modes[mode]
+	if !ok {
 		return fmt.Errorf("unknown test mode: %q", mode)
 	}
 
-	if mode != "local-focused" && strings.TrimSpace(allowAbsentArg) != "" {
-		return fmt.Errorf("--allow-absent is only valid in local-focused mode, not %s", mode)
-	}
-
-	var allowed []string
-	var err error
-	if mode == "local-focused" {
-		allowed, err = parseAllowAbsent(allowAbsentArg)
+	var local *localTracker
+	if policy.local {
+		allowed, err := parseAllowAbsent(allowAbsentArg)
 		if err != nil {
 			return err
 		}
+		local = &localTracker{
+			allowed:        allowed,
+			skippedParents: map[string]bool{},
+			usedHarnesses:  map[string]bool{},
+		}
+	} else if strings.TrimSpace(allowAbsentArg) != "" {
+		return fmt.Errorf("--allow-absent is only valid in local-focused mode, not %s", mode)
 	}
 
 	var required []string
-	if mode == "local-focused" || mode == "focused" {
+	if policy.needsFocus {
 		if focusPath == "" {
 			return errors.New("missing --focus path")
 		}
+		var err error
 		required, err = readFocus(focusPath)
 		if err != nil {
 			return err
@@ -164,13 +253,11 @@ func verify(mode, focusPath, allowAbsentArg, eventsPath string) error {
 
 	terminal := map[testKey]string{}
 	pkgTerminal := map[string]string{}
-	skippedParents := map[string]bool{}
-	usedHarnesses := map[string]bool{}
 	outputs := map[testKey][]string{}
 	var results []testEvent
 	eventCount := 0
 
-	err = forEachEvent(eventsPath, func(ev testEvent) error {
+	err := forEachEvent(eventsPath, func(ev testEvent) error {
 		eventCount++
 		if strings.Contains(ev.Output, "WARNING: DATA RACE") {
 			return fmt.Errorf("detected WARNING: DATA RACE in %s %s", ev.Package, ev.Test)
@@ -208,7 +295,7 @@ func verify(mode, focusPath, allowAbsentArg, eventsPath string) error {
 			terminal[key] = ev.Action
 			if ev.Action == "skip" {
 				output := strings.TrimSpace(strings.Join(outputs[key], ""))
-				if err := checkSkip(mode, ev, output, allowed, skippedParents, usedHarnesses); err != nil {
+				if err := checkSkip(policy, local, ev, output); err != nil {
 					return err
 				}
 			}
@@ -224,81 +311,29 @@ func verify(mode, focusPath, allowAbsentArg, eventsPath string) error {
 		return errors.New("empty test event stream")
 	}
 
-	if mode == "local-focused" {
-		return finishLocalFocused(required, terminal, skippedParents, usedHarnesses)
+	if local != nil {
+		return local.finish(required, terminal)
 	}
-	return finishHosted(mode, required, terminal, results)
+	return finishHosted(policy, required, terminal, results)
 }
 
-func checkSkip(mode string, ev testEvent, output string, allowed []string, skippedParents, usedHarnesses map[string]bool) error {
-	match := skipLine.FindStringSubmatch(output)
+func checkSkip(policy modePolicy, local *localTracker, ev testEvent, output string) error {
 	if ev.Package != e2ePackage {
 		return unexpectedSkipError(ev.Package, ev.Test, output)
 	}
-	switch mode {
-	case "local-focused":
-		parent, _, _ := strings.Cut(ev.Test, "/")
-		harness := requiredHarness[parent]
-		if !slices.Contains(allowed, harness) || match == nil || match[1] != absentSkipReasons[harness] {
-			return unexpectedSkipError(ev.Package, ev.Test, output)
-		}
-		skippedParents[parent] = true
-		usedHarnesses[harness] = true
-		return nil
-	case "focused":
+	match := skipLine.FindStringSubmatch(output)
+	if local != nil {
+		return local.checkSkip(ev, output, match)
+	}
+	wantReason, ok := policy.allowedSkips[ev.Test]
+	if !ok || match == nil || match[1] != wantReason {
 		return unexpectedSkipError(ev.Package, ev.Test, output)
-	case "short":
-		if match != nil && ((ev.Test == homeOwnerTest && match[1] == homeSkipReason) || (ev.Test == setupTimeoutTest && match[1] == setupSkipReason)) {
-			return nil
-		}
-		return unexpectedSkipError(ev.Package, ev.Test, output)
-	case "full", "race":
-		if match != nil && ev.Test == homeOwnerTest && match[1] == homeSkipReason {
-			return nil
-		}
-		return unexpectedSkipError(ev.Package, ev.Test, output)
-	default:
-		return unexpectedSkipError(ev.Package, ev.Test, output)
-	}
-}
-
-func finishLocalFocused(required []string, terminal map[testKey]string, skippedParents, usedHarnesses map[string]bool) error {
-	var missing, passed, skipped []string
-	for _, req := range required {
-		if terminal[testKey{pkg: e2ePackage, test: req}] == "" {
-			missing = append(missing, req)
-		} else if skippedParents[req] {
-			skipped = append(skipped, req)
-		} else {
-			passed = append(passed, req)
-		}
-	}
-	if len(missing) > 0 {
-		return fmt.Errorf("missing race tests: %s", strings.Join(missing, ", "))
-	}
-	if len(passed) == 0 {
-		return errors.New("no focused race tests passed")
-	}
-
-	if len(skipped) == 0 {
-		fmt.Printf("focused race tests: %d passed, 0 skipped\n", len(passed))
-		return nil
-	}
-	harnesses := make([]string, 0, len(usedHarnesses))
-	for h := range usedHarnesses {
-		harnesses = append(harnesses, h)
-	}
-	slices.Sort(harnesses)
-	fmt.Printf("focused race tests: %d passed, %d skipped (absent local harnesses: %s)\n", len(passed), len(skipped), strings.Join(harnesses, ", "))
-	for _, name := range skipped {
-		fmt.Printf("skipped: %s\n", name)
 	}
 	return nil
 }
 
-func finishHosted(mode string, required []string, terminal map[testKey]string, results []testEvent) error {
-	switch mode {
-	case "focused":
+func finishHosted(policy modePolicy, required []string, terminal map[testKey]string, results []testEvent) error {
+	if policy.needsFocus {
 		var missing []string
 		for _, req := range required {
 			if terminal[testKey{pkg: e2ePackage, test: req}] != "pass" {
@@ -308,18 +343,14 @@ func finishHosted(mode string, required []string, terminal map[testKey]string, r
 		if len(missing) > 0 {
 			return fmt.Errorf("missing race tests: %s", strings.Join(missing, ", "))
 		}
-	case "short":
+	} else {
 		if terminal[testKey{pkg: e2ePackage, test: claudeOfflineTest}] != "pass" {
 			return errors.New("offline Claude check did not pass")
 		}
-		if terminal[testKey{pkg: e2ePackage, test: setupTimeoutTest}] != "skip" {
-			return errors.New("expected setup skip")
-		}
-	case "full", "race":
-		if terminal[testKey{pkg: e2ePackage, test: claudeOfflineTest}] != "pass" {
-			return errors.New("offline Claude check did not pass")
-		}
-		if terminal[testKey{pkg: e2ePackage, test: setupTimeoutTest}] != "pass" {
+		if terminal[testKey{pkg: e2ePackage, test: setupTimeoutTest}] != policy.requireSetup {
+			if policy.requireSetup == "skip" {
+				return errors.New("expected setup skip")
+			}
 			return errors.New("setup timeout did not pass")
 		}
 	}
