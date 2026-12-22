@@ -5,7 +5,7 @@ A maintainer or implementing agent runs one harness-agnostic `mise` task (`mise 
 ## Sub-features
 
 - `local-check-offline`: with the [tools and Go modules already installed](../../../../CONTRIBUTING.md#for-collaborators), `mise run check` succeeds offline from a clean checkout without sign-in or quota. Harness-independent focused tests must pass even if `claude`, `codex` and `pi` are absent.
-- `local-check-stages`: the task executes `tools/ci/lint.sh`, `golangci-lint run ./...`, and freshly built `-race` binaries (`evalspan`, `scripted-adapter`, `fake-model` checked with `go version -m`), failing closed on lint failures, `golangci-lint` failures, non-`-race` binaries, empty or incomplete `race-tests.txt` selections, unexpected skips or `WARNING: DATA RACE`, and cleaning up its temporary build directory.
+- `local-check-stages`: the task executes `tools/ci/lint.sh`, `golangci-lint run ./...`, and freshly built `-race` binaries (`evalspan`, `scripted-adapter`, `fake-model` checked with `go version -m`), failing closed on lint failures, `golangci-lint` failures, non-`-race` binaries, empty or incomplete `race-tests.txt` selections, unexpected skips in any package or `WARNING: DATA RACE`, and cleaning up its temporary build directory via the shared `tools/ci/test-lib.sh` helper and `tools/ci/testcheck` checker.
 - `local-check-docs`: `AGENTS.md` and `CONTRIBUTING.md` document `mise run check` as the pre-review / pre-push check without hardcoding any specific agent harness.
 
 ## How to get to it (user POV)
@@ -23,5 +23,5 @@ Preconditions: launch and doctor from the checkout being verified (`verify.sh la
 ## Gotchas
 
 - `tools/ci/lint.sh` runs `go run ./tools/comments`, which inspects tracked files via `git ls-files`. Stage new files before running `mise run check` on uncommitted work.
-- `mise run check` builds `-race` binaries with `CGO_ENABLED=1` and runs the offline focused race tests; when `claude`, `codex` or `pi` are absent locally, only tests listed for that harness in `tools/racecheck/main.go` may skip with its exact installation message. Each selected parent must still have its own result.
+- `mise run check` builds `-race` binaries with `CGO_ENABLED=1` and runs the offline focused race tests; when `claude`, `codex` or `pi` are absent locally, only tests listed for that harness in `tools/ci/testcheck/main.go` may skip with its exact installation message. Each selected parent must still have its own result, and skips in any other package are rejected.
 - In a sandboxed shell that restricts reads under `~/.local/share/mise`, `mise` needs read access to its installed toolchains to resolve `go` and `golangci-lint`.
