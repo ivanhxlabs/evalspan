@@ -72,13 +72,12 @@ func NewRegex(o RegexOptions) (Regex, error) {
 		return Regex{}, fmt.Errorf("match %q must be contains, not_contains or count:N", match)
 	}
 	r.Expected = r.expected()
-	start := time.Now()
-	re, err := r.compile()
+	re, prep, err := prepareJSRegex(r.Pattern, r.Flags)
 	if err != nil {
 		return Regex{}, err
 	}
 	r.compiled = re
-	r.preparation = time.Since(start)
+	r.preparation = prep
 	return r, nil
 }
 
@@ -114,8 +113,13 @@ func (r Regex) expected() string {
 	}
 }
 
-func (r Regex) compile() (*regexp2.Regexp, error) {
-	return compileJSRegex(r.Pattern, r.Flags)
+func prepareJSRegex(pattern, flags string) (*regexp2.Regexp, time.Duration, error) {
+	start := time.Now()
+	re, err := compileJSRegex(pattern, flags)
+	if err != nil {
+		return nil, 0, err
+	}
+	return re, time.Since(start), nil
 }
 
 func compileJSRegex(pattern, flags string) (*regexp2.Regexp, error) {
@@ -198,16 +202,18 @@ func (r Regex) decideTrace(ev Evidence) Decision {
 		}
 		return Decision{Outcome: Passed, Matches: &n, Seen: seen, Reason: "the pattern wasn't found in the trace, as required"}
 	default:
+		reason := fmt.Sprintf("the pattern was found %d times in the trace, and exactly %d were required", n, r.count)
 		if n > r.count {
-			return Decision{Outcome: Failed, Matches: &n, Seen: seen, Reason: fmt.Sprintf("the pattern was found %d times in the trace, and exactly %d were required", n, r.count)}
+			return Decision{Outcome: Failed, Matches: &n, Seen: seen, Reason: reason}
 		}
 		if !covOK {
 			return Decision{Outcome: Inconclusive, Seen: seen, Reason: fmt.Sprintf("the pattern was found %d times in the trace (need %d), and coverage is missing: %s", n, r.count, covReason)}
 		}
+		outcome := Failed
 		if n == r.count {
-			return Decision{Outcome: Passed, Matches: &n, Seen: seen, Reason: fmt.Sprintf("the pattern was found %d times in the trace, and exactly %d were required", n, r.count)}
+			outcome = Passed
 		}
-		return Decision{Outcome: Failed, Matches: &n, Seen: seen, Reason: fmt.Sprintf("the pattern was found %d times in the trace, and exactly %d were required", n, r.count)}
+		return Decision{Outcome: outcome, Matches: &n, Seen: seen, Reason: reason}
 	}
 }
 

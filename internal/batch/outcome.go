@@ -171,9 +171,9 @@ func (t Trial) supports(f Finding) bool {
 	case check.Passed, check.Failed:
 		return true
 	case check.GraderError:
-		return f.Type == "regex" || f.Type == "tool_used" || f.Type == "tool_order"
+		return f.Type != "file_exists"
 	case check.Inconclusive:
-		return t.Status == SetAside || f.Type == "regex" || f.Type == "tool_used" || f.Type == "tool_order"
+		return t.Status == SetAside || f.Type != "file_exists"
 	default:
 		return false
 	}

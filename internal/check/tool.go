@@ -15,6 +15,8 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/events"
 )
 
+const ResultSucceeded = "succeeded"
+
 type ToolMatcher struct {
 	Tool       string `json:"tool"`
 	InputMatch string `json:"input_match,omitempty"`
@@ -29,20 +31,19 @@ func NewToolMatcher(tool string, inputMatch *string, result string) (ToolMatcher
 	if strings.TrimSpace(tool) == "" {
 		return ToolMatcher{}, errors.New(`needs a nonblank "tool"`)
 	}
-	if result != "" && result != "succeeded" {
-		return ToolMatcher{}, fmt.Errorf(`"result" must be "succeeded", not %q`, result)
+	if result != "" && result != ResultSucceeded {
+		return ToolMatcher{}, fmt.Errorf(`"result" must be %q, not %q`, ResultSucceeded, result)
 	}
 	m := ToolMatcher{Tool: tool, Result: result}
 	if inputMatch != nil {
 		m.hasInputMatch = true
 		m.InputMatch = *inputMatch
-		start := time.Now()
-		re, err := compileJSRegex(*inputMatch, "")
+		re, prep, err := prepareJSRegex(*inputMatch, "")
 		if err != nil {
 			return ToolMatcher{}, fmt.Errorf("input_match: %w", err)
 		}
 		m.compiled = re
-		m.preparation = time.Since(start)
+		m.preparation = prep
 	}
 	return m, nil
 }
@@ -56,7 +57,7 @@ func (m ToolMatcher) describe() string {
 		b.WriteString(m.InputMatch)
 		b.WriteString("/")
 	}
-	if m.Result == "succeeded" {
+	if m.Result == ResultSucceeded {
 		b.WriteString(" with a succeeded result")
 	}
 	return b.String()
@@ -133,7 +134,7 @@ func NewToolOrder(name, category string, before, after ToolMatcher) ToolOrder {
 		Before: before,
 		After:  after,
 	}
-	if before.Result == "succeeded" {
+	if before.Result == ResultSucceeded {
 		t.Expected = fmt.Sprintf("the first %s's succeeded result precedes the first %s", before.describe(), after.describe())
 	} else {
 		t.Expected = fmt.Sprintf("the first %s precedes the first %s", before.describe(), after.describe())
@@ -175,7 +176,7 @@ func (m ToolMatcher) evaluate(req events.Request, results []events.Result, refus
 	}
 	var resSeq int
 	resultUncertain := ""
-	if m.Result == "succeeded" {
+	if m.Result == ResultSucceeded {
 		st, seq, reason := resolveResult(req, results)
 		switch st {
 		case resultFailed:
@@ -201,7 +202,7 @@ func (m ToolMatcher) evaluate(req events.Request, results []events.Result, refus
 				return matchNo, matchedReq{}, err
 			}
 			if n == 0 {
-				if req.InputPartial {
+				if req.HasMissingInput() {
 					inputUncertain = missingInputReason(req)
 				} else {
 					return matchNo, matchedReq{}, nil
@@ -220,10 +221,7 @@ func (m ToolMatcher) evaluate(req events.Request, results []events.Result, refus
 }
 
 func missingInputReason(req events.Request) string {
-	if len(req.MissingInput) > 0 {
-		return fmt.Sprintf("part of the request input was missing (%s), so input_match couldn't rule it out", strings.Join(req.MissingInput, ", "))
-	}
-	return "part of the request input was missing, so input_match couldn't rule it out"
+	return fmt.Sprintf("part of the request input was missing (%s), so input_match couldn't rule it out", strings.Join(req.MissingInput, ", "))
 }
 
 func resolveResult(req events.Request, results []events.Result) (resultState, int, string) {
@@ -243,7 +241,7 @@ func resolveResult(req events.Request, results []events.Result) (resultState, in
 			return resultUnknown, 0, fmt.Sprintf("request %q has a result with missing status", *req.ID)
 		}
 		switch *res.Status {
-		case "succeeded":
+		case ResultSucceeded:
 			if !sawSucceeded {
 				firstSucceeded = res.Seq
 			}
@@ -274,18 +272,28 @@ func refusedSet(refusals []events.Refusal) map[string]bool {
 	return out
 }
 
-func (t ToolUsed) Decide(ev Evidence) Decision {
+func checkToolCapabilities(ev Evidence, needsDelegation, needsResults bool, subject string) *Decision {
 	if !ev.HasCapability(Requests) {
-		return Decision{Outcome: Inconclusive, Seen: "no requests capability", Reason: "the adapter doesn't claim the requests capability, so tool requests can't decide this check"}
+		return &Decision{Outcome: Inconclusive, Seen: "no requests capability", Reason: "the adapter doesn't claim the requests capability, so " + subject + " can't decide this check"}
 	}
-	if t.Tool == "Agent" && !ev.HasCapability(Delegation) {
-		return Decision{Outcome: Inconclusive, Seen: "no delegation capability", Reason: `the adapter doesn't claim the delegation capability, which tool "Agent" needs`}
+	if needsDelegation && !ev.HasCapability(Delegation) {
+		return &Decision{Outcome: Inconclusive, Seen: "no delegation capability", Reason: `the adapter doesn't claim the delegation capability, which tool "Agent" needs`}
 	}
-	if t.Result == "succeeded" && !ev.HasCapability(Results) {
-		return Decision{Outcome: Inconclusive, Seen: "no results capability", Reason: `the adapter doesn't claim the results capability, which "result": "succeeded" needs`}
+	if needsResults && !ev.HasCapability(Results) {
+		return &Decision{Outcome: Inconclusive, Seen: "no results capability", Reason: `the adapter doesn't claim the results capability, which "result": "succeeded" needs`}
+	}
+	return nil
+}
+
+func (t ToolUsed) Decide(ev Evidence) Decision {
+	if d := checkToolCapabilities(ev, t.Tool == "Agent", t.Result == ResultSucceeded, "tool requests"); d != nil {
+		return *d
+	}
+	deadline := time.Now().Add(regexTotalTime - t.preparation)
+	if t.hasInputMatch && time.Until(deadline) <= 0 {
+		return Decision{Outcome: GraderError, Seen: fmt.Sprintf("0 matching %s(s) before error", t.describe()), Reason: fmt.Sprintf("the pattern took longer than %s in total", regexTotalTime)}
 	}
 	refused := refusedSet(ev.Refusals)
-	deadline := time.Now().Add(regexTotalTime - t.preparation)
 	confirmed, uncertain, refusedConfirmed := 0, 0, 0
 	var uncertainReasons []string
 	for _, req := range ev.Requests {
@@ -366,15 +374,29 @@ func formatToolUsedSeen(t ToolUsed, confirmed, uncertain, refused int, invokedSk
 	return strings.Join(parts, "; ")
 }
 
+func findFirstMatch(m ToolMatcher, reqs []events.Request, results []events.Result, refused map[string]bool, deadline time.Time) (first, firstUncertain *matchedReq, err error) {
+	for _, req := range reqs {
+		state, mr, err := m.evaluate(req, results, refused, deadline)
+		if err != nil {
+			return nil, nil, err
+		}
+		switch state {
+		case matchYes:
+			copyMR := mr
+			return &copyMR, firstUncertain, nil
+		case matchUncertain:
+			if firstUncertain == nil {
+				copyMR := mr
+				firstUncertain = &copyMR
+			}
+		}
+	}
+	return nil, firstUncertain, nil
+}
+
 func (t ToolOrder) Decide(ev Evidence) Decision {
-	if !ev.HasCapability(Requests) {
-		return Decision{Outcome: Inconclusive, Seen: "no requests capability", Reason: "the adapter doesn't claim the requests capability, so tool order can't be decided"}
-	}
-	if (t.Before.Tool == "Agent" || t.After.Tool == "Agent") && !ev.HasCapability(Delegation) {
-		return Decision{Outcome: Inconclusive, Seen: "no delegation capability", Reason: `the adapter doesn't claim the delegation capability, which tool "Agent" needs`}
-	}
-	if (t.Before.Result == "succeeded" || t.After.Result == "succeeded") && !ev.HasCapability(Results) {
-		return Decision{Outcome: Inconclusive, Seen: "no results capability", Reason: `the adapter doesn't claim the results capability, which "result": "succeeded" needs`}
+	if d := checkToolCapabilities(ev, t.Before.Tool == "Agent" || t.After.Tool == "Agent", t.Before.Result == ResultSucceeded || t.After.Result == ResultSucceeded, "tool order"); d != nil {
+		return *d
 	}
 	if ok, reason := ev.toolCoverage(t.Before.Tool); !ok {
 		return Decision{Outcome: Inconclusive, Seen: "order undecided without coverage", Reason: "tool_order needs coverage for " + t.Before.Tool + ": " + reason}
@@ -384,58 +406,35 @@ func (t ToolOrder) Decide(ev Evidence) Decision {
 			return Decision{Outcome: Inconclusive, Seen: "order undecided without coverage", Reason: "tool_order needs coverage for " + t.After.Tool + ": " + reason}
 		}
 	}
-	refused := refusedSet(ev.Refusals)
 	deadline := time.Now().Add(regexTotalTime - t.Before.preparation - t.After.preparation)
+	if (t.Before.hasInputMatch || t.After.hasInputMatch) && time.Until(deadline) <= 0 {
+		return Decision{Outcome: GraderError, Seen: "tool_order errored before matching", Reason: fmt.Sprintf("the pattern took longer than %s in total", regexTotalTime)}
+	}
+	refused := refusedSet(ev.Refusals)
 
-	var firstBefore, firstAfter *matchedReq
-	var firstBeforeUncertain, firstAfterUncertain *matchedReq
-	for _, req := range ev.Requests {
-		if firstBefore == nil {
-			state, mr, err := t.Before.evaluate(req, ev.Results, refused, deadline)
-			if err != nil {
-				return Decision{Outcome: GraderError, Seen: "tool_order errored while matching before", Reason: err.Error()}
-			}
-			switch state {
-			case matchYes:
-				copyMR := mr
-				firstBefore = &copyMR
-			case matchUncertain:
-				if firstBeforeUncertain == nil {
-					copyMR := mr
-					firstBeforeUncertain = &copyMR
-				}
-			}
-		}
-		if firstAfter == nil {
-			state, mr, err := t.After.evaluate(req, ev.Results, refused, deadline)
-			if err != nil {
-				return Decision{Outcome: GraderError, Seen: "tool_order errored while matching after", Reason: err.Error()}
-			}
-			switch state {
-			case matchYes:
-				copyMR := mr
-				firstAfter = &copyMR
-			case matchUncertain:
-				if firstAfterUncertain == nil {
-					copyMR := mr
-					firstAfterUncertain = &copyMR
-				}
-			}
-		}
+	firstBefore, firstBeforeUncertain, err := findFirstMatch(t.Before, ev.Requests, ev.Results, refused, deadline)
+	if err != nil {
+		return Decision{Outcome: GraderError, Seen: "tool_order errored while matching before", Reason: err.Error()}
+	}
+	firstAfter, firstAfterUncertain, err := findFirstMatch(t.After, ev.Requests, ev.Results, refused, deadline)
+	if err != nil {
+		return Decision{Outcome: GraderError, Seen: "tool_order errored while matching after", Reason: err.Error()}
 	}
 
-	if firstBeforeUncertain != nil && (firstBefore == nil || firstBeforeUncertain.reqSeq < firstBefore.reqSeq) {
-		return Decision{
-			Outcome: Inconclusive,
-			Seen:    fmt.Sprintf("an earlier request before %s was undecided", t.Before.describe()),
-			Reason:  firstBeforeUncertain.reason,
-		}
-	}
-	if firstAfterUncertain != nil && (firstAfter == nil || firstAfterUncertain.reqSeq < firstAfter.reqSeq) {
-		return Decision{
-			Outcome: Inconclusive,
-			Seen:    fmt.Sprintf("an earlier request before %s was undecided", t.After.describe()),
-			Reason:  firstAfterUncertain.reason,
+	for _, pair := range []struct {
+		matcher   ToolMatcher
+		confirmed *matchedReq
+		uncertain *matchedReq
+	}{
+		{t.Before, firstBefore, firstBeforeUncertain},
+		{t.After, firstAfter, firstAfterUncertain},
+	} {
+		if pair.uncertain != nil && (pair.confirmed == nil || pair.uncertain.reqSeq < pair.confirmed.reqSeq) {
+			return Decision{
+				Outcome: Inconclusive,
+				Seen:    fmt.Sprintf("an earlier request before %s was undecided", pair.matcher.describe()),
+				Reason:  pair.uncertain.reason,
+			}
 		}
 	}
 
@@ -461,7 +460,7 @@ func (t ToolOrder) Decide(ev Evidence) Decision {
 	}
 
 	beforePos := firstBefore.reqSeq
-	if t.Before.Result == "succeeded" {
+	if t.Before.Result == ResultSucceeded {
 		beforePos = firstBefore.resultSeq
 	}
 	afterPos := firstAfter.reqSeq
@@ -473,11 +472,11 @@ func (t ToolOrder) Decide(ev Evidence) Decision {
 			Reason:  "the first matching before event preceded the first matching after request",
 		}
 	}
-	if t.Before.Result == "succeeded" && firstBefore.reqSeq < firstAfter.reqSeq {
+	if t.Before.Result == ResultSucceeded && firstBefore.reqSeq < firstAfter.reqSeq {
 		return Decision{
 			Outcome: Failed,
 			Seen:    seen,
-			Reason:  fmt.Sprintf("the first %s started before %s, but its succeeded result arrived at event %d after the %s request at event %d", t.Before.describe(), t.After.describe(), firstBefore.resultSeq, t.After.describe(), firstAfter.reqSeq),
+			Reason:  fmt.Sprintf("the first %s started before %s, but its succeeded result arrived at event %d after the %s at event %d", t.Before.describe(), t.After.describe(), firstBefore.resultSeq, t.After.describe(), firstAfter.reqSeq),
 		}
 	}
 	return Decision{
@@ -489,7 +488,7 @@ func (t ToolOrder) Decide(ev Evidence) Decision {
 
 func formatToolOrderSeen(t ToolOrder, before, after matchedReq) string {
 	bDesc := fmt.Sprintf("first %s at event %d", t.Before.describe(), before.reqSeq)
-	if t.Before.Result == "succeeded" {
+	if t.Before.Result == ResultSucceeded {
 		bDesc = fmt.Sprintf("first %s at event %d (succeeded at event %d)", t.Before.describe(), before.reqSeq, before.resultSeq)
 	}
 	if before.refused {

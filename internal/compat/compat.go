@@ -146,12 +146,7 @@ func CoverageForTrace(name string, saved *Record, current Identity) (bool, strin
 	if ok, reason := coverageBase(name, saved, current); !ok {
 		return false, reason
 	}
-	if !saved.Passed {
-		required := saved.Counts.Passed + saved.Counts.Failed
-		return false, fmt.Sprintf("the saved compatibility check for adapter %q failed (%d of %d required scenarios failed); run: %s",
-			name, saved.Counts.Failed, required, Command(name))
-	}
-	return true, ""
+	return coveragePassed(name, saved)
 }
 
 func CoverageForTool(name string, saved *Record, current Identity, tool string) (bool, string) {
@@ -189,6 +184,10 @@ func CoverageForTool(name string, saved *Record, current Identity, tool string) 
 				name, tool, strings.Join(failed, ", "), Command(name))
 		}
 	}
+	return coveragePassed(name, saved)
+}
+
+func coveragePassed(name string, saved *Record) (bool, string) {
 	if !saved.Passed {
 		required := saved.Counts.Passed + saved.Counts.Failed
 		return false, fmt.Sprintf("the saved compatibility check for adapter %q failed (%d of %d required scenarios failed); run: %s",

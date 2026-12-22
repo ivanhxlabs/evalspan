@@ -29,8 +29,6 @@ const (
 	Requests   Capability = "requests"
 	Results    Capability = "results"
 	Delegation Capability = "delegation"
-	Agents     Capability = "agents"
-	Coverage   Capability = "coverage"
 )
 
 type Base struct {
@@ -77,9 +75,6 @@ type Evidence struct {
 }
 
 func (e Evidence) HasCapability(c Capability) bool {
-	if e.Capabilities == nil {
-		return true
-	}
 	return e.Capabilities[c]
 }
 

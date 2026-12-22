@@ -107,9 +107,10 @@ type Request struct {
 	Input           json.RawMessage
 	EquivalentTool  *string
 	EquivalentInput json.RawMessage
-	InputPartial    bool
 	MissingInput    []string
 }
+
+func (r Request) HasMissingInput() bool { return len(r.MissingInput) > 0 }
 
 type Result struct {
 	Seq     int
@@ -317,14 +318,12 @@ func Read(r io.Reader) (Summary, error) {
 				if event.Equivalent.Missing != nil {
 					for _, m := range *event.Equivalent.Missing {
 						if m == "input" || strings.HasPrefix(m, "input.") {
-							r.InputPartial = true
 							r.MissingInput = append(r.MissingInput, m)
 						}
 					}
 				}
 			}
-			if missing["input"] && !r.InputPartial {
-				r.InputPartial = true
+			if missing["input"] && !r.HasMissingInput() {
 				r.MissingInput = append(r.MissingInput, "input")
 			}
 			summary.Requests = append(summary.Requests, r)

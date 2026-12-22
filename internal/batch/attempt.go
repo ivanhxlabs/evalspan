@@ -308,12 +308,9 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	if stderr.Truncated {
 		problems = append(problems, fmt.Sprintf("adapter stderr truncated at %d bytes", maxAdapterStderr))
 	}
-	var caps map[check.Capability]bool
-	if l.Capabilities != nil {
-		caps = map[check.Capability]bool{check.Files: true}
-		for _, c := range l.Capabilities {
-			caps[check.Capability(c)] = true
-		}
+	caps := map[check.Capability]bool{check.Files: true}
+	for _, c := range l.Capabilities {
+		caps[check.Capability(c)] = true
 	}
 	attemptCovOK, attemptCovReason := attemptCoverage(summary)
 	trialIdentity := compat.Identity{
@@ -323,7 +320,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	}
 	var trace *string
 	var traceErr error
-	if !adapterError && needsTrace(l.Case.Checks) && (caps == nil || caps[check.Trace]) {
+	if !adapterError && needsTrace(l.Case.Checks) && caps[check.Trace] {
 		trace, traceErr = readTrace(attempt)
 	}
 	var invokedSkills []string

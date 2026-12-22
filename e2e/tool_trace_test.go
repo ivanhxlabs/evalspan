@@ -8,30 +8,27 @@ import (
 	"testing"
 )
 
-func fullCapabilitiesDescribe(version string) string {
+func describeFor(version string, caps ...string) string {
 	if version == "" {
 		version = "7.2.0"
 	}
-	return `{
-  "adapter": {"name": "scripted", "version": "0.3.1"},
-  "harness": {"name": "Replay Harness", "version": "` + version + `"},
-  "contractVersions": [1],
-  "capabilities": ["answer", "trace", "requests", "results", "delegation", "agents"],
-  "settings": [{"name": "effort", "values": ["low", "high"]}],
-  "shortModelNames": ["swift", "steady"]
-}`
-}
-
-func describeWithCapabilities(caps ...string) string {
 	raw, _ := json.Marshal(caps)
 	return `{
   "adapter": {"name": "scripted", "version": "0.3.1"},
-  "harness": {"name": "Replay Harness", "version": "7.2.0"},
+  "harness": {"name": "Replay Harness", "version": "` + version + `"},
   "contractVersions": [1],
   "capabilities": ` + string(raw) + `,
   "settings": [{"name": "effort", "values": ["low", "high"]}],
   "shortModelNames": ["swift", "steady"]
 }`
+}
+
+func fullCapabilitiesDescribe(version string) string {
+	return describeFor(version, "answer", "trace", "requests", "results", "delegation", "agents")
+}
+
+func describeWithCapabilities(caps ...string) string {
+	return describeFor("7.2.0", caps...)
 }
 
 func compatRunsAsFixtures(specs map[string]compatRunSpec) []map[string]any {
