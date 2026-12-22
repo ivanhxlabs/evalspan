@@ -11,7 +11,7 @@ A maintainer verifies locally that repository scripts, Markdown files, fixtures 
 
 ## How to get to it (user POV)
 
-Run the repository scripts under `tools/ci/` (`shellcheck.sh`, `private-paths.sh`, `hygiene-controls.sh`, `no-secrets.sh`, `lint.sh`) and the pinned linters (`actionlint`, `zizmor`, `gitleaks`, `markdownlint-cli2`, `lychee`) from the repository root, and inspect the tracked review docs and symlinks. Don't push, open PRs or spend runner minutes as part of this recipe.
+Run the repository scripts under `tools/ci/` (`shellcheck.sh`, `private-paths.sh`, `hygiene-controls.sh`, `no-secrets.sh`, `lint.sh`), the pinned linters (`actionlint`, `zizmor`, `gitleaks`, `markdownlint-cli2`), and `lychee` (pinned via `lycheeverse/lychee-action` in CI) from the repository root, and inspect the tracked review docs and symlinks. Don't push, open PRs or spend runner minutes as part of this recipe.
 
 ## Driving it with verify.sh
 
