@@ -22,6 +22,7 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/fileio"
 	"github.com/ivanhxlabs/evalspan/internal/home"
 	"github.com/ivanhxlabs/evalspan/internal/plan"
+	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 	"github.com/ivanhxlabs/evalspan/internal/trial"
 	"github.com/ivanhxlabs/evalspan/internal/usage"
 )
@@ -260,7 +261,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 				EffortSource *string   `json:"effortSource"`
 				DeniedReads  *[]string `json:"deniedReads"`
 			}
-			if err := json.Unmarshal(summary.Settings.Details, &details); err != nil {
+			if err := strictjson.Decode(summary.Settings.Details, &details); err != nil {
 				readErr = errors.Join(readErr, fmt.Errorf("invalid Claude Code settings details: %w", err))
 			} else {
 				if t.Effort != nil {

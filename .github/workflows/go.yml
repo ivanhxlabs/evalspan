@@ -52,8 +52,10 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - name: Formatting, module tidiness, tool versions, comment ratchet and vet
+      - name: Formatting, module tidiness, tool versions, comment ratchet, invariants and vet
         run: tools/ci/lint.sh
+      - name: Check static invariant controls
+        run: tools/ci/invariants-controls.sh
       - name: Check test selection and nightly reporting controls
         run: tools/ci/test-controls.sh
       - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
