@@ -4,10 +4,12 @@ set -eu
 repo_root=$(cd "$(dirname "$0")/../.." && pwd -P)
 cd "$repo_root"
 
+echo 'tools/ci/lint.sh'
 tools/ci/lint.sh
+echo 'golangci-lint run ./...'
 golangci-lint run ./...
 
-focus=${EVALSPAN_RACE_TESTS:-tools/ci/race-tests.txt}
+focus=tools/ci/race-tests.txt
 if [ ! -f "$focus" ]; then
 	echo "missing race test selection: $focus" >&2
 	exit 1
@@ -27,6 +29,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 mkdir -p "$tmp/bin"
+echo 'go build -race ./cmd/...'
 CGO_ENABLED=1 go build -race -o "$tmp/bin/" ./cmd/...
 
 export EVALSPAN_BIN="$tmp/bin/evalspan"

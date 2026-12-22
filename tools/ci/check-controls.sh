@@ -238,10 +238,13 @@ run_fake_check() {
 }
 
 setup_fake_repo ok
-if ! run_fake_check EVALSPAN_BIN=/nonexistent/stale CGO_ENABLED=0; then
+if ! run_fake_check EVALSPAN_BIN=/nonexistent/stale EVALSPAN_RACE_TESTS=/nonexistent/override CGO_ENABLED=0; then
 	printf 'expected fake check pass, got:\nstdout:\n%s\nstderr:\n%s\n' "$(cat "$tmp/check.out")" "$(cat "$tmp/check.err")" >&2
 	exit 1
 fi
+grep -Fxq 'tools/ci/lint.sh' "$tmp/check.out"
+grep -Fxq 'golangci-lint run ./...' "$tmp/check.out"
+grep -Fq 'go build -race' "$tmp/check.out"
 grep -Fxq 'lint' "$fake_log"
 grep -Fxq 'golangci-lint run ./...' "$fake_log"
 grep -Fq 'go build CGO=1 -race -o ' "$fake_log"
