@@ -53,13 +53,13 @@ need_run() {
   [ -n "${1:-}" ] || die "missing RUN directory (printed by launch)"
   local run root name
   case "/$1/" in */../*|*/./*) die "unsafe RUN path";; esac
-  [ ! -L "$1" ] && [ -O "$1" ] || die "RUN must be an owned directory, not a symlink"
+  [[ ! -L "$1" && -O "$1" ]] || die "RUN must be an owned directory, not a symlink"
   root=$(cd "$ROOT" 2>/dev/null && pwd -P) || die "verification root does not exist"
   name=$(basename "$1")
   [[ "$name" =~ ^[0-9]{8}-[0-9]{6}-[0-9]+$ ]] || die "invalid RUN name"
   run=$(cd "$1" 2>/dev/null && pwd -P) || die "run $1 doesn't exist"
   [ "$run" = "$root/$name" ] || die "RUN must be directly under verification root"
-  [ ! -L "$run/run.env" ] && [ -O "$run/run.env" ] && [ -f "$run/run.env" ] || die "$run has no run.env; not a run made by launch"
+  [[ ! -L "$run/run.env" && -O "$run/run.env" && -f "$run/run.env" ]] || die "$run has no run.env; not a run made by launch"
   echo "$run"
 }
 
@@ -74,7 +74,7 @@ sandbox_env() {
     proxy=$(printf '%s\n' "$ready" | sed -n '1p')
     tmp=$(/usr/bin/python3 -I "$GUARD" "$run" tmp) || die "unsafe fake model temporary directory"
     expected=$(printf 'USER=maintainer\nHTTPS_PROXY=%s\n%s=%s\nTMPDIR=%s' "$proxy" "$ca" "$run/fake-model/ca.pem" "$tmp")
-    [ ! -L "$config" ] && [ "$(cat "$config")" = "$expected" ] || die "invalid fake model environment; harness disabled"
+    [[ ! -L "$config" && "$(cat "$config")" = "$expected" ]] || die "invalid fake model environment; harness disabled"
     printf '%s\n' "$expected"
   else
     echo "PATH=$run/bin:/usr/bin:/bin"
@@ -201,7 +201,7 @@ record() {
   local run=$1 label=$2; shift 2
   [ "${1:-}" = "--" ] && shift
   [ $# -gt 0 ] || die "nothing to run"
-  [ -d "$run/sandbox" ] && [ -d "$run/bin" ] || die "$run was cleaned up; run launch for a new run"
+  [[ -d "$run/sandbox" && -d "$run/bin" ]] || die "$run was cleaned up; run launch for a new run"
   local n dir code
   n=$(find "$run/evidence" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')
   dir=$(printf '%s/evidence/%02d-%s' "$run" "$((n + 1))" "$label")
@@ -308,13 +308,13 @@ cmd_harness() {
     node=$(command -v node) || die 'Pi needs Node'
     node=$(cd "$(dirname "$node")" && pwd -P)/$(basename "$node")
     "$node" --use-env-proxy --version >/dev/null || die 'Pi needs Node with --use-env-proxy'
-    [ ! -e "$run/claude.env" ] && [ ! -e "$run/codex.env" ] || die 'use a fresh run for Pi'
+    [[ ! -e "$run/claude.env" && ! -e "$run/codex.env" ]] || die 'use a fresh run for Pi'
   elif [ "$harness" = codex ]; then
     real=${CODEX_BIN:-$(command -v codex || true)}
-    [ ! -e "$run/claude.env" ] && [ ! -e "$run/pi.env" ] || die 'use a fresh run for Codex CLI'
+    [[ ! -e "$run/claude.env" && ! -e "$run/pi.env" ]] || die 'use a fresh run for Codex CLI'
   else
     real=${CLAUDE_BIN:-$(command -v claude || true)}
-    [ ! -e "$run/pi.env" ] && [ ! -e "$run/codex.env" ] || die 'use a fresh run for Claude Code'
+    [[ ! -e "$run/pi.env" && ! -e "$run/codex.env" ]] || die 'use a fresh run for Claude Code'
   fi
   [ -n "$real" ] || die "$harness isn't on PATH"
   real=$(cd "$(dirname "$real")" && pwd -P)/$(basename "$real")
@@ -322,11 +322,11 @@ cmd_harness() {
     local target; target=$(readlink "$real")
     case "$target" in /*) real=$target ;; *) real=$(dirname "$real")/$target ;; esac
   done
-  [ ! -L "$run/fake-model" ] && [ ! -L "$run/harness-bin" ] || die "unsafe fake-model or harness directory"
+  [[ ! -L "$run/fake-model" && ! -L "$run/harness-bin" ]] || die "unsafe fake-model or harness directory"
   rm -f "$run/$harness.env"
   stop_fake_model "$run"
   mkdir -p "$run/harness-bin" "$run/fake-model"
-  [ -O "$run/fake-model" ] && [ -O "$run/harness-bin" ] || die "fake-model directories must be owned"
+  [[ -O "$run/fake-model" && -O "$run/harness-bin" ]] || die "fake-model directories must be owned"
   for item in ca.pem ready pid tmpdir stderr; do
     [ ! -L "$run/fake-model/$item" ] || die "unsafe fake-model file: $item"
   done

@@ -3,7 +3,7 @@ set -euo pipefail
 
 files=()
 while IFS= read -r -d '' f; do
-	[ -f "$f" ] && [ ! -L "$f" ] || continue
+	if [ ! -f "$f" ] || [ -L "$f" ]; then continue; fi
 	files+=("$f")
 done < <(git ls-files -z)
 
