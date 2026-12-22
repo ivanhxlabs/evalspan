@@ -56,7 +56,7 @@ var strictJSONAllowlist = []strictJSONAllowEntry{
 	{
 		path:    "internal/compat/eval.go",
 		symbols: []string{"Unmarshal"},
-		reason:  "compares already-validated event JSON values structurally during compatibility checks",
+		reason:  "checks non-empty JSON objects and compares raw run vs translated event JSON values structurally during compatibility checks",
 	},
 	{
 		path:    "internal/compat/probe.go",
