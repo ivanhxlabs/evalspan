@@ -180,12 +180,13 @@ func verify(mode, focusPath, allowAbsentArg, eventsPath string) error {
 		}
 		if ev.Test == "" {
 			if ev.Action == "pass" || ev.Action == "skip" {
-				if ev.Package != "" {
-					if prev := pkgTerminal[ev.Package]; prev != "" {
-						return fmt.Errorf("duplicate terminal event for package %s: %s then %s", ev.Package, prev, ev.Action)
-					}
-					pkgTerminal[ev.Package] = ev.Action
+				if ev.Package == "" {
+					return fmt.Errorf("invalid test event: missing Package for %s", ev.Action)
 				}
+				if prev := pkgTerminal[ev.Package]; prev != "" {
+					return fmt.Errorf("duplicate terminal event for package %s: %s then %s", ev.Package, prev, ev.Action)
+				}
+				pkgTerminal[ev.Package] = ev.Action
 				results = append(results, ev)
 			}
 			return nil
@@ -198,6 +199,9 @@ func verify(mode, focusPath, allowAbsentArg, eventsPath string) error {
 				outputs[key] = append(outputs[key], ev.Output)
 			}
 		case "pass", "skip":
+			if ev.Package == "" {
+				return fmt.Errorf("invalid test event: missing Package for %s %s", ev.Action, ev.Test)
+			}
 			if prev := terminal[key]; prev != "" {
 				return fmt.Errorf("duplicate terminal event for %s: %s then %s", formatTestRef(ev.Package, ev.Test), prev, ev.Action)
 			}

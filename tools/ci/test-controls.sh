@@ -72,6 +72,14 @@ done
 
 expect_fail "focused empty focus" "empty race selection" --mode focused --focus "$tmp/empty-focus" "$tmp/empty-file"
 expect_fail "focused duplicate focus" "duplicate race test" --mode focused --focus "$tmp/dup-focus" "$tmp/empty-file"
+expect_fail "focused missing focus flag" "missing --focus" --mode focused "$tmp/empty-file"
+expect_fail "local-focused missing focus flag" "missing --focus" --mode local-focused "$tmp/empty-file"
+for mode in short full race; do
+	expect_fail "$mode rejects focus flag" "--focus is not valid" --mode "$mode" --focus "$tmp/focus" "$tmp/empty-file"
+done
+expect_fail "dump-output rejects mode flag" "--dump-output cannot be combined" --dump-output --mode short "$tmp/empty-file"
+expect_fail "dump-output rejects focus flag" "--dump-output cannot be combined" --dump-output --focus "$tmp/focus" "$tmp/empty-file"
+expect_fail "dump-output rejects allow-absent flag" "--dump-output cannot be combined" --dump-output --allow-absent pi "$tmp/empty-file"
 
 printf '%s\n' "$e2e_pkg_pass" >"$tmp/events"
 expect_fail "focused missing required test" "missing race tests" --mode focused --focus "$tmp/focus" "$tmp/events"
@@ -181,6 +189,14 @@ for bad_home in '""' '"    home_test.go:535: only root\n"' '"    home_test.go:53
 	} >"$tmp/full-bad-home"
 	expect_fail "full wrong home skip reason $bad_home" "unexpected skip" --mode full "$tmp/full-bad-home"
 	expect_fail "race wrong home skip reason $bad_home" "unexpected skip" --mode race "$tmp/full-bad-home"
+	{
+		cat "$tmp/short-ok"
+		if [ "$bad_home" != '""' ]; then
+			emit_e2e "\"$home_test\"" '"output"' "$bad_home"
+		fi
+		emit_e2e "\"$home_test\"" '"skip"' '""'
+	} >"$tmp/short-bad-home"
+	expect_fail "short wrong home skip reason $bad_home" "unexpected skip" --mode short "$tmp/short-bad-home"
 done
 
 {
@@ -253,6 +269,18 @@ for mode in focused short full race; do
 		emit_e2e '"TestDup"' '"pass"' '""'
 	} >"$tmp/with-dup"
 	expect_fail "$mode rejects duplicate terminal event" "duplicate terminal event" "${args[@]}" "$tmp/with-dup"
+
+	{
+		cat "$base"
+		printf '%s\n%s\n' "$e2e_pkg_pass" "$e2e_pkg_pass"
+	} >"$tmp/with-dup-pkg"
+	expect_fail "$mode rejects duplicate package terminal event" "duplicate terminal event for package" "${args[@]}" "$tmp/with-dup-pkg"
+
+	{
+		cat "$base"
+		printf '{"Action":"pass"}\n'
+	} >"$tmp/with-missing-pkg"
+	expect_fail "$mode rejects package-less terminal event" "missing Package" "${args[@]}" "$tmp/with-missing-pkg"
 done
 
 {
