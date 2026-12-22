@@ -424,10 +424,14 @@ func runCommand(c commandContext) int {
 	ctx, stop := trialContext()
 	defer stop()
 	var evals []batch.Evaluation
+	evalPlanned := make([]int, 0, len(pr.plan.Targets))
 	for _, t := range pr.plan.Targets {
 		ev := batch.Evaluation{Target: t.Name, Adapter: t.Adapter, Model: t.Model, Trials: []batch.Trial{}}
+		plannedForTarget := 0
 		for _, cs := range pr.plan.Cases {
-			for i := range pr.plan.TrialsFor(cs) {
+			n := pr.plan.TrialsFor(cs)
+			plannedForTarget += n
+			for i := range n {
 				launch := batch.Launch{
 					Target:       t,
 					Registration: pr.regs[t.Name],
@@ -445,8 +449,9 @@ func runCommand(c commandContext) int {
 			}
 		}
 		evals = append(evals, ev)
+		evalPlanned = append(evalPlanned, plannedForTarget)
 	}
-	result, err := owner.Finish(evals, pr.preview.Launches.Total)
+	result, err := owner.Finish(evals, evalPlanned)
 	if err != nil {
 		return c.fail(batchError(err))
 	}
