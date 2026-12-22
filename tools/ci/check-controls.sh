@@ -237,6 +237,14 @@ run_fake_check() {
 		"$fake_repo/tools/ci/check.sh" >"$tmp/check.out" 2>"$tmp/check.err"
 }
 
+assert_tmp_cleaned() {
+	built_dir=$(cat "$fake_log.tmpdir")
+	if [ -e "$built_dir" ]; then
+		echo "check.sh leaked temp dir ($1): $built_dir" >&2
+		exit 1
+	fi
+}
+
 setup_fake_repo ok
 if ! run_fake_check EVALSPAN_BIN=/nonexistent/stale EVALSPAN_RACE_TESTS=/nonexistent/override CGO_ENABLED=0; then
 	printf 'expected fake check pass, got:\nstdout:\n%s\nstderr:\n%s\n' "$(cat "$tmp/check.out")" "$(cat "$tmp/check.err")" >&2
@@ -254,16 +262,13 @@ if grep -Fq '/nonexistent/stale' "$fake_log"; then
 	exit 1
 fi
 grep -Fq -- '--allow-absent claude,codex,pi' "$fake_log"
-built_dir=$(cat "$fake_log.tmpdir")
-if [ -e "$built_dir" ]; then
-	echo "check.sh leaked temp dir: $built_dir" >&2
-	exit 1
-fi
+assert_tmp_cleaned "after pass"
 
 setup_fake_repo present
 printf '#!/bin/sh\nexit 0\n' >"$fake_bin/claude"
-chmod +x "$fake_bin/claude"
-if ! run_fake_check EVALSPAN_CODEX_BIN="$fake_bin/claude"; then
+printf '#!/bin/sh\nexit 0\n' >"$fake_bin/codex"
+chmod +x "$fake_bin/claude" "$fake_bin/codex"
+if ! run_fake_check EVALSPAN_CODEX_BIN="$fake_bin/codex"; then
 	printf 'expected fake check with claude/codex present to pass, got:\nstdout:\n%s\nstderr:\n%s\n' "$(cat "$tmp/check.out")" "$(cat "$tmp/check.err")" >&2
 	exit 1
 fi
@@ -299,11 +304,7 @@ if grep -Fq 'go test' "$fake_log"; then
 	echo "check.sh ran tests with non-race binary" >&2
 	exit 1
 fi
-built_dir=$(cat "$fake_log.tmpdir")
-if [ -e "$built_dir" ]; then
-	echo "check.sh leaked temp dir after -race failure: $built_dir" >&2
-	exit 1
-fi
+assert_tmp_cleaned "after -race failure"
 
 setup_fake_repo empty-focus
 printf '' >"$fake_repo/tools/ci/race-tests.txt"
@@ -319,8 +320,4 @@ if run_fake_check FAIL_TEST=1; then
 	exit 1
 fi
 grep -Fq 'boom failure' "$tmp/check.err"
-built_dir=$(cat "$fake_log.tmpdir")
-if [ -e "$built_dir" ]; then
-	echo "check.sh leaked temp dir after test failure: $built_dir" >&2
-	exit 1
-fi
+assert_tmp_cleaned "after test failure"

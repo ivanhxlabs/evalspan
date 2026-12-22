@@ -54,36 +54,45 @@ func fail(err error) {
 	os.Exit(1)
 }
 
-func dump(eventsPath string) error {
-	f, err := os.Open(eventsPath) //nolint:gosec // G304: eventsPath is a local test log path passed by tools/ci/check.sh.
+func forEachLine(path string, fn func(lineNo int, line string) error) error {
+	f, err := os.Open(path) //nolint:gosec // G304: path is a local test log path passed by tools/ci/check.sh.
 	if err != nil {
 		return err
 	}
 	defer func() { _ = f.Close() }()
 
 	r := bufio.NewReader(f)
-	for {
+	for lineNo := 1; ; lineNo++ {
 		line, readErr := r.ReadString('\n')
 		if readErr != nil && !errors.Is(readErr, io.EOF) {
 			return readErr
 		}
-		trimmed := strings.TrimSpace(line)
-		if trimmed != "" {
-			var ev testEvent
-			if err := json.Unmarshal([]byte(trimmed), &ev); err != nil {
-				if _, werr := io.WriteString(os.Stdout, line); werr != nil {
-					return werr
-				}
-			} else if ev.Output != "" {
-				if _, werr := io.WriteString(os.Stdout, ev.Output); werr != nil {
-					return werr
-				}
-			}
+		if err := fn(lineNo, line); err != nil {
+			return err
 		}
 		if errors.Is(readErr, io.EOF) {
 			return nil
 		}
 	}
+}
+
+func dump(eventsPath string) error {
+	return forEachLine(eventsPath, func(_ int, line string) error {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			return nil
+		}
+		var ev testEvent
+		if err := json.Unmarshal([]byte(trimmed), &ev); err != nil {
+			_, werr := io.WriteString(os.Stdout, line)
+			return werr
+		}
+		if ev.Output != "" {
+			_, werr := io.WriteString(os.Stdout, ev.Output)
+			return werr
+		}
+		return nil
+	})
 }
 
 func verify(focusPath, allowAbsentArg, eventsPath string) error {
@@ -99,55 +108,46 @@ func verify(focusPath, allowAbsentArg, eventsPath string) error {
 		return err
 	}
 
-	f, err := os.Open(eventsPath) //nolint:gosec // G304: eventsPath is a local test log path passed by tools/ci/check.sh.
-	if err != nil {
-		return err
-	}
-	defer func() { _ = f.Close() }()
-
 	passedTests := map[string]bool{}
 	skippedTests := map[string]bool{}
 	outputs := map[string]*strings.Builder{}
 	eventCount := 0
 
-	r := bufio.NewReader(f)
-	for lineNo := 1; ; lineNo++ {
-		line, readErr := r.ReadString('\n')
-		if readErr != nil && !errors.Is(readErr, io.EOF) {
-			return readErr
-		}
+	err = forEachLine(eventsPath, func(lineNo int, line string) error {
 		trimmed := strings.TrimSpace(line)
-		if trimmed != "" {
-			var ev testEvent
-			if err := json.Unmarshal([]byte(trimmed), &ev); err != nil {
-				return fmt.Errorf("invalid test event on line %d: %w", lineNo, err)
-			}
-			eventCount++
-			if strings.Contains(ev.Output, "WARNING: DATA RACE") {
-				return fmt.Errorf("detected WARNING: DATA RACE in %s %s", ev.Package, ev.Test)
-			}
-			if ev.Action == "fail" || ev.Action == "build-fail" {
-				return fmt.Errorf("test failed: %s %s", ev.Package, ev.Test)
-			}
-			if ev.Package == e2ePackage && ev.Test != "" {
-				switch ev.Action {
-				case "output":
-					b := outputs[ev.Test]
-					if b == nil {
-						b = &strings.Builder{}
-						outputs[ev.Test] = b
-					}
-					b.WriteString(ev.Output)
-				case "pass":
-					passedTests[ev.Test] = true
-				case "skip":
-					skippedTests[ev.Test] = true
+		if trimmed == "" {
+			return nil
+		}
+		var ev testEvent
+		if err := json.Unmarshal([]byte(trimmed), &ev); err != nil {
+			return fmt.Errorf("invalid test event on line %d: %w", lineNo, err)
+		}
+		eventCount++
+		if strings.Contains(ev.Output, "WARNING: DATA RACE") {
+			return fmt.Errorf("detected WARNING: DATA RACE in %s %s", ev.Package, ev.Test)
+		}
+		if ev.Action == "fail" || ev.Action == "build-fail" {
+			return fmt.Errorf("test failed: %s %s", ev.Package, ev.Test)
+		}
+		if ev.Package == e2ePackage && ev.Test != "" {
+			switch ev.Action {
+			case "output":
+				b := outputs[ev.Test]
+				if b == nil {
+					b = &strings.Builder{}
+					outputs[ev.Test] = b
 				}
+				b.WriteString(ev.Output)
+			case "pass":
+				passedTests[ev.Test] = true
+			case "skip":
+				skippedTests[ev.Test] = true
 			}
 		}
-		if errors.Is(readErr, io.EOF) {
-			break
-		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	if eventCount == 0 {
 		return errors.New("empty test event stream")
