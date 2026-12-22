@@ -99,13 +99,13 @@ func NewToolUsed(o ToolUsedOptions) (ToolUsed, error) {
 	if err != nil {
 		return ToolUsed{}, err
 	}
-	activation := ""
+	var activation ActivationPolarity
 	if o.Category == "activation" && o.Tool == "Skill" {
 		switch {
 		case o.Min >= 1:
-			activation = "positive"
+			activation = ActivationPositive
 		case o.Max != nil && *o.Max == 0:
-			activation = "negative"
+			activation = ActivationNegative
 		}
 	}
 	t := ToolUsed{

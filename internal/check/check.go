@@ -50,13 +50,20 @@ func normalizeWeight(w float64) float64 {
 	return w
 }
 
+type ActivationPolarity string
+
+const (
+	ActivationPositive ActivationPolarity = "positive"
+	ActivationNegative ActivationPolarity = "negative"
+)
+
 type Base struct {
-	Name       string  `json:"name"`
-	Type       string  `json:"type"`
-	Category   string  `json:"category"`
-	Weight     float64 `json:"weight"`
-	Expected   string  `json:"expected"`
-	Activation string  `json:"-"`
+	Name       string             `json:"name"`
+	Type       string             `json:"type"`
+	Category   string             `json:"category"`
+	Weight     float64            `json:"weight"`
+	Expected   string             `json:"expected"`
+	Activation ActivationPolarity `json:"-"`
 }
 
 func (b Base) Info() Base { return b }

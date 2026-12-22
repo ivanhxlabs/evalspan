@@ -393,15 +393,23 @@ func approx(a *float64, want float64) bool {
 	return diff < 1e-9
 }
 
-func TestActivationMetricsPrecisionRecallF1FalseTriggerRateAndInconclusive(t *testing.T) {
-	t.Parallel()
-	skillReq := []string{
+func skillActivationEvents() []string {
+	return []string{
 		evStart, evSettings,
 		`{"type":"request","id":"r-1","agent":"caller","tool":"skill","input":{"skill":"geo"},"equivalent":{"tool":"Skill","input":{"skill":"geo"}}}`,
 		`{"type":"result","request":"r-1","status":"succeeded"}`,
 		evAnswer, evEnd,
 	}
-	noSkillReq := []string{evStart, evSettings, evAnswer, evEnd}
+}
+
+func noSkillActivationEvents() []string {
+	return []string{evStart, evSettings, evAnswer, evEnd}
+}
+
+func TestActivationMetricsPrecisionRecallF1FalseTriggerRateAndInconclusive(t *testing.T) {
+	t.Parallel()
+	skillReq := skillActivationEvents()
+	noSkillReq := noSkillActivationEvents()
 	extraRuns := []map[string]any{
 		{"when": map[string]any{"case": "act:1"}, "events": rawEvents(skillReq), "harnessOutput": "ok\n"},
 		{"when": map[string]any{"case": "act:2"}, "events": rawEvents(skillReq), "harnessOutput": "ok\n"},
@@ -642,7 +650,7 @@ func TestModelNotReportedCountsWhileWrongModelIsSetAside(t *testing.T) {
 			plainHas:    "model: not reported",
 		},
 		{
-			name:        "different model is set aside and excluded from counts and activation",
+			name:        "different model is set aside and left out of counts and activation",
 			events:      []string{evStart, otherModelSettings, skillEvent, evAnswer, evEnd},
 			exit:        3,
 			status:      "set aside",
@@ -701,14 +709,8 @@ func TestModelNotReportedCountsWhileWrongModelIsSetAside(t *testing.T) {
 func TestShowValidatesMissingTrialsUngradedChecksLegacyRecordsAndTampering(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t)
-	skillEvents := []string{
-		evStart, evSettings,
-		`{"type":"request","id":"r-1","agent":"caller","tool":"skill","input":{"skill":"geo"},"equivalent":{"tool":"Skill","input":{"skill":"geo"}}}`,
-		`{"type":"result","request":"r-1","status":"succeeded"}`,
-		evAnswer, evEnd,
-	}
 	s.newCheckedAdapter("replay", fullCapabilitiesDescribe("7.2.0"), nil, map[string]any{
-		"events": rawEvents(skillEvents), "harnessOutput": "ok\n",
+		"events": rawEvents(skillActivationEvents()), "harnessOutput": "ok\n",
 	})
 	suite := `{"version":1,"evals":[{"id":1,"prompt":"Check summary validation","checks":[
 		{"name":"ans","type":"regex","pattern":"Port Amsel","weight":2},
@@ -901,13 +903,8 @@ func TestShowValidatesMissingTrialsUngradedChecksLegacyRecordsAndTampering(t *te
 func TestMultiTargetEvaluationsSummarizeCategoriesAndActivationSeparately(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t)
-	skillEvents := []string{
-		evStart, evSettings,
-		`{"type":"request","id":"r-1","agent":"caller","tool":"skill","input":{"skill":"geo"},"equivalent":{"tool":"Skill","input":{"skill":"geo"}}}`,
-		`{"type":"result","request":"r-1","status":"succeeded"}`,
-		evAnswer, evEnd,
-	}
-	noSkillEvents := []string{evStart, evSettings, evAnswer, evEnd}
+	skillEvents := skillActivationEvents()
+	noSkillEvents := noSkillActivationEvents()
 	s.newCheckedAdapter("good", fullCapabilitiesDescribe("7.2.0"), []map[string]any{
 		{"when": map[string]any{"case": "mt:1"}, "events": rawEvents(skillEvents), "harnessOutput": "ok\n"},
 		{"when": map[string]any{"case": "mt:2"}, "events": rawEvents(noSkillEvents), "harnessOutput": "ok\n"},

@@ -593,7 +593,7 @@ func formatPreview(p previewData) string {
 		for _, ch := range cs.Checks {
 			info := ch.Info()
 			if info.Weight != 1 {
-				fmt.Fprintf(&b, "  check %s (%s, %s, weight %s): %s\n", terminalText(info.Name), info.Type, info.Category, strconv.FormatFloat(info.Weight, 'f', -1, 64), terminalText(info.Expected))
+				fmt.Fprintf(&b, "  check %s (%s, %s, weight %s): %s\n", terminalText(info.Name), info.Type, info.Category, formatFloat(info.Weight), terminalText(info.Expected))
 			} else {
 				fmt.Fprintf(&b, "  check %s (%s, %s): %s\n", terminalText(info.Name), info.Type, info.Category, terminalText(info.Expected))
 			}
@@ -731,35 +731,37 @@ func formatResult(r batch.Result) string {
 	if len(r.Evaluations) > 1 {
 		for _, e := range r.Evaluations {
 			fmt.Fprintf(&b, "\nEvaluation %s (%s, %s)\n", terminalText(e.Target), terminalText(e.Adapter), terminalText(e.Model))
-			if e.Counts != nil {
-				writeSummaryBlock(&b, *e.Counts, e.AuthorizationFailed, e.Categories, e.Activation)
+			if s, ok := e.Summary(); ok {
+				writeSummaryBlock(&b, s)
 			}
 		}
 	}
 	fmt.Fprintf(&b, "\nBatch %s: %s\n", r.Batch, r.Outcome)
-	writeSummaryBlock(&b, r.Counts, r.AuthorizationFailed, r.Categories, r.Activation)
+	writeSummaryBlock(&b, r.Summary())
 	fmt.Fprintf(&b, "  open it again with: evalspan show %s\n", r.Batch)
 	return b.String()
 }
 
-func writeSummaryBlock(b *strings.Builder, c batch.Counts, authFailed *bool, cats *batch.CategorySummaries, act *batch.ActivationSummary) {
+func writeSummaryBlock(b *strings.Builder, s batch.Summary) {
+	c := s.Counts
 	fmt.Fprintf(b, "  trials: %d planned, %d completed, %d incomplete (%d adapter errors, %d setup errors), %d set aside, %d missing\n",
 		c.PlannedTrials, c.CompletedTrials, c.IncompleteTrials, c.AdapterErrors, c.SetupErrors, c.SetAside, c.MissingTrials)
 	fmt.Fprintf(b, "  checks: %d passed, %d failed, %d inconclusive, %d grader errors, %d ungraded\n",
 		c.Passed, c.Failed, c.Inconclusive, c.GraderErrors, c.Ungraded)
-	if authFailed != nil && *authFailed {
+	if s.AuthorizationFailed != nil && *s.AuthorizationFailed {
 		b.WriteString("  authorization: FAILED (no score offsets a failed authorization check)\n")
 	}
-	if cats != nil {
+	if s.Categories != nil {
 		b.WriteString("  categories:\n")
-		for _, entry := range cats.Ordered() {
+		for _, entry := range s.Categories.Ordered() {
 			if entry.Summary.Checks == 0 && entry.Summary.SetAside == 0 {
 				continue
 			}
 			fmt.Fprintf(b, "    %s: %s\n", entry.Name, formatCategorySummary(entry.Summary))
 		}
 	}
-	if act != nil {
+	if s.Activation != nil {
+		act := s.Activation
 		fmt.Fprintf(b, "  activation metrics: TP=%d, FN=%d, TN=%d, FP=%d, inconclusive=%d, grader errors=%d, ungraded=%d, set aside=%d; precision=%s, recall=%s, F1=%s, false-trigger rate=%s\n",
 			act.TruePositives, act.FalseNegatives, act.TrueNegatives, act.FalsePositives,
 			act.Inconclusive, act.GraderErrors, act.Ungraded, act.SetAside,

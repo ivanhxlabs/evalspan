@@ -420,7 +420,7 @@ func (o *Owner) decideAll(t Trial, l Launch, decide func(check.Check) check.Deci
 		info := c.Info()
 		d := decide(c)
 		w := info.Weight
-		var act *string
+		var act *check.ActivationPolarity
 		if info.Activation != "" {
 			v := info.Activation
 			act = &v
