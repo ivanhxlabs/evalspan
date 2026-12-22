@@ -24,7 +24,7 @@ Treat adapter processes, harness output, and saved records as untrusted inputs. 
 - **Strict decoding**: readers of cases, plans, adapter events, and judge replies must reject unknown fields, duplicate keys, unlisted gaps, disallowed `null` values, and malformed encodings (such as unpaired UTF-16 surrogates or invalid UTF-8) with an error that names the problem — never silently ignore, coerce, or default them ([ADR 0003](docs/adr/0003-strict-input-and-results.md)).
 - **Honest outcomes and exit codes**: missing evidence becomes `inconclusive`, never passed. A grader error, adapter error, quota stop, or expired login never becomes a failed check. Verify exit codes against the exit-code table in [docs/first-release-spec.md](docs/first-release-spec.md#commands).
 - **Private storage and safe teardown**: folders under EvalSpan's home (`~/.evalspan` or `EVALSPAN_HOME`) must be `0700` and files `0600`, operated on through checked directory and file descriptors rather than path-based `chmod` ([ADR 0001](docs/adr/0001-private-home-folder.md)). Stopping a trial or batch never signals a saved process number.
-- **Domain terminology**: use [GLOSSARY.md](GLOSSARY.md) terms in identifiers, messages, and JSON keys, and avoid its listed `Avoid` words.
+- **Domain terminology**: use [GLOSSARY.md](GLOSSARY.md) terms in identifiers, messages, and JSON, and avoid its listed `Avoid` words.
 - **Spec precedence and scope**: [docs/first-release-spec.md](docs/first-release-spec.md) overrides the map, issues, and [docs/product-brief.md](docs/product-brief.md). Flag behavior that the spec contradicts or lists under [Out of Scope](docs/first-release-spec.md#out-of-scope-for-v01), unless the same PR updates the spec, and name the section.
 
 ## Automated tests (`**/*_test.go`)
