@@ -175,7 +175,7 @@ func passingCompatRuns() map[string]compatRunSpec {
 	return runs
 }
 
-func buildCompatFixture(describe string, runs map[string]compatRunSpec) string {
+func compatRunsAsFixtures(runs map[string]compatRunSpec) []map[string]any {
 	list := make([]map[string]any, 0, len(runs))
 	for _, r := range runs {
 		rawEvents := make([]json.RawMessage, len(r.Events))
@@ -199,9 +199,13 @@ func buildCompatFixture(describe string, runs map[string]compatRunSpec) string {
 		}
 		list = append(list, entry)
 	}
+	return list
+}
+
+func buildCompatFixture(describe string, runs map[string]compatRunSpec) string {
 	payload, err := json.Marshal(map[string]any{
 		"describe": json.RawMessage(describe),
-		"runs":     list,
+		"runs":     compatRunsAsFixtures(runs),
 	})
 	if err != nil {
 		panic(err)

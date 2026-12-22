@@ -131,6 +131,7 @@ func hasCompleteRequest(r events.Request) bool {
 		r.Agent != nil && *r.Agent != "" &&
 		r.Tool != nil && *r.Tool != "" &&
 		len(r.Input) > 0 &&
+		!r.HasMissingInput() &&
 		r.EquivalentTool != nil && *r.EquivalentTool != "" &&
 		hasNonEmptyObject(r.EquivalentInput)
 }

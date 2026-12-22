@@ -500,7 +500,7 @@ Never pass `--dangerously-bypass-hook-trust`.
 | `agents` | `agent` events, plus the agent on each request and message |
 | `coverage` | Worked out by EvalSpan, never claimed by an adapter |
 
-`coverage` holds for a trial only if the compatibility checks saw that tool on that harness version and system, the trial ended normally with its output captured, and no blind spot could hide a matching request.
+`coverage` requires a full compatibility pass for the same adapter version, harness version and system, a normal trial end with complete capture, and no blind spot that could hide a matching request. For a tool in the table, the compatibility checks must have seen both its allowed and refused requests. [Tools outside the table](https://github.com/ivanhxlabs/evalspan/issues/139#issuecomment-7941148912), such as MCP tools, use the full pass without a per-tool scenario.
 
 | Check | Needed to pass | Needed to fail |
 |---|---|---|

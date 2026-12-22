@@ -10,6 +10,7 @@ import (
 	"syscall"
 	"unicode/utf8"
 
+	"github.com/ivanhxlabs/evalspan/internal/events"
 	"github.com/ivanhxlabs/evalspan/internal/fileio"
 )
 
@@ -22,8 +23,12 @@ type Check interface {
 type Capability string
 
 const (
-	Answer Capability = "answer"
-	Files  Capability = "files"
+	Answer     Capability = "answer"
+	Files      Capability = "files"
+	Trace      Capability = "trace"
+	Requests   Capability = "requests"
+	Results    Capability = "results"
+	Delegation Capability = "delegation"
 )
 
 type Base struct {
@@ -51,9 +56,38 @@ type Decision struct {
 	Reason  string
 }
 
+type CoverageCheck struct {
+	Trace   func() (bool, string)
+	ForTool func(tool string) (bool, string)
+}
+
 type Evidence struct {
-	Answer    *string
-	Workspace *Workspace
+	Capabilities map[Capability]bool
+	Coverage     CoverageCheck
+	Answer       *string
+	Trace        *string
+	TraceErr     error
+	Workspace    *Workspace
+	Requests     []events.Request
+	Results      ResultIndex
+}
+
+func (e Evidence) HasCapability(c Capability) bool {
+	return e.Capabilities[c]
+}
+
+func (e Evidence) traceCoverage() (bool, string) {
+	if e.Coverage.Trace == nil {
+		return false, "coverage was not established"
+	}
+	return e.Coverage.Trace()
+}
+
+func (e Evidence) toolCoverage(tool string) (bool, string) {
+	if e.Coverage.ForTool == nil {
+		return false, "coverage was not established"
+	}
+	return e.Coverage.ForTool(tool)
 }
 
 type Workspace struct {
