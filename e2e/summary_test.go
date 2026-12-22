@@ -353,6 +353,11 @@ func TestHonestCountsSeparateErrorsFromFailures(t *testing.T) {
 			t.Errorf("counts[%q] = %d, want %d (all: %v)", k, r.Counts[k], want, r.Counts)
 		}
 	}
+	for _, tr := range r.Evaluations[0].Trials {
+		if (tr.Status == "adapter error" || tr.Status == "setup error") && tr.ModelStatus != nil {
+			t.Errorf("%s (%s): modelStatus = %q, want nil", tr.Case, tr.Status, *tr.ModelStatus)
+		}
+	}
 	corr := r.Categories.Correctness
 	if corr.Checks != 4 || corr.Passed != 1 || corr.Failed != 0 || corr.Inconclusive != 2 || corr.GraderErrors != 1 || corr.Ungraded != 0 ||
 		corr.PassedWeight != 1 || corr.DecidedWeight != 1 || corr.TotalWeight != 4 || corr.Score == nil || *corr.Score != 1 {

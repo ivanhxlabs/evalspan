@@ -708,7 +708,7 @@ func formatResult(r batch.Result) string {
 				fmt.Fprintf(&b, "  model: the plan named %s and the adapter reported %s\n", terminalText(e.Model), terminalText(*t.ReportedModel))
 			} else if t.ReportedModel != nil {
 				fmt.Fprintf(&b, "  model: %s\n", terminalText(*t.ReportedModel))
-			} else {
+			} else if t.Status != batch.SetupError && t.Status != batch.AdapterError {
 				b.WriteString("  model: not reported\n")
 			}
 			if t.Effort != nil && t.EffortSource != nil {

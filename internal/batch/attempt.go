@@ -253,8 +253,6 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		model := summary.Model
 		t.ReportedModel = &model
 	}
-	ms := modelStatusFor(t.ReportedModel, l.Target.Model)
-	t.ModelStatus = &ms
 	t.Answer = summary.Answer
 	if summary.Settings != nil {
 		t.Effort = summary.Settings.Effort
@@ -311,6 +309,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		t.Status = SetAside
 		problems = append(problems, fmt.Sprintf("the trial ran on model %s, and the plan named %s", summary.Model, l.Target.Model))
 	}
+	t.ModelStatus = modelStatusFor(t.Status, t.ReportedModel, l.Target.Model)
 	if reportedUsage.MayBeIncomplete {
 		problems = append(problems, usage.Incomplete)
 	}
@@ -449,8 +448,6 @@ func (o *Owner) setupFailed(t Trial, record launchRecord, l Launch, cause error,
 	problem := strings.Join(append([]string{cause.Error()}, notes...), "; ")
 	t.Status = SetupError
 	t.Problem = problem
-	ms := modelStatusFor(t.ReportedModel, l.Target.Model)
-	t.ModelStatus = &ms
 	emptyRefusals := []Refusal{}
 	t.Refusals = &emptyRefusals
 	record.Phase = "finished"

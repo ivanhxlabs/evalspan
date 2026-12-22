@@ -200,14 +200,19 @@ func equalActivationSummary(a, b *ActivationSummary) bool {
 		equalFloatPtr(a.FalseTriggerRate, b.FalseTriggerRate)
 }
 
-func modelStatusFor(reported *string, planned string) string {
+func modelStatusFor(status TrialStatus, reported *string, planned string) *string {
 	if reported == nil {
-		return "model not reported"
+		if status == SetupError || status == AdapterError {
+			return nil
+		}
+		v := "model not reported"
+		return &v
 	}
+	v := "matched"
 	if *reported != planned {
-		return "different model"
+		v = "different model"
 	}
-	return "matched"
+	return &v
 }
 
 type Evaluation struct {
@@ -545,7 +550,8 @@ func (r *Result) validate(id string) error {
 			if wrongModel != (t.Status == SetAside) || (t.Status != Completed && t.Problem == "") {
 				return fmt.Errorf("inconsistent status at attempt %d", attempt)
 			}
-			if t.ModelStatus != nil && *t.ModelStatus != modelStatusFor(t.ReportedModel, e.Model) {
+			wantModelStatus := modelStatusFor(t.Status, t.ReportedModel, e.Model)
+			if t.ModelStatus != nil && (wantModelStatus == nil || *t.ModelStatus != *wantModelStatus) {
 				return fmt.Errorf("inconsistent modelStatus at attempt %d", attempt)
 			}
 			if (t.Created == nil) != (t.Deleted == nil) || (t.Created == nil) != (t.NotSaved == nil) {
@@ -629,7 +635,8 @@ func (r *Result) validate(id string) error {
 		}
 		for _, e := range r.Evaluations {
 			for _, t := range e.Trials {
-				if t.ModelStatus == nil {
+				wantMS := modelStatusFor(t.Status, t.ReportedModel, e.Model)
+				if wantMS != nil && t.ModelStatus == nil {
 					return fmt.Errorf("missing modelStatus at attempt %d", t.Attempt)
 				}
 				for _, f := range t.Findings {
