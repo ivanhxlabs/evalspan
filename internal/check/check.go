@@ -62,16 +62,14 @@ type CoverageCheck struct {
 }
 
 type Evidence struct {
-	Capabilities  map[Capability]bool
-	Coverage      CoverageCheck
-	Answer        *string
-	Trace         *string
-	TraceErr      error
-	Workspace     *Workspace
-	Requests      []events.Request
-	Results       []events.Result
-	Refusals      []events.Refusal
-	InvokedSkills []string
+	Capabilities map[Capability]bool
+	Coverage     CoverageCheck
+	Answer       *string
+	Trace        *string
+	TraceErr     error
+	Workspace    *Workspace
+	Requests     []events.Request
+	Results      ResultIndex
 }
 
 func (e Evidence) HasCapability(c Capability) bool {

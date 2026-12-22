@@ -326,10 +326,6 @@ func readCheck(rc rawCheck, at string) (check.Check, error) {
 		if rc.Min != nil {
 			minCount = *rc.Min
 		}
-		result := ""
-		if rc.Result != nil {
-			result = *rc.Result
-		}
 		tu, err := check.NewToolUsed(check.ToolUsedOptions{
 			Name:       *rc.Name,
 			Category:   category,
@@ -337,7 +333,7 @@ func readCheck(rc rawCheck, at string) (check.Check, error) {
 			InputMatch: rc.InputMatch,
 			Min:        minCount,
 			Max:        rc.Max,
-			Result:     result,
+			Result:     rc.Result,
 		})
 		if err != nil {
 			return fail("%v", err)
@@ -418,7 +414,7 @@ func parseToolEndpoint(raw json.RawMessage, field string) (check.ToolMatcher, er
 	}
 	var name string
 	if err := strictjson.Decode(raw, &name); err == nil {
-		m, err := check.NewToolMatcher(name, nil, "")
+		m, err := check.NewToolMatcher(name, nil, nil)
 		if err != nil {
 			return check.ToolMatcher{}, fmt.Errorf("%s: %w", field, err)
 		}
@@ -435,11 +431,7 @@ func parseToolEndpoint(raw json.RawMessage, field string) (check.ToolMatcher, er
 	if obj.Tool == nil {
 		return check.ToolMatcher{}, fmt.Errorf(`%s needs a "tool"`, field)
 	}
-	result := ""
-	if obj.Result != nil {
-		result = *obj.Result
-	}
-	m, err := check.NewToolMatcher(*obj.Tool, obj.InputMatch, result)
+	m, err := check.NewToolMatcher(*obj.Tool, obj.InputMatch, obj.Result)
 	if err != nil {
 		return check.ToolMatcher{}, fmt.Errorf("%s: %w", field, err)
 	}

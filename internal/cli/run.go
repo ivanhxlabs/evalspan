@@ -670,6 +670,9 @@ func formatResult(r batch.Result) string {
 		for _, t := range e.Trials {
 			fmt.Fprintf(&b, "%s on %s, trial %d\n", terminalText(t.Case), terminalText(e.Target), t.Trial)
 			fmt.Fprintf(&b, "  asked: %s\n", terminalText(t.Asked))
+			if t.InvokedSkills != nil && len(*t.InvokedSkills) > 0 {
+				fmt.Fprintf(&b, "  prompt invoked skills: %s\n", terminalText(strings.Join(*t.InvokedSkills, ", ")))
+			}
 			for _, f := range t.Findings {
 				fmt.Fprintf(&b, "  check %s\n", terminalText(f.Check))
 				fmt.Fprintf(&b, "    expected: %s\n", terminalText(f.Expected))

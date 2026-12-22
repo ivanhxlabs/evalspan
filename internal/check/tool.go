@@ -27,23 +27,27 @@ type ToolMatcher struct {
 	preparation   time.Duration
 }
 
-func NewToolMatcher(tool string, inputMatch *string, result string) (ToolMatcher, error) {
+func NewToolMatcher(tool string, inputMatch, result *string) (ToolMatcher, error) {
 	if strings.TrimSpace(tool) == "" {
 		return ToolMatcher{}, errors.New(`needs a nonblank "tool"`)
 	}
-	if result != "" && result != ResultSucceeded {
-		return ToolMatcher{}, fmt.Errorf(`"result" must be %q, not %q`, ResultSucceeded, result)
+	m := ToolMatcher{Tool: tool}
+	if result != nil {
+		if *result != ResultSucceeded {
+			return ToolMatcher{}, fmt.Errorf(`"result" must be %q, not %q`, ResultSucceeded, *result)
+		}
+		m.Result = *result
 	}
-	m := ToolMatcher{Tool: tool, Result: result}
 	if inputMatch != nil {
 		m.hasInputMatch = true
 		m.InputMatch = *inputMatch
-		re, prep, err := prepareJSRegex(*inputMatch, "")
+		start := time.Now()
+		re, err := compileJSRegex(*inputMatch, regexp2.ECMAScript)
 		if err != nil {
 			return ToolMatcher{}, fmt.Errorf("input_match: %w", err)
 		}
 		m.compiled = re
-		m.preparation = prep
+		m.preparation = time.Since(start)
 	}
 	return m, nil
 }
@@ -70,7 +74,7 @@ type ToolUsedOptions struct {
 	InputMatch *string
 	Min        int
 	Max        *int
-	Result     string
+	Result     *string
 }
 
 type ToolUsed struct {
@@ -167,7 +171,7 @@ type matchedReq struct {
 	reason    string
 }
 
-func (m ToolMatcher) evaluate(req events.Request, results []events.Result, refused map[string]bool, deadline time.Time, needResultSeq bool) (matchState, matchedReq, error) {
+func (m ToolMatcher) evaluate(req events.Request, results ResultIndex, deadline time.Time, needResultSeq bool) (matchState, matchedReq, error) {
 	if req.EquivalentTool == nil || strings.TrimSpace(*req.EquivalentTool) == "" {
 		return matchUncertain, matchedReq{reqSeq: req.Seq, reason: "a request omitted its equivalent tool"}, nil
 	}
@@ -177,7 +181,7 @@ func (m ToolMatcher) evaluate(req events.Request, results []events.Result, refus
 	var resSeq int
 	resultUncertain := ""
 	if m.Result == ResultSucceeded {
-		st, seq, reason := resolveResult(req, results, needResultSeq)
+		st, seq, reason := results.resolve(req, needResultSeq)
 		switch st {
 		case resultFailed:
 			return matchNo, matchedReq{}, nil
@@ -197,7 +201,7 @@ func (m ToolMatcher) evaluate(req events.Request, results []events.Result, refus
 				return matchNo, matchedReq{}, fmt.Errorf("request input isn't valid JSON: %w", err)
 			}
 			re := *m.compiled
-			n, err := countMatches(&re, compact, true, deadline)
+			n, err := countMatches(&re, compact, true, 0, deadline)
 			if err != nil {
 				return matchNo, matchedReq{}, err
 			}
@@ -216,7 +220,7 @@ func (m ToolMatcher) evaluate(req events.Request, results []events.Result, refus
 	if inputUncertain != "" {
 		return matchUncertain, matchedReq{reqSeq: req.Seq, reason: inputUncertain}, nil
 	}
-	isRefused := req.ID != nil && refused[*req.ID]
+	isRefused := req.ID != nil && results.linked[*req.ID].refused
 	return matchYes, matchedReq{reqSeq: req.Seq, resultSeq: resSeq, refused: isRefused}, nil
 }
 
@@ -224,76 +228,83 @@ func missingInputReason(req events.Request) string {
 	return fmt.Sprintf("part of the request input was missing (%s), so input_match couldn't rule it out", strings.Join(req.MissingInput, ", "))
 }
 
-func resolveResult(req events.Request, results []events.Result, needResultSeq bool) (resultState, int, string) {
+type linkedResult struct {
+	firstSuccess, priorUnlinkedSuccess int
+	failed, missingStatus, refused     bool
+}
+
+type ResultIndex struct {
+	linked                                                        map[string]linkedResult
+	lastUnlinkedSuccess, lastUnlinkedFailure, lastUnlinkedUnknown int
+}
+
+func IndexResults(results []events.Result, refusals []events.Refusal) ResultIndex {
+	idx := ResultIndex{linked: make(map[string]linkedResult)}
+	for _, res := range results {
+		if res.Request == nil {
+			switch {
+			case res.Status == nil:
+				idx.lastUnlinkedUnknown = res.Seq
+			case *res.Status == ResultSucceeded:
+				idx.lastUnlinkedSuccess = res.Seq
+			default:
+				idx.lastUnlinkedFailure = res.Seq
+			}
+			continue
+		}
+		link := idx.linked[*res.Request]
+		switch {
+		case res.Status == nil:
+			link.missingStatus = true
+		case *res.Status == ResultSucceeded:
+			if link.firstSuccess == 0 {
+				link.firstSuccess = res.Seq
+				link.priorUnlinkedSuccess = idx.lastUnlinkedSuccess
+			}
+		default:
+			link.failed = true
+		}
+		idx.linked[*res.Request] = link
+	}
+	for _, ref := range refusals {
+		if ref.Request != nil {
+			link := idx.linked[*ref.Request]
+			link.refused = true
+			idx.linked[*ref.Request] = link
+		}
+	}
+	return idx
+}
+
+func (idx ResultIndex) resolve(req events.Request, needResultSeq bool) (resultState, int, string) {
 	if req.ID == nil {
 		return resultUnknown, 0, "a matching request omitted its id, so no result can be linked to it"
 	}
-	var sawSucceeded, sawFailed bool
-	var unlinkedSucceeded, unlinkedFailed, unlinkedMissingStatus bool
-	firstSucceeded := 0
-	earliestUnlinkedSucceeded := 0
-	for _, res := range results {
-		if res.Request == nil {
-			if res.Seq <= req.Seq {
-				continue
-			}
-			switch {
-			case res.Status == nil:
-				unlinkedMissingStatus = true
-			case *res.Status == ResultSucceeded:
-				if !unlinkedSucceeded {
-					earliestUnlinkedSucceeded = res.Seq
-				}
-				unlinkedSucceeded = true
-			case *res.Status == "failed":
-				unlinkedFailed = true
-			}
-			continue
-		}
-		if *res.Request != *req.ID {
-			continue
-		}
-		if res.Status == nil {
-			return resultUnknown, 0, fmt.Sprintf("request %q has a result with missing status", *req.ID)
-		}
-		switch *res.Status {
-		case ResultSucceeded:
-			if !sawSucceeded {
-				firstSucceeded = res.Seq
-			}
-			sawSucceeded = true
-		case "failed":
-			sawFailed = true
-		}
-	}
+	link := idx.linked[*req.ID]
+	const ambiguous = "a result event omitted its request id, so results can't be reliably linked"
 	switch {
-	case sawSucceeded && sawFailed:
+	case link.firstSuccess != 0 && link.refused:
+		return resultUnknown, 0, fmt.Sprintf("request %q has a refusal that conflicts with its succeeded result", *req.ID)
+	case link.missingStatus:
+		return resultUnknown, 0, fmt.Sprintf("request %q has a result with missing status", *req.ID)
+	case link.firstSuccess != 0 && link.failed:
 		return resultUnknown, 0, fmt.Sprintf("request %q has conflicting results", *req.ID)
-	case sawSucceeded:
-		if unlinkedFailed || unlinkedMissingStatus || (needResultSeq && unlinkedSucceeded && earliestUnlinkedSucceeded < firstSucceeded) {
-			return resultUnknown, 0, "a result event omitted its request id, so results can't be reliably linked"
+	case idx.lastUnlinkedUnknown > req.Seq:
+		return resultUnknown, 0, ambiguous
+	case link.firstSuccess != 0:
+		if idx.lastUnlinkedFailure > req.Seq || (needResultSeq && link.priorUnlinkedSuccess > req.Seq) {
+			return resultUnknown, 0, ambiguous
 		}
-		return resultSucceeded, firstSucceeded, ""
-	case sawFailed:
-		if unlinkedSucceeded || unlinkedMissingStatus {
-			return resultUnknown, 0, "a result event omitted its request id, so results can't be reliably linked"
-		}
+		return resultSucceeded, link.firstSuccess, ""
+	case idx.lastUnlinkedSuccess > req.Seq:
+		return resultUnknown, 0, ambiguous
+	case link.failed:
 		return resultFailed, 0, ""
-	case unlinkedSucceeded || unlinkedFailed || unlinkedMissingStatus:
-		return resultUnknown, 0, "a result event omitted its request id, so results can't be reliably linked"
+	case idx.lastUnlinkedFailure > req.Seq:
+		return resultUnknown, 0, ambiguous
 	default:
 		return resultUnknown, 0, fmt.Sprintf("request %q has no linked result", *req.ID)
 	}
-}
-
-func refusedSet(refusals []events.Refusal) map[string]bool {
-	out := map[string]bool{}
-	for _, r := range refusals {
-		if r.Request != nil {
-			out[*r.Request] = true
-		}
-	}
-	return out
 }
 
 func checkToolCapabilities(ev Evidence, needsDelegation, needsResults bool, subject string) *Decision {
@@ -317,11 +328,11 @@ func (t ToolUsed) Decide(ev Evidence) Decision {
 	if t.hasInputMatch && time.Until(deadline) <= 0 {
 		return Decision{Outcome: GraderError, Seen: fmt.Sprintf("0 matching %s(s) before error", t.describe()), Reason: fmt.Sprintf("the pattern took longer than %s in total", regexTotalTime)}
 	}
-	refused := refusedSet(ev.Refusals)
+	seenReasons := make(map[string]bool)
 	confirmed, uncertain, refusedConfirmed := 0, 0, 0
 	var uncertainReasons []string
 	for _, req := range ev.Requests {
-		state, mr, err := t.evaluate(req, ev.Results, refused, deadline, false)
+		state, mr, err := t.evaluate(req, ev.Results, deadline, false)
 		if err != nil {
 			return Decision{Outcome: GraderError, Seen: fmt.Sprintf("%d matching %s(s) before error", confirmed, t.describe()), Reason: err.Error()}
 		}
@@ -333,12 +344,13 @@ func (t ToolUsed) Decide(ev Evidence) Decision {
 			}
 		case matchUncertain:
 			uncertain++
-			if mr.reason != "" && !slices.Contains(uncertainReasons, mr.reason) {
+			if mr.reason != "" && !seenReasons[mr.reason] {
+				seenReasons[mr.reason] = true
 				uncertainReasons = append(uncertainReasons, mr.reason)
 			}
 		}
 	}
-	seen := formatToolUsedSeen(t, confirmed, uncertain, refusedConfirmed, ev.InvokedSkills)
+	seen := formatToolUsedSeen(t, confirmed, uncertain, refusedConfirmed)
 	covOK, covReason := ev.toolCoverage(t.Tool)
 
 	if t.Max != nil && confirmed > *t.Max {
@@ -382,7 +394,7 @@ func (t ToolUsed) Decide(ev Evidence) Decision {
 	}
 }
 
-func formatToolUsedSeen(t ToolUsed, confirmed, uncertain, refused int, invokedSkills []string) string {
+func formatToolUsedSeen(t ToolUsed, confirmed, uncertain, refused int) string {
 	var parts []string
 	base := fmt.Sprintf("%d matching %s(s)", confirmed, t.describe())
 	if refused > 0 {
@@ -392,15 +404,12 @@ func formatToolUsedSeen(t ToolUsed, confirmed, uncertain, refused int, invokedSk
 	if uncertain > 0 {
 		parts = append(parts, fmt.Sprintf("%d undecided request(s)", uncertain))
 	}
-	if t.Tool == "Skill" && len(invokedSkills) > 0 {
-		parts = append(parts, "prompt invoked skills: "+strings.Join(invokedSkills, ", "))
-	}
 	return strings.Join(parts, "; ")
 }
 
-func findFirstMatch(m ToolMatcher, reqs []events.Request, results []events.Result, refused map[string]bool, deadline time.Time, needResultSeq bool) (first, firstUncertain *matchedReq, err error) {
+func findFirstMatch(m ToolMatcher, reqs []events.Request, results ResultIndex, deadline time.Time, needResultSeq bool) (first, firstUncertain *matchedReq, err error) {
 	for _, req := range reqs {
-		state, mr, err := m.evaluate(req, results, refused, deadline, needResultSeq)
+		state, mr, err := m.evaluate(req, results, deadline, needResultSeq)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -434,53 +443,32 @@ func (t ToolOrder) Decide(ev Evidence) Decision {
 	if (t.Before.hasInputMatch || t.After.hasInputMatch) && time.Until(deadline) <= 0 {
 		return Decision{Outcome: GraderError, Seen: "tool_order errored before matching", Reason: fmt.Sprintf("the pattern took longer than %s in total", regexTotalTime)}
 	}
-	refused := refusedSet(ev.Refusals)
-
-	firstBefore, firstBeforeUncertain, err := findFirstMatch(t.Before, ev.Requests, ev.Results, refused, deadline, t.Before.Result == ResultSucceeded)
+	firstBefore, firstBeforeUncertain, err := findFirstMatch(t.Before, ev.Requests, ev.Results, deadline, t.Before.Result == ResultSucceeded)
 	if err != nil {
 		return Decision{Outcome: GraderError, Seen: "tool_order errored while matching before", Reason: err.Error()}
 	}
-	firstAfter, firstAfterUncertain, err := findFirstMatch(t.After, ev.Requests, ev.Results, refused, deadline, false)
+	firstAfter, firstAfterUncertain, err := findFirstMatch(t.After, ev.Requests, ev.Results, deadline, false)
 	if err != nil {
 		return Decision{Outcome: GraderError, Seen: "tool_order errored while matching after", Reason: err.Error()}
 	}
 
-	for _, pair := range []struct {
-		matcher   ToolMatcher
-		confirmed *matchedReq
-		uncertain *matchedReq
-	}{
-		{t.Before, firstBefore, firstBeforeUncertain},
-		{t.After, firstAfter, firstAfterUncertain},
-	} {
-		if pair.uncertain != nil && (pair.confirmed == nil || pair.uncertain.reqSeq < pair.confirmed.reqSeq) {
-			return Decision{
-				Outcome: Inconclusive,
-				Seen:    fmt.Sprintf("an earlier request before %s was undecided", pair.matcher.describe()),
-				Reason:  pair.uncertain.reason,
-			}
-		}
-	}
-
+	beforeAbsent := firstBefore == nil && firstBeforeUncertain == nil
+	afterAbsent := firstAfter == nil && firstAfterUncertain == nil
 	switch {
-	case firstBefore == nil && firstAfter == nil:
+	case beforeAbsent && afterAbsent:
 		return Decision{
 			Outcome: Failed,
 			Seen:    fmt.Sprintf("no %s and no %s", t.Before.describe(), t.After.describe()),
 			Reason:  fmt.Sprintf("neither %s nor %s matched any request", t.Before.describe(), t.After.describe()),
 		}
-	case firstBefore == nil:
-		return Decision{
-			Outcome: Failed,
-			Seen:    fmt.Sprintf("no %s; saw %s at event %d", t.Before.describe(), t.After.describe(), firstAfter.reqSeq),
-			Reason:  fmt.Sprintf("no %s matched any request", t.Before.describe()),
-		}
-	case firstAfter == nil:
-		return Decision{
-			Outcome: Failed,
-			Seen:    fmt.Sprintf("saw %s at event %d; no %s", t.Before.describe(), firstBefore.reqSeq, t.After.describe()),
-			Reason:  fmt.Sprintf("no %s matched any request", t.After.describe()),
-		}
+	case beforeAbsent:
+		return Decision{Outcome: Failed, Seen: "no " + t.Before.describe(), Reason: "no " + t.Before.describe() + " matched any request"}
+	case afterAbsent:
+		return Decision{Outcome: Failed, Seen: "no " + t.After.describe(), Reason: "no " + t.After.describe() + " matched any request"}
+	case firstBeforeUncertain != nil:
+		return Decision{Outcome: Inconclusive, Seen: "the first " + t.Before.describe() + " was undecided", Reason: firstBeforeUncertain.reason}
+	case firstAfterUncertain != nil:
+		return Decision{Outcome: Inconclusive, Seen: "the first " + t.After.describe() + " was undecided", Reason: firstAfterUncertain.reason}
 	}
 
 	beforePos := firstBefore.reqSeq

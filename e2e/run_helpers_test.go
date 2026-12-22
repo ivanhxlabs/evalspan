@@ -175,6 +175,7 @@ type resultTrial struct {
 	Created       json.RawMessage `json:"created"`
 	Deleted       json.RawMessage `json:"deleted"`
 	NotSaved      json.RawMessage `json:"notSaved"`
+	InvokedSkills []string        `json:"invokedSkills"`
 	Refusals      []resultRefusal `json:"refusals"`
 	Findings      []resultFinding `json:"findings"`
 }

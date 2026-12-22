@@ -140,7 +140,7 @@ func EvaluateStatus(name string, saved *Record, current Identity) PreviewStatus 
 }
 
 func CoverageForTrace(name string, saved *Record, current Identity) (bool, string) {
-	if name == codexcli.Name || current.Adapter.Name == codexcli.Name {
+	if name == codexcli.Name || current.Adapter.Name == codexcli.Name || current.Harness.Name == codexcli.Spec.Label {
 		return false, "Codex CLI's trace is its stream, which omits tool requests"
 	}
 	if ok, reason := coverageBase(name, saved, current); !ok {
@@ -150,11 +150,11 @@ func CoverageForTrace(name string, saved *Record, current Identity) (bool, strin
 }
 
 func CoverageForTool(name string, saved *Record, current Identity, tool string) (bool, string) {
-	if !slices.Contains(Tools, tool) {
-		return false, fmt.Sprintf("compatibility checks do not cover tool %q, so silence for it can't be trusted", tool)
-	}
 	if ok, reason := coverageBase(name, saved, current); !ok {
 		return false, reason
+	}
+	if !slices.Contains(Tools, tool) {
+		return coveragePassed(name, saved)
 	}
 	var failed []string
 	allowedOK, refusedOK := false, false

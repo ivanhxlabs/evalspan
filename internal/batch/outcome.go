@@ -61,6 +61,7 @@ type Trial struct {
 	Created       *[]string      `json:"created"`
 	Deleted       *[]string      `json:"deleted"`
 	NotSaved      *[]string      `json:"notSaved"`
+	InvokedSkills *[]string      `json:"invokedSkills" added:"139"`
 	Refusals      *[]Refusal     `json:"refusals" added:"139"`
 	Findings      []Finding      `json:"findings"`
 }
@@ -243,6 +244,9 @@ func (r Result) validate(id string) error {
 				if list.paths != nil && !validPathList(*list.paths) {
 					return fmt.Errorf("invalid %s at attempt %d", list.field, attempt)
 				}
+			}
+			if t.InvokedSkills != nil && (t.Events["settings"] == 0 || t.Status == AdapterError || t.Status == SetupError) {
+				return fmt.Errorf("missing prompt invocation evidence at attempt %d", attempt)
 			}
 			if t.Refusals != nil {
 				if len(*t.Refusals) > 0 && (t.Events["refusal"] == 0 || t.Status == AdapterError || t.Status == SetupError) {

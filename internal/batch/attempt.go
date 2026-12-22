@@ -279,6 +279,9 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	refusals := []Refusal{}
 	if !adapterError {
 		refusals = collectRefusals(summary)
+		if summary.Settings != nil {
+			t.InvokedSkills = summary.Settings.InvokedSkills
+		}
 	}
 	t.Refusals = &refusals
 	switch {
@@ -326,10 +329,6 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	if !adapterError && needsTrace(l.Case.Checks) && caps[check.Trace] {
 		trace, traceErr = readTrace(attempt)
 	}
-	var invokedSkills []string
-	if summary.Settings != nil && summary.Settings.InvokedSkills != nil {
-		invokedSkills = *summary.Settings.InvokedSkills
-	}
 	evidence := check.Evidence{
 		Capabilities: caps,
 		Coverage: check.CoverageCheck{
@@ -346,13 +345,11 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 				return compat.CoverageForTool(l.Target.Adapter, l.Compat, trialIdentity, tool)
 			},
 		},
-		Answer:        t.Answer,
-		Trace:         trace,
-		TraceErr:      traceErr,
-		Requests:      summary.Requests,
-		Results:       summary.Results,
-		Refusals:      summary.Refusals,
-		InvokedSkills: invokedSkills,
+		Answer:   t.Answer,
+		Trace:    trace,
+		TraceErr: traceErr,
+		Requests: summary.Requests,
+		Results:  check.IndexResults(summary.Results, summary.Refusals),
 	}
 	var listErr error
 	if snapshot == nil {

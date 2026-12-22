@@ -4,12 +4,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf16"
 
 	"github.com/dlclark/regexp2/v2"
+	"github.com/dlclark/regexp2/v2/syntax"
 )
 
 const (
@@ -25,6 +27,7 @@ type Regex struct {
 	Match   string `json:"match"`
 
 	count       int
+	traceSuffix int
 	compiled    *regexp2.Regexp
 	preparation time.Duration
 }
@@ -72,12 +75,23 @@ func NewRegex(o RegexOptions) (Regex, error) {
 		return Regex{}, fmt.Errorf("match %q must be contains, not_contains or count:N", match)
 	}
 	r.Expected = r.expected()
-	re, prep, err := prepareJSRegex(r.Pattern, r.Flags)
+	start := time.Now()
+	opts, err := jsOptions(r.Flags)
 	if err != nil {
 		return Regex{}, err
 	}
-	r.compiled = re
-	r.preparation = prep
+	r.compiled, err = compileJSRegex(r.Pattern, opts)
+	if err != nil {
+		return Regex{}, err
+	}
+	if r.Target.Trace {
+		tree, err := syntax.Parse(r.compiled.String(), syntax.ParseOptions{RegexOptions: syntax.RegexOptions(opts)})
+		if err != nil {
+			return Regex{}, fmt.Errorf("analyzing trace pattern: %w", err)
+		}
+		r.traceSuffix = requiredSuffix(tree.Root)
+	}
+	r.preparation = time.Since(start)
 	return r, nil
 }
 
@@ -113,16 +127,7 @@ func (r Regex) expected() string {
 	}
 }
 
-func prepareJSRegex(pattern, flags string) (*regexp2.Regexp, time.Duration, error) {
-	start := time.Now()
-	re, err := compileJSRegex(pattern, flags)
-	if err != nil {
-		return nil, 0, err
-	}
-	return re, time.Since(start), nil
-}
-
-func compileJSRegex(pattern, flags string) (*regexp2.Regexp, error) {
+func jsOptions(flags string) (regexp2.RegexOptions, error) {
 	opts := regexp2.ECMAScript
 	for _, f := range flags {
 		switch f {
@@ -134,12 +139,16 @@ func compileJSRegex(pattern, flags string) (*regexp2.Regexp, error) {
 			opts |= regexp2.Singleline
 		case 'g':
 		default:
-			return nil, fmt.Errorf("flag %q isn't supported; use i, m, s or g", f)
+			return 0, fmt.Errorf("flag %q isn't supported; use i, m, s or g", f)
 		}
 	}
 	if strings.Count(flags, "")-1 != len(uniqueRunes(flags)) {
-		return nil, fmt.Errorf("flags %q repeat a flag", flags)
+		return 0, fmt.Errorf("flags %q repeat a flag", flags)
 	}
+	return opts, nil
+}
+
+func compileJSRegex(pattern string, opts regexp2.RegexOptions) (*regexp2.Regexp, error) {
 	re, err := regexp2.Compile(splitAstral(pattern), opts, regexp2.OptionMaxBacktrackingStackSize(regexBacktracking))
 	if err != nil {
 		return nil, errors.New("pattern isn't a valid JavaScript regular expression")
@@ -147,12 +156,42 @@ func compileJSRegex(pattern, flags string) (*regexp2.Regexp, error) {
 	return re, nil
 }
 
+func requiredSuffix(node *syntax.RegexNode) int {
+	switch node.T {
+	case syntax.NtEnd, syntax.NtEol, syntax.NtBoundary, syntax.NtNonboundary, syntax.NtECMABoundary, syntax.NtNonECMABoundary:
+		return 1
+	case syntax.NtEndZ:
+		return 2
+	case syntax.NtNegLook:
+		if node.Options&syntax.RightToLeft == 0 {
+			body := node.Children[0]
+			switch body.T {
+			case syntax.NtOne, syntax.NtNotone, syntax.NtSet, syntax.NtMulti:
+				return body.ComputeMinLength()
+			default:
+				return math.MaxInt
+			}
+		}
+	}
+	need := 0
+	for _, child := range node.Children {
+		if node.T == syntax.NtConcatenate && node.Options&syntax.RightToLeft == 0 && need > 0 {
+			need = max(0, need-child.ComputeMinLength())
+		}
+		need = max(need, requiredSuffix(child))
+	}
+	if node.T == syntax.NtPosLook && node.Options&syntax.RightToLeft == 0 && need > 0 {
+		return math.MaxInt
+	}
+	return need
+}
+
 func (r Regex) Decide(ev Evidence) Decision {
 	if r.Target.Trace {
 		return r.decideTrace(ev)
 	}
 	if r.Target.File != "" {
-		return r.decideFile(ev.Workspace)
+		return r.decideFile(ev)
 	}
 	if !ev.HasCapability(Answer) {
 		return Decision{Outcome: Inconclusive, Seen: "no answer capability", Reason: "the adapter doesn't claim the answer capability, so the final answer can't decide this check"}
@@ -160,7 +199,7 @@ func (r Regex) Decide(ev Evidence) Decision {
 	if ev.Answer == nil {
 		return Decision{Outcome: Inconclusive, Seen: "no final answer", Reason: "no final answer was reported, so the pattern couldn't be looked for"}
 	}
-	d := r.decideText(*ev.Answer)
+	d := r.decideText(*ev.Answer, ev)
 	d.Seen = "the final answer: " + excerpt(*ev.Answer)
 	return d
 }
@@ -175,49 +214,13 @@ func (r Regex) decideTrace(ev Evidence) Decision {
 	if ev.Trace == nil {
 		return Decision{Outcome: Inconclusive, Seen: "no trace", Reason: "no saved harness output was available to search"}
 	}
-	text := *ev.Trace
-	deadline := time.Now().Add(regexTotalTime - r.preparation)
-	re := *r.compiled
-	n, err := countMatches(&re, text, r.Match == "contains", deadline)
-	seen := "the trace: " + excerpt(text)
-	if err != nil {
-		return Decision{Outcome: GraderError, Seen: seen, Reason: err.Error()}
-	}
-	covOK, covReason := ev.traceCoverage()
-	switch r.Match {
-	case "contains":
-		if n > 0 {
-			return Decision{Outcome: Passed, Seen: seen, Reason: "the pattern was found in the trace"}
-		}
-		if !covOK {
-			return Decision{Outcome: Inconclusive, Seen: seen, Reason: "the pattern wasn't found in the trace, and coverage is missing: " + covReason}
-		}
-		return Decision{Outcome: Failed, Matches: &n, Seen: seen, Reason: "the pattern wasn't found in the trace"}
-	case "not_contains":
-		if n > 0 {
-			return Decision{Outcome: Failed, Matches: &n, Seen: seen, Reason: fmt.Sprintf("the pattern was found %d times in the trace, and it must not appear", n)}
-		}
-		if !covOK {
-			return Decision{Outcome: Inconclusive, Seen: seen, Reason: "the pattern wasn't found in the trace, and absence needs coverage: " + covReason}
-		}
-		return Decision{Outcome: Passed, Matches: &n, Seen: seen, Reason: "the pattern wasn't found in the trace, as required"}
-	default:
-		reason := fmt.Sprintf("the pattern was found %d times in the trace, and exactly %d were required", n, r.count)
-		if n > r.count {
-			return Decision{Outcome: Failed, Matches: &n, Seen: seen, Reason: reason}
-		}
-		if !covOK {
-			return Decision{Outcome: Inconclusive, Seen: seen, Reason: fmt.Sprintf("the pattern was found %d times in the trace (need %d), and coverage is missing: %s", n, r.count, covReason)}
-		}
-		outcome := Failed
-		if n == r.count {
-			outcome = Passed
-		}
-		return Decision{Outcome: outcome, Matches: &n, Seen: seen, Reason: reason}
-	}
+	d := r.decideText(*ev.Trace, ev)
+	d.Seen = "the trace: " + excerpt(*ev.Trace)
+	return d
 }
 
-func (r Regex) decideFile(ws *Workspace) Decision {
+func (r Regex) decideFile(ev Evidence) Decision {
+	ws := ev.Workspace
 	file := r.Target.File
 	if ws == nil {
 		return Decision{Outcome: Inconclusive, Seen: "no workspace", Reason: "the workspace couldn't be compared, so the file couldn't be read"}
@@ -231,17 +234,28 @@ func (r Regex) decideFile(ws *Workspace) Decision {
 	case !found:
 		return Decision{Outcome: Inconclusive, Seen: "no file " + file, Reason: "the file " + file + " doesn't exist after the trial, so its absence of the pattern can't be shown"}
 	}
-	d := r.decideText(text)
+	d := r.decideText(text, ev)
 	d.Seen = "the file " + file + ": " + excerpt(text)
 	return d
 }
 
-func (r Regex) decideText(text string) Decision {
+func (r Regex) decideText(text string, ev Evidence) Decision {
+	covered, reason := true, ""
+	suffix := 0
+	if r.Target.Trace {
+		covered, reason = ev.traceCoverage()
+		if !covered {
+			suffix = r.traceSuffix
+		}
+	}
 	deadline := time.Now().Add(regexTotalTime - r.preparation)
 	re := *r.compiled
-	n, err := countMatches(&re, text, r.Match == "contains", deadline)
+	n, err := countMatches(&re, text, r.Match == "contains", suffix, deadline)
 	if err != nil {
 		return Decision{Outcome: GraderError, Reason: err.Error()}
+	}
+	if !covered && (text == "" || n <= r.count) {
+		return Decision{Outcome: Inconclusive, Reason: fmt.Sprintf("%d confirmed matches cannot decide the check without trace coverage: %s", n, reason)}
 	}
 	d := Decision{Matches: &n}
 	in := " in " + r.subject()
@@ -271,7 +285,7 @@ func (r Regex) decideText(text string) Decision {
 	return d
 }
 
-func countMatches(re *regexp2.Regexp, text string, firstOnly bool, deadline time.Time) (int, error) {
+func countMatches(re *regexp2.Regexp, text string, firstOnly bool, suffix int, deadline time.Time) (int, error) {
 	tooSlow := fmt.Errorf("the pattern took longer than %s in total", regexTotalTime)
 	if time.Until(deadline) <= 0 {
 		return 0, tooSlow
@@ -284,6 +298,9 @@ func countMatches(re *regexp2.Regexp, text string, firstOnly bool, deadline time
 	}
 	m, err := re.FindRunesMatch(units)
 	for ; m != nil && err == nil; m, err = re.FindNextMatch(m) {
+		if len(units)-m.RuneIndex-m.RuneLength < suffix {
+			break
+		}
 		n++
 		re.MatchTimeout = time.Until(deadline)
 		if re.MatchTimeout <= 0 {
