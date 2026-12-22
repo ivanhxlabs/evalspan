@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path/filepath"
+	"strings"
 
 	"github.com/ivanhxlabs/evalspan/internal/check"
 	"github.com/ivanhxlabs/evalspan/internal/events"
@@ -60,7 +61,14 @@ type Trial struct {
 	Created       *[]string      `json:"created"`
 	Deleted       *[]string      `json:"deleted"`
 	NotSaved      *[]string      `json:"notSaved"`
+	Refusals      *[]Refusal     `json:"refusals" added:"139"`
 	Findings      []Finding      `json:"findings"`
+}
+
+type Refusal struct {
+	Request     *string `json:"request"`
+	Tool        *string `json:"tool"`
+	Enforcement string  `json:"enforcement"`
 }
 
 type TrialStatus string
@@ -130,7 +138,24 @@ func (r *Result) summarize(planned int) {
 }
 
 func (t Trial) supports(f Finding) bool {
-	if f.Type == "file_exists" && (f.Reads != check.Files || f.Matches != nil) {
+	switch f.Type {
+	case "file_exists":
+		if f.Reads != check.Files || f.Matches != nil {
+			return false
+		}
+	case "tool_used":
+		if f.Reads != check.Requests {
+			return false
+		}
+	case "tool_order":
+		if f.Reads != check.Requests || f.Matches != nil {
+			return false
+		}
+	case "regex":
+		if f.Reads != check.Answer && f.Reads != check.Files && f.Reads != check.Trace {
+			return false
+		}
+	default:
 		return false
 	}
 	if f.Matches != nil && f.Outcome != check.Passed && f.Outcome != check.Failed {
@@ -146,9 +171,9 @@ func (t Trial) supports(f Finding) bool {
 	case check.Passed, check.Failed:
 		return true
 	case check.GraderError:
-		return f.Type == "regex"
+		return f.Type == "regex" || f.Type == "tool_used" || f.Type == "tool_order"
 	case check.Inconclusive:
-		return t.Status == SetAside || f.Type == "regex" && f.Reads == check.Files
+		return t.Status == SetAside || f.Type == "regex" || f.Type == "tool_used" || f.Type == "tool_order"
 	default:
 		return false
 	}
@@ -219,10 +244,22 @@ func (r Result) validate(id string) error {
 					return fmt.Errorf("invalid %s at attempt %d", list.field, attempt)
 				}
 			}
+			if t.Refusals != nil {
+				if len(*t.Refusals) > 0 && t.Events["refusal"] == 0 {
+					return fmt.Errorf("missing refusal evidence at attempt %d", attempt)
+				}
+				for _, ref := range *t.Refusals {
+					if strings.TrimSpace(ref.Enforcement) == "" {
+						return fmt.Errorf("invalid refusal at attempt %d", attempt)
+					}
+				}
+			}
 			checks := map[string]bool{}
 			for _, f := range t.Findings {
+				validType := f.Type == "regex" || f.Type == "file_exists" || f.Type == "tool_used" || f.Type == "tool_order"
+				validReads := f.Reads == check.Answer || f.Reads == check.Files || f.Reads == check.Trace || f.Reads == check.Requests
 				if f.Check == "" || checks[f.Check] || f.Expected == "" || f.Seen == "" || f.Reason == "" ||
-					f.Type != "regex" && f.Type != "file_exists" || f.Category == "" || f.Reads != check.Answer && f.Reads != check.Files || f.Matches != nil && *f.Matches < 0 {
+					!validType || f.Category == "" || !validReads || f.Matches != nil && *f.Matches < 0 {
 					return fmt.Errorf("invalid finding at attempt %d", attempt)
 				}
 				checks[f.Check] = true

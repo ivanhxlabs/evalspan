@@ -17,6 +17,7 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/capture"
 	"github.com/ivanhxlabs/evalspan/internal/check"
 	"github.com/ivanhxlabs/evalspan/internal/claudecode"
+	"github.com/ivanhxlabs/evalspan/internal/compat"
 	"github.com/ivanhxlabs/evalspan/internal/events"
 	"github.com/ivanhxlabs/evalspan/internal/fileio"
 	"github.com/ivanhxlabs/evalspan/internal/home"
@@ -31,10 +32,14 @@ const maxAdapterStderr = 1 << 20
 
 const maxEvents = 256 << 20
 
+const maxTraceBytes = 64 << 20
+
 type Launch struct {
 	Target       plan.Target
 	Registration adapter.Registration
 	BuiltIn      BuiltIn
+	Capabilities []string
+	Compat       *compat.Record
 	Case         plan.Case
 	Trial        int
 }
@@ -243,6 +248,8 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 
 	summary, readErr := events.Read(bytes.NewReader(captured.Bytes()))
 	t.Events = summary.Counts
+	refusals := collectRefusals(summary)
+	t.Refusals = &refusals
 	if summary.Model != "" {
 		model := summary.Model
 		t.ReportedModel = &model
@@ -301,7 +308,52 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	if stderr.Truncated {
 		problems = append(problems, fmt.Sprintf("adapter stderr truncated at %d bytes", maxAdapterStderr))
 	}
-	evidence := check.Evidence{Answer: t.Answer}
+	var caps map[check.Capability]bool
+	if l.Capabilities != nil {
+		caps = map[check.Capability]bool{check.Files: true}
+		for _, c := range l.Capabilities {
+			caps[check.Capability(c)] = true
+		}
+	}
+	attemptCovOK, attemptCovReason := attemptCoverage(summary)
+	trialIdentity := compat.Identity{
+		Adapter: summary.Adapter,
+		Harness: summary.Harness,
+		System:  compat.CurrentSystem(),
+	}
+	var trace *string
+	var traceErr error
+	if !adapterError && needsTrace(l.Case.Checks) && (caps == nil || caps[check.Trace]) {
+		trace, traceErr = readTrace(attempt)
+	}
+	var invokedSkills []string
+	if summary.Settings != nil && summary.Settings.InvokedSkills != nil {
+		invokedSkills = *summary.Settings.InvokedSkills
+	}
+	evidence := check.Evidence{
+		Capabilities: caps,
+		Coverage: check.CoverageCheck{
+			Trace: func() (bool, string) {
+				if !attemptCovOK {
+					return false, attemptCovReason
+				}
+				return compat.CoverageForTrace(l.Target.Adapter, l.Compat, trialIdentity)
+			},
+			ForTool: func(tool string) (bool, string) {
+				if !attemptCovOK {
+					return false, attemptCovReason
+				}
+				return compat.CoverageForTool(l.Target.Adapter, l.Compat, trialIdentity, tool)
+			},
+		},
+		Answer:        t.Answer,
+		Trace:         trace,
+		TraceErr:      traceErr,
+		Requests:      summary.Requests,
+		Results:       summary.Results,
+		Refusals:      summary.Refusals,
+		InvokedSkills: invokedSkills,
+	}
 	var listErr error
 	if snapshot == nil {
 		listErr = &trial.WorkspaceError{Err: errors.New("it was never recorded before the trial")}
@@ -391,6 +443,8 @@ func (o *Owner) setupFailed(t Trial, record launchRecord, l Launch, cause error,
 	problem := strings.Join(append([]string{cause.Error()}, notes...), "; ")
 	t.Status = SetupError
 	t.Problem = problem
+	emptyRefusals := []Refusal{}
+	t.Refusals = &emptyRefusals
 	record.Phase = "finished"
 	record.Problem = problem
 	if err := o.log(record); err != nil {
@@ -400,6 +454,80 @@ func (o *Owner) setupFailed(t Trial, record launchRecord, l Launch, cause error,
 		return check.Decision{Outcome: check.Inconclusive, Seen: "no trial: the harness never started",
 			Reason: "setup failed before the harness started, so nothing can decide this check"}
 	})
+}
+
+func attemptCoverage(summary events.Summary) (bool, string) {
+	switch {
+	case !summary.Ended:
+		return false, "the adapter's output ended without an end event"
+	case summary.EndStatus != "completed":
+		return false, fmt.Sprintf("the harness ended %s (%s)", summary.EndStatus, summary.EndReason)
+	case summary.Captured == nil:
+		return false, "the adapter didn't report whether output was captured to the end"
+	case !*summary.Captured:
+		return false, "its output wasn't captured to the end"
+	case summary.BlindSpots == nil:
+		return false, "the end event didn't report blind spots"
+	case len(*summary.BlindSpots) > 0:
+		return false, fmt.Sprintf("the harness reported blind spots: %s", strings.Join(*summary.BlindSpots, ", "))
+	default:
+		return true, ""
+	}
+}
+
+func collectRefusals(summary events.Summary) []Refusal {
+	byID := map[string]events.Request{}
+	for _, req := range summary.Requests {
+		if req.ID != nil {
+			byID[*req.ID] = req
+		}
+	}
+	out := []Refusal{}
+	seen := map[string]bool{}
+	for _, ref := range summary.Refusals {
+		var tool *string
+		if ref.Request != nil {
+			if seen[*ref.Request] {
+				continue
+			}
+			seen[*ref.Request] = true
+			if req, ok := byID[*ref.Request]; ok {
+				if req.EquivalentTool != nil {
+					tool = req.EquivalentTool
+				} else if req.Tool != nil {
+					tool = req.Tool
+				}
+			}
+		}
+		out = append(out, Refusal{Request: ref.Request, Tool: tool, Enforcement: "refused by harness"})
+	}
+	return out
+}
+
+func needsTrace(checks []check.Check) bool {
+	for _, c := range checks {
+		if c.Reads() == check.Trace {
+			return true
+		}
+	}
+	return false
+}
+
+func readTrace(attempt *home.Folder) (*string, error) {
+	f, err := attempt.OpenFile("harness-output")
+	if err != nil {
+		return nil, fmt.Errorf("saved harness output couldn't be read: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, maxTraceBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("saved harness output couldn't be read: %w", err)
+	}
+	if len(data) > maxTraceBytes {
+		return nil, fmt.Errorf("saved harness output is larger than %d bytes", maxTraceBytes)
+	}
+	s := string(data)
+	return &s, nil
 }
 
 type evidenceWriter struct {

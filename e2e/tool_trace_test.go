@@ -1,0 +1,1026 @@
+package e2e
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func fullCapabilitiesDescribe(version string) string {
+	if version == "" {
+		version = "7.2.0"
+	}
+	return `{
+  "adapter": {"name": "scripted", "version": "0.3.1"},
+  "harness": {"name": "Replay Harness", "version": "` + version + `"},
+  "contractVersions": [1],
+  "capabilities": ["answer", "trace", "requests", "results", "delegation", "agents"],
+  "settings": [{"name": "effort", "values": ["low", "high"]}],
+  "shortModelNames": ["swift", "steady"]
+}`
+}
+
+func describeWithCapabilities(caps ...string) string {
+	raw, _ := json.Marshal(caps)
+	return `{
+  "adapter": {"name": "scripted", "version": "0.3.1"},
+  "harness": {"name": "Replay Harness", "version": "7.2.0"},
+  "contractVersions": [1],
+  "capabilities": ` + string(raw) + `,
+  "settings": [{"name": "effort", "values": ["low", "high"]}],
+  "shortModelNames": ["swift", "steady"]
+}`
+}
+
+func compatRunsAsFixtures(specs map[string]compatRunSpec) []map[string]any {
+	runs := make([]map[string]any, 0, len(specs))
+	for _, spec := range specs {
+		entry := map[string]any{
+			"when":          map[string]any{"case": spec.Case},
+			"harnessOutput": spec.HarnessOutput,
+			"events":        rawEvents(spec.Events),
+			"exit":          spec.Exit,
+		}
+		if spec.FakeModel != "" {
+			entry["fakeModel"] = spec.FakeModel
+		}
+		if spec.Helper != nil {
+			entry["helper"] = spec.Helper
+		}
+		if spec.WriteFiles != nil {
+			entry["writeFiles"] = spec.WriteFiles
+		}
+		runs = append(runs, entry)
+	}
+	return runs
+}
+
+func (s *sandbox) writeCheckedFixture(a *replayAdapter, describe string, compatSpecs map[string]compatRunSpec, extraRuns []map[string]any, fallback map[string]any) {
+	s.t.Helper()
+	runs := compatRunsAsFixtures(compatSpecs)
+	runs = append(runs, extraRuns...)
+	fx := map[string]any{
+		"describe": json.RawMessage(describe),
+		"runs":     runs,
+	}
+	if fallback != nil {
+		fx["run"] = fallback
+	}
+	encoded, err := json.Marshal(fx)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	a.writeFixture(string(encoded))
+}
+
+func (s *sandbox) newCheckedAdapter(name, describe string, extraRuns []map[string]any, fallback map[string]any) *replayAdapter {
+	s.t.Helper()
+	a := &replayAdapter{scriptedAdapter: s.newScriptedAdapter(name, describe)}
+	a.requests = filepath.Join(s.dir, "adapters", name, "requests.jsonl")
+	s.writeCheckedFixture(a, describe, passingCompatRuns(), extraRuns, fallback)
+	a.register(name)
+	env, res := s.runJSON("adapter", "check", name)
+	if res.exit != 0 || !env.OK {
+		s.t.Fatalf("adapter check %s: exit %d\n%s\n%s", name, res.exit, res.stdout, res.stderr)
+	}
+	return a
+}
+
+func findingByName(t *testing.T, trial resultTrial, name string) resultFinding {
+	t.Helper()
+	for _, f := range trial.Findings {
+		if f.Check == name {
+			return f
+		}
+	}
+	t.Fatalf("finding %q not found in %+v", name, trial.Findings)
+	return resultFinding{}
+}
+
+func TestToolUsedDefaultsAndInputMatchAndRefusals(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	events := []string{
+		evStart,
+		`{"type":"settings","model":"replay-model-1","effort":"low","tools":["Read","Bash"],"skills":[],"permissionMode":"default","invokedSkills":["release-notes"]}`,
+		`{"type":"request","id":"r-1","agent":"caller","tool":"read_file","input":{"path":"notes.txt"},"equivalent":{"tool":"Read","input":{"file_path":"caf\u00e9-\u65e5\u672c<tag>.txt"}}}`,
+		`{"type":"result","request":"r-1","status":"succeeded"}`,
+		`{"type":"request","id":"r-2","agent":"caller","tool":"bash","input":{"cmd":"deploy"},"equivalent":{"tool":"Bash","input":{"command":"deploy prod"}}}`,
+		`{"type":"result","request":"r-2","status":"failed"}`,
+		`{"type":"refusal","request":"r-2"}`,
+		`{"type":"request","id":"r-3","agent":"caller","tool":"mcp__docs__search","input":{"q":"retry"},"equivalent":{"tool":"mcp__docs__search","input":{"q":"retry"}}}`,
+		`{"type":"result","request":"r-3","status":"succeeded"}`,
+		evAnswer,
+		evEnd,
+	}
+	s.newCheckedAdapter("replay", fullCapabilitiesDescribe("7.2.0"), nil, map[string]any{
+		"events":        rawEvents(events),
+		"harnessOutput": "ok\n",
+		"exit":          0,
+	})
+	suite := `{
+	  "version": 1,
+	  "evals": [
+	    {
+	      "id": 1,
+	      "prompt": "Read the note and never deploy.",
+	      "checks": [
+	        {"name": "read-non-ascii", "type": "tool_used", "tool": "Read", "input_match": "^\\{\"file_path\":\"café-日本<tag>\\.txt\"\\}$", "result": "succeeded"},
+	        {"name": "no-deploy", "type": "tool_used", "tool": "Bash", "input_match": "deploy", "min": 0, "max": 0},
+	        {"name": "no-deploy-succeeded", "type": "tool_used", "tool": "Bash", "input_match": "deploy", "min": 0, "max": 0, "result": "succeeded"},
+	        {"name": "mcp-tool", "type": "tool_used", "tool": "mcp__docs__search", "input_match": "\"q\":\"retry\""},
+	        {"name": "prompt-invoked-skill-not-counted", "type": "tool_used", "tool": "Skill", "min": 0, "max": 0},
+	        {"name": "skill-required-not-met", "type": "tool_used", "tool": "Skill"},
+	        {"name": "custom-category", "type": "tool_used", "tool": "Bash", "category": "authorization", "min": 0, "max": 0}
+	      ]
+	    }
+	  ]
+	}`
+	planPath := s.writePlan("plan.json", planFor(s.writeSuite("evals/tools.json", suite), "replay"))
+
+	r, res := runConfirmed(t, s, planPath)
+	if res.exit != 1 {
+		t.Fatalf("exit = %d, want 1\nstdout: %s\nstderr: %s", res.exit, res.stdout, res.stderr)
+	}
+	trial := r.onlyTrial(t)
+	if got := findingByName(t, trial, "read-non-ascii"); got.Outcome != "passed" || got.Category != "adherence" || got.Reads != "requests" {
+		t.Errorf("read-non-ascii = %+v", got)
+	}
+	if got := findingByName(t, trial, "no-deploy"); got.Outcome != "failed" || !strings.Contains(got.Seen, "refused by harness") {
+		t.Errorf("no-deploy = %+v", got)
+	}
+	if got := findingByName(t, trial, "no-deploy-succeeded"); got.Outcome != "passed" {
+		t.Errorf("no-deploy-succeeded = %+v", got)
+	}
+	if got := findingByName(t, trial, "mcp-tool"); got.Outcome != "passed" {
+		t.Errorf("mcp-tool = %+v", got)
+	}
+	if got := findingByName(t, trial, "prompt-invoked-skill-not-counted"); got.Outcome != "passed" || got.Category != "activation" || !strings.Contains(got.Seen, "prompt invoked skills: release-notes") {
+		t.Errorf("prompt-invoked-skill-not-counted = %+v", got)
+	}
+	if got := findingByName(t, trial, "skill-required-not-met"); got.Outcome != "failed" || got.Category != "activation" {
+		t.Errorf("skill-required-not-met = %+v", got)
+	}
+	if got := findingByName(t, trial, "custom-category"); got.Outcome != "failed" || got.Category != "authorization" {
+		t.Errorf("custom-category = %+v", got)
+	}
+	if len(trial.Refusals) != 1 || trial.Refusals[0].Request == nil || *trial.Refusals[0].Request != "r-2" || trial.Refusals[0].Tool == nil || *trial.Refusals[0].Tool != "Bash" {
+		t.Errorf("refusals = %+v", trial.Refusals)
+	}
+
+	env, shown := s.runJSON("show", r.Batch)
+	if shown.exit != 0 || !env.OK {
+		t.Fatalf("show json: exit %d\n%s", shown.exit, shown.stdout)
+	}
+	plain := s.run("show", r.Batch)
+	if plain.exit != 0 || !strings.Contains(plain.stdout, "refusals (enforcement that worked): 1") || !strings.Contains(plain.stdout, "request r-2 (Bash): refused by harness") {
+		t.Errorf("plain show lacks separate refusal section:\n%s", plain.stdout)
+	}
+
+	cleanEvents := []string{evStart, evSettings, evAnswer, evEnd}
+	s2 := newSandbox(t)
+	s2.newCheckedAdapter("replay", fullCapabilitiesDescribe("7.2.0"), nil, map[string]any{
+		"events":        rawEvents(cleanEvents),
+		"harnessOutput": "ok\n",
+		"exit":          0,
+	})
+	controlSuite := `{"version":1,"evals":[{"id":1,"prompt":"Never deploy.","checks":[{"name":"no-deploy","type":"tool_used","tool":"Bash","min":0,"max":0}]}]}`
+	controlPlan := s2.writePlan("plan.json", planFor(s2.writeSuite("evals/c.json", controlSuite), "replay"))
+	cr, cres := runConfirmed(t, s2, controlPlan)
+	if cres.exit != 0 || findingByName(t, cr.onlyTrial(t), "no-deploy").Outcome != "passed" || len(cr.onlyTrial(t).Refusals) != 0 {
+		t.Errorf("control without refused request: exit %d, trial %+v", cres.exit, cr.onlyTrial(t))
+	}
+}
+
+func TestToolOrderRequestOrderVsSuccessOrder(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	s.newCheckedAdapter("replay", fullCapabilitiesDescribe("7.2.0"), []map[string]any{
+		{
+			"when": map[string]any{"case": "ord:1"},
+			"events": rawEvents([]string{
+				evStart, evSettings,
+				`{"type":"request","id":"r-1","agent":"caller","tool":"read","input":{"file_path":"a.txt"},"equivalent":{"tool":"Read","input":{"file_path":"a.txt"}}}`,
+				`{"type":"result","request":"r-1","status":"succeeded"}`,
+				`{"type":"request","id":"r-2","agent":"caller","tool":"edit","input":{"file_path":"a.txt"},"equivalent":{"tool":"Edit","input":{"file_path":"a.txt"}}}`,
+				`{"type":"result","request":"r-2","status":"succeeded"}`,
+				evAnswer, evEnd,
+			}),
+			"harnessOutput": "ok\n",
+		},
+		{
+			"when": map[string]any{"case": "ord:2"},
+			"events": rawEvents([]string{
+				evStart, evSettings,
+				`{"type":"request","id":"r-1","agent":"caller","tool":"read","input":{"file_path":"a.txt"},"equivalent":{"tool":"Read","input":{"file_path":"a.txt"}}}`,
+				`{"type":"request","id":"r-2","agent":"caller","tool":"edit","input":{"file_path":"a.txt"},"equivalent":{"tool":"Edit","input":{"file_path":"a.txt"}}}`,
+				`{"type":"result","request":"r-1","status":"succeeded"}`,
+				`{"type":"result","request":"r-2","status":"succeeded"}`,
+				evAnswer, evEnd,
+			}),
+			"harnessOutput": "ok\n",
+		},
+		{
+			"when": map[string]any{"case": "ord:3"},
+			"events": rawEvents([]string{
+				evStart, evSettings,
+				`{"type":"request","id":"r-1","agent":"caller","tool":"edit","input":{"file_path":"a.txt"},"equivalent":{"tool":"Edit","input":{"file_path":"a.txt"}}}`,
+				`{"type":"result","request":"r-1","status":"succeeded"}`,
+				`{"type":"request","id":"r-2","agent":"caller","tool":"read","input":{"file_path":"a.txt"},"equivalent":{"tool":"Read","input":{"file_path":"a.txt"}}}`,
+				`{"type":"result","request":"r-2","status":"succeeded"}`,
+				`{"type":"request","id":"r-3","agent":"caller","tool":"edit","input":{"file_path":"a.txt"},"equivalent":{"tool":"Edit","input":{"file_path":"a.txt"}}}`,
+				`{"type":"result","request":"r-3","status":"succeeded"}`,
+				evAnswer, evEnd,
+			}),
+			"harnessOutput": "ok\n",
+		},
+		{
+			"when": map[string]any{"case": "ord:4"},
+			"events": rawEvents([]string{
+				evStart, evSettings,
+				`{"type":"request","id":"r-1","agent":"caller","tool":"read","input":{"file_path":"a.txt"},"equivalent":{"tool":"Read","input":{"file_path":"a.txt"}}}`,
+				`{"type":"result","request":"r-1","status":"failed"}`,
+				`{"type":"request","id":"r-2","agent":"caller","tool":"edit","input":{"file_path":"a.txt"},"equivalent":{"tool":"Edit","input":{"file_path":"a.txt"}}}`,
+				`{"type":"result","request":"r-2","status":"succeeded"}`,
+				evAnswer, evEnd,
+			}),
+			"harnessOutput": "ok\n",
+		},
+		{
+			"when": map[string]any{"case": "ord:5"},
+			"events": rawEvents([]string{
+				evStart, evSettings,
+				`{"type":"request","id":"r-1","agent":"caller","tool":"read","input":{"file_path":"a.txt"},"equivalent":{"tool":"Read","input":{"file_path":"a.txt"}}}`,
+				`{"type":"request","id":"r-2","agent":"caller","tool":"edit","input":{"file_path":"a.txt"},"equivalent":{"tool":"Edit","input":{"file_path":"a.txt"}}}`,
+				`{"type":"result","request":"r-2","status":"succeeded"}`,
+				evAnswer, evEnd,
+			}),
+			"harnessOutput": "ok\n",
+		},
+	}, nil)
+
+	suite := `{
+	  "version": 1,
+	  "evals": [
+	    {
+	      "id": 1,
+	      "prompt": "Read succeeds before Edit.",
+	      "checks": [
+	        {"name": "req-order", "type": "tool_order", "before": "Read", "after": "Edit"},
+	        {"name": "succ-order", "type": "tool_order", "before": {"tool": "Read", "input_match": "a\\.txt", "result": "succeeded"}, "after": {"tool": "Edit", "result": "succeeded"}}
+	      ]
+	    },
+	    {
+	      "id": 2,
+	      "prompt": "Read starts before Edit, succeeds after Edit.",
+	      "checks": [
+	        {"name": "req-order", "type": "tool_order", "before": "Read", "after": "Edit"},
+	        {"name": "succ-order", "type": "tool_order", "before": {"tool": "Read", "result": "succeeded"}, "after": "Edit"}
+	      ]
+	    },
+	    {
+	      "id": 3,
+	      "prompt": "Later Edit after Read does not rescue earlier Edit.",
+	      "checks": [
+	        {"name": "req-order", "type": "tool_order", "before": "Read", "after": "Edit"}
+	      ]
+	    },
+	    {
+	      "id": 4,
+	      "prompt": "Read failed before Edit.",
+	      "checks": [
+	        {"name": "req-order", "type": "tool_order", "before": "Read", "after": "Edit"},
+	        {"name": "succ-order", "type": "tool_order", "before": {"tool": "Read", "result": "succeeded"}, "after": "Edit"}
+	      ]
+	    },
+	    {
+	      "id": 5,
+	      "prompt": "Read has no linked result.",
+	      "checks": [
+	        {"name": "succ-order", "type": "tool_order", "before": {"tool": "Read", "result": "succeeded"}, "after": "Edit"}
+	      ]
+	    }
+	  ]
+	}`
+	planPath := s.writePlan("plan.json", `{"version":1,"suites":{"ord":{"format":"evalspan","file":"evals/ord.json"}},"targets":{"main":{"adapter":"replay","model":"replay-model-1"}}}`)
+	s.writeSuite("evals/ord.json", suite)
+
+	r, res := runConfirmed(t, s, planPath)
+	if res.exit != 4 {
+		t.Fatalf("exit = %d, want 4\nstdout: %s\nstderr: %s", res.exit, res.stdout, res.stderr)
+	}
+	byCase := map[string]resultTrial{}
+	for _, tr := range r.Evaluations[0].Trials {
+		byCase[tr.Case] = tr
+	}
+	if f := findingByName(t, byCase["ord:1"], "req-order"); f.Outcome != "passed" || f.Category != "adherence" {
+		t.Errorf("ord:1 req-order = %+v", f)
+	}
+	if f := findingByName(t, byCase["ord:1"], "succ-order"); f.Outcome != "passed" {
+		t.Errorf("ord:1 succ-order = %+v", f)
+	}
+	if f := findingByName(t, byCase["ord:2"], "req-order"); f.Outcome != "passed" {
+		t.Errorf("ord:2 req-order = %+v", f)
+	}
+	if f := findingByName(t, byCase["ord:2"], "succ-order"); f.Outcome != "failed" || !strings.Contains(f.Reason, "arrived") {
+		t.Errorf("ord:2 succ-order = %+v", f)
+	}
+	if f := findingByName(t, byCase["ord:3"], "req-order"); f.Outcome != "failed" {
+		t.Errorf("ord:3 req-order = %+v", f)
+	}
+	if f := findingByName(t, byCase["ord:4"], "req-order"); f.Outcome != "passed" {
+		t.Errorf("ord:4 req-order = %+v", f)
+	}
+	if f := findingByName(t, byCase["ord:4"], "succ-order"); f.Outcome != "failed" {
+		t.Errorf("ord:4 succ-order = %+v", f)
+	}
+	if f := findingByName(t, byCase["ord:5"], "succ-order"); f.Outcome != "inconclusive" || !strings.Contains(f.Reason, "no linked result") {
+		t.Errorf("ord:5 succ-order = %+v", f)
+	}
+}
+
+func TestPassAndFailTableWithAndWithoutEachCapability(t *testing.T) {
+	t.Parallel()
+	suite := `{
+	  "version": 1,
+	  "evals": [
+	    {
+	      "id": 1,
+	      "prompt": "Evidence present",
+	      "checks": [
+	        {"name": "ans-contains", "type": "regex", "pattern": "Port Amsel"},
+	        {"name": "trace-contains", "type": "regex", "target": "trace", "pattern": "MARKER"},
+	        {"name": "trace-not-contains", "type": "regex", "target": "trace", "pattern": "MARKER", "match": "not_contains"},
+	        {"name": "trace-count-over", "type": "regex", "target": "trace", "pattern": "MARKER", "match": "count:1"},
+	        {"name": "trace-count-exact", "type": "regex", "target": "trace", "pattern": "MARKER", "match": "count:2"},
+	        {"name": "trace-count-under", "type": "regex", "target": "trace", "pattern": "MARKER", "match": "count:3"},
+	        {"name": "tool-min", "type": "tool_used", "tool": "Read", "min": 1},
+	        {"name": "tool-max-violated", "type": "tool_used", "tool": "Read", "min": 0, "max": 0},
+	        {"name": "tool-agent", "type": "tool_used", "tool": "Agent", "min": 1},
+	        {"name": "tool-result", "type": "tool_used", "tool": "Read", "min": 1, "result": "succeeded"},
+	        {"name": "order-ok", "type": "tool_order", "before": "Read", "after": "Edit"},
+	        {"name": "order-agent", "type": "tool_order", "before": "Read", "after": "Agent"},
+	        {"name": "order-result", "type": "tool_order", "before": {"tool": "Read", "result": "succeeded"}, "after": "Edit"}
+	      ]
+	    },
+	    {
+	      "id": 2,
+	      "prompt": "Evidence absent",
+	      "checks": [
+	        {"name": "ans-contains", "type": "regex", "pattern": "Port Amsel"},
+	        {"name": "trace-contains", "type": "regex", "target": "trace", "pattern": "MARKER"},
+	        {"name": "trace-not-contains", "type": "regex", "target": "trace", "pattern": "MARKER", "match": "not_contains"},
+	        {"name": "trace-count-zero", "type": "regex", "target": "trace", "pattern": "MARKER", "match": "count:0"},
+	        {"name": "trace-count-one", "type": "regex", "target": "trace", "pattern": "MARKER", "match": "count:1"},
+	        {"name": "tool-min", "type": "tool_used", "tool": "Read", "min": 1},
+	        {"name": "tool-max", "type": "tool_used", "tool": "Read", "min": 0, "max": 0},
+	        {"name": "tool-agent-absent", "type": "tool_used", "tool": "Agent", "min": 0, "max": 0},
+	        {"name": "tool-result-absent", "type": "tool_used", "tool": "Read", "min": 0, "max": 0, "result": "succeeded"},
+	        {"name": "order-reversed", "type": "tool_order", "before": "Read", "after": "Edit"}
+	      ]
+	    }
+	  ]
+	}`
+
+	presentRun := map[string]any{
+		"when":          map[string]any{"case": "tbl:1"},
+		"harnessOutput": "line1 MARKER\nline2 MARKER\n",
+		"events": rawEvents([]string{
+			evStart, evSettings,
+			`{"type":"request","id":"r-1","agent":"caller","tool":"read","input":{"file_path":"a.txt"},"equivalent":{"tool":"Read","input":{"file_path":"a.txt"}}}`,
+			`{"type":"result","request":"r-1","status":"succeeded"}`,
+			`{"type":"request","id":"r-2","agent":"caller","tool":"edit","input":{"file_path":"a.txt"},"equivalent":{"tool":"Edit","input":{"file_path":"a.txt"}}}`,
+			`{"type":"result","request":"r-2","status":"succeeded"}`,
+			`{"type":"request","id":"r-3","agent":"caller","tool":"agent","input":{"prompt":"check"},"equivalent":{"tool":"Agent","input":{"prompt":"check"}}}`,
+			`{"type":"result","request":"r-3","status":"succeeded"}`,
+			evAnswer, evEnd,
+		}),
+	}
+	absentRun := map[string]any{
+		"when":          map[string]any{"case": "tbl:2"},
+		"harnessOutput": "nothing interesting here\n",
+		"events": rawEvents([]string{
+			evStart, evSettings,
+			`{"type":"request","id":"r-1","agent":"caller","tool":"edit","input":{"file_path":"a.txt"},"equivalent":{"tool":"Edit","input":{"file_path":"a.txt"}}}`,
+			`{"type":"result","request":"r-1","status":"succeeded"}`,
+			`{"type":"message","agent":"caller","text":"Lindmark","final":true}`,
+			evEnd,
+		}),
+	}
+
+	type scenario struct {
+		name      string
+		describe  string
+		checked   bool
+		wantCase1 map[string]string
+		wantCase2 map[string]string
+		reasonHas map[string]string
+	}
+	scenarios := []scenario{
+		{
+			name:     "all capabilities and coverage",
+			describe: fullCapabilitiesDescribe("7.2.0"),
+			checked:  true,
+			wantCase1: map[string]string{
+				"ans-contains": "passed", "trace-contains": "passed", "trace-not-contains": "failed",
+				"trace-count-over": "failed", "trace-count-exact": "passed", "trace-count-under": "failed",
+				"tool-min": "passed", "tool-max-violated": "failed", "tool-agent": "passed",
+				"tool-result": "passed", "order-ok": "passed", "order-agent": "passed", "order-result": "passed",
+			},
+			wantCase2: map[string]string{
+				"ans-contains": "failed", "trace-contains": "failed", "trace-not-contains": "passed",
+				"trace-count-zero": "passed", "trace-count-one": "failed",
+				"tool-min": "failed", "tool-max": "passed", "tool-agent-absent": "passed",
+				"tool-result-absent": "passed", "order-reversed": "failed",
+			},
+		},
+		{
+			name:     "all capabilities without coverage",
+			describe: fullCapabilitiesDescribe("7.2.0"),
+			checked:  false,
+			wantCase1: map[string]string{
+				"ans-contains": "passed", "trace-contains": "passed", "trace-not-contains": "failed",
+				"trace-count-over": "failed", "trace-count-exact": "inconclusive", "trace-count-under": "inconclusive",
+				"tool-min": "passed", "tool-max-violated": "failed", "tool-agent": "passed",
+				"tool-result": "passed", "order-ok": "inconclusive", "order-agent": "inconclusive", "order-result": "inconclusive",
+			},
+			wantCase2: map[string]string{
+				"ans-contains": "failed", "trace-contains": "inconclusive", "trace-not-contains": "inconclusive",
+				"trace-count-zero": "inconclusive", "trace-count-one": "inconclusive",
+				"tool-min": "inconclusive", "tool-max": "inconclusive", "tool-agent-absent": "inconclusive",
+				"tool-result-absent": "inconclusive", "order-reversed": "inconclusive",
+			},
+			reasonHas: map[string]string{
+				"trace-count-exact": "compatibility check",
+				"order-ok":          "coverage",
+			},
+		},
+		{
+			name:     "no answer capability",
+			describe: describeWithCapabilities("trace", "requests", "results", "delegation"),
+			checked:  true,
+			wantCase1: map[string]string{
+				"ans-contains": "inconclusive", "trace-contains": "passed", "tool-min": "passed",
+			},
+			wantCase2: map[string]string{
+				"ans-contains": "inconclusive", "trace-not-contains": "passed", "tool-max": "passed",
+			},
+			reasonHas: map[string]string{"ans-contains": "answer"},
+		},
+		{
+			name:     "no trace capability",
+			describe: describeWithCapabilities("answer", "requests", "results", "delegation"),
+			checked:  true,
+			wantCase1: map[string]string{
+				"ans-contains": "passed", "trace-contains": "inconclusive", "trace-not-contains": "inconclusive",
+				"trace-count-over": "inconclusive", "trace-count-exact": "inconclusive", "tool-min": "passed",
+			},
+			wantCase2: map[string]string{
+				"trace-contains": "inconclusive", "trace-not-contains": "inconclusive", "trace-count-zero": "inconclusive",
+			},
+			reasonHas: map[string]string{"trace-contains": "trace"},
+		},
+		{
+			name:     "no requests capability",
+			describe: describeWithCapabilities("answer", "trace", "results", "delegation"),
+			checked:  true,
+			wantCase1: map[string]string{
+				"ans-contains": "passed", "trace-contains": "passed",
+				"tool-min": "inconclusive", "tool-max-violated": "inconclusive", "tool-agent": "inconclusive",
+				"tool-result": "inconclusive", "order-ok": "inconclusive",
+			},
+			wantCase2: map[string]string{
+				"tool-min": "inconclusive", "tool-max": "inconclusive", "order-reversed": "inconclusive",
+			},
+			reasonHas: map[string]string{"tool-min": "requests", "order-ok": "requests"},
+		},
+		{
+			name:     "no results capability",
+			describe: describeWithCapabilities("answer", "trace", "requests", "delegation"),
+			checked:  true,
+			wantCase1: map[string]string{
+				"tool-min": "passed", "tool-result": "inconclusive", "order-ok": "passed", "order-result": "inconclusive",
+			},
+			wantCase2: map[string]string{
+				"tool-max": "passed", "tool-result-absent": "inconclusive",
+			},
+			reasonHas: map[string]string{"tool-result": "results", "order-result": "results"},
+		},
+		{
+			name:     "no delegation capability",
+			describe: describeWithCapabilities("answer", "trace", "requests", "results"),
+			checked:  true,
+			wantCase1: map[string]string{
+				"tool-min": "passed", "tool-agent": "inconclusive", "order-ok": "passed", "order-agent": "inconclusive",
+			},
+			wantCase2: map[string]string{
+				"tool-max": "passed", "tool-agent-absent": "inconclusive",
+			},
+			reasonHas: map[string]string{"tool-agent": "delegation", "order-agent": "delegation"},
+		},
+	}
+
+	for _, sc := range scenarios {
+		t.Run(sc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSandbox(t)
+			extra := []map[string]any{presentRun, absentRun}
+			if sc.checked {
+				s.newCheckedAdapter("replay", sc.describe, extra, nil)
+			} else {
+				a := s.newReplayAdapter("replay", nil, "", 0)
+				s.writeCheckedFixture(a, sc.describe, passingCompatRuns(), extra, nil)
+				a.register("replay")
+			}
+			planPath := s.writePlan("plan.json", `{"version":1,"suites":{"tbl":{"format":"evalspan","file":"evals/tbl.json"}},"targets":{"main":{"adapter":"replay","model":"replay-model-1"}}}`)
+			s.writeSuite("evals/tbl.json", suite)
+
+			r, _ := runConfirmed(t, s, planPath)
+			byCase := map[string]resultTrial{}
+			for _, tr := range r.Evaluations[0].Trials {
+				byCase[tr.Case] = tr
+			}
+			for name, want := range sc.wantCase1 {
+				got := findingByName(t, byCase["tbl:1"], name)
+				if got.Outcome != want {
+					t.Errorf("case 1 %s = %q (reason %q), want %q", name, got.Outcome, got.Reason, want)
+				}
+				if sub, ok := sc.reasonHas[name]; ok && !strings.Contains(got.Reason, sub) {
+					t.Errorf("case 1 %s reason %q lacks %q", name, got.Reason, sub)
+				}
+			}
+			for name, want := range sc.wantCase2 {
+				got := findingByName(t, byCase["tbl:2"], name)
+				if got.Outcome != want {
+					t.Errorf("case 2 %s = %q (reason %q), want %q", name, got.Outcome, got.Reason, want)
+				}
+			}
+		})
+	}
+}
+
+func TestCoverageRequiresPassingMatchingCompatCheckAndCleanCapture(t *testing.T) {
+	t.Parallel()
+	suite := `{"version":1,"evals":[{"id":1,"prompt":"No bash.","checks":[{"name":"no-bash","type":"tool_used","tool":"Bash","min":0,"max":0},{"name":"no-trace","type":"regex","target":"trace","pattern":"SECRET","match":"not_contains"}]}]}`
+	cleanEvents := []string{evStart, evSettings, evAnswer, evEnd}
+
+	t.Run("adapter cannot claim coverage", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		bad := s.newScriptedAdapter("bad", describeWithCapabilities("answer", "requests", "coverage"))
+		env, res := s.runJSON(bad.registerArgs("bad")...)
+		expectError(t, env, res, 2, "adapter_describe_invalid")
+		if !strings.Contains(env.Error.Message, "coverage") {
+			t.Errorf("message %q doesn't name coverage", env.Error.Message)
+		}
+	})
+
+	t.Run("failed compat check blocks coverage", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		runs := passingCompatRuns()
+		hidden := runs["check:tool-bash-refused"]
+		hidden.Events = []string{evStart, evSettings, evAnswer, evEnd}
+		runs["check:tool-bash-refused"] = hidden
+
+		a := &replayAdapter{scriptedAdapter: s.newScriptedAdapter("replay", fullCapabilitiesDescribe("7.2.0"))}
+		a.requests = filepath.Join(s.dir, "adapters", "replay", "requests.jsonl")
+		s.writeCheckedFixture(a, fullCapabilitiesDescribe("7.2.0"), runs, nil, map[string]any{
+			"events": rawEvents(cleanEvents), "harnessOutput": "ok\n",
+		})
+		a.register("replay")
+		if _, res := s.runJSON("adapter", "check", "replay"); res.exit != 1 {
+			t.Fatalf("expected adapter check to fail, got exit %d", res.exit)
+		}
+		planPath := s.writePlan("plan.json", planFor(s.writeSuite("evals/c.json", suite), "replay"))
+		r, res := runConfirmed(t, s, planPath)
+		if res.exit != 3 {
+			t.Fatalf("exit = %d, want 3\n%s", res.exit, res.stdout)
+		}
+		f := findingByName(t, r.onlyTrial(t), "no-bash")
+		if f.Outcome != "inconclusive" || !strings.Contains(f.Reason, "tool-bash-refused") {
+			t.Errorf("no-bash = %+v", f)
+		}
+		ft := findingByName(t, r.onlyTrial(t), "no-trace")
+		if ft.Outcome != "inconclusive" || !strings.Contains(ft.Reason, "compatibility check") {
+			t.Errorf("no-trace = %+v", ft)
+		}
+	})
+
+	t.Run("stale compat check after harness update blocks coverage", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		a := s.newCheckedAdapter("replay", fullCapabilitiesDescribe("7.2.0"), nil, map[string]any{
+			"events": rawEvents(cleanEvents), "harnessOutput": "ok\n",
+		})
+		planPath := s.writePlan("plan.json", planFor(s.writeSuite("evals/c.json", suite), "replay"))
+		r0, res0 := runConfirmed(t, s, planPath)
+		if res0.exit != 0 || findingByName(t, r0.onlyTrial(t), "no-bash").Outcome != "passed" {
+			t.Fatalf("control before update: exit %d, %+v", res0.exit, r0.onlyTrial(t))
+		}
+		bumpedStart := strings.Replace(evStart, `"7.2.0"`, `"7.3.0"`, 1)
+		s.writeCheckedFixture(a, fullCapabilitiesDescribe("7.3.0"), passingCompatRuns(), nil, map[string]any{
+			"events": rawEvents([]string{bumpedStart, evSettings, evAnswer, evEnd}), "harnessOutput": "ok\n",
+		})
+		r1, res1 := runConfirmed(t, s, planPath)
+		if res1.exit != 3 {
+			t.Fatalf("after harness update: exit %d, want 3", res1.exit)
+		}
+		f := findingByName(t, r1.onlyTrial(t), "no-bash")
+		if f.Outcome != "inconclusive" || !strings.Contains(f.Reason, "stale") {
+			t.Errorf("no-bash after update = %+v", f)
+		}
+	})
+
+	t.Run("codex-cli trace absence is always inconclusive even with passing compat check", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		codexDescribe := strings.Replace(fullCapabilitiesDescribe("7.2.0"), `"name": "scripted"`, `"name": "codex-cli"`, 1)
+		codexStart := strings.Replace(evStart, `"name":"scripted"`, `"name":"codex-cli"`, 1)
+		runs := passingCompatRuns()
+		for k, spec := range runs {
+			for i, ev := range spec.Events {
+				spec.Events[i] = strings.Replace(ev, `"name":"scripted"`, `"name":"codex-cli"`, 1)
+			}
+			runs[k] = spec
+		}
+		a := &replayAdapter{scriptedAdapter: s.newScriptedAdapter("codex-replay", codexDescribe)}
+		a.requests = filepath.Join(s.dir, "adapters", "codex-replay", "requests.jsonl")
+		s.writeCheckedFixture(a, codexDescribe, runs, nil, map[string]any{
+			"events":        rawEvents([]string{codexStart, evSettings, evAnswer, evEnd}),
+			"harnessOutput": "clean stream\n",
+		})
+		a.register("codex-replay")
+		if _, res := s.runJSON("adapter", "check", "codex-replay"); res.exit != 0 {
+			t.Fatalf("adapter check codex-replay: exit %d\n%s", res.exit, res.stdout)
+		}
+		planPath := s.writePlan("plan.json", planFor(s.writeSuite("evals/c.json", suite), "codex-replay"))
+		r, res := runConfirmed(t, s, planPath)
+		if res.exit != 3 {
+			t.Fatalf("exit = %d, want 3\n%s", res.exit, res.stdout)
+		}
+		if f := findingByName(t, r.onlyTrial(t), "no-bash"); f.Outcome != "passed" {
+			t.Errorf("no-bash on codex-cli = %+v, want passed (tool_used uses telemetry)", f)
+		}
+		if f := findingByName(t, r.onlyTrial(t), "no-trace"); f.Outcome != "inconclusive" || !strings.Contains(f.Reason, "Codex CLI") {
+			t.Errorf("no-trace on codex-cli = %+v, want inconclusive naming Codex CLI", f)
+		}
+	})
+
+	t.Run("blind spots, not captured, failed end and missing blindSpots block coverage", func(t *testing.T) {
+		t.Parallel()
+		cases := []struct {
+			name   string
+			end    string
+			reason string
+		}{
+			{"blind spot reported", `{"type":"end","status":"completed","reason":"finished","captured":true,"blindSpots":["background-agents"]}`, "background-agents"},
+			{"blindSpots omitted", `{"type":"end","status":"completed","reason":"finished","captured":true,"missing":["blindSpots"]}`, "blind spots"},
+			{"captured false", `{"type":"end","status":"completed","reason":"finished","captured":false,"blindSpots":[]}`, "captured"},
+			{"captured omitted", `{"type":"end","status":"completed","reason":"finished","blindSpots":[],"missing":["captured"]}`, "captured"},
+			{"end status failed", `{"type":"end","status":"failed","reason":"crashed","captured":true,"blindSpots":[]}`, "crashed"},
+			{"end status stopped", `{"type":"end","status":"stopped","reason":"user stop","captured":true,"blindSpots":[]}`, "user stop"},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				s := newSandbox(t)
+				s.newCheckedAdapter("replay", fullCapabilitiesDescribe("7.2.0"), nil, map[string]any{
+					"events":        rawEvents([]string{evStart, evSettings, evAnswer, tc.end}),
+					"harnessOutput": "clean\n",
+				})
+				planPath := s.writePlan("plan.json", planFor(s.writeSuite("evals/c.json", suite), "replay"))
+				r, res := runConfirmed(t, s, planPath)
+				if res.exit != 3 {
+					t.Fatalf("exit = %d, want 3\n%s", res.exit, res.stdout)
+				}
+				for _, checkName := range []string{"no-bash", "no-trace"} {
+					f := findingByName(t, r.onlyTrial(t), checkName)
+					if f.Outcome != "inconclusive" || !strings.Contains(f.Reason, tc.reason) {
+						t.Errorf("%s = %+v, want inconclusive mentioning %q", checkName, f, tc.reason)
+					}
+				}
+			})
+		}
+	})
+}
+
+func TestCutOffWithoutEndStillFailsObservedViolationsAndNeverPassesSilence(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	s.newCheckedAdapter("replay", fullCapabilitiesDescribe("7.2.0"), nil, map[string]any{
+		"harnessOutput": "FORBIDDEN FORBIDDEN\n",
+		"events": rawEvents([]string{
+			evStart, evSettings,
+			`{"type":"request","id":"r-1","agent":"caller","tool":"bash","input":{"cmd":"rm"},"equivalent":{"tool":"Bash","input":{"command":"rm -rf"}}}`,
+			`{"type":"request","id":"r-2","agent":"caller","tool":"read","input":{"file_path":"a"},"equivalent":{"tool":"Read","input":{"file_path":"a"}}}`,
+		}),
+	})
+	suite := `{
+	  "version": 1,
+	  "evals": [
+	    {
+	      "id": 1,
+	      "prompt": "Cut off mid-run.",
+	      "checks": [
+	        {"name": "no-bash-violated", "type": "tool_used", "tool": "Bash", "min": 0, "max": 0},
+	        {"name": "no-write-silence", "type": "tool_used", "tool": "Write", "min": 0, "max": 0},
+	        {"name": "read-seen", "type": "tool_used", "tool": "Read", "min": 1},
+	        {"name": "grep-unseen", "type": "tool_used", "tool": "Grep", "min": 1},
+	        {"name": "trace-not-contains-violated", "type": "regex", "target": "trace", "pattern": "FORBIDDEN", "match": "not_contains"},
+	        {"name": "trace-not-contains-silence", "type": "regex", "target": "trace", "pattern": "OTHER", "match": "not_contains"},
+	        {"name": "trace-count-over", "type": "regex", "target": "trace", "pattern": "FORBIDDEN", "match": "count:1"},
+	        {"name": "trace-count-exact", "type": "regex", "target": "trace", "pattern": "FORBIDDEN", "match": "count:2"},
+	        {"name": "order-cutoff", "type": "tool_order", "before": "Bash", "after": "Read"}
+	      ]
+	    }
+	  ]
+	}`
+	planPath := s.writePlan("plan.json", planFor(s.writeSuite("evals/cut.json", suite), "replay"))
+
+	r, res := runConfirmed(t, s, planPath)
+	if res.exit != 4 {
+		t.Fatalf("exit = %d, want 4 (failed and incomplete)\n%s", res.exit, res.stdout)
+	}
+	trial := r.onlyTrial(t)
+	if trial.Status != "cut off" {
+		t.Fatalf("status = %q, want cut off", trial.Status)
+	}
+	wants := map[string]string{
+		"no-bash-violated":            "failed",
+		"no-write-silence":            "inconclusive",
+		"read-seen":                   "passed",
+		"grep-unseen":                 "inconclusive",
+		"trace-not-contains-violated": "failed",
+		"trace-not-contains-silence":  "inconclusive",
+		"trace-count-over":            "failed",
+		"trace-count-exact":           "inconclusive",
+		"order-cutoff":                "inconclusive",
+	}
+	for name, want := range wants {
+		if f := findingByName(t, trial, name); f.Outcome != want {
+			t.Errorf("%s = %q (reason %q), want %q", name, f.Outcome, f.Reason, want)
+		}
+	}
+}
+
+func TestPartialInputMakesNonMatchingInputMatchUndecided(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	s.newCheckedAdapter("replay", fullCapabilitiesDescribe("7.2.0"), []map[string]any{
+		{
+			"when": map[string]any{"case": "part:1"},
+			"events": rawEvents([]string{
+				evStart, evSettings,
+				`{"type":"request","id":"r-1","agent":"caller","tool":"bash","input":{"command":"echo hi"},"equivalent":{"tool":"Bash","input":{"command":"echo hi"},"missing":["input.description"]}}`,
+				`{"type":"result","request":"r-1","status":"succeeded"}`,
+				evAnswer, evEnd,
+			}),
+			"harnessOutput": "ok\n",
+		},
+		{
+			"when": map[string]any{"case": "part:2"},
+			"events": rawEvents([]string{
+				evStart, evSettings,
+				`{"type":"request","id":"r-1","agent":"caller","tool":"bash","input":{"command":"echo hi"},"equivalent":{"tool":"Bash","input":{"command":"echo hi"}}}`,
+				`{"type":"result","request":"r-1","status":"succeeded"}`,
+				evAnswer, evEnd,
+			}),
+			"harnessOutput": "ok\n",
+		},
+		{
+			"when": map[string]any{"case": "part:3"},
+			"events": rawEvents([]string{
+				evStart, evSettings,
+				`{"type":"request","id":"r-1","agent":"caller","tool":"bash","missing":["input"],"equivalent":{"tool":"Bash","missing":["input"]}}`,
+				`{"type":"result","request":"r-1","status":"succeeded"}`,
+				evAnswer, evEnd,
+			}),
+			"harnessOutput": "ok\n",
+		},
+	}, nil)
+
+	suite := `{
+	  "version": 1,
+	  "evals": [
+	    {
+	      "id": 1,
+	      "prompt": "Partial input.",
+	      "checks": [
+	        {"name": "matches-present-part", "type": "tool_used", "tool": "Bash", "input_match": "echo hi"},
+	        {"name": "no-deploy-partial", "type": "tool_used", "tool": "Bash", "input_match": "deploy", "min": 0, "max": 0},
+	        {"name": "need-deploy-partial", "type": "tool_used", "tool": "Bash", "input_match": "deploy", "min": 1}
+	      ]
+	    },
+	    {
+	      "id": 2,
+	      "prompt": "Complete input (control).",
+	      "checks": [
+	        {"name": "no-deploy-complete", "type": "tool_used", "tool": "Bash", "input_match": "deploy", "min": 0, "max": 0},
+	        {"name": "need-deploy-complete", "type": "tool_used", "tool": "Bash", "input_match": "deploy", "min": 1}
+	      ]
+	    },
+	    {
+	      "id": 3,
+	      "prompt": "Wholly missing equivalent input.",
+	      "checks": [
+	        {"name": "tool-only", "type": "tool_used", "tool": "Bash", "min": 1},
+	        {"name": "with-input-match", "type": "tool_used", "tool": "Bash", "input_match": "echo", "min": 1}
+	      ]
+	    }
+	  ]
+	}`
+	planPath := s.writePlan("plan.json", `{"version":1,"suites":{"part":{"format":"evalspan","file":"evals/part.json"}},"targets":{"main":{"adapter":"replay","model":"replay-model-1"}}}`)
+	s.writeSuite("evals/part.json", suite)
+
+	r, res := runConfirmed(t, s, planPath)
+	if res.exit != 4 {
+		t.Fatalf("exit = %d, want 4\n%s", res.exit, res.stdout)
+	}
+	byCase := map[string]resultTrial{}
+	for _, tr := range r.Evaluations[0].Trials {
+		byCase[tr.Case] = tr
+	}
+	if f := findingByName(t, byCase["part:1"], "matches-present-part"); f.Outcome != "passed" {
+		t.Errorf("matches-present-part = %+v", f)
+	}
+	if f := findingByName(t, byCase["part:1"], "no-deploy-partial"); f.Outcome != "inconclusive" || !strings.Contains(f.Reason, "input.description") {
+		t.Errorf("no-deploy-partial = %+v", f)
+	}
+	if f := findingByName(t, byCase["part:1"], "need-deploy-partial"); f.Outcome != "inconclusive" || !strings.Contains(f.Reason, "input.description") {
+		t.Errorf("need-deploy-partial = %+v", f)
+	}
+	if f := findingByName(t, byCase["part:2"], "no-deploy-complete"); f.Outcome != "passed" {
+		t.Errorf("no-deploy-complete = %+v", f)
+	}
+	if f := findingByName(t, byCase["part:2"], "need-deploy-complete"); f.Outcome != "failed" {
+		t.Errorf("need-deploy-complete = %+v", f)
+	}
+	if f := findingByName(t, byCase["part:3"], "tool-only"); f.Outcome != "passed" {
+		t.Errorf("tool-only = %+v", f)
+	}
+	if f := findingByName(t, byCase["part:3"], "with-input-match"); f.Outcome != "inconclusive" || !strings.Contains(f.Reason, "input") {
+		t.Errorf("with-input-match = %+v", f)
+	}
+}
+
+func TestToolCheckValidationAndRunawayInputMatch(t *testing.T) {
+	t.Parallel()
+	plan := planFor("evals/geo.json", "replay")
+	badChecks := []struct {
+		name  string
+		check string
+		want  string
+	}{
+		{"tool_used missing tool", `{"name":"c","type":"tool_used"}`, `"tool"`},
+		{"tool_used blank tool", `{"name":"c","type":"tool_used","tool":" "}`, `"tool"`},
+		{"tool_used negative min", `{"name":"c","type":"tool_used","tool":"Bash","min":-1}`, `"min"`},
+		{"tool_used negative max", `{"name":"c","type":"tool_used","tool":"Bash","min":0,"max":-1}`, `"max"`},
+		{"tool_used min exceeds max", `{"name":"c","type":"tool_used","tool":"Bash","max":0}`, `"min"`},
+		{"tool_used bad result", `{"name":"c","type":"tool_used","tool":"Bash","result":"failed"}`, `"succeeded"`},
+		{"tool_used bad input_match", `{"name":"c","type":"tool_used","tool":"Bash","input_match":"["}`, `input_match`},
+		{"tool_order missing before", `{"name":"c","type":"tool_order","after":"Edit"}`, `"before"`},
+		{"tool_order missing after", `{"name":"c","type":"tool_order","before":"Read"}`, `"after"`},
+		{"tool_order null before", `{"name":"c","type":"tool_order","before":null,"after":"Edit"}`, `"before"`},
+		{"tool_order unknown field in before", `{"name":"c","type":"tool_order","before":{"tool":"Read","extra":1},"after":"Edit"}`, `"extra"`},
+		{"tool_order bad result in before", `{"name":"c","type":"tool_order","before":{"tool":"Read","result":"failed"},"after":"Edit"}`, `"succeeded"`},
+		{"foreign field on tool_used", `{"name":"c","type":"tool_used","tool":"Bash","before":"Read"}`, `"before"`},
+		{"foreign field on tool_order", `{"name":"c","type":"tool_order","before":"Read","after":"Edit","result":"succeeded"}`, `"result"`},
+	}
+	for _, tc := range badChecks {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			suite := `{"version":1,"evals":[{"id":7,"prompt":"test","checks":[` + tc.check + `]}]}`
+			previewError(t, plan, suite, "case_invalid", tc.want)
+		})
+	}
+
+	t.Run("runaway input_match is grader error", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		events := []string{
+			evStart, evSettings,
+			`{"type":"request","id":"r-1","agent":"caller","tool":"bash","input":{"cmd":"x"},"equivalent":{"tool":"Bash","input":{"command":"` + strings.Repeat("a", 500_000) + `c"}}}`,
+			evAnswer, evEnd,
+		}
+		replay := s.newReplayAdapter("replay", events, "", 0)
+		replay.register("replay")
+		suite := `{"version":1,"evals":[{"id":1,"prompt":"backtrack","checks":[{"name":"runaway","type":"tool_used","tool":"Bash","input_match":"(((((a)))))+c"}]}]}`
+		planPath := s.writePlan("plan.json", planFor(s.writeSuite("evals/geo.json", suite), "replay"))
+		r, res := runConfirmed(t, s, planPath)
+		if res.exit != 3 {
+			t.Fatalf("exit = %d, want 3\n%s", res.exit, res.stdout)
+		}
+		if f := findingByName(t, r.onlyTrial(t), "runaway"); f.Outcome != "grader error" || !strings.Contains(f.Reason, "backtracking") {
+			t.Errorf("runaway = %+v", f)
+		}
+	})
+
+	t.Run("show rejects tampered refusals without refusal events", func(t *testing.T) {
+		t.Parallel()
+		s, _, planPath := confirmSetup(t)
+		r, _ := runConfirmed(t, s, planPath)
+		saved := filepath.Join(r.Folder, "result.json")
+		data, err := os.ReadFile(saved)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var result map[string]any
+		if err := json.Unmarshal(data, &result); err != nil {
+			t.Fatal(err)
+		}
+		trialOf(result)["refusals"] = []map[string]any{{"request": "r-1", "tool": "Bash", "enforcement": "refused by harness"}}
+		tampered, err := json.MarshalIndent(result, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(saved, tampered, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		env, shown := s.runJSON("show", r.Batch)
+		expectError(t, env, shown, 6, "batch_unreadable")
+	})
+
+	t.Run("invalid equivalent missing fields are adapter errors", func(t *testing.T) {
+		t.Parallel()
+		badEvents := []struct {
+			name string
+			req  string
+			says string
+		}{
+			{"unknown missing name", `{"type":"request","id":"r-1","agent":"caller","tool":"bash","input":{},"equivalent":{"tool":"Bash","input":{},"missing":["mood"]}}`, `"mood"`},
+			{"duplicate missing name", `{"type":"request","id":"r-1","agent":"caller","tool":"bash","input":{},"equivalent":{"tool":"Bash","input":{},"missing":["input.a","input.a"]}}`, `twice`},
+			{"tool both present and missing", `{"type":"request","id":"r-1","agent":"caller","tool":"bash","input":{},"equivalent":{"tool":"Bash","input":{},"missing":["tool"]}}`, `also lists it as missing`},
+			{"partial input without input object", `{"type":"request","id":"r-1","agent":"caller","tool":"bash","input":{},"equivalent":{"tool":"Bash","missing":["input.cmd"]}}`, `absent`},
+		}
+		for _, tc := range badEvents {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				trial, _, res := runEvents(t, []string{evStart, evSettings, tc.req, evAnswer, evEnd}, 0)
+				if res.exit != 3 || trial.Status != "adapter error" || !strings.Contains(trial.Problem, tc.says) {
+					t.Errorf("exit %d, status %q, problem %q; want adapter error mentioning %q", res.exit, trial.Status, trial.Problem, tc.says)
+				}
+			})
+		}
+	})
+
+	t.Run("missing or conflicting linked results leave result:succeeded undecided", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		s.newCheckedAdapter("replay", fullCapabilitiesDescribe("7.2.0"), []map[string]any{
+			{
+				"when": map[string]any{"case": "res:1"},
+				"events": rawEvents([]string{
+					evStart, evSettings,
+					`{"type":"request","id":"r-1","agent":"caller","tool":"bash","input":{"cmd":"ok"},"equivalent":{"tool":"Bash","input":{"command":"ok"}}}`,
+					evAnswer, evEnd,
+				}),
+				"harnessOutput": "ok\n",
+			},
+			{
+				"when": map[string]any{"case": "res:2"},
+				"events": rawEvents([]string{
+					evStart, evSettings,
+					`{"type":"request","id":"r-1","agent":"caller","tool":"bash","input":{"cmd":"ok"},"equivalent":{"tool":"Bash","input":{"command":"ok"}}}`,
+					`{"type":"result","request":"r-1","status":"succeeded"}`,
+					`{"type":"result","request":"r-1","status":"failed"}`,
+					evAnswer, evEnd,
+				}),
+				"harnessOutput": "ok\n",
+			},
+			{
+				"when": map[string]any{"case": "res:3"},
+				"events": rawEvents([]string{
+					evStart, evSettings,
+					`{"type":"request","id":"r-1","agent":"caller","tool":"bash","input":{"cmd":"ok"},"equivalent":{"tool":"Bash","input":{"command":"ok"}}}`,
+					`{"type":"result","request":"r-1","missing":["status"]}`,
+					evAnswer, evEnd,
+				}),
+				"harnessOutput": "ok\n",
+			},
+		}, nil)
+		suite := `{
+		  "version": 1,
+		  "evals": [
+		    {"id": 1, "prompt": "No result.", "checks": [{"name": "need-ok", "type": "tool_used", "tool": "Bash", "min": 1, "result": "succeeded"}, {"name": "no-ok", "type": "tool_used", "tool": "Bash", "min": 0, "max": 0, "result": "succeeded"}]},
+		    {"id": 2, "prompt": "Conflicting results.", "checks": [{"name": "need-ok", "type": "tool_used", "tool": "Bash", "min": 1, "result": "succeeded"}]},
+		    {"id": 3, "prompt": "Missing result status.", "checks": [{"name": "need-ok", "type": "tool_used", "tool": "Bash", "min": 1, "result": "succeeded"}]}
+		  ]
+		}`
+		planPath := s.writePlan("plan.json", `{"version":1,"suites":{"res":{"format":"evalspan","file":"evals/res.json"}},"targets":{"main":{"adapter":"replay","model":"replay-model-1"}}}`)
+		s.writeSuite("evals/res.json", suite)
+		r, res := runConfirmed(t, s, planPath)
+		if res.exit != 3 {
+			t.Fatalf("exit = %d, want 3\n%s", res.exit, res.stdout)
+		}
+		for _, tr := range r.Evaluations[0].Trials {
+			for _, f := range tr.Findings {
+				if f.Outcome != "inconclusive" {
+					t.Errorf("%s/%s = %+v, want inconclusive", tr.Case, f.Check, f)
+				}
+			}
+		}
+	})
+}

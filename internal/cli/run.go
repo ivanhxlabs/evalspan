@@ -90,12 +90,14 @@ type previewLaunches struct {
 }
 
 type prepared struct {
-	plan    *plan.Plan
-	regs    map[string]adapter.Registration
-	builtIn map[string]batch.BuiltIn
-	preview previewData
-	folder  *home.Folder
-	home    home.Home
+	plan         *plan.Plan
+	regs         map[string]adapter.Registration
+	builtIn      map[string]batch.BuiltIn
+	capabilities map[string][]string
+	compatChecks map[string]*compat.Record
+	preview      previewData
+	folder       *home.Folder
+	home         home.Home
 }
 
 func (p *prepared) close() {
@@ -137,7 +139,15 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 	if err != nil {
 		return nil, homeError(err)
 	}
-	prep := &prepared{plan: p, regs: map[string]adapter.Registration{}, builtIn: map[string]batch.BuiltIn{}, folder: folder, home: h}
+	prep := &prepared{
+		plan:         p,
+		regs:         map[string]adapter.Registration{},
+		builtIn:      map[string]batch.BuiltIn{},
+		capabilities: map[string][]string{},
+		compatChecks: map[string]*compat.Record{},
+		folder:       folder,
+		home:         h,
+	}
 	defer func() {
 		if failure != nil {
 			prep.close()
@@ -188,6 +198,10 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 				return nil, harnessError(t, spec, err)
 			}
 			prep.builtIn[t.Name] = prepareBuiltIn(installed, t, signIn, deniedPaths)
+			prep.capabilities[t.Name] = builtInCapabilities()
+			if saved, ok := compat.Find(checks, t.Adapter); ok {
+				prep.compatChecks[t.Name] = saved
+			}
 			target.Denies = spec.LaunchCheck != nil
 			if spec.AlsoDenied != nil {
 				for _, d := range spec.AlsoDenied() {
@@ -253,6 +267,10 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 		harness := desc.Harness
 		target.Harness = &harness
 		target.CompatibilityCheck = compatStatus(t.Adapter, desc.Adapter, desc.Harness)
+		prep.capabilities[t.Name] = slices.Clone(*desc.Capabilities)
+		if saved, ok := compat.Find(checks, t.Adapter); ok {
+			prep.compatChecks[t.Name] = saved
+		}
 		preview.Targets = append(preview.Targets, target)
 	}
 	for _, cs := range p.Cases {
@@ -410,7 +428,15 @@ func runCommand(c commandContext) int {
 		ev := batch.Evaluation{Target: t.Name, Adapter: t.Adapter, Model: t.Model, Trials: []batch.Trial{}}
 		for _, cs := range pr.plan.Cases {
 			for i := range pr.plan.TrialsFor(cs) {
-				launch := batch.Launch{Target: t, Registration: pr.regs[t.Name], BuiltIn: pr.builtIn[t.Name], Case: cs, Trial: i + 1}
+				launch := batch.Launch{
+					Target:       t,
+					Registration: pr.regs[t.Name],
+					BuiltIn:      pr.builtIn[t.Name],
+					Capabilities: pr.capabilities[t.Name],
+					Compat:       pr.compatChecks[t.Name],
+					Case:         cs,
+					Trial:        i + 1,
+				}
 				trial, err := owner.Run(ctx, launch)
 				if err != nil {
 					return c.fail(batchError(err))
@@ -649,6 +675,19 @@ func formatResult(r batch.Result) string {
 				fmt.Fprintf(&b, "    expected: %s\n", terminalText(f.Expected))
 				fmt.Fprintf(&b, "    seen: %s\n", terminalText(f.Seen))
 				fmt.Fprintf(&b, "    finding: %s, %s\n", strings.ToUpper(string(f.Outcome)), terminalText(f.Reason))
+			}
+			if t.Refusals != nil && len(*t.Refusals) > 0 {
+				fmt.Fprintf(&b, "  refusals (enforcement that worked): %d\n", len(*t.Refusals))
+				for _, ref := range *t.Refusals {
+					reqLabel := "unknown request"
+					if ref.Request != nil {
+						reqLabel = "request " + terminalText(*ref.Request)
+					}
+					if ref.Tool != nil {
+						reqLabel += " (" + terminalText(*ref.Tool) + ")"
+					}
+					fmt.Fprintf(&b, "    %s: %s\n", reqLabel, terminalText(ref.Enforcement))
+				}
 			}
 			fmt.Fprintf(&b, "  trial: %s\n", t.Status)
 			if t.Problem != "" {

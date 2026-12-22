@@ -59,11 +59,11 @@ type rawCheck struct {
 	Weight     json.RawMessage `json:"weight" built:"no"`
 	Arm        json.RawMessage `json:"arm" built:"no"`
 	Actor      json.RawMessage `json:"actor" built:"no"`
-	Result     json.RawMessage `json:"result" built:"no"`
-	Tool       json.RawMessage `json:"tool" only:"tool_used"`
-	InputMatch json.RawMessage `json:"input_match" only:"tool_used"`
-	Min        json.RawMessage `json:"min" only:"tool_used"`
-	Max        json.RawMessage `json:"max" only:"tool_used"`
+	Result     *string         `json:"result" only:"tool_used"`
+	Tool       *string         `json:"tool" only:"tool_used"`
+	InputMatch *string         `json:"input_match" only:"tool_used"`
+	Min        *int            `json:"min" only:"tool_used"`
+	Max        *int            `json:"max" only:"tool_used"`
 	Before     json.RawMessage `json:"before" only:"tool_order"`
 	After      json.RawMessage `json:"after" only:"tool_order"`
 	Path       *string         `json:"path" only:"file_exists"`
@@ -275,7 +275,7 @@ func readCheck(rc rawCheck, at string) (check.Check, error) {
 	}
 	typ := *rc.Type
 	switch {
-	case typ == "regex", typ == "file_exists":
+	case typ == "regex", typ == "file_exists", typ == "tool_used", typ == "tool_order":
 	case slices.Contains(checkTypes, typ):
 		return nil, &Error{Code: "check_type_not_built", Message: fmt.Sprintf("%s: check type %q isn't built in this EvalSpan yet", at, typ), Field: typ}
 	default:
@@ -288,13 +288,24 @@ func readCheck(rc rawCheck, at string) (check.Check, error) {
 		return fail("field %q belongs to %s checks, not %s", f, owner, typ)
 	}
 	category := "correctness"
+	switch typ {
+	case "tool_used":
+		if rc.Tool != nil && *rc.Tool == "Skill" {
+			category = "activation"
+		} else {
+			category = "adherence"
+		}
+	case "tool_order":
+		category = "adherence"
+	}
 	if rc.Category != nil {
 		if !slices.Contains(categories, *rc.Category) {
 			return fail("unknown category %q; the categories are %s", *rc.Category, strings.Join(categories, ", "))
 		}
 		category = *rc.Category
 	}
-	if typ == "file_exists" {
+	switch typ {
+	case "file_exists":
 		if rc.Path == nil {
 			return fail(`needs a "path"`)
 		}
@@ -307,6 +318,47 @@ func readCheck(rc rawCheck, at string) (check.Check, error) {
 			return fail("%v", err)
 		}
 		return f, nil
+	case "tool_used":
+		if rc.Tool == nil {
+			return fail(`needs a "tool"`)
+		}
+		minCount := 1
+		if rc.Min != nil {
+			minCount = *rc.Min
+		}
+		result := ""
+		if rc.Result != nil {
+			result = *rc.Result
+		}
+		tu, err := check.NewToolUsed(check.ToolUsedOptions{
+			Name:       *rc.Name,
+			Category:   category,
+			Tool:       *rc.Tool,
+			InputMatch: rc.InputMatch,
+			Min:        minCount,
+			Max:        rc.Max,
+			Result:     result,
+		})
+		if err != nil {
+			return fail("%v", err)
+		}
+		return tu, nil
+	case "tool_order":
+		if rc.Before == nil {
+			return fail(`needs a "before"`)
+		}
+		if rc.After == nil {
+			return fail(`needs an "after"`)
+		}
+		before, err := parseToolEndpoint(rc.Before, "before")
+		if err != nil {
+			return fail("%v", err)
+		}
+		after, err := parseToolEndpoint(rc.After, "after")
+		if err != nil {
+			return fail("%v", err)
+		}
+		return check.NewToolOrder(*rc.Name, category, before, after), nil
 	}
 	var target check.Target
 	if rc.Target != nil {
@@ -321,11 +373,15 @@ func readCheck(rc rawCheck, at string) (check.Check, error) {
 		case string(rc.Target) == "null":
 			return fail(`"target" must be a string or an object, not null`)
 		case nameErr == nil:
-			if name == "trace" || name == "files" {
+			if name == "files" {
 				return notBuilt("target", "target %q isn't built in this EvalSpan yet", name)
 			}
-			if name != "last_message" {
-				return fail(`unknown target %q; use "last_message" or {"source": "file", "path": PATH}`, name)
+			switch name {
+			case "last_message":
+			case "trace":
+				target.Trace = true
+			default:
+				return fail(`unknown target %q; use "last_message", "trace" or {"source": "file", "path": PATH}`, name)
 			}
 		case objectErr == nil:
 			if object.Source == nil || *object.Source != "file" {
@@ -354,6 +410,40 @@ func readCheck(rc rawCheck, at string) (check.Check, error) {
 		return fail("%v", err)
 	}
 	return r, nil
+}
+
+func parseToolEndpoint(raw json.RawMessage, field string) (check.ToolMatcher, error) {
+	if string(raw) == "null" {
+		return check.ToolMatcher{}, fmt.Errorf(`%q must be a tool name or an object, not null`, field)
+	}
+	var name string
+	if err := strictjson.Decode(raw, &name); err == nil {
+		m, err := check.NewToolMatcher(name, nil, "")
+		if err != nil {
+			return check.ToolMatcher{}, fmt.Errorf("%s: %w", field, err)
+		}
+		return m, nil
+	}
+	var obj struct {
+		Tool       *string `json:"tool"`
+		InputMatch *string `json:"input_match"`
+		Result     *string `json:"result"`
+	}
+	if err := strictjson.Decode(raw, &obj); err != nil {
+		return check.ToolMatcher{}, fmt.Errorf("%s: %w", field, err)
+	}
+	if obj.Tool == nil {
+		return check.ToolMatcher{}, fmt.Errorf(`%s needs a "tool"`, field)
+	}
+	result := ""
+	if obj.Result != nil {
+		result = *obj.Result
+	}
+	m, err := check.NewToolMatcher(*obj.Tool, obj.InputMatch, result)
+	if err != nil {
+		return check.ToolMatcher{}, fmt.Errorf("%s: %w", field, err)
+	}
+	return m, nil
 }
 
 func unbuilt(v any) string {

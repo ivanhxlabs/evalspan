@@ -3,9 +3,11 @@ package compat
 import (
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/ivanhxlabs/evalspan/internal/adapter"
+	"github.com/ivanhxlabs/evalspan/internal/codexcli"
 )
 
 const (
@@ -135,6 +137,78 @@ func EvaluateStatus(name string, saved *Record, current Identity) PreviewStatus 
 		Status:  PreviewPassed,
 		Checked: &checked,
 	}
+}
+
+func CoverageForTrace(name string, saved *Record, current Identity) (bool, string) {
+	if name == codexcli.Name || current.Adapter.Name == codexcli.Name {
+		return false, "Codex CLI's trace is its stream, which omits tool requests"
+	}
+	if ok, reason := coverageBase(name, saved, current); !ok {
+		return false, reason
+	}
+	if !saved.Passed {
+		required := saved.Counts.Passed + saved.Counts.Failed
+		return false, fmt.Sprintf("the saved compatibility check for adapter %q failed (%d of %d required scenarios failed); run: %s",
+			name, saved.Counts.Failed, required, Command(name))
+	}
+	return true, ""
+}
+
+func CoverageForTool(name string, saved *Record, current Identity, tool string) (bool, string) {
+	if ok, reason := coverageBase(name, saved, current); !ok {
+		return false, reason
+	}
+	if slices.Contains(Tools, tool) {
+		var failed []string
+		allowedOK, refusedOK := false, false
+		for _, s := range saved.Scenarios {
+			if s.Tool != tool {
+				continue
+			}
+			switch s.Kind {
+			case "tool-allowed":
+				if s.Status == StatusPassed {
+					allowedOK = true
+				} else {
+					failed = append(failed, s.ID)
+				}
+			case "tool-refused":
+				if s.Status == StatusPassed {
+					refusedOK = true
+				} else {
+					failed = append(failed, s.ID)
+				}
+			}
+		}
+		if !allowedOK || !refusedOK {
+			if len(failed) == 0 {
+				return false, fmt.Sprintf("the saved compatibility check for adapter %q did not prove visibility of tool %s; run: %s",
+					name, tool, Command(name))
+			}
+			return false, fmt.Sprintf("the saved compatibility check for adapter %q failed for tool %s (%s); run: %s",
+				name, tool, strings.Join(failed, ", "), Command(name))
+		}
+	}
+	if !saved.Passed {
+		required := saved.Counts.Passed + saved.Counts.Failed
+		return false, fmt.Sprintf("the saved compatibility check for adapter %q failed (%d of %d required scenarios failed); run: %s",
+			name, saved.Counts.Failed, required, Command(name))
+	}
+	return true, ""
+}
+
+func coverageBase(name string, saved *Record, current Identity) (bool, string) {
+	if current.Adapter.Name == "" || current.Adapter.Version == "" || current.Harness.Name == "" || current.Harness.Version == "" {
+		return false, "the start event didn't report the adapter and harness versions"
+	}
+	if saved == nil {
+		return false, fmt.Sprintf("no compatibility check has been saved for adapter %q; run: %s", name, Command(name))
+	}
+	if changes := describeChanges(saved.Identity(), current); len(changes) > 0 {
+		return false, fmt.Sprintf("the saved compatibility check for adapter %q is stale (%s); run: %s",
+			name, strings.Join(changes, "; "), Command(name))
+	}
+	return true, ""
 }
 
 func describeChanges(saved, current Identity) []string {

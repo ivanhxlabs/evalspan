@@ -43,6 +43,10 @@ func builtIn(name string) (harness.Spec, bool) {
 	return harness.Spec{}, false
 }
 
+func builtInCapabilities() []string {
+	return []string{"answer", "trace"}
+}
+
 func builtInEntry(spec harness.Spec, getenv func(string) string) adapterEntry {
 	entry := adapterEntry{Registration: adapter.Registration{Name: spec.Name, Args: []string{}}, BuiltIn: true}
 	installed, err := spec.Find(getenv)
@@ -57,7 +61,7 @@ func builtInEntry(spec harness.Spec, getenv func(string) string) adapterEntry {
 	}
 	entry.Program = installed.Program
 	versions := []int{adapter.ContractVersion}
-	capabilities := []string{"answer"}
+	capabilities := builtInCapabilities()
 	efforts := slices.Clone(spec.Efforts)
 	settings := []adapter.Setting{{Name: "effort", Values: &efforts}}
 	shortNames := slices.Clone(spec.ShortModelNames)

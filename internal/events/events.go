@@ -100,20 +100,25 @@ type Agent struct {
 }
 
 type Request struct {
+	Seq             int
 	ID              *string
 	Agent           *string
 	Tool            *string
 	Input           json.RawMessage
 	EquivalentTool  *string
 	EquivalentInput json.RawMessage
+	InputPartial    bool
+	MissingInput    []string
 }
 
 type Result struct {
+	Seq     int
 	Request *string
 	Status  *string
 }
 
 type Refusal struct {
+	Seq     int
 	Request *string
 }
 
@@ -123,6 +128,7 @@ type Settings struct {
 	Tools          *[]string       `json:"tools"`
 	Skills         *[]string       `json:"skills"`
 	PermissionMode *string         `json:"permissionMode"`
+	InvokedSkills  *[]string       `json:"invokedSkills"`
 	Details        json.RawMessage `json:"details,omitempty"`
 }
 
@@ -240,8 +246,9 @@ func Read(r io.Reader) (Summary, error) {
 			Captured                   *bool
 			Input                      json.RawMessage
 			Equivalent                 *struct {
-				Tool  *string         `json:"tool"`
-				Input json.RawMessage `json:"input"`
+				Tool    *string         `json:"tool"`
+				Input   json.RawMessage `json:"input"`
+				Missing *[]string       `json:"missing"`
 			}
 			BlindSpots *[]string `json:"blindSpots"`
 		}
@@ -303,10 +310,22 @@ func Read(r io.Reader) (Summary, error) {
 				}
 				requests[id] = true
 			}
-			r := Request{ID: event.ID, Agent: event.Agent, Tool: event.Tool, Input: event.Input}
+			r := Request{Seq: line, ID: event.ID, Agent: event.Agent, Tool: event.Tool, Input: event.Input}
 			if event.Equivalent != nil {
 				r.EquivalentTool = event.Equivalent.Tool
 				r.EquivalentInput = event.Equivalent.Input
+				if event.Equivalent.Missing != nil {
+					for _, m := range *event.Equivalent.Missing {
+						if m == "input" || strings.HasPrefix(m, "input.") {
+							r.InputPartial = true
+							r.MissingInput = append(r.MissingInput, m)
+						}
+					}
+				}
+			}
+			if missing["input"] && !r.InputPartial {
+				r.InputPartial = true
+				r.MissingInput = append(r.MissingInput, "input")
 			}
 			summary.Requests = append(summary.Requests, r)
 		case "result":
@@ -318,12 +337,12 @@ func Read(r io.Reader) (Summary, error) {
 				s := event.Status
 				status = &s
 			}
-			summary.Results = append(summary.Results, Result{Request: event.Request, Status: status})
+			summary.Results = append(summary.Results, Result{Seq: line, Request: event.Request, Status: status})
 		case "refusal":
 			if event.Request != nil && !requests[*event.Request] {
 				return fail("(refusal) answers request %q, which no earlier request event has", *event.Request)
 			}
-			summary.Refusals = append(summary.Refusals, Refusal{Request: event.Request})
+			summary.Refusals = append(summary.Refusals, Refusal{Seq: line, Request: event.Request})
 		case "message":
 			agentName := ""
 			if event.Agent != nil {
@@ -370,6 +389,9 @@ func (s *Settings) merge(later Settings) error {
 		return err
 	}
 	if err := mergeField("permissionMode", &s.PermissionMode, later.PermissionMode); err != nil {
+		return err
+	}
+	if err := mergeField("invokedSkills", &s.InvokedSkills, later.InvokedSkills); err != nil {
 		return err
 	}
 	if s.Model == nil {
@@ -533,14 +555,47 @@ func nameVersion(v json.RawMessage) error {
 
 func equivalent(v json.RawMessage) error {
 	var eq struct {
-		Tool  *string         `json:"tool"`
-		Input json.RawMessage `json:"input"`
+		Tool    *string         `json:"tool"`
+		Input   json.RawMessage `json:"input"`
+		Missing *[]string       `json:"missing"`
 	}
 	if err := strictjson.Decode(v, &eq); err != nil {
 		return err
 	}
-	if eq.Tool == nil || eq.Input == nil {
-		return errors.New(`must have "tool" and "input"`)
+	missing := map[string]bool{}
+	hasPartialInput := false
+	if eq.Missing != nil {
+		for _, name := range *eq.Missing {
+			rest, isInputField := strings.CutPrefix(name, "input.")
+			if name != "tool" && name != "input" && (!isInputField || rest == "") {
+				return fmt.Errorf(`lists %q as missing, which isn't a valid equivalent field`, name)
+			}
+			if missing[name] {
+				return fmt.Errorf("lists %q as missing twice", name)
+			}
+			missing[name] = true
+			if isInputField {
+				hasPartialInput = true
+			}
+		}
 	}
-	return object(eq.Input)
+	if eq.Tool != nil && missing["tool"] {
+		return errors.New(`has field "tool" and also lists it as missing`)
+	}
+	if eq.Tool == nil && !missing["tool"] {
+		return errors.New(`leaves out field "tool" without listing it in "missing"`)
+	}
+	if eq.Input != nil && missing["input"] {
+		return errors.New(`has field "input" and also lists it as missing`)
+	}
+	if hasPartialInput && eq.Input == nil {
+		return errors.New(`lists partial input fields as missing while "input" is absent`)
+	}
+	if eq.Input == nil && !missing["input"] {
+		return errors.New(`leaves out field "input" without listing it in "missing"`)
+	}
+	if eq.Input != nil {
+		return object(eq.Input)
+	}
+	return nil
 }

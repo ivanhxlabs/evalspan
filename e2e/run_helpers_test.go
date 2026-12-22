@@ -175,7 +175,14 @@ type resultTrial struct {
 	Created       json.RawMessage `json:"created"`
 	Deleted       json.RawMessage `json:"deleted"`
 	NotSaved      json.RawMessage `json:"notSaved"`
+	Refusals      []resultRefusal `json:"refusals"`
 	Findings      []resultFinding `json:"findings"`
+}
+
+type resultRefusal struct {
+	Request     *string `json:"request"`
+	Tool        *string `json:"tool"`
+	Enforcement string  `json:"enforcement"`
 }
 
 type builtInTrial struct {
@@ -211,6 +218,9 @@ func (s *sandbox) runBuiltIn(planPath string) (confirmedOutput, builtInTrial) {
 
 type resultFinding struct {
 	Check    string `json:"check"`
+	Type     string `json:"type"`
+	Category string `json:"category"`
+	Reads    string `json:"reads"`
 	Expected string `json:"expected"`
 	Seen     string `json:"seen"`
 	Outcome  string `json:"outcome"`

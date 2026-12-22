@@ -211,13 +211,13 @@ func TestSettingsAndChecksNotBuiltYetAreRefusedByName(t *testing.T) {
 	t.Parallel()
 	plan := planFor("evals/geo.json", "replay")
 	check := `{"name": "names-capital", "type": "regex", "pattern": "Port Amsel"}`
-	for _, typ := range []string{"tool_used", "tool_order", "llm"} {
+	for _, typ := range []string{"llm"} {
 		t.Run("check type "+typ, func(t *testing.T) {
 			t.Parallel()
 			previewError(t, plan, strings.Replace(oneCaseSuite, check, `{"name": "c", "type": "`+typ+`"}`, 1), "check_type_not_built", typ)
 		})
 	}
-	for _, field := range []string{`"target": "trace"`, `"actor": "caller"`, `"weight": 2`} {
+	for _, field := range []string{`"target": "files"`, `"actor": "caller"`, `"weight": 2`} {
 		name := strings.Split(field, `"`)[1]
 		t.Run("check field "+name, func(t *testing.T) {
 			t.Parallel()
