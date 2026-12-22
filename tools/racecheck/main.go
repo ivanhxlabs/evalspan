@@ -15,8 +15,8 @@ import (
 const e2ePackage = "github.com/ivanhxlabs/evalspan/e2e"
 
 var absentSkipReasons = map[string]string{
-	"claude": "Claude Code isn't installed",
-	"codex":  "Codex CLI isn't installed",
+	"claude": "Claude Code isn't installed; tools/ci/harnesses.sh installs the pinned version",
+	"codex":  "Codex CLI isn't installed; tools/ci/harnesses.sh installs the pinned version",
 	"pi":     "Pi tests require Pi and Node",
 }
 
@@ -105,7 +105,8 @@ func verify(focusPath, allowAbsentArg, eventsPath string) error {
 	}
 	defer func() { _ = f.Close() }()
 
-	results := map[string]string{}
+	passedTests := map[string]bool{}
+	skippedTests := map[string]bool{}
 	outputs := map[string]*strings.Builder{}
 	eventCount := 0
 
@@ -137,8 +138,10 @@ func verify(focusPath, allowAbsentArg, eventsPath string) error {
 						outputs[ev.Test] = b
 					}
 					b.WriteString(ev.Output)
-				case "pass", "skip":
-					results[ev.Test] = ev.Action
+				case "pass":
+					passedTests[ev.Test] = true
+				case "skip":
+					skippedTests[ev.Test] = true
 				}
 			}
 		}
@@ -150,17 +153,14 @@ func verify(focusPath, allowAbsentArg, eventsPath string) error {
 		return errors.New("empty test event stream")
 	}
 
-	allTests := make([]string, 0, len(results))
-	for name := range results {
-		allTests = append(allTests, name)
+	allSkipped := make([]string, 0, len(skippedTests))
+	for name := range skippedTests {
+		allSkipped = append(allSkipped, name)
 	}
-	slices.Sort(allTests)
+	slices.Sort(allSkipped)
 
 	usedHarnesses := map[string]bool{}
-	for _, name := range allTests {
-		if results[name] != "skip" {
-			continue
-		}
+	for _, name := range allSkipped {
 		out := ""
 		if b := outputs[name]; b != nil {
 			out = b.String()
@@ -174,15 +174,12 @@ func verify(focusPath, allowAbsentArg, eventsPath string) error {
 
 	var missing, passed, skipped []string
 	for _, req := range required {
-		action, ok := results[req]
-		if !ok {
-			missing = append(missing, req)
-			continue
-		}
-		if action == "skip" || hasSkippedSubtest(results, req) {
+		if skippedTests[req] || hasSkippedSubtest(skippedTests, req) {
 			skipped = append(skipped, req)
-		} else {
+		} else if passedTests[req] {
 			passed = append(passed, req)
+		} else {
+			missing = append(missing, req)
 		}
 	}
 	if len(missing) > 0 {
@@ -253,18 +250,25 @@ func readFocus(path string) ([]string, error) {
 }
 
 func matchAllowedSkip(allowed []string, output string) string {
-	for _, harness := range allowed {
-		if strings.Contains(output, absentSkipReasons[harness]) {
-			return harness
+	for _, line := range strings.Split(output, "\n") {
+		trimmed := strings.TrimSpace(line)
+		_, msg, ok := strings.Cut(trimmed, ": ")
+		if !ok {
+			continue
+		}
+		for _, harness := range allowed {
+			if msg == absentSkipReasons[harness] {
+				return harness
+			}
 		}
 	}
 	return ""
 }
 
-func hasSkippedSubtest(results map[string]string, parent string) bool {
+func hasSkippedSubtest(skipped map[string]bool, parent string) bool {
 	prefix := parent + "/"
-	for name, action := range results {
-		if strings.HasPrefix(name, prefix) && action == "skip" {
+	for name := range skipped {
+		if strings.HasPrefix(name, prefix) {
 			return true
 		}
 	}

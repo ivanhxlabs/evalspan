@@ -74,6 +74,21 @@ grep -Fq '1 passed, 1 skipped' "$tmp/out"
 
 {
 	emit_event '"TestAlpha"' '"pass"' '""'
+	emit_event '"TestBeta"' '"output"' '"    claude_helpers_test.go:47: Claude Code isn'\''t installed\n"'
+	emit_event '"TestBeta"' '"skip"' '""'
+} >"$tmp/partial-claude-skip"
+expect_fail "truncated claude skip message rejected" "unexpected skip" --focus "$tmp/focus" --allow-absent claude "$tmp/partial-claude-skip"
+
+{
+	emit_event '"TestAlpha"' '"pass"' '""'
+	emit_event '"TestBeta"' '"output"' '"    other_test.go:10: unexpected reason\n"'
+	emit_event '"TestBeta"' '"skip"' '""'
+	emit_event '"TestBeta"' '"pass"' '""'
+} >"$tmp/skip-then-pass"
+expect_fail "later pass cannot erase earlier skip" "unexpected skip" --focus "$tmp/focus" --allow-absent claude,codex,pi "$tmp/skip-then-pass"
+
+{
+	emit_event '"TestAlpha"' '"pass"' '""'
 	emit_event '"TestBeta"' '"output"' '"    other_test.go:10: zsh isn'\''t installed\n"'
 	emit_event '"TestBeta"' '"skip"' '""'
 } >"$tmp/unallowed-skip"
