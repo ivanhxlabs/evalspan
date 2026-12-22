@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 )
@@ -20,11 +21,25 @@ var absentSkipReasons = map[string]string{
 	"pi":     "Pi tests require Pi and Node",
 }
 
+var requiredHarness = map[string]string{
+	"TestASetupScriptThatLeavesAProcessRunningStillLaunches":   "claude",
+	"TestASimultaneousRefreshLeavesBothSignedIn":               "claude",
+	"TestClaudeDescendantCannotKeepTheTrialOpen":               "claude",
+	"TestInterruptedTrialCleansUpBeforeExiting":                "claude",
+	"TestInterruptedTrialReportsLinkCleanupFailure":            "claude",
+	"TestRawOutputStorageFailureStopsTheBatch":                 "claude",
+	"TestASimultaneousCodexRefreshLeavesTheMaintainerSignedIn": "codex",
+	"TestPiSimultaneousRefresh":                                "pi",
+}
+
+var skipLine = regexp.MustCompile(`^[^[:space:]:]+\.go:[0-9]+: (.+)$`)
+
 type testEvent struct {
-	Package string `json:"Package"`
-	Test    string `json:"Test"`
-	Action  string `json:"Action"`
-	Output  string `json:"Output"`
+	Package    string `json:"Package"`
+	Test       string `json:"Test"`
+	Action     string `json:"Action"`
+	Output     string `json:"Output"`
+	OutputType string `json:"OutputType"`
 }
 
 func main() {
@@ -54,7 +69,7 @@ func fail(err error) {
 	os.Exit(1)
 }
 
-func forEachLine(path string, fn func(lineNo int, line string) error) error {
+func forEachEvent(path string, fn func(testEvent) error) error {
 	f, err := os.Open(path) //nolint:gosec // G304: path is a local test log path passed by tools/ci/check.sh.
 	if err != nil {
 		return err
@@ -67,8 +82,17 @@ func forEachLine(path string, fn func(lineNo int, line string) error) error {
 		if readErr != nil && !errors.Is(readErr, io.EOF) {
 			return readErr
 		}
-		if err := fn(lineNo, line); err != nil {
-			return err
+		if line != "" {
+			var ev testEvent
+			if err := json.Unmarshal([]byte(line), &ev); err != nil {
+				return fmt.Errorf("invalid test event on line %d: %w", lineNo, err)
+			}
+			if ev.Action == "" {
+				return fmt.Errorf("invalid test event on line %d: missing Action", lineNo)
+			}
+			if err := fn(ev); err != nil {
+				return err
+			}
 		}
 		if errors.Is(readErr, io.EOF) {
 			return nil
@@ -77,16 +101,7 @@ func forEachLine(path string, fn func(lineNo int, line string) error) error {
 }
 
 func dump(eventsPath string) error {
-	return forEachLine(eventsPath, func(_ int, line string) error {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			return nil
-		}
-		var ev testEvent
-		if err := json.Unmarshal([]byte(trimmed), &ev); err != nil {
-			_, werr := io.WriteString(os.Stdout, line)
-			return werr
-		}
+	return forEachEvent(eventsPath, func(ev testEvent) error {
 		if ev.Output != "" {
 			_, werr := io.WriteString(os.Stdout, ev.Output)
 			return werr
@@ -108,20 +123,13 @@ func verify(focusPath, allowAbsentArg, eventsPath string) error {
 		return err
 	}
 
-	passedTests := map[string]bool{}
-	skippedTests := map[string]bool{}
-	outputs := map[string]*strings.Builder{}
+	terminal := map[string]string{}
+	skippedParents := map[string]bool{}
+	usedHarnesses := map[string]bool{}
+	outputs := map[string][]string{}
 	eventCount := 0
 
-	err = forEachLine(eventsPath, func(lineNo int, line string) error {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			return nil
-		}
-		var ev testEvent
-		if err := json.Unmarshal([]byte(trimmed), &ev); err != nil {
-			return fmt.Errorf("invalid test event on line %d: %w", lineNo, err)
-		}
+	err = forEachEvent(eventsPath, func(ev testEvent) error {
 		eventCount++
 		if strings.Contains(ev.Output, "WARNING: DATA RACE") {
 			return fmt.Errorf("detected WARNING: DATA RACE in %s %s", ev.Package, ev.Test)
@@ -129,20 +137,31 @@ func verify(focusPath, allowAbsentArg, eventsPath string) error {
 		if ev.Action == "fail" || ev.Action == "build-fail" {
 			return fmt.Errorf("test failed: %s %s", ev.Package, ev.Test)
 		}
-		if ev.Package == e2ePackage && ev.Test != "" {
-			switch ev.Action {
-			case "output":
-				b := outputs[ev.Test]
-				if b == nil {
-					b = &strings.Builder{}
-					outputs[ev.Test] = b
-				}
-				b.WriteString(ev.Output)
-			case "pass":
-				passedTests[ev.Test] = true
-			case "skip":
-				skippedTests[ev.Test] = true
+		if ev.Package != e2ePackage || ev.Test == "" {
+			return nil
+		}
+		switch ev.Action {
+		case "output":
+			if ev.OutputType != "frame" {
+				outputs[ev.Test] = append(outputs[ev.Test], ev.Output)
 			}
+		case "pass", "skip":
+			if prev := terminal[ev.Test]; prev != "" {
+				return fmt.Errorf("duplicate terminal event for %s: %s then %s", ev.Test, prev, ev.Action)
+			}
+			terminal[ev.Test] = ev.Action
+			if ev.Action == "skip" {
+				parent, _, _ := strings.Cut(ev.Test, "/")
+				harness := requiredHarness[parent]
+				output := strings.TrimSpace(strings.Join(outputs[ev.Test], ""))
+				match := skipLine.FindStringSubmatch(output)
+				if !slices.Contains(allowed, harness) || match == nil || match[1] != absentSkipReasons[harness] {
+					return fmt.Errorf("unexpected skip: %s (%q)", ev.Test, output)
+				}
+				skippedParents[parent] = true
+				usedHarnesses[harness] = true
+			}
+			delete(outputs, ev.Test)
 		}
 		return nil
 	})
@@ -153,33 +172,14 @@ func verify(focusPath, allowAbsentArg, eventsPath string) error {
 		return errors.New("empty test event stream")
 	}
 
-	allSkipped := make([]string, 0, len(skippedTests))
-	for name := range skippedTests {
-		allSkipped = append(allSkipped, name)
-	}
-	slices.Sort(allSkipped)
-
-	usedHarnesses := map[string]bool{}
-	for _, name := range allSkipped {
-		out := ""
-		if b := outputs[name]; b != nil {
-			out = b.String()
-		}
-		matched := matchAllowedSkip(allowed, out)
-		if matched == "" {
-			return fmt.Errorf("unexpected skip: %s (%s)", name, summarizeOutput(out))
-		}
-		usedHarnesses[matched] = true
-	}
-
 	var missing, passed, skipped []string
 	for _, req := range required {
-		if skippedTests[req] || hasSkippedSubtest(skippedTests, req) {
-			skipped = append(skipped, req)
-		} else if passedTests[req] {
-			passed = append(passed, req)
-		} else {
+		if terminal[req] == "" {
 			missing = append(missing, req)
+		} else if skippedParents[req] {
+			skipped = append(skipped, req)
+		} else {
+			passed = append(passed, req)
 		}
 	}
 	if len(missing) > 0 {
@@ -247,44 +247,4 @@ func readFocus(path string) ([]string, error) {
 		return nil, errors.New("empty race selection")
 	}
 	return required, nil
-}
-
-func matchAllowedSkip(allowed []string, output string) string {
-	for _, line := range strings.Split(output, "\n") {
-		trimmed := strings.TrimSpace(line)
-		_, msg, ok := strings.Cut(trimmed, ": ")
-		if !ok {
-			continue
-		}
-		for _, harness := range allowed {
-			if msg == absentSkipReasons[harness] {
-				return harness
-			}
-		}
-	}
-	return ""
-}
-
-func hasSkippedSubtest(skipped map[string]bool, parent string) bool {
-	prefix := parent + "/"
-	for name := range skipped {
-		if strings.HasPrefix(name, prefix) {
-			return true
-		}
-	}
-	return false
-}
-
-func summarizeOutput(output string) string {
-	var lines []string
-	for _, line := range strings.Split(output, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed != "" && !strings.HasPrefix(trimmed, "===") && !strings.HasPrefix(trimmed, "---") {
-			lines = append(lines, trimmed)
-		}
-	}
-	if len(lines) == 0 {
-		return "no skip reason recorded"
-	}
-	return strings.Join(lines, "; ")
 }

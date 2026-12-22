@@ -50,57 +50,63 @@ expect_fail "missing tests rejected" "missing race tests" --focus "$tmp/focus" "
 expect_pass "all required tests pass" --focus "$tmp/focus" "$tmp/all-pass"
 grep -Fq '2 passed, 0 skipped' "$tmp/out"
 
+pi_reason='"    pi_test.go:36: Pi tests require Pi and Node\n"'
+claude_reason='"    claude_offline_test.go:10: Claude Code isn'\''t installed; tools/ci/harnesses.sh installs the pinned version\n"'
+printf 'TestTerminalTimeouts\nTestPiSimultaneousRefresh\n' >"$tmp/pi-focus"
 {
-	emit_event '"TestAlpha"' '"pass"' '""'
-	emit_event '"TestBeta"' '"output"' '"    claude_helpers_test.go:47: Claude Code isn'\''t installed; tools/ci/harnesses.sh installs the pinned version\n"'
-	emit_event '"TestBeta"' '"skip"' '""'
-} >"$tmp/claude-skip"
-expect_fail "claude skip rejected when claude not allowed absent" "unexpected skip" --focus "$tmp/focus" "$tmp/claude-skip"
-expect_pass "claude skip accepted when claude allowed absent" --focus "$tmp/focus" --allow-absent claude "$tmp/claude-skip"
+	emit_event '"TestTerminalTimeouts"' '"pass"' '""'
+	emit_event '"TestPiSimultaneousRefresh"' '"output"' "$pi_reason"
+} >"$tmp/pi-output"
+cp "$tmp/pi-output" "$tmp/pi-skip"
+emit_event '"TestPiSimultaneousRefresh"' '"skip"' '""' >>"$tmp/pi-skip"
+expect_fail "installed Pi cannot skip" "unexpected skip" --focus "$tmp/pi-focus" "$tmp/pi-skip"
+expect_pass "absent Pi can skip" --focus "$tmp/pi-focus" --allow-absent pi "$tmp/pi-skip"
 grep -Fq '1 passed, 1 skipped' "$tmp/out"
-grep -Fq 'TestBeta' "$tmp/out"
+grep -Fxq 'skipped: TestPiSimultaneousRefresh' "$tmp/out"
 
 {
-	emit_event '"TestAlpha"' '"pass"' '""'
-	emit_event '"TestBeta/sub-1"' '"output"' '"    claude_test.go:10: Claude Code isn'\''t installed; tools/ci/harnesses.sh installs the pinned version\n"'
-	emit_event '"TestBeta/sub-1"' '"skip"' '""'
-	emit_event '"TestBeta/sub-2"' '"output"' '"    claude_test.go:10: Claude Code isn'\''t installed; tools/ci/harnesses.sh installs the pinned version\n"'
-	emit_event '"TestBeta/sub-2"' '"skip"' '""'
-	emit_event '"TestBeta"' '"pass"' '""'
+	emit_event '"TestPiSimultaneousRefresh"' '"pass"' '""'
+	emit_event '"TestTerminalTimeouts"' '"output"' "$pi_reason"
+	emit_event '"TestTerminalTimeouts"' '"skip"' '""'
+} >"$tmp/independent-skip"
+expect_fail "independent test cannot skip" "unexpected skip: TestTerminalTimeouts" --focus "$tmp/pi-focus" --allow-absent pi "$tmp/independent-skip"
+
+for reason in "$claude_reason" '"    pi_test.go:36: Pi tests require Pi\n"' '"    pi_test.go:36: unrelated reason\n"'; do
+	{
+		emit_event '"TestTerminalTimeouts"' '"pass"' '""'
+		emit_event '"TestPiSimultaneousRefresh"' '"output"' "$reason"
+		emit_event '"TestPiSimultaneousRefresh"' '"skip"' '""'
+	} >"$tmp/bad-reason"
+	expect_fail "wrong skip reason: $reason" "unexpected skip: TestPiSimultaneousRefresh" --focus "$tmp/pi-focus" --allow-absent claude,codex,pi "$tmp/bad-reason"
+done
+
+emit_event '"TestPiSimultaneousRefresh"' '"output"' '"    pi_test.go:37: unrelated reason\n"' >>"$tmp/pi-output"
+emit_event '"TestPiSimultaneousRefresh"' '"skip"' '""' >>"$tmp/pi-output"
+expect_fail "earlier installation message is not the reason" "unexpected skip" --focus "$tmp/pi-focus" --allow-absent pi "$tmp/pi-output"
+
+emit_event '"TestPiSimultaneousRefresh"' '"pass"' '""' >>"$tmp/pi-skip"
+expect_fail "pass after permitted skip" "duplicate terminal event" --focus "$tmp/pi-focus" --allow-absent pi "$tmp/pi-skip"
+
+printf 'TestTerminalTimeouts\nTestClaudeDescendantCannotKeepTheTrialOpen\n' >"$tmp/claude-focus"
+{
+	emit_event '"TestTerminalTimeouts"' '"pass"' '""'
+	emit_event '"TestClaudeDescendantCannotKeepTheTrialOpen/exit-0"' '"output"' "$claude_reason"
+	emit_event '"TestClaudeDescendantCannotKeepTheTrialOpen/exit-0"' '"skip"' '""'
 } >"$tmp/subtest-claude-skip"
-expect_fail "subtest skip rejected when claude not allowed absent" "unexpected skip" --focus "$tmp/focus" "$tmp/subtest-claude-skip"
-expect_pass "subtest skip counted as skipped when claude allowed absent" --focus "$tmp/focus" --allow-absent claude "$tmp/subtest-claude-skip"
+expect_fail "skipped child without parent" "missing race tests: TestClaudeDescendantCannotKeepTheTrialOpen" --focus "$tmp/claude-focus" --allow-absent claude "$tmp/subtest-claude-skip"
+emit_event '"TestClaudeDescendantCannotKeepTheTrialOpen"' '"pass"' '""' >>"$tmp/subtest-claude-skip"
+expect_fail "installed Claude cannot skip subtest" "unexpected skip" --focus "$tmp/claude-focus" "$tmp/subtest-claude-skip"
+expect_pass "permitted child skip with parent pass" --focus "$tmp/claude-focus" --allow-absent claude "$tmp/subtest-claude-skip"
 grep -Fq '1 passed, 1 skipped' "$tmp/out"
 
+printf 'TestPiSimultaneousRefresh\nTestASimultaneousCodexRefreshLeavesTheMaintainerSignedIn\n' >"$tmp/all-skip-focus"
 {
-	emit_event '"TestAlpha"' '"pass"' '""'
-	emit_event '"TestBeta"' '"output"' '"    claude_helpers_test.go:47: Claude Code isn'\''t installed\n"'
-	emit_event '"TestBeta"' '"skip"' '""'
-} >"$tmp/partial-claude-skip"
-expect_fail "truncated claude skip message rejected" "unexpected skip" --focus "$tmp/focus" --allow-absent claude "$tmp/partial-claude-skip"
-
-{
-	emit_event '"TestAlpha"' '"pass"' '""'
-	emit_event '"TestBeta"' '"output"' '"    other_test.go:10: unexpected reason\n"'
-	emit_event '"TestBeta"' '"skip"' '""'
-	emit_event '"TestBeta"' '"pass"' '""'
-} >"$tmp/skip-then-pass"
-expect_fail "later pass cannot erase earlier skip" "unexpected skip" --focus "$tmp/focus" --allow-absent claude,codex,pi "$tmp/skip-then-pass"
-
-{
-	emit_event '"TestAlpha"' '"pass"' '""'
-	emit_event '"TestBeta"' '"output"' '"    other_test.go:10: zsh isn'\''t installed\n"'
-	emit_event '"TestBeta"' '"skip"' '""'
-} >"$tmp/unallowed-skip"
-expect_fail "unrecognized skip reason rejected even with all harnesses absent" "unexpected skip" --focus "$tmp/focus" --allow-absent claude,codex,pi "$tmp/unallowed-skip"
-
-{
-	emit_event '"TestAlpha"' '"output"' '"    pi_test.go:36: Pi tests require Pi and Node\n"'
-	emit_event '"TestAlpha"' '"skip"' '""'
-	emit_event '"TestBeta"' '"output"' '"    codex_helpers_test.go:34: Codex CLI isn'\''t installed; tools/ci/harnesses.sh installs the pinned version\n"'
-	emit_event '"TestBeta"' '"skip"' '""'
+	emit_event '"TestPiSimultaneousRefresh"' '"output"' "$pi_reason"
+	emit_event '"TestPiSimultaneousRefresh"' '"skip"' '""'
+	emit_event '"TestASimultaneousCodexRefreshLeavesTheMaintainerSignedIn"' '"output"' '"    codex_helpers_test.go:34: Codex CLI isn'\''t installed; tools/ci/harnesses.sh installs the pinned version\n"'
+	emit_event '"TestASimultaneousCodexRefreshLeavesTheMaintainerSignedIn"' '"skip"' '""'
 } >"$tmp/all-skip"
-expect_fail "zero passed tests rejected" "no focused race tests passed" --focus "$tmp/focus" --allow-absent claude,codex,pi "$tmp/all-skip"
+expect_fail "zero passed tests rejected" "no focused race tests passed" --focus "$tmp/all-skip-focus" --allow-absent claude,codex,pi "$tmp/all-skip"
 
 {
 	emit_event '"TestAlpha"' '"output"' '"WARNING: DATA RACE\n"'
@@ -123,12 +129,12 @@ expect_fail "unknown absent harness rejected" "unknown harness" --focus "$tmp/fo
 {
 	printf '{"Action":"output","Output":"line one\\n"}\n'
 	printf '{"Action":"build-output","Output":"compile err\\n"}\n'
-	printf 'raw stderr fallback\n'
 } >"$tmp/dump-src"
-expect_pass "dump-output prints output and raw lines" --dump-output "$tmp/dump-src"
+expect_pass "dump-output prints test and build output" --dump-output "$tmp/dump-src"
 grep -Fxq 'line one' "$tmp/out"
 grep -Fxq 'compile err' "$tmp/out"
-grep -Fxq 'raw stderr fallback' "$tmp/out"
+printf 'not-json\n' >>"$tmp/dump-src"
+expect_fail "dump-output rejects malformed events" "invalid test event on line 3" --dump-output "$tmp/dump-src"
 
 check_script="$repo_root/tools/ci/check.sh"
 if [ ! -x "$check_script" ]; then
@@ -170,6 +176,14 @@ set -eu
 cmd=$1
 shift
 case "$cmd" in
+list)
+	echo "go list $*" >> "$FAKE_LOG"
+	[ "$GOPROXY" = off ] && [ "$GONOPROXY" = none ] && [ "$GOSUMDB" = off ] && [ "$GOTOOLCHAIN" = local ] || exit 1
+	if [ "${FAIL_LIST:-0}" = 1 ]; then
+		echo 'missing module' >&2
+		exit 1
+	fi
+	;;
 build)
 	echo "go build CGO=${CGO_ENABLED:-} $*" >> "$FAKE_LOG"
 	out=""
@@ -182,7 +196,7 @@ build)
 		shift
 	done
 	mkdir -p "$out"
-	printf '%s\n' "$out" > "$FAKE_LOG.tmpdir"
+	dirname "${out%/}" > "$FAKE_LOG.tmpdir"
 	for bin in evalspan scripted-adapter fake-model; do
 		printf '#!/bin/sh\nexit 0\n' > "${out%/}/$bin"
 		chmod +x "${out%/}/$bin"
@@ -198,6 +212,7 @@ version)
 	;;
 test)
 	echo "go test CGO=${CGO_ENABLED:-} BIN=${EVALSPAN_BIN:-} $*" >> "$FAKE_LOG"
+	echo "test GOFLAGS=${GOFLAGS:-}" >> "$FAKE_LOG"
 	if [ "${FAIL_TEST:-0}" = 1 ]; then
 		printf '{"Package":"github.com/ivanhxlabs/evalspan/e2e","Test":"TestAlpha","Action":"output","Output":"boom failure\\n"}\n'
 		printf '{"Package":"github.com/ivanhxlabs/evalspan/e2e","Test":"TestAlpha","Action":"fail"}\n'
@@ -231,6 +246,7 @@ run_fake_check() {
 		PATH="$fake_bin:/usr/bin:/bin" \
 		HOME="$tmp/empty-home" \
 		TMPDIR="$tmp" \
+		GOPROXY=direct GONOPROXY='*' GOSUMDB=sum.golang.org GOTOOLCHAIN=auto \
 		FAKE_LOG="$fake_log" \
 		REAL_RACECHECK="$real_racecheck" \
 		"$@" \
@@ -238,25 +254,27 @@ run_fake_check() {
 }
 
 assert_tmp_cleaned() {
-	built_dir=$(cat "$fake_log.tmpdir")
-	if [ -e "$built_dir" ]; then
-		echo "check.sh leaked temp dir ($1): $built_dir" >&2
+	check_dir=$(cat "$fake_log.tmpdir")
+	if [ -z "$check_dir" ] || [ -e "$check_dir" ] || [ -L "$check_dir" ]; then
+		echo "check.sh did not remove the temporary directory ($1): $check_dir" >&2
 		exit 1
 	fi
 }
 
 setup_fake_repo ok
-if ! run_fake_check EVALSPAN_BIN=/nonexistent/stale EVALSPAN_RACE_TESTS=/nonexistent/override CGO_ENABLED=0; then
+if ! run_fake_check EVALSPAN_BIN=/nonexistent/stale EVALSPAN_RACE_TESTS=/nonexistent/override CGO_ENABLED=0 GOFLAGS='-skip=./.'; then
 	printf 'expected fake check pass, got:\nstdout:\n%s\nstderr:\n%s\n' "$(cat "$tmp/check.out")" "$(cat "$tmp/check.err")" >&2
 	exit 1
 fi
 grep -Fxq 'tools/ci/lint.sh' "$tmp/check.out"
 grep -Fxq 'golangci-lint run ./...' "$tmp/check.out"
 grep -Fq 'go build -race' "$tmp/check.out"
+grep -Fxq 'go list -deps -test ./...' "$fake_log"
 grep -Fxq 'lint' "$fake_log"
 grep -Fxq 'golangci-lint run ./...' "$fake_log"
 grep -Fq 'go build CGO=1 -race -o ' "$fake_log"
 grep -Fq 'go test CGO=1 BIN=' "$fake_log"
+grep -Fxq 'test GOFLAGS=-mod=readonly' "$fake_log"
 if grep -Fq '/nonexistent/stale' "$fake_log"; then
 	echo "check.sh reused stale EVALSPAN_BIN" >&2
 	exit 1
@@ -273,6 +291,18 @@ if ! run_fake_check EVALSPAN_CODEX_BIN="$fake_bin/codex"; then
 	exit 1
 fi
 grep -Fq -- '--allow-absent pi ' "$fake_log"
+
+setup_fake_repo missing-modules
+if run_fake_check FAIL_LIST=1; then
+	echo 'expected check.sh to fail on missing modules' >&2
+	exit 1
+fi
+grep -Fq 'missing module' "$tmp/check.err"
+grep -Fq 'go mod download' "$tmp/check.err"
+if grep -Fxq 'lint' "$fake_log"; then
+	echo 'check.sh ran lint after module preflight failed' >&2
+	exit 1
+fi
 
 setup_fake_repo fail-lint
 if run_fake_check FAIL_LINT=1; then

@@ -4,6 +4,13 @@ set -eu
 repo_root=$(cd "$(dirname "$0")/../.." && pwd -P)
 cd "$repo_root"
 
+export GOFLAGS=-mod=readonly GOWORK=off GOTOOLCHAIN=local
+export GOPROXY=off GONOPROXY=none GOSUMDB=off
+if ! go list -deps -test ./... >/dev/null; then
+	echo 'Cannot load Go packages offline. For missing modules, restore GOMODCACHE or run go mod download while online.' >&2
+	exit 1
+fi
+
 echo 'tools/ci/lint.sh'
 tools/ci/lint.sh
 echo 'golangci-lint run ./...'
@@ -68,9 +75,7 @@ fi
 events="$tmp/events.json"
 echo "go test -count=1 -json -race -timeout=15m -run ^($pattern)$ ./..."
 if ! CGO_ENABLED=1 go test -count=1 -json -race -timeout=15m -run "^($pattern)$" ./... >"$events"; then
-	if ! go run ./tools/racecheck --dump-output "$events" >&2; then
-		cat "$events" >&2
-	fi
+	go run ./tools/racecheck --dump-output "$events" >&2
 	exit 1
 fi
 go run ./tools/racecheck --focus "$focus" --allow-absent "$allow_skips" "$events"
