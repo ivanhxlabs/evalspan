@@ -116,7 +116,7 @@ func jsonKind(k string) string {
 func checkKeys(data []byte, t reflect.Type, record bool) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
-	if err := walk(dec, t, "$", record); err != nil {
+	if err := walk(dec, t, "$", record, true); err != nil {
 		return explain(err)
 	}
 	return nil
@@ -124,8 +124,8 @@ func checkKeys(data []byte, t reflect.Type, record bool) error {
 
 var rawMessage = reflect.TypeFor[json.RawMessage]()
 
-func walk(dec *json.Decoder, t reflect.Type, path string, record bool) error {
-	nullable := record && t != nil && t.Kind() == reflect.Pointer
+func walk(dec *json.Decoder, t reflect.Type, path string, record, allowNull bool) error {
+	nullable := record && allowNull && t != nil && t.Kind() == reflect.Pointer
 	for t != nil && t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
@@ -161,6 +161,7 @@ func walk(dec *json.Decoder, t reflect.Type, path string, record bool) error {
 			}
 			seen[key] = true
 			var child reflect.Type
+			childAllowNull := true
 			if t != nil {
 				switch t.Kind() {
 				case reflect.Struct:
@@ -169,11 +170,12 @@ func walk(dec *json.Decoder, t reflect.Type, path string, record bool) error {
 						return fmt.Errorf("unknown field %q at %s", key, path)
 					}
 					child = f.Type
+					childAllowNull = f.Tag.Get("nullable") != "no"
 				case reflect.Map:
 					child = t.Elem()
 				}
 			}
-			if err := walk(dec, child, path+"."+key, record); err != nil {
+			if err := walk(dec, child, path+"."+key, record, childAllowNull); err != nil {
 				return err
 			}
 		}
@@ -194,7 +196,7 @@ func walk(dec *json.Decoder, t reflect.Type, path string, record bool) error {
 			elem = t.Elem()
 		}
 		for i := 0; dec.More(); i++ {
-			if err := walk(dec, elem, path+"["+strconv.Itoa(i)+"]", record); err != nil {
+			if err := walk(dec, elem, path+"["+strconv.Itoa(i)+"]", record, true); err != nil {
 				return err
 			}
 		}

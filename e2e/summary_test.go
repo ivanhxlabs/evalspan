@@ -830,10 +830,34 @@ func TestShowValidatesMissingTrialsUngradedChecksLegacyRecordsAndTampering(t *te
 		{"activation polarity on regex", func(doc map[string]any) {
 			trialOf(doc)["findings"].([]any)[0].(map[string]any)["activation"] = "positive"
 		}},
+		{"explicit null categories", func(doc map[string]any) {
+			doc["categories"] = nil
+		}},
+		{"explicit null authorizationFailed", func(doc map[string]any) {
+			doc["authorizationFailed"] = nil
+		}},
+		{"explicit null evaluation counts", func(doc map[string]any) {
+			doc["evaluations"].([]any)[0].(map[string]any)["counts"] = nil
+		}},
+		{"explicit null finding weight", func(doc map[string]any) {
+			trialOf(doc)["findings"].([]any)[0].(map[string]any)["weight"] = nil
+		}},
+		{"all 137 summary fields explicitly null", func(doc map[string]any) {
+			doc["categories"] = nil
+			doc["authorizationFailed"] = nil
+			doc["activation"] = nil
+			ev := doc["evaluations"].([]any)[0].(map[string]any)
+			ev["counts"] = nil
+			ev["categories"] = nil
+			ev["authorizationFailed"] = nil
+			ev["activation"] = nil
+		}},
 	} {
-		writeDoc(tc.mutate)
-		env, shown = s.runJSON("show", r.Batch)
-		expectError(t, env, shown, 6, "batch_unreadable")
+		t.Run(tc.name, func(t *testing.T) {
+			writeDoc(tc.mutate)
+			env, shown = s.runJSON("show", r.Batch)
+			expectError(t, env, shown, 6, "batch_unreadable")
+		})
 	}
 }
 

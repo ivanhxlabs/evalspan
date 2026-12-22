@@ -20,8 +20,8 @@ type Result struct {
 	Outcome             string             `json:"outcome"`
 	ExitCode            int                `json:"exitCode"`
 	Counts              Counts             `json:"counts"`
-	Categories          *CategorySummaries `json:"categories" added:"137"`
-	AuthorizationFailed *bool              `json:"authorizationFailed" added:"137"`
+	Categories          *CategorySummaries `json:"categories" added:"137" nullable:"no"`
+	AuthorizationFailed *bool              `json:"authorizationFailed" added:"137" nullable:"no"`
 	Activation          *ActivationSummary `json:"activation" added:"137"`
 	Evaluations         []Evaluation       `json:"evaluations"`
 }
@@ -214,9 +214,9 @@ type Evaluation struct {
 	Target              string             `json:"target"`
 	Adapter             string             `json:"adapter"`
 	Model               string             `json:"model"`
-	Counts              *Counts            `json:"counts" added:"137"`
-	Categories          *CategorySummaries `json:"categories" added:"137"`
-	AuthorizationFailed *bool              `json:"authorizationFailed" added:"137"`
+	Counts              *Counts            `json:"counts" added:"137" nullable:"no"`
+	Categories          *CategorySummaries `json:"categories" added:"137" nullable:"no"`
+	AuthorizationFailed *bool              `json:"authorizationFailed" added:"137" nullable:"no"`
 	Activation          *ActivationSummary `json:"activation" added:"137"`
 	Trials              []Trial            `json:"trials"`
 }
@@ -269,7 +269,7 @@ type Finding struct {
 	Check      string           `json:"check"`
 	Type       string           `json:"type"`
 	Category   string           `json:"category"`
-	Weight     *float64         `json:"weight" added:"137"`
+	Weight     *float64         `json:"weight" added:"137" nullable:"no"`
 	Activation *string          `json:"activation" added:"137"`
 	Reads      check.Capability `json:"reads"`
 	Outcome    check.Outcome    `json:"outcome"`
