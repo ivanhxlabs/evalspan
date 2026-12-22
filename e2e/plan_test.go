@@ -200,7 +200,7 @@ func TestExplicitNullNeverSelectsADefault(t *testing.T) {
 	previewError(t, strings.Replace(plan, `"version":`, `"trials":null,"version":`, 1), oneCaseSuite, "plan_invalid", "trials")
 	previewError(t, strings.Replace(plan, `"file":`, `"cases":null,"file":`, 1), oneCaseSuite, "plan_invalid", "cases")
 	previewError(t, plan, strings.Replace(oneCaseSuite, `"id":`, `"runs":null,"id":`, 1), "case_invalid", "runs")
-	for _, key := range []string{"category", "flags", "match", "target"} {
+	for _, key := range []string{"category", "flags", "match", "target", "weight"} {
 		previewError(t, plan, strings.Replace(oneCaseSuite, `"pattern":`, `"`+key+`":null,"pattern":`, 1), "case_invalid", key)
 	}
 	previewOK(t, strings.Replace(plan, `"file":`, `"cases":[7],"file":`, 1),
@@ -217,7 +217,7 @@ func TestSettingsAndChecksNotBuiltYetAreRefusedByName(t *testing.T) {
 			previewError(t, plan, strings.Replace(oneCaseSuite, check, `{"name": "c", "type": "`+typ+`"}`, 1), "check_type_not_built", typ)
 		})
 	}
-	for _, field := range []string{`"target": "files"`, `"actor": "caller"`, `"weight": 2`} {
+	for _, field := range []string{`"target": "files"`, `"actor": "caller"`} {
 		name := strings.Split(field, `"`)[1]
 		t.Run("check field "+name, func(t *testing.T) {
 			t.Parallel()
@@ -252,10 +252,6 @@ func TestSettingsAndChecksNotBuiltYetAreRefusedByName(t *testing.T) {
 	t.Run("case field history as null", func(t *testing.T) {
 		t.Parallel()
 		previewError(t, plan, strings.Replace(oneCaseSuite, `"id": 7,`, `"id": 7, "history": null,`, 1), "case_field_not_built", "history")
-	})
-	t.Run("check field weight as null", func(t *testing.T) {
-		t.Parallel()
-		previewError(t, plan, strings.Replace(oneCaseSuite, `"pattern": "Port Amsel"`, `"pattern": "Port Amsel", "weight": null`, 1), "check_field_not_built", "weight")
 	})
 	t.Run("target setting contextFiles", func(t *testing.T) {
 		t.Parallel()

@@ -120,7 +120,14 @@ func (o *Owner) log(r launchRecord) error {
 
 func (o *Owner) Finish(evals []Evaluation, planned int) (Result, error) {
 	r := Result{Batch: o.ID, Folder: o.folder.Dir, Format: FormatVersion, Status: "finished", Evaluations: evals}
-	r.summarize(planned)
+	evalPlanned := make([]int, len(evals))
+	if len(evals) > 0 {
+		perEval := planned / len(evals)
+		for i := range evals {
+			evalPlanned[i] = perEval
+		}
+	}
+	r.summarize(planned, evalPlanned)
 	data, err := json.MarshalIndent(r, "", "  ")
 	if err != nil {
 		return r, err

@@ -70,6 +70,7 @@ func (m ToolMatcher) describe() string {
 type ToolUsedOptions struct {
 	Name       string
 	Category   string
+	Weight     float64
 	Tool       string
 	InputMatch *string
 	Min        int
@@ -98,8 +99,17 @@ func NewToolUsed(o ToolUsedOptions) (ToolUsed, error) {
 	if err != nil {
 		return ToolUsed{}, err
 	}
+	activation := ""
+	if o.Category == "activation" && o.Tool == "Skill" {
+		switch {
+		case o.Min >= 1:
+			activation = "positive"
+		case o.Max != nil && *o.Max == 0:
+			activation = "negative"
+		}
+	}
 	t := ToolUsed{
-		Base:        Base{Name: o.Name, Type: "tool_used", Category: o.Category},
+		Base:        Base{Name: o.Name, Type: "tool_used", Category: o.Category, Weight: normalizeWeight(o.Weight), Activation: activation},
 		ToolMatcher: matcher,
 		Min:         o.Min,
 		Max:         o.Max,
@@ -132,9 +142,9 @@ type ToolOrder struct {
 	After  ToolMatcher `json:"after"`
 }
 
-func NewToolOrder(name, category string, before, after ToolMatcher) ToolOrder {
+func NewToolOrder(name, category string, weight float64, before, after ToolMatcher) ToolOrder {
 	t := ToolOrder{
-		Base:   Base{Name: name, Type: "tool_order", Category: category},
+		Base:   Base{Name: name, Type: "tool_order", Category: category, Weight: normalizeWeight(weight)},
 		Before: before,
 		After:  after,
 	}

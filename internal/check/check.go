@@ -4,8 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path"
+	"slices"
 	"strings"
 	"syscall"
 	"unicode/utf8"
@@ -31,11 +33,30 @@ const (
 	Delegation Capability = "delegation"
 )
 
+const MaxWeight = 1e9
+
+var Categories = []string{"correctness", "activation", "adherence", "authorization", "efficiency"}
+
+func ValidCategory(c string) bool { return slices.Contains(Categories, c) }
+
+func ValidWeight(w float64) bool {
+	return !math.IsNaN(w) && !math.IsInf(w, 0) && w > 0 && w <= MaxWeight
+}
+
+func normalizeWeight(w float64) float64 {
+	if w == 0 {
+		return 1
+	}
+	return w
+}
+
 type Base struct {
-	Name     string `json:"name"`
-	Type     string `json:"type"`
-	Category string `json:"category"`
-	Expected string `json:"expected"`
+	Name       string  `json:"name"`
+	Type       string  `json:"type"`
+	Category   string  `json:"category"`
+	Weight     float64 `json:"weight"`
+	Expected   string  `json:"expected"`
+	Activation string  `json:"-"`
 }
 
 func (b Base) Info() Base { return b }
@@ -47,6 +68,7 @@ const (
 	Failed       Outcome = "failed"
 	Inconclusive Outcome = "inconclusive"
 	GraderError  Outcome = "grader error"
+	Ungraded     Outcome = "ungraded"
 )
 
 type Decision struct {

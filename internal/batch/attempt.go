@@ -253,6 +253,8 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		model := summary.Model
 		t.ReportedModel = &model
 	}
+	ms := modelStatusFor(t.ReportedModel, l.Target.Model)
+	t.ModelStatus = &ms
 	t.Answer = summary.Answer
 	if summary.Settings != nil {
 		t.Effort = summary.Settings.Effort
@@ -418,7 +420,13 @@ func (o *Owner) decideAll(t Trial, l Launch, decide func(check.Check) check.Deci
 	for _, c := range l.Case.Checks {
 		info := c.Info()
 		d := decide(c)
-		f := Finding{Check: info.Name, Type: info.Type, Category: info.Category, Expected: info.Expected, Reads: c.Reads(),
+		w := info.Weight
+		var act *string
+		if info.Activation != "" {
+			v := info.Activation
+			act = &v
+		}
+		f := Finding{Check: info.Name, Type: info.Type, Category: info.Category, Weight: &w, Activation: act, Expected: info.Expected, Reads: c.Reads(),
 			Outcome: d.Outcome, Reason: d.Reason, Matches: d.Matches, Seen: d.Seen}
 		t.Findings = append(t.Findings, f)
 		if err := o.grade(t.Attempt, l, f); err != nil {
@@ -441,6 +449,8 @@ func (o *Owner) setupFailed(t Trial, record launchRecord, l Launch, cause error,
 	problem := strings.Join(append([]string{cause.Error()}, notes...), "; ")
 	t.Status = SetupError
 	t.Problem = problem
+	ms := modelStatusFor(t.ReportedModel, l.Target.Model)
+	t.ModelStatus = &ms
 	emptyRefusals := []Refusal{}
 	t.Refusals = &emptyRefusals
 	record.Phase = "finished"
