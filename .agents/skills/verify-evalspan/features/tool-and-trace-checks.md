@@ -10,7 +10,7 @@ A maintainer writes `tool_used` (`tool`, `input_match`, `min`, `max`, `result`),
 - `capability-table` every row of the spec's pass/fail capability table (`answer`, `files`, `trace`, `requests`, `results`, `delegation`, `coverage`), exercised with and without each capability so undecided checks return `inconclusive` naming the missing capability or evidence.
 - `coverage-rules` `coverage` refused if claimed by an adapter in `describe`, and requires a passing compatibility check matching `(adapter, harness, system)` and the tool, a `completed` `captured: true` `end` event, and empty `blindSpots`.
 - `refusals` a refused request still counts as a request (failing a prohibited `max: 0` check, while not counting as `result: "succeeded"` when its result is `"failed"`), and appears separately in JSON (`trial.refusals`) and plain text (`refusals (enforcement that worked)`).
-- `result-succeeded` `result: "succeeded"` requires a linked successful result (missing, missing-status, or conflicting results are `inconclusive`), and in `tool_order.before` that succeeded result must arrive before the `after` request.
+- `result-succeeded` `result: "succeeded"` requires a linked successful result (missing, missing-status, unlinked `missing: ["request"]`, or conflicting results are `inconclusive`), and in `tool_order.before` that succeeded result must arrive before the `after` request.
 - `cut-off-no-end` without an `end` event, silence never passes (`max: 0`, `not_contains`, `count:N` with `<= N`, `tool_order` all return `inconclusive`), while observed violations (`max: 0` exceeded, `not_contains` matched, `count:N` exceeded) still fail (exit 4).
 - `input-match-json-and-partial` `input_match` searches compact JSON with non-ASCII characters unescaped (even when the adapter sent `\uXXXX` escapes), and partial/missing input (`equivalent.missing` listing `"input"` or `"input.<field>"`) leaves a non-matching pattern `inconclusive` naming the missing field while a match on the present part still counts.
 
@@ -40,10 +40,10 @@ Preconditions:
   - Add two cases on the checked `replay` adapter:
     - Case 1 (`ord:1`): `Read` req (`r-1`) -> `Read` `result: succeeded` -> `Edit` req (`r-2`) -> `Edit` `result: succeeded`.
     - Case 2 (`ord:2`): `Read` req (`r-1`) -> `Edit` req (`r-2`) -> `Read` `result: succeeded` -> `Edit` `result: succeeded`.
-    - Case 3 (`ord:3`): `Read` req (`r-1`) -> `Edit` req (`r-2`) -> `Edit` `result: succeeded` (no linked result for `r-1`).
+    - Case 3 (`ord:3`): `Read` req (`r-1`) -> `Edit` req (`r-2`) -> `Edit` `result: succeeded` (no linked result for `r-1`), and a variant with `result` omitting `request` (`missing: ["request"]`).
   - Each case has `req-order` (`tool_order`, `before: "Read"`, `after: "Edit"`) and `succ-order` (`tool_order`, `before: {"tool": "Read", "result": "succeeded"}`, `after: "Edit"`).
   - Run `verify.sh answer "$RUN" tool-order $'y\n' -- --json 1 run plan-ord.json` (expect exit 4).
-  - Expect: `ord:1` both `passed`; `ord:2` `req-order` `passed` and `succ-order` `failed` (reason explains `Read`'s succeeded result arrived after `Edit`); `ord:3` `succ-order` `inconclusive` naming missing linked result.
+  - Expect: `ord:1` both `passed`; `ord:2` `req-order` `passed` and `succ-order` `failed` (reason explains `Read`'s succeeded result arrived after `Edit`); `ord:3` `succ-order` `inconclusive` naming missing linked result (and unlinked result event when `missing: ["request"]` is emitted).
 
 - **3. Pass/fail capability table with and without each capability (`trace-regex`, `capability-table`).**
   - Stage two cases in one suite covering every row: `regex` on `last_message`, `regex` on `trace` (`contains`, `not_contains`, `count:1`, `count:2`, `count:3`), `tool_used` (`min: 1`, `min: 0, max: 0`, `tool: "Agent"`, `result: "succeeded"`), and `tool_order` (`Read -> Edit`, `Read -> Agent`, `{Read, succeeded} -> Edit`).
