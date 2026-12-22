@@ -84,6 +84,7 @@ type Request struct {
 	Env           map[string]string
 	Folders       *trial.Folders
 	HarnessOutput io.Writer
+	StopGrace     time.Duration
 	Save          func(name string, src io.Reader) error
 	Extra         []string
 	Denied        []string
@@ -557,6 +558,11 @@ func (p *Prepared) Run(ctx context.Context, events io.Writer) error {
 	}
 	args, stdin := p.h.Args(p.req)
 	cmd := p.launch(ctx, args...)
+	killGroup, drainTimeout := cmd.Cancel, cmd.WaitDelay
+	if p.req.StopGrace > 0 {
+		cmd.Cancel = func() error { return unix.Kill(-cmd.Process.Pid, unix.SIGTERM) }
+		cmd.WaitDelay = p.req.StopGrace
+	}
 	cmd.Stdin = strings.NewReader(stdin)
 	reader, writer, err := os.Pipe()
 	if err != nil {
@@ -586,7 +592,7 @@ func (p *Prepared) Run(ctx context.Context, events io.Writer) error {
 	waitErr := cmd.Wait()
 	live := LiveMembers(cmd.Process.Pid)
 	var groupErr error
-	if err := cmd.Cancel(); err != nil && !errors.Is(err, unix.ESRCH) {
+	if err := killGroup(); err != nil && !errors.Is(err, unix.ESRCH) {
 		groupErr = fmt.Errorf("terminate %s process group: %w", p.h.Label, err)
 	} else if live {
 		groupErr = errors.New("the " + p.h.Label + " process group still had members after exit")
@@ -598,7 +604,7 @@ func (p *Prepared) Run(ctx context.Context, events io.Writer) error {
 		}
 	}
 	p.LiveAfterStop = LiveMembers(cmd.Process.Pid)
-	deadlineErr := reader.SetReadDeadline(time.Now().Add(cmd.WaitDelay))
+	deadlineErr := reader.SetReadDeadline(time.Now().Add(drainTimeout))
 	if deadlineErr != nil {
 		deadlineErr = errors.Join(deadlineErr, reader.Close())
 	}

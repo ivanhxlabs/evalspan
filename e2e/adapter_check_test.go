@@ -876,6 +876,7 @@ auth)
     ;;
   *"helper that keeps writing"*)
     echo '{"type":"system","subtype":"init","tools":["Bash"],"skills":[],"permissionMode":"dontAsk","invokedSkills":[]}'
+    trap 'echo stopped > "`+probes+`.stop"; exit 0' TERM
     (exec 4>helper.live; while true; do echo tick >> helper.log; printf . >&4; sleep 0.025 4>&-; done) &
     sleep 10
     exit 0
@@ -916,6 +917,9 @@ exit 2
 	}
 	var report checkReport
 	decodeData(t, env, &report)
+	if data, err := os.ReadFile(probes + ".stop"); err != nil || string(data) != "stopped\n" {
+		t.Fatalf("harness never received a graceful stop: %q, %v", data, err)
+	}
 	staged, err := os.ReadFile(probes + ".staged")
 	if err != nil || bytes.Count(staged, []byte("\n")) != len(allCheckTools) {
 		t.Fatalf("allowed controls: %s %v", staged, err)
@@ -1117,6 +1121,7 @@ func TestAdapterCheckSlowHelperAndInterruptPreservesSavedCheck(t *testing.T) {
 	toggle := filepath.Join(s.dir, "hold-refresh")
 	marker := filepath.Join(s.dir, "in-refresh")
 	wrapper := s.writeFile("bin/wrap-adapter", `#!/bin/sh
+export GORACE=atexit_sleep_ms=0
 if [ "$1" = describe ]; then
   exec '`+scriptedAdapterBin+`' --fixture '`+passFx+`' describe
 fi

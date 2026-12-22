@@ -20,6 +20,7 @@ func TestScriptedHelperCannotEscapeWorkspace(t *testing.T) {
 			runs[r.Case] = r
 			fixture := s.writeFile("fixture.json", buildCompatFixture(validDescribe, runs), 0o600)
 			wrapper := s.writeFile("observe", `#!/bin/sh
+export GORACE=atexit_sleep_ms=0
 if [ "$4" = describe ]; then exec "$1" --fixture "$2" describe; fi
 req=$(cat)
 case "$req" in

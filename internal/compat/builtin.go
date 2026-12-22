@@ -276,6 +276,7 @@ type builtInRunResult struct {
 }
 
 type runHooks struct {
+	stopGrace  time.Duration
 	extra      []string
 	onOutput   func()
 	onPrepared func(runCtx context.Context, runCancel context.CancelFunc, folders *trial.Folders) error
@@ -305,6 +306,7 @@ func (w *builtInWorld) runWithHooks(ctx context.Context, model, prompt string, h
 		Model:         model,
 		Folders:       folders,
 		HarnessOutput: outWriter,
+		StopGrace:     hooks.stopGrace,
 		Save: func(name string, src io.Reader) error {
 			data, err := io.ReadAll(io.LimitReader(src, maxCheckEvents+1))
 			if len(data) > maxCheckEvents {
@@ -522,6 +524,7 @@ func (r builtInRunner) runStop(parent context.Context, spec ScenarioSpec) (_ Sce
 	var observationErr error
 	var probe helperProbe
 	res, err := w.runWithHooks(ctx, r.model, spec.Prompt, runHooks{
+		stopGrace: 10 * time.Second,
 		onPrepared: func(runCtx context.Context, runCancel context.CancelFunc, folders *trial.Folders) error {
 			var err error
 			probe, err = newHelperProbe(folders.Workspace)
