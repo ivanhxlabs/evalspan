@@ -941,13 +941,23 @@ func TestMultiTargetEvaluationsSummarizeCategoriesAndActivationSeparately(t *tes
 		t.Fatalf("evaluations = %d, want 2", len(r.Evaluations))
 	}
 	alpha, beta := r.Evaluations[0], r.Evaluations[1]
-	if alpha.Target != "alpha" || alpha.Activation == nil || !approx(alpha.Activation.Precision, 1) || !approx(alpha.Activation.Recall, 1) || !approx(alpha.Activation.FalseTriggerRate, 0) {
+	if alpha.Target != "alpha" || alpha.Categories == nil || alpha.Categories.Activation.Passed != 2 || alpha.Categories.Activation.Failed != 0 || !approx(alpha.Categories.Activation.Score, 1) {
+		t.Errorf("alpha categories = %+v", alpha.Categories)
+	}
+	if alpha.Activation == nil || !approx(alpha.Activation.Precision, 1) || !approx(alpha.Activation.Recall, 1) || !approx(alpha.Activation.FalseTriggerRate, 0) {
 		t.Errorf("alpha activation = %+v", alpha.Activation)
 	}
-	if beta.Target != "beta" || beta.Activation == nil || !approx(beta.Activation.Precision, 0) || !approx(beta.Activation.Recall, 0) || !approx(beta.Activation.FalseTriggerRate, 1) {
+	if beta.Target != "beta" || beta.Categories == nil || beta.Categories.Activation.Passed != 0 || beta.Categories.Activation.Failed != 2 || !approx(beta.Categories.Activation.Score, 0) {
+		t.Errorf("beta categories = %+v", beta.Categories)
+	}
+	if beta.Activation == nil || !approx(beta.Activation.Precision, 0) || !approx(beta.Activation.Recall, 0) || !approx(beta.Activation.FalseTriggerRate, 1) {
 		t.Errorf("beta activation = %+v", beta.Activation)
 	}
-	if r.Activation == nil || r.Activation.TruePositives != 1 || r.Activation.FalseNegatives != 1 || r.Activation.TrueNegatives != 1 || r.Activation.FalsePositives != 1 || !approx(r.Activation.F1, 0.5) {
-		t.Errorf("batch activation = %+v", r.Activation)
+	if r.Activation != nil {
+		t.Errorf("multi-target batch activation = %+v, want nil (do not pool across targets)", r.Activation)
+	}
+	plain := s.run("show", r.Batch)
+	if plain.exit != 0 || !strings.Contains(plain.stdout, "Evaluation alpha") || !strings.Contains(plain.stdout, "Evaluation beta") || strings.Count(plain.stdout, "activation metrics:") != 2 {
+		t.Errorf("plain show multi-target:\n%s", plain.stdout)
 	}
 }

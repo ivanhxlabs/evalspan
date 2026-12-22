@@ -419,7 +419,11 @@ func (r *Result) summarize(planned int, evalPlanned []int) {
 	r.Counts = counts
 	r.Categories = &cats
 	r.AuthorizationFailed = &authFailed
-	r.Activation = act
+	if len(r.Evaluations) == 1 {
+		r.Activation = act
+	} else {
+		r.Activation = nil
+	}
 
 	failed := r.Counts.Failed > 0
 	incomplete := r.Counts.IncompleteTrials > 0 ||
