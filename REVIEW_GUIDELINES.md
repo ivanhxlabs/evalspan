@@ -36,7 +36,7 @@ Treat adapter processes, harness output, and saved records as untrusted inputs. 
 
 ## Fixtures (`**/testdata/**`)
 
-- Fixtures are published. Flag real or real-looking credentials, tokens, email addresses, account IDs, private filesystem paths, raw harness session logs, or proprietary prompts. Everything in `testdata/` must be invented.
+- Fixtures are published and subject to the repository-wide publish-safety rule above: everything in `testdata/` must be invented, with no real or real-looking secrets, identifiers, private paths, session logs, or proprietary prompts.
 
 ## Documentation
 
