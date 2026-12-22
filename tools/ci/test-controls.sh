@@ -1,52 +1,484 @@
-#!/bin/sh
-set -eu
-cd "$(dirname "$0")"
+#!/bin/bash
+set -euo pipefail
 
+repo_root=$(cd "$(dirname "$0")/../.." && pwd -P)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-printf '%s\n' TestInterruptedTrialCleansUpBeforeExiting > "$tmp/focus"
-check() {
-	jq -ser --arg mode "$1" --rawfile focus "$tmp/focus" -f results.jq "$tmp/events"
+
+real_testcheck="$tmp/testcheck-bin"
+(cd "$repo_root" && go build -o "$real_testcheck" ./tools/ci/testcheck)
+
+run_testcheck() {
+	"$real_testcheck" "$@" >"$tmp/out" 2>"$tmp/err"
 }
-reject() {
-	if check "$1" > /dev/null 2> "$tmp/error"; then
-		echo "expected rejection: $2" >&2
+
+expect_pass() {
+	label=$1
+	shift
+	if ! run_testcheck "$@"; then
+		printf 'expected pass (%s), got failure:\nstdout:\n%s\nstderr:\n%s\n' "$label" "$(cat "$tmp/out")" "$(cat "$tmp/err")" >&2
 		exit 1
 	fi
-	grep -Fq "$2" "$tmp/error"
 }
 
-fixture() {
-	jq -nc --arg test "$1" --arg action "$2" '{Package:"github.com/ivanhxlabs/evalspan/e2e", Test:$test, Action:$action, Elapsed:1}'
+expect_fail() {
+	label=$1
+	want=$2
+	shift 2
+	if run_testcheck "$@"; then
+		printf 'expected failure (%s), got pass:\nstdout:\n%s\n' "$label" "$(cat "$tmp/out")" >&2
+		exit 1
+	fi
+	if ! LC_ALL=C grep -aFq -- "$want" "$tmp/out" "$tmp/err"; then
+		printf 'failure (%s) did not mention %q:\nstdout:\n%s\nstderr:\n%s\n' "$label" "$want" "$(cat "$tmp/out")" "$(cat "$tmp/err")" >&2
+		exit 1
+	fi
 }
 
-printf '%s\n' '{"Package":"github.com/ivanhxlabs/evalspan/e2e","Action":"pass","Elapsed":0.01}' > "$tmp/events"
-reject focused 'missing race tests'
-fixture TestInterruptedTrialCleansUpBeforeExiting pass >> "$tmp/events"
-check focused > "$tmp/output"
-grep -Fq 'TestInterruptedTrialCleansUpBeforeExiting' "$tmp/output"
-printf '%s\n' TestTerminalTimeouts >> "$tmp/focus"
-reject focused 'missing race tests'
-fixture TestTerminalTimeouts skip >> "$tmp/events"
-reject focused 'unexpected skips'
+emit_event() {
+	printf '{"Package":%s,"Test":%s,"Action":%s,"Output":%s,"Elapsed":1}\n' "$1" "$2" "$3" "$4"
+}
 
-setup=TestASetupScriptThatRunsPastTwoMinutesIsASetupError
-fixture TestACaseRunsOnClaudeCode pass > "$tmp/events"
-reject short 'expected setup skip'
-fixture "$setup" skip >> "$tmp/events"
-check short > /dev/null
-reject full 'unexpected skips'
-fixture TestACaseRunsOnClaudeCode pass > "$tmp/events"
-reject full 'setup timeout did not pass'
-fixture "$setup" pass >> "$tmp/events"
-check full > /dev/null
-fixture TestClaudeProgramEscapesOnlyForDisplay skip >> "$tmp/events"
-reject full 'unexpected skips'
-fixture "$setup" pass > "$tmp/events"
-reject full 'offline Claude check did not pass'
+emit_e2e() {
+	emit_event '"github.com/ivanhxlabs/evalspan/e2e"' "$1" "$2" "$3"
+}
+
+e2e_pkg_pass='{"Package":"github.com/ivanhxlabs/evalspan/e2e","Action":"pass","Elapsed":0.01}'
+no_tests_pkg_skip='{"Package":"github.com/ivanhxlabs/evalspan/tools/comments","Action":"skip","Elapsed":0}'
+setup_test='TestASetupScriptThatRunsPastTwoMinutesIsASetupError'
+home_test='TestHomeOwnedByAnotherUserIsRefused'
+claude_test='TestACaseRunsOnClaudeCode'
+setup_reason='"    workspace_test.go:337: waits for the 120-second setup limit\n"'
+home_reason='"    home_test.go:535: only root can give a file to another user\n"'
+pi_reason='"    pi_test.go:36: Pi tests require Pi and Node\n"'
+
+printf '%s\n' TestInterruptedTrialCleansUpBeforeExiting >"$tmp/focus"
+printf '' >"$tmp/empty-file"
+printf '' >"$tmp/empty-focus"
+printf 'TestAlpha\nTestAlpha\n' >"$tmp/dup-focus"
+
+for mode in focused short full race; do
+	args=(--mode "$mode")
+	if [ "$mode" = focused ]; then
+		args+=(--focus "$tmp/focus")
+	fi
+	expect_fail "$mode empty stream" "empty test event stream" "${args[@]}" "$tmp/empty-file"
+	printf '{bad-json\n' >"$tmp/bad-json"
+	expect_fail "$mode malformed json" "invalid test event" "${args[@]}" "$tmp/bad-json"
+	printf '{"Package":"github.com/ivanhxlabs/evalspan/e2e","Test":"TestA"}\n' >"$tmp/no-action"
+	expect_fail "$mode missing action" "missing Action" "${args[@]}" "$tmp/no-action"
+	expect_fail "$mode rejects allow-absent" "allow-absent" "${args[@]}" --allow-absent pi "$tmp/empty-file"
+done
+
+expect_fail "focused empty focus" "empty race selection" --mode focused --focus "$tmp/empty-focus" "$tmp/empty-file"
+expect_fail "focused duplicate focus" "duplicate race test" --mode focused --focus "$tmp/dup-focus" "$tmp/empty-file"
+
+printf '%s\n' "$e2e_pkg_pass" >"$tmp/events"
+expect_fail "focused missing required test" "missing race tests" --mode focused --focus "$tmp/focus" "$tmp/events"
+
+{
+	printf '%s\n' "$no_tests_pkg_skip"
+	emit_e2e '"TestInterruptedTrialCleansUpBeforeExiting"' '"pass"' '""'
+	printf '%s\n' "$e2e_pkg_pass"
+} >"$tmp/events"
+expect_pass "focused complete pass" --mode focused --focus "$tmp/focus" "$tmp/events"
+grep -Fxq 'skip github.com/ivanhxlabs/evalspan/tools/comments 0s' "$tmp/out"
+grep -Fxq 'CI_TEST ["github.com/ivanhxlabs/evalspan/e2e","TestInterruptedTrialCleansUpBeforeExiting","pass",1]' "$tmp/out"
+grep -Fxq 'pass github.com/ivanhxlabs/evalspan/e2e 0.01s' "$tmp/out"
+grep -Fxq 'CI_COUNT 1' "$tmp/out"
+
+printf '%s\n' TestTerminalTimeouts >>"$tmp/focus"
+expect_fail "focused missing second test" "missing race tests" --mode focused --focus "$tmp/focus" "$tmp/events"
+emit_e2e '"TestTerminalTimeouts"' '"skip"' '""' >>"$tmp/events"
+expect_fail "focused rejects any skip" "unexpected skip" --mode focused --focus "$tmp/focus" "$tmp/events"
+
+printf 'TestTerminalTimeouts\nTestPiSimultaneousRefresh\n' >"$tmp/pi-focus"
+{
+	emit_e2e '"TestTerminalTimeouts"' '"pass"' '""'
+	emit_e2e '"TestPiSimultaneousRefresh"' '"output"' "$pi_reason"
+	emit_e2e '"TestPiSimultaneousRefresh"' '"skip"' '""'
+} >"$tmp/local-absence"
+expect_pass "valid local Pi absence accepted locally" --mode local-focused --focus "$tmp/pi-focus" --allow-absent pi "$tmp/local-absence"
+expect_fail "valid local Pi absence rejected by hosted focused" "unexpected skip" --mode focused --focus "$tmp/pi-focus" "$tmp/local-absence"
+
+{
+	emit_e2e "\"$claude_test\"" '"pass"' '""'
+} >"$tmp/short-missing-setup"
+expect_fail "short missing setup skip" "expected setup skip" --mode short "$tmp/short-missing-setup"
+
+{
+	emit_e2e "\"$claude_test\"" '"pass"' '""'
+	emit_e2e "\"$setup_test\"" '"output"' "$setup_reason"
+	emit_e2e "\"$setup_test\"" '"skip"' '""'
+} >"$tmp/short-ok"
+expect_pass "short exact setup skip" --mode short "$tmp/short-ok"
+grep -Fxq "CI_TEST [\"github.com/ivanhxlabs/evalspan/e2e\",\"$setup_test\",\"skip\",1]" "$tmp/out"
+grep -Fxq 'CI_COUNT 2' "$tmp/out"
+expect_fail "full rejects setup skip" "unexpected skip" --mode full "$tmp/short-ok"
+expect_fail "race rejects setup skip" "unexpected skip" --mode race "$tmp/short-ok"
+
+for bad_reason in '""' '"    workspace_test.go:337: waits for the 120-second setup\n"' '"    workspace_test.go:337: unrelated\n"'; do
+	{
+		emit_e2e "\"$claude_test\"" '"pass"' '""'
+		if [ "$bad_reason" != '""' ]; then
+			emit_e2e "\"$setup_test\"" '"output"' "$bad_reason"
+		fi
+		emit_e2e "\"$setup_test\"" '"skip"' '""'
+	} >"$tmp/short-bad-reason"
+	expect_fail "short wrong setup skip reason $bad_reason" "unexpected skip" --mode short "$tmp/short-bad-reason"
+done
+
+{
+	emit_e2e "\"$claude_test\"" '"pass"' '""'
+	emit_e2e "\"$setup_test\"" '"output"' "$setup_reason"
+	emit_e2e "\"$setup_test\"" '"output"' '"    workspace_test.go:338: extra line\n"'
+	emit_e2e "\"$setup_test\"" '"skip"' '""'
+} >"$tmp/short-extra-line"
+expect_fail "short extra output line on setup skip" "unexpected skip" --mode short "$tmp/short-extra-line"
+
+{
+	emit_e2e "\"$claude_test\"" '"pass"' '""'
+	emit_e2e "\"$setup_test\"" '"pass"' '""'
+} >"$tmp/full-ok"
+expect_fail "short rejects passing setup test" "expected setup skip" --mode short "$tmp/full-ok"
+expect_pass "full complete pass" --mode full "$tmp/full-ok"
+expect_pass "race complete pass" --mode race "$tmp/full-ok"
+
+{
+	emit_e2e "\"$claude_test\"" '"pass"' '""'
+} >"$tmp/full-missing-setup"
+expect_fail "full missing setup pass" "setup timeout did not pass" --mode full "$tmp/full-missing-setup"
+expect_fail "race missing setup pass" "setup timeout did not pass" --mode race "$tmp/full-missing-setup"
+
+{
+	emit_e2e "\"$setup_test\"" '"pass"' '""'
+} >"$tmp/full-missing-claude"
+expect_fail "full missing claude pass" "offline Claude check did not pass" --mode full "$tmp/full-missing-claude"
+expect_fail "race missing claude pass" "offline Claude check did not pass" --mode race "$tmp/full-missing-claude"
+
+{
+	cat "$tmp/full-ok"
+	emit_e2e "\"$home_test\"" '"output"' "$home_reason"
+	emit_e2e "\"$home_test\"" '"skip"' '""'
+} >"$tmp/full-home-skip"
+expect_pass "full exact home skip" --mode full "$tmp/full-home-skip"
+expect_pass "race exact home skip" --mode race "$tmp/full-home-skip"
+
+{
+	cat "$tmp/short-ok"
+	emit_e2e "\"$home_test\"" '"output"' "$home_reason"
+	emit_e2e "\"$home_test\"" '"skip"' '""'
+} >"$tmp/short-home-skip"
+expect_pass "short exact home skip" --mode short "$tmp/short-home-skip"
+
+for bad_home in '""' '"    home_test.go:535: only root\n"' '"    home_test.go:535: wrong reason\n"'; do
+	{
+		cat "$tmp/full-ok"
+		if [ "$bad_home" != '""' ]; then
+			emit_e2e "\"$home_test\"" '"output"' "$bad_home"
+		fi
+		emit_e2e "\"$home_test\"" '"skip"' '""'
+	} >"$tmp/full-bad-home"
+	expect_fail "full wrong home skip reason $bad_home" "unexpected skip" --mode full "$tmp/full-bad-home"
+	expect_fail "race wrong home skip reason $bad_home" "unexpected skip" --mode race "$tmp/full-bad-home"
+done
+
+{
+	cat "$tmp/full-ok"
+	emit_e2e '"TestClaudeProgramEscapesOnlyForDisplay"' '"skip"' '""'
+} >"$tmp/full-unexpected-skip"
+expect_fail "full unexpected e2e skip" "unexpected skip" --mode full "$tmp/full-unexpected-skip"
+
+{
+	cat "$tmp/full-ok"
+	emit_event '"github.com/ivanhxlabs/evalspan/tools/other"' '"TestOtherPass"' '"pass"' '""'
+} >"$tmp/non-e2e-pass"
+expect_pass "non-e2e passing test allowed" --mode full "$tmp/non-e2e-pass"
+grep -Fxq 'CI_TEST ["github.com/ivanhxlabs/evalspan/tools/other","TestOtherPass","pass",1]' "$tmp/out"
+grep -Fxq 'CI_COUNT 3' "$tmp/out"
+
+{
+	cat "$tmp/full-ok"
+	emit_event '"github.com/ivanhxlabs/evalspan/tools/other"' '"TestOtherSkip"' '"skip"' '""'
+} >"$tmp/non-e2e-skip"
+expect_fail "full rejects non-e2e skip" "unexpected skip" --mode full "$tmp/non-e2e-skip"
+expect_fail "race rejects non-e2e skip" "unexpected skip" --mode race "$tmp/non-e2e-skip"
+
+{
+	cat "$tmp/short-ok"
+	emit_event '"github.com/ivanhxlabs/evalspan/tools/other"' '"TestOtherSkip"' '"skip"' '""'
+} >"$tmp/short-non-e2e-skip"
+expect_fail "short rejects non-e2e skip" "unexpected skip" --mode short "$tmp/short-non-e2e-skip"
+
+printf 'TestAlpha\n' >"$tmp/alpha-focus"
+{
+	emit_e2e '"TestAlpha"' '"pass"' '""'
+	emit_event '"github.com/ivanhxlabs/evalspan/tools/other"' '"TestOtherSkip"' '"skip"' '""'
+} >"$tmp/focused-non-e2e-skip"
+expect_fail "focused rejects non-e2e skip" "unexpected skip" --mode focused --focus "$tmp/alpha-focus" "$tmp/focused-non-e2e-skip"
+expect_fail "local-focused rejects non-e2e skip" "unexpected skip" --mode local-focused --focus "$tmp/alpha-focus" "$tmp/focused-non-e2e-skip"
+
+for mode in focused short full race; do
+	base="$tmp/full-ok"
+	args=(--mode "$mode")
+	if [ "$mode" = focused ]; then
+		base="$tmp/alpha-base"
+		emit_e2e '"TestAlpha"' '"pass"' '""' >"$base"
+		args+=(--focus "$tmp/alpha-focus")
+	elif [ "$mode" = short ]; then
+		base="$tmp/short-ok"
+	fi
+
+	{
+		cat "$base"
+		emit_e2e '"TestAlpha"' '"output"' '"WARNING: DATA RACE\n"'
+	} >"$tmp/with-race"
+	expect_fail "$mode rejects data race" "DATA RACE" "${args[@]}" "$tmp/with-race"
+
+	{
+		cat "$base"
+		emit_e2e '"TestOther"' '"fail"' '""'
+	} >"$tmp/with-fail"
+	expect_fail "$mode rejects fail" "failed" "${args[@]}" "$tmp/with-fail"
+
+	{
+		cat "$base"
+		printf '{"ImportPath":"github.com/ivanhxlabs/evalspan/e2e","Action":"build-fail"}\n'
+	} >"$tmp/with-build-fail"
+	expect_fail "$mode rejects build-fail" "failed" "${args[@]}" "$tmp/with-build-fail"
+
+	{
+		cat "$base"
+		emit_e2e '"TestDup"' '"pass"' '""'
+		emit_e2e '"TestDup"' '"pass"' '""'
+	} >"$tmp/with-dup"
+	expect_fail "$mode rejects duplicate terminal event" "duplicate terminal event" "${args[@]}" "$tmp/with-dup"
+done
+
+{
+	printf '{"Action":"output","Output":"hosted line\\n"}\n'
+	printf '{"Action":"build-output","Output":"hosted compile err\\n"}\n'
+} >"$tmp/dump-src"
+expect_pass "dump-output prints output" --dump-output "$tmp/dump-src"
+grep -Fxq 'hosted line' "$tmp/out"
+grep -Fxq 'hosted compile err' "$tmp/out"
+printf '{bad\n' >>"$tmp/dump-src"
+expect_fail "dump-output rejects bad json" "invalid test event on line 3" --dump-output "$tmp/dump-src"
+
+test_script="$repo_root/tools/ci/test.sh"
+test_lib="$repo_root/tools/ci/test-lib.sh"
+if [ ! -x "$test_script" ]; then
+	echo "missing executable: $test_script" >&2
+	exit 1
+fi
+if [ ! -f "$test_lib" ]; then
+	echo "missing helper: $test_lib" >&2
+	exit 1
+fi
+
+setup_fake_hosted() {
+	fake_repo="$tmp/hosted-repo-$1"
+	fake_runner="$tmp/hosted-runner-$1"
+	fake_bin="$tmp/hosted-bin-$1"
+	fake_tmp="$tmp/hosted-tmp-$1"
+	fake_log="$tmp/hosted-log-$1"
+	mkdir -p "$fake_repo/tools/ci" "$fake_runner/bin" "$fake_runner/harnesses/bin" "$fake_bin" "$fake_tmp"
+	cp "$test_script" "$fake_repo/tools/ci/test.sh"
+	cp "$test_lib" "$fake_repo/tools/ci/test-lib.sh"
+	chmod +x "$fake_repo/tools/ci/test.sh"
+	printf '\nTestAlpha\n\nTestBeta\n\n' >"$fake_repo/tools/ci/race-tests.txt"
+
+	for b in evalspan scripted-adapter fake-model; do
+		printf '#!/bin/sh\nexit 0\n' >"$fake_runner/bin/$b"
+		chmod +x "$fake_runner/bin/$b"
+	done
+	for h in claude pi codex; do
+		printf '#!/bin/sh\nexit 0\n' >"$fake_runner/harnesses/bin/$h"
+		chmod +x "$fake_runner/harnesses/bin/$h"
+	done
+
+	cat >"$fake_bin/go" <<'EOF'
+#!/bin/sh
+set -eu
+cmd=$1
+shift
+case "$cmd" in
+version)
+	echo "go version $*" >>"$FAKE_LOG"
+	if [ "${FAKE_NO_RACE:-0}" = 1 ]; then
+		echo "	build	-compiler=gc"
+	else
+		echo "	build	-race=true"
+	fi
+	;;
+test)
+	echo "go test CGO=${CGO_ENABLED:-} $*" >>"$FAKE_LOG"
+	if [ "${FAKE_FAIL_TEST:-0}" = 1 ]; then
+		printf '{"Package":"github.com/ivanhxlabs/evalspan/e2e","Test":"TestAlpha","Action":"output","Output":"hosted boom\\n"}\n'
+		printf '{"Package":"github.com/ivanhxlabs/evalspan/e2e","Test":"TestAlpha","Action":"fail"}\n'
+		exit 1
+	fi
+	if [ -n "${FAKE_EVENTS:-}" ]; then
+		cat "$FAKE_EVENTS"
+		exit 0
+	fi
+	printf '{"Package":"github.com/ivanhxlabs/evalspan/e2e","Test":"TestAlpha","Action":"pass","Elapsed":0.5}\n'
+	printf '{"Package":"github.com/ivanhxlabs/evalspan/e2e","Test":"TestBeta","Action":"pass","Elapsed":0.25}\n'
+	printf '{"Package":"github.com/ivanhxlabs/evalspan/e2e","Action":"pass","Elapsed":0.75}\n'
+	;;
+run)
+	echo "go run $*" >>"$FAKE_LOG"
+	if [ "$1" = ./tools/ci/testcheck ]; then
+		shift
+		exec "$REAL_TESTCHECK" "$@"
+	fi
+	exit 1
+	;;
+*)
+	echo "unexpected go subcommand: $cmd" >&2
+	exit 1
+	;;
+esac
+EOF
+	chmod +x "$fake_bin/go"
+}
+
+run_fake_hosted() {
+	env -i \
+		PATH="$fake_bin:/usr/bin:/bin" \
+		HOME="$tmp/empty-home" \
+		TMPDIR="$fake_tmp" \
+		RUNNER_TEMP="$fake_runner" \
+		CGO_ENABLED=0 \
+		FAKE_LOG="$fake_log" \
+		REAL_TESTCHECK="$real_testcheck" \
+		"$@" >"$tmp/hosted.out" 2>"$tmp/hosted.err"
+}
+
+assert_hosted_tmp_cleaned() {
+	leftover=$(find "$fake_tmp" -mindepth 1 -maxdepth 1)
+	if [ -n "$leftover" ]; then
+		echo "test.sh left temporary files behind ($1): $leftover" >&2
+		exit 1
+	fi
+}
+
+setup_fake_hosted focused-ok
+if ! run_fake_hosted "$fake_repo/tools/ci/test.sh" focused; then
+	printf 'expected hosted focused pass, got:\nstdout:\n%s\nstderr:\n%s\n' "$(cat "$tmp/hosted.out")" "$(cat "$tmp/hosted.err")" >&2
+	exit 1
+fi
+grep -Fq 'go test CGO=1 -count=1 -json -race -timeout=15m -run ^(TestAlpha|TestBeta)$ ./...' "$fake_log"
+grep -Fxq 'CI_TEST ["github.com/ivanhxlabs/evalspan/e2e","TestAlpha","pass",0.5]' "$tmp/hosted.out"
+grep -Fxq 'CI_TEST ["github.com/ivanhxlabs/evalspan/e2e","TestBeta","pass",0.25]' "$tmp/hosted.out"
+grep -Fxq 'pass github.com/ivanhxlabs/evalspan/e2e 0.75s' "$tmp/hosted.out"
+grep -Fxq 'CI_COUNT 2' "$tmp/hosted.out"
+assert_hosted_tmp_cleaned "focused pass"
+
+setup_fake_hosted custom-focus
+printf 'TestGamma\n' >"$tmp/custom-focus.txt"
+printf '{"Package":"github.com/ivanhxlabs/evalspan/e2e","Test":"TestGamma","Action":"pass","Elapsed":0.2}\n' >"$tmp/gamma-events"
+if ! run_fake_hosted FAKE_EVENTS="$tmp/gamma-events" "$fake_repo/tools/ci/test.sh" focused "$tmp/custom-focus.txt"; then
+	printf 'expected hosted custom focus pass, got:\nstdout:\n%s\nstderr:\n%s\n' "$(cat "$tmp/hosted.out")" "$(cat "$tmp/hosted.err")" >&2
+	exit 1
+fi
+grep -Fq 'go test CGO=1 -count=1 -json -race -timeout=15m -run ^(TestGamma)$ ./...' "$fake_log"
+grep -Fxq 'CI_COUNT 1' "$tmp/hosted.out"
+
+setup_fake_hosted missing-focus
+if run_fake_hosted "$fake_repo/tools/ci/test.sh" focused "$tmp/no-such-focus"; then
+	echo 'expected test.sh focused to reject missing focus file' >&2
+	exit 1
+fi
+grep -Fq 'missing race test selection' "$tmp/hosted.err"
+if [ -f "$fake_log" ] && grep -Fq 'go test' "$fake_log"; then
+	echo 'test.sh ran go test on missing focus file' >&2
+	exit 1
+fi
+
+setup_fake_hosted empty-focus
+printf '\n  \n' >"$tmp/blank-focus.txt"
+if run_fake_hosted "$fake_repo/tools/ci/test.sh" focused "$tmp/blank-focus.txt"; then
+	echo 'expected test.sh focused to reject empty focus file' >&2
+	exit 1
+fi
+grep -Fq 'empty race selection' "$tmp/hosted.err"
+
+setup_fake_hosted focused-no-race
+if run_fake_hosted FAKE_NO_RACE=1 "$fake_repo/tools/ci/test.sh" focused; then
+	echo 'expected test.sh focused to reject non-race binary' >&2
+	exit 1
+fi
+grep -Fq 'not built with -race' "$tmp/hosted.err"
+if grep -Fq 'go test' "$fake_log"; then
+	echo 'test.sh focused ran go test with non-race binary' >&2
+	exit 1
+fi
+
+setup_fake_hosted race-no-race
+if run_fake_hosted FAKE_NO_RACE=1 "$fake_repo/tools/ci/test.sh" race; then
+	echo 'expected test.sh race to reject non-race binary' >&2
+	exit 1
+fi
+grep -Fq 'not built with -race' "$tmp/hosted.err"
+
+setup_fake_hosted race-ok
+if ! run_fake_hosted FAKE_EVENTS="$tmp/full-ok" "$fake_repo/tools/ci/test.sh" race; then
+	printf 'expected hosted race pass, got:\nstdout:\n%s\nstderr:\n%s\n' "$(cat "$tmp/hosted.out")" "$(cat "$tmp/hosted.err")" >&2
+	exit 1
+fi
+grep -Fq 'go test CGO=1 -count=1 -json -race -timeout=15m ./...' "$fake_log"
+grep -Fxq 'CI_COUNT 2' "$tmp/hosted.out"
+
+setup_fake_hosted short-ok
+if ! run_fake_hosted FAKE_NO_RACE=1 FAKE_EVENTS="$tmp/short-ok" "$fake_repo/tools/ci/test.sh" short; then
+	printf 'expected hosted short pass, got:\nstdout:\n%s\nstderr:\n%s\n' "$(cat "$tmp/hosted.out")" "$(cat "$tmp/hosted.err")" >&2
+	exit 1
+fi
+grep -Fq 'go test CGO=0 -count=1 -json -short ./...' "$fake_log"
+grep -Fxq 'CI_COUNT 2' "$tmp/hosted.out"
+
+setup_fake_hosted full-ok
+if ! run_fake_hosted FAKE_NO_RACE=1 FAKE_EVENTS="$tmp/full-ok" "$fake_repo/tools/ci/test.sh" full; then
+	printf 'expected hosted full pass, got:\nstdout:\n%s\nstderr:\n%s\n' "$(cat "$tmp/hosted.out")" "$(cat "$tmp/hosted.err")" >&2
+	exit 1
+fi
+grep -Fq 'go test CGO=0 -count=1 -json ./...' "$fake_log"
+grep -Fxq 'CI_COUNT 2' "$tmp/hosted.out"
+
+setup_fake_hosted local-absence-rejected
+if run_fake_hosted FAKE_EVENTS="$tmp/local-absence" "$fake_repo/tools/ci/test.sh" focused "$tmp/pi-focus"; then
+	echo 'expected hosted test.sh focused to reject valid local harness absence' >&2
+	exit 1
+fi
+grep -Fq 'unexpected skip' "$tmp/hosted.err"
+assert_hosted_tmp_cleaned "hosted rejection"
+
+setup_fake_hosted missing-harness
+rm -f "$fake_runner/harnesses/bin/pi"
+if run_fake_hosted "$fake_repo/tools/ci/test.sh" short; then
+	echo 'expected test.sh to reject missing harness executable' >&2
+	exit 1
+fi
+grep -Fq 'missing executable' "$tmp/hosted.err"
+
+setup_fake_hosted unknown-mode
+if run_fake_hosted "$fake_repo/tools/ci/test.sh" local-focused; then
+	echo 'expected test.sh to reject local-focused mode' >&2
+	exit 1
+fi
+grep -Fq 'unknown test mode' "$tmp/hosted.err"
+
+setup_fake_hosted fail-test
+if run_fake_hosted FAKE_FAIL_TEST=1 "$fake_repo/tools/ci/test.sh" focused; then
+	echo 'expected test.sh to fail when go test fails' >&2
+	exit 1
+fi
+grep -Fq 'hosted boom' "$tmp/hosted.err"
+assert_hosted_tmp_cleaned "test failure"
 
 export GITHUB_STEP_SUMMARY="$tmp/summary"
-printf '%s\n' '{"jobs":[{"name":"Test on macos-15","conclusion":"success"},{"name":"Race detector on macos-15","conclusion":"failure"},{"name":"Lint","conclusion":"timed_out"},{"name":"Cross-build","conclusion":"skipped"}]}' | ./nightly.sh
+printf '%s\n' '{"jobs":[{"name":"Test on macos-15","conclusion":"success"},{"name":"Race detector on macos-15","conclusion":"failure"},{"name":"Lint","conclusion":"timed_out"},{"name":"Cross-build","conclusion":"skipped"}]}' | "$repo_root/tools/ci/nightly.sh"
 grep -Fxq '## Nightly Go jobs without a successful result' "$tmp/summary"
 grep -Fxq -- '- Cross-build: skipped' "$tmp/summary"
 grep -Fxq -- '- Race detector on macos-15: failure' "$tmp/summary"
