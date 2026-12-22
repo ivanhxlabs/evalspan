@@ -5,7 +5,7 @@ A maintainer verifies locally that repository scripts, Markdown files, fixtures 
 ## Sub-features
 
 - `workflow-lint`: every workflow file under `.github/workflows/` passes `actionlint`, `zizmor` and `tools/ci/no-secrets.sh`, with top-level `permissions: {}`, full SHA pinning with `# vX.Y.Z` comments and `persist-credentials: false`.
-- `repo-hygiene`: tracked shell scripts (`tools/**`, `.githooks/**`, `.agents/skills/**`) pass `tools/ci/shellcheck.sh`, tracked files pass `tools/ci/private-paths.sh`, opposite-outcome controls pass `tools/ci/hygiene-controls.sh`, repository history and working tree pass `gitleaks` with `.gitleaks.toml`, and tracked Markdown files pass `markdownlint-cli2` with `.markdownlint.yaml`.
+- `repo-hygiene`: tracked shell scripts (`tools/**`, `.githooks/**`, `.agents/skills/**`) pass `tools/ci/shellcheck.sh`, tracked files pass `tools/ci/private-paths.sh`, opposite-outcome controls pass `tools/ci/hygiene-controls.sh`, repository history and working tree pass `gitleaks` with `.gitleaks.toml`, and repository Markdown files pass `markdownlint-cli2` with `.markdownlint.yaml`.
 - `ci-hosted-pr`: GitHub Actions triggering and running `gitleaks`, `shellcheck`, `markdownlint` and private-path checks automatically on pull requests is outside this local skill.
 
 ## How to get to it (user POV)
