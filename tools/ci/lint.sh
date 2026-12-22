@@ -9,4 +9,5 @@ fi
 go mod tidy -diff
 tools/ci/versions.sh
 go run ./tools/comments
+go run ./tools/ci/invariants
 go vet ./...
