@@ -1,6 +1,8 @@
 # Working on EvalSpan
 
 - Before planning, building or reviewing any part of the first release, read [its spec](docs/first-release-spec.md). It overrides the map, its tickets and the product brief, which record how the decisions were made.
+- Before implementing, testing or reviewing any change, read [the review guidelines](REVIEW_GUIDELINES.md) so implementing agents build to the same invariants that reviewing agents and independent or cross-model reviews enforce (adversarial threat model, strict decoding, CLI-only tests, storage permissions and publish-safe fixtures).
+- Before writing code for a feature or fix, list 3–5 concrete ways the behavior could falsely pass (such as missing or unobserved evidence, a broken or lying adapter, or incomplete teardown) and pair each planned test with an opposite-outcome control.
 - For product scope, harness comparisons or architecture proposals, read [the product brief](docs/product-brief.md). Keep proposed capabilities distinct from verified behavior. An example in the brief doesn't establish a public command, schema or supported integration.
 - Follow [the comment policy](docs/agents/comments.md) when writing code. Before pushing, stage new files so the comment ratchet sees them, then run `tools/ci/lint.sh` and `golangci-lint run ./...`.
 - Before sharing a reproduction, opening an issue or preparing a pull request, follow [the contribution guide](CONTRIBUTING.md). Use self-contained examples that a reader outside the original project can inspect.
