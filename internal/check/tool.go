@@ -233,7 +233,10 @@ func resolveResult(req events.Request, results []events.Result) (resultState, in
 	var sawSucceeded, sawFailed bool
 	firstSucceeded := 0
 	for _, res := range results {
-		if res.Request == nil || *res.Request != *req.ID {
+		if res.Request == nil {
+			return resultUnknown, 0, "a result event omitted its request id, so results can't be reliably linked"
+		}
+		if *res.Request != *req.ID {
 			continue
 		}
 		if res.Status == nil {

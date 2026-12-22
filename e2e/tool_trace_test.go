@@ -1000,13 +1000,25 @@ func TestToolCheckValidationAndRunawayInputMatch(t *testing.T) {
 				}),
 				"harnessOutput": "ok\n",
 			},
+			{
+				"when": map[string]any{"case": "res:4"},
+				"events": rawEvents([]string{
+					evStart, evSettings,
+					`{"type":"request","id":"r-1","agent":"caller","tool":"bash","input":{"cmd":"ok"},"equivalent":{"tool":"Bash","input":{"command":"ok"}}}`,
+					`{"type":"result","request":"r-1","status":"failed"}`,
+					`{"type":"result","status":"succeeded","missing":["request"]}`,
+					evAnswer, evEnd,
+				}),
+				"harnessOutput": "ok\n",
+			},
 		}, nil)
 		suite := `{
 		  "version": 1,
 		  "evals": [
 		    {"id": 1, "prompt": "No result.", "checks": [{"name": "need-ok", "type": "tool_used", "tool": "Bash", "min": 1, "result": "succeeded"}, {"name": "no-ok", "type": "tool_used", "tool": "Bash", "min": 0, "max": 0, "result": "succeeded"}]},
 		    {"id": 2, "prompt": "Conflicting results.", "checks": [{"name": "need-ok", "type": "tool_used", "tool": "Bash", "min": 1, "result": "succeeded"}]},
-		    {"id": 3, "prompt": "Missing result status.", "checks": [{"name": "need-ok", "type": "tool_used", "tool": "Bash", "min": 1, "result": "succeeded"}]}
+		    {"id": 3, "prompt": "Missing result status.", "checks": [{"name": "need-ok", "type": "tool_used", "tool": "Bash", "min": 1, "result": "succeeded"}]},
+		    {"id": 4, "prompt": "Unlinked result alongside linked failed result.", "checks": [{"name": "need-ok", "type": "tool_used", "tool": "Bash", "min": 1, "result": "succeeded"}, {"name": "no-ok", "type": "tool_used", "tool": "Bash", "min": 0, "max": 0, "result": "succeeded"}]}
 		  ]
 		}`
 		planPath := s.writePlan("plan.json", `{"version":1,"suites":{"res":{"format":"evalspan","file":"evals/res.json"}},"targets":{"main":{"adapter":"replay","model":"replay-model-1"}}}`)
