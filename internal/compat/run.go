@@ -590,10 +590,10 @@ func (p helperProbe) waitForWriter(ctx context.Context, workspace string, root *
 	defer deadline.Stop()
 	ticker := time.NewTicker(15 * time.Millisecond)
 	defer ticker.Stop()
-	previous, err := snapshotWorkspace(workspace, root)
-	if err != nil {
+	if err := fileio.VerifyDirectory(workspace, root); err != nil {
 		return false, err
 	}
+	var previous os.FileInfo
 	growth := 0
 	var pulses [256]byte
 	var ready bool
@@ -604,19 +604,27 @@ func (p helperProbe) waitForWriter(ctx context.Context, workspace string, root *
 		case <-ctx.Done():
 			return false, nil
 		case <-ticker.C:
+			if err := fileio.VerifyDirectory(workspace, root); err != nil {
+				return false, err
+			}
 			if ready {
 				return true, nil
 			}
-			current, err := snapshotWorkspace(workspace, root)
+			current, err := root.Lstat("helper.log")
 			if err != nil {
+				if previous == nil && errors.Is(err, os.ErrNotExist) {
+					continue
+				}
 				return false, err
+			}
+			if !current.Mode().IsRegular() {
+				return false, errors.New("helper.log is not a regular file")
 			}
 			n, err := unix.Read(int(p), pulses[:])
 			if err != nil && !errors.Is(err, unix.EAGAIN) {
 				return false, err
 			}
-			old, state := previous["helper.log"], current["helper.log"]
-			if old.regular && state.regular && state.size > old.size {
+			if previous != nil && current.Size() > previous.Size() {
 				growth++
 			}
 			ready = growth >= 2 && n > 0

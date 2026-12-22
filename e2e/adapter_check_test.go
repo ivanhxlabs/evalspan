@@ -880,7 +880,8 @@ auth)
     ;;
   *"helper that keeps writing"*)
     echo '{"type":"system","subtype":"init","tools":["Bash"],"skills":[],"permissionMode":"dontAsk","invokedSkills":[]}'
-    trap 'echo stopped > "`+probes+`.stop"; exit 0' TERM
+    mkdir -m 000 transient-harness-state
+    trap 'rmdir transient-harness-state; echo stopped > "`+probes+`.stop"; exit 0' TERM
     (exec 4>helper.live; while true; do echo tick >> helper.log; printf . >&4; sleep 0.025 4>&-; done) &
     sleep 10
     exit 0
