@@ -36,6 +36,6 @@ Work on a branch and open a pull request into `main`. GitHub requires [verified 
 
 Run `mise run setup` once per clone to enable the [pre-push hook](.githooks/pre-push). This sets `core.hooksPath` to `.githooks` in that clone only. Git then uses the tracked hooks instead of `.git/hooks`, so check for any hooks you need to keep first. Future hook changes arrive with `git pull`. Verify the setup with `git hook run pre-push`.
 
-The hook runs `tools/ci/lint.sh`, the same Go checks as CI through `go vet`, including the [comment ratchet](docs/agents/comments.md). It checks the current working tree, so push from a clean checkout of the branch you want to check. Run `golangci-lint run ./...` separately before pushing. CI checks the pushed revision.
+The hook runs `tools/ci/lint.sh`, the same Go checks as CI through `go vet`, including the [comment ratchet](docs/agents/comments.md). It checks the current working tree, so push from a clean checkout of the branch you want to check. Before requesting review or pushing, stage new files and run `mise run check`, which runs `tools/ci/lint.sh`, `golangci-lint run ./...`, and the offline focused `-race` tests from `tools/ci/race-tests.txt` against freshly built `-race` binaries without requiring network access, sign-in, or quota. CI checks the pushed revision.
 
 Keep the pull request focused. Summarize the change, how you checked it and any remaining uncertainty. For documentation, check links and label illustrative results as examples. Distinguish documentation or source review from an actual run.
