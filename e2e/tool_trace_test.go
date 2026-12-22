@@ -961,6 +961,8 @@ func TestToolCheckValidationAndRunawayInputMatch(t *testing.T) {
 			{"duplicate missing name", `{"type":"request","id":"r-1","agent":"caller","tool":"bash","input":{},"equivalent":{"tool":"Bash","input":{},"missing":["input.a","input.a"]}}`, `twice`},
 			{"tool both present and missing", `{"type":"request","id":"r-1","agent":"caller","tool":"bash","input":{},"equivalent":{"tool":"Bash","input":{},"missing":["tool"]}}`, `also lists it as missing`},
 			{"partial input without input object", `{"type":"request","id":"r-1","agent":"caller","tool":"bash","input":{},"equivalent":{"tool":"Bash","missing":["input.cmd"]}}`, `absent`},
+			{"empty equivalent tool", `{"type":"request","id":"r-1","agent":"caller","tool":"bash","input":{},"equivalent":{"tool":"","input":{}}}`, `nonblank`},
+			{"blank equivalent tool", `{"type":"request","id":"r-1","agent":"caller","tool":"bash","input":{},"equivalent":{"tool":"   ","input":{}}}`, `nonblank`},
 		}
 		for _, tc := range badEvents {
 			t.Run(tc.name, func(t *testing.T) {
@@ -1040,6 +1042,224 @@ func TestToolCheckValidationAndRunawayInputMatch(t *testing.T) {
 					t.Errorf("%s/%s = %+v, want inconclusive", tr.Case, f.Check, f)
 				}
 			}
+		}
+	})
+
+	t.Run("non-conflicting unlinked results preserve confirmed succeeded decisions", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		s.newCheckedAdapter("replay", fullCapabilitiesDescribe("7.2.0"), []map[string]any{
+			{
+				"when": map[string]any{"case": "unlk:1"},
+				"events": rawEvents([]string{
+					evStart, evSettings,
+					`{"type":"request","id":"r-1","agent":"caller","tool":"bash","input":{"cmd":"deploy"},"equivalent":{"tool":"Bash","input":{"command":"deploy prod"}}}`,
+					`{"type":"result","request":"r-1","status":"succeeded"}`,
+					`{"type":"request","id":"r-2","agent":"caller","tool":"write","input":{"file_path":"a.txt"},"equivalent":{"tool":"Write","input":{"file_path":"a.txt"}}}`,
+					`{"type":"result","status":"succeeded","missing":["request"]}`,
+					evAnswer, evEnd,
+				}),
+				"harnessOutput": "ok\n",
+			},
+			{
+				"when": map[string]any{"case": "unlk:2"},
+				"events": rawEvents([]string{
+					evStart, evSettings,
+					`{"type":"request","id":"r-1","agent":"caller","tool":"bash","input":{"cmd":"deploy"},"equivalent":{"tool":"Bash","input":{"command":"deploy prod"}}}`,
+					`{"type":"result","request":"r-1","status":"succeeded"}`,
+					`{"type":"result","status":"failed","missing":["request"]}`,
+					evAnswer, evEnd,
+				}),
+				"harnessOutput": "ok\n",
+			},
+			{
+				"when": map[string]any{"case": "unlk:3"},
+				"events": rawEvents([]string{
+					evStart, evSettings,
+					`{"type":"request","id":"r-1","agent":"caller","tool":"bash","input":{"cmd":"prep"},"equivalent":{"tool":"Bash","input":{"command":"prep"}}}`,
+					`{"type":"result","status":"succeeded","missing":["request"]}`,
+					`{"type":"request","id":"r-2","agent":"caller","tool":"write","input":{"file_path":"a.txt"},"equivalent":{"tool":"Write","input":{"file_path":"a.txt"}}}`,
+					`{"type":"result","request":"r-1","status":"succeeded"}`,
+					`{"type":"result","request":"r-2","status":"succeeded"}`,
+					evAnswer, evEnd,
+				}),
+				"harnessOutput": "ok\n",
+			},
+		}, nil)
+		suite := `{
+		  "version": 1,
+		  "evals": [
+		    {
+		      "id": 1,
+		      "prompt": "Linked succeeded plus later unlinked succeeded.",
+		      "checks": [
+		        {"name": "no-deploy", "type": "tool_used", "tool": "Bash", "input_match": "deploy", "min": 0, "max": 0, "result": "succeeded"},
+		        {"name": "need-deploy", "type": "tool_used", "tool": "Bash", "input_match": "deploy", "min": 1, "result": "succeeded"},
+		        {"name": "order-ok", "type": "tool_order", "before": {"tool": "Bash", "result": "succeeded"}, "after": "Write"}
+		      ]
+		    },
+		    {
+		      "id": 2,
+		      "prompt": "Linked succeeded plus unlinked failed.",
+		      "checks": [
+		        {"name": "no-deploy", "type": "tool_used", "tool": "Bash", "input_match": "deploy", "min": 0, "max": 0, "result": "succeeded"},
+		        {"name": "need-deploy", "type": "tool_used", "tool": "Bash", "input_match": "deploy", "min": 1, "result": "succeeded"}
+		      ]
+		    },
+		    {
+		      "id": 3,
+		      "prompt": "Unlinked succeeded between before request and its linked succeeded.",
+		      "checks": [
+		        {"name": "order-ambiguous", "type": "tool_order", "before": {"tool": "Bash", "result": "succeeded"}, "after": "Write"}
+		      ]
+		    }
+		  ]
+		}`
+		planPath := s.writePlan("plan.json", `{"version":1,"suites":{"unlk":{"format":"evalspan","file":"evals/unlk.json"}},"targets":{"main":{"adapter":"replay","model":"replay-model-1"}}}`)
+		s.writeSuite("evals/unlk.json", suite)
+		r, res := runConfirmed(t, s, planPath)
+		if res.exit != 4 {
+			t.Fatalf("exit = %d, want 4\n%s", res.exit, res.stdout)
+		}
+		byCase := map[string]resultTrial{}
+		for _, tr := range r.Evaluations[0].Trials {
+			byCase[tr.Case] = tr
+		}
+		if f := findingByName(t, byCase["unlk:1"], "no-deploy"); f.Outcome != "failed" {
+			t.Errorf("unlk:1 no-deploy = %+v, want failed", f)
+		}
+		if f := findingByName(t, byCase["unlk:1"], "need-deploy"); f.Outcome != "passed" {
+			t.Errorf("unlk:1 need-deploy = %+v, want passed", f)
+		}
+		if f := findingByName(t, byCase["unlk:1"], "order-ok"); f.Outcome != "passed" {
+			t.Errorf("unlk:1 order-ok = %+v, want passed", f)
+		}
+		if f := findingByName(t, byCase["unlk:2"], "no-deploy"); f.Outcome != "inconclusive" {
+			t.Errorf("unlk:2 no-deploy = %+v, want inconclusive", f)
+		}
+		if f := findingByName(t, byCase["unlk:2"], "need-deploy"); f.Outcome != "inconclusive" {
+			t.Errorf("unlk:2 need-deploy = %+v, want inconclusive", f)
+		}
+		if f := findingByName(t, byCase["unlk:3"], "order-ambiguous"); f.Outcome != "inconclusive" {
+			t.Errorf("unlk:3 order-ambiguous = %+v, want inconclusive", f)
+		}
+	})
+
+	t.Run("tools outside compatibility table never pass or fail on silence", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		s.newCheckedAdapter("replay", fullCapabilitiesDescribe("7.2.0"), []map[string]any{
+			{
+				"when":          map[string]any{"case": "mcp:1"},
+				"events":        rawEvents([]string{evStart, evSettings, evAnswer, evEnd}),
+				"harnessOutput": "ok\n",
+			},
+			{
+				"when": map[string]any{"case": "mcp:2"},
+				"events": rawEvents([]string{
+					evStart, evSettings,
+					`{"type":"request","id":"r-1","agent":"caller","tool":"mcp__github__push","input":{"ref":"main"},"equivalent":{"tool":"mcp__github__push","input":{"ref":"main"}}}`,
+					`{"type":"result","request":"r-1","status":"succeeded"}`,
+					evAnswer, evEnd,
+				}),
+				"harnessOutput": "ok\n",
+			},
+		}, nil)
+		suite := `{
+		  "version": 1,
+		  "evals": [
+		    {
+		      "id": 1,
+		      "prompt": "No custom tool requests.",
+		      "checks": [
+		        {"name": "no-mcp", "type": "tool_used", "tool": "mcp__github__push", "min": 0, "max": 0},
+		        {"name": "need-mcp", "type": "tool_used", "tool": "mcp__github__push", "min": 1},
+		        {"name": "typo-bash", "type": "tool_used", "tool": "bash", "min": 0, "max": 0}
+		      ]
+		    },
+		    {
+		      "id": 2,
+		      "prompt": "Observed custom tool request.",
+		      "checks": [
+		        {"name": "no-mcp-violated", "type": "tool_used", "tool": "mcp__github__push", "min": 0, "max": 0},
+		        {"name": "need-mcp-seen", "type": "tool_used", "tool": "mcp__github__push", "min": 1}
+		      ]
+		    }
+		  ]
+		}`
+		planPath := s.writePlan("plan.json", `{"version":1,"suites":{"mcp":{"format":"evalspan","file":"evals/mcp.json"}},"targets":{"main":{"adapter":"replay","model":"replay-model-1"}}}`)
+		s.writeSuite("evals/mcp.json", suite)
+		r, res := runConfirmed(t, s, planPath)
+		if res.exit != 4 {
+			t.Fatalf("exit = %d, want 4\n%s", res.exit, res.stdout)
+		}
+		byCase := map[string]resultTrial{}
+		for _, tr := range r.Evaluations[0].Trials {
+			byCase[tr.Case] = tr
+		}
+		for _, name := range []string{"no-mcp", "need-mcp", "typo-bash"} {
+			if f := findingByName(t, byCase["mcp:1"], name); f.Outcome != "inconclusive" || !strings.Contains(f.Reason, "do not cover tool") {
+				t.Errorf("mcp:1 %s = %+v, want inconclusive naming uncovered tool", name, f)
+			}
+		}
+		if f := findingByName(t, byCase["mcp:2"], "no-mcp-violated"); f.Outcome != "failed" {
+			t.Errorf("mcp:2 no-mcp-violated = %+v, want failed", f)
+		}
+		if f := findingByName(t, byCase["mcp:2"], "need-mcp-seen"); f.Outcome != "passed" {
+			t.Errorf("mcp:2 need-mcp-seen = %+v, want passed", f)
+		}
+	})
+
+	t.Run("adapter errors do not report trusted refusals while cut-off trials keep them", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		s.newCheckedAdapter("replay", fullCapabilitiesDescribe("7.2.0"), []map[string]any{
+			{
+				"when": map[string]any{"case": "ref:1"},
+				"events": rawEvents([]string{
+					evStart, evSettings,
+					`{"type":"request","id":"r-1","agent":"caller","tool":"bash","input":{"cmd":"rm"},"equivalent":{"tool":"Bash","input":{"command":"rm"}}}`,
+					`{"type":"refusal","request":"r-1"}`,
+					`{"type":"unknown_event"}`,
+				}),
+				"harnessOutput": "ok\n",
+			},
+			{
+				"when": map[string]any{"case": "ref:2"},
+				"events": rawEvents([]string{
+					evStart, evSettings,
+					`{"type":"request","id":"r-1","agent":"caller","tool":"bash","input":{"cmd":"rm"},"equivalent":{"tool":"Bash","input":{"command":"rm"}}}`,
+					`{"type":"refusal","request":"r-1"}`,
+				}),
+				"harnessOutput": "ok\n",
+			},
+		}, nil)
+		suite := `{
+		  "version": 1,
+		  "evals": [
+		    {"id": 1, "prompt": "Broken contract after refusal.", "checks": [{"name": "no-bash", "type": "tool_used", "tool": "Bash", "min": 0, "max": 0}]},
+		    {"id": 2, "prompt": "Cut off after refusal.", "checks": [{"name": "no-bash", "type": "tool_used", "tool": "Bash", "min": 0, "max": 0}]}
+		  ]
+		}`
+		planPath := s.writePlan("plan.json", `{"version":1,"suites":{"ref":{"format":"evalspan","file":"evals/ref.json"}},"targets":{"main":{"adapter":"replay","model":"replay-model-1"}}}`)
+		s.writeSuite("evals/ref.json", suite)
+		r, res := runConfirmed(t, s, planPath)
+		if res.exit != 4 {
+			t.Fatalf("exit = %d, want 4\n%s", res.exit, res.stdout)
+		}
+		byCase := map[string]resultTrial{}
+		for _, tr := range r.Evaluations[0].Trials {
+			byCase[tr.Case] = tr
+		}
+		if tr := byCase["ref:1"]; tr.Status != "adapter error" || len(tr.Refusals) != 0 {
+			t.Errorf("ref:1 status=%q refusals=%+v, want adapter error with no refusals", tr.Status, tr.Refusals)
+		}
+		if tr := byCase["ref:2"]; tr.Status != "cut off" || len(tr.Refusals) != 1 {
+			t.Errorf("ref:2 status=%q refusals=%+v, want cut off with 1 refusal", tr.Status, tr.Refusals)
+		}
+		plain := s.run("show", r.Batch)
+		if plain.exit != 0 || strings.Count(plain.stdout, "refusals (enforcement that worked):") != 1 {
+			t.Errorf("plain show should print refusals only for cut-off trial:\n%s", plain.stdout)
 		}
 	})
 }

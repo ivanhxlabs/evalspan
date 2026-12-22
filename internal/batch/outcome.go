@@ -245,7 +245,7 @@ func (r Result) validate(id string) error {
 				}
 			}
 			if t.Refusals != nil {
-				if len(*t.Refusals) > 0 && t.Events["refusal"] == 0 {
+				if len(*t.Refusals) > 0 && (t.Events["refusal"] == 0 || t.Status == AdapterError || t.Status == SetupError) {
 					return fmt.Errorf("missing refusal evidence at attempt %d", attempt)
 				}
 				for _, ref := range *t.Refusals {

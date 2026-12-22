@@ -248,8 +248,6 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 
 	summary, readErr := events.Read(bytes.NewReader(captured.Bytes()))
 	t.Events = summary.Counts
-	refusals := collectRefusals(summary)
-	t.Refusals = &refusals
 	if summary.Model != "" {
 		model := summary.Model
 		t.ReportedModel = &model
@@ -278,6 +276,11 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		problems = append(problems, fmt.Sprintf("adapter %q broke the event contract: %v", l.Target.Adapter, readErr))
 	}
 	adapterError := len(problems) != 0
+	refusals := []Refusal{}
+	if !adapterError {
+		refusals = collectRefusals(summary)
+	}
+	t.Refusals = &refusals
 	switch {
 	case adapterError:
 		t.Status = AdapterError
@@ -489,9 +492,9 @@ func collectRefusals(summary events.Summary) []Refusal {
 			}
 			seen[*ref.Request] = true
 			if req, ok := byID[*ref.Request]; ok {
-				if req.EquivalentTool != nil {
+				if req.EquivalentTool != nil && strings.TrimSpace(*req.EquivalentTool) != "" {
 					tool = req.EquivalentTool
-				} else if req.Tool != nil {
+				} else if req.Tool != nil && strings.TrimSpace(*req.Tool) != "" {
 					tool = req.Tool
 				}
 			}

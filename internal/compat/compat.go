@@ -150,39 +150,40 @@ func CoverageForTrace(name string, saved *Record, current Identity) (bool, strin
 }
 
 func CoverageForTool(name string, saved *Record, current Identity, tool string) (bool, string) {
+	if !slices.Contains(Tools, tool) {
+		return false, fmt.Sprintf("compatibility checks do not cover tool %q, so silence for it can't be trusted", tool)
+	}
 	if ok, reason := coverageBase(name, saved, current); !ok {
 		return false, reason
 	}
-	if slices.Contains(Tools, tool) {
-		var failed []string
-		allowedOK, refusedOK := false, false
-		for _, s := range saved.Scenarios {
-			if s.Tool != tool {
-				continue
+	var failed []string
+	allowedOK, refusedOK := false, false
+	for _, s := range saved.Scenarios {
+		if s.Tool != tool {
+			continue
+		}
+		switch s.Kind {
+		case "tool-allowed":
+			if s.Status == StatusPassed {
+				allowedOK = true
+			} else {
+				failed = append(failed, s.ID)
 			}
-			switch s.Kind {
-			case "tool-allowed":
-				if s.Status == StatusPassed {
-					allowedOK = true
-				} else {
-					failed = append(failed, s.ID)
-				}
-			case "tool-refused":
-				if s.Status == StatusPassed {
-					refusedOK = true
-				} else {
-					failed = append(failed, s.ID)
-				}
+		case "tool-refused":
+			if s.Status == StatusPassed {
+				refusedOK = true
+			} else {
+				failed = append(failed, s.ID)
 			}
 		}
-		if !allowedOK || !refusedOK {
-			if len(failed) == 0 {
-				return false, fmt.Sprintf("the saved compatibility check for adapter %q did not prove visibility of tool %s; run: %s",
-					name, tool, Command(name))
-			}
-			return false, fmt.Sprintf("the saved compatibility check for adapter %q failed for tool %s (%s); run: %s",
-				name, tool, strings.Join(failed, ", "), Command(name))
+	}
+	if !allowedOK || !refusedOK {
+		if len(failed) == 0 {
+			return false, fmt.Sprintf("the saved compatibility check for adapter %q did not prove visibility of tool %s; run: %s",
+				name, tool, Command(name))
 		}
+		return false, fmt.Sprintf("the saved compatibility check for adapter %q failed for tool %s (%s); run: %s",
+			name, tool, strings.Join(failed, ", "), Command(name))
 	}
 	return coveragePassed(name, saved)
 }

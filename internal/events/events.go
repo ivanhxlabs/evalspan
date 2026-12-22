@@ -584,6 +584,9 @@ func equivalent(v json.RawMessage) error {
 	if eq.Tool == nil && !missing["tool"] {
 		return errors.New(`leaves out field "tool" without listing it in "missing"`)
 	}
+	if eq.Tool != nil && strings.TrimSpace(*eq.Tool) == "" {
+		return errors.New(`field "tool" must be nonblank`)
+	}
 	if eq.Input != nil && missing["input"] {
 		return errors.New(`has field "input" and also lists it as missing`)
 	}
