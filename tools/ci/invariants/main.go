@@ -46,7 +46,7 @@ var strictJSONAllowlist = []strictJSONAllowEntry{
 	{
 		path:    "internal/events/events.go",
 		symbols: []string{"Unmarshal"},
-		reason:  "decodes typed fields and structs only after strictjson.Decode and schema validation",
+		reason:  "after strictjson.Decode, decodes the event type to select a schema, typed fields during validation, and event structs after validation",
 	},
 	{
 		path:    "internal/compat/builtin.go",
@@ -133,17 +133,10 @@ func checkRepo(root string) ([]string, error) {
 			return err
 		}
 		rel = filepath.ToSlash(rel)
-		if d.IsDir() {
-			if rel == "." {
-				return nil
-			}
-			name := d.Name()
-			if name == "testdata" || name == "vendor" || strings.HasPrefix(name, ".") {
-				return filepath.SkipDir
-			}
-			return nil
+		if d.IsDir() && rel == ".git" {
+			return filepath.SkipDir
 		}
-		if !strings.HasSuffix(rel, ".go") {
+		if d.IsDir() || !strings.HasSuffix(rel, ".go") {
 			return nil
 		}
 		scanned++
@@ -309,7 +302,7 @@ func isForbiddenJSONSymbol(pkg, sym string) bool {
 		return sym == "Unmarshal" || sym == "NewDecoder"
 	}
 	if pkg == "encoding/json/v2" {
-		return strings.HasPrefix(sym, "Unmarshal")
+		return sym == "Unmarshal" || sym == "UnmarshalRead" || sym == "UnmarshalDecode"
 	}
 	return false
 }

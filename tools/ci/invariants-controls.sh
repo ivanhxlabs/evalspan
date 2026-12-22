@@ -23,16 +23,12 @@ expect_pass() {
 	fi
 }
 
-expect_fail() {
-	dir=$1
-	want=$2
-	label=$3
-	if run_check "$dir"; then
-		printf 'expected failure (%s), got pass:\nstdout:\n%s\n' "$label" "$(cat "$tmp/out")" >&2
-		exit 1
-	fi
-	if ! LC_ALL=C grep -aFq -- "$want" "$tmp/out" "$tmp/err"; then
-		printf 'failure (%s) did not mention %q:\nstdout:\n%s\nstderr:\n%s\n' "$label" "$want" "$(cat "$tmp/out")" "$(cat "$tmp/err")" >&2
+expect_failure() {
+	local dir=$1 expected=$2 want=$3 label=$4 status=0
+	run_check "$dir" || status=$?
+	if [ "$status" -ne "$expected" ] || ! LC_ALL=C grep -aFq -- "$want" "$tmp/err"; then
+		printf '%s: expected exit %s and "%s" on stderr, got exit %s:\nstdout:\n%s\nstderr:\n%s\n' \
+			"$label" "$expected" "$want" "$status" "$(cat "$tmp/out")" "$(cat "$tmp/err")" >&2
 		exit 1
 	fi
 }
@@ -82,11 +78,28 @@ build_checker
 clean=$(new_clean_repo tb-clean)
 expect_pass "$clean" "clean repo with e2e and tools tests passes"
 
-mkdir -p "$clean/internal/plan/testdata"
-cat >"$clean/internal/plan/testdata/fixture_test.go" <<'EOF'
-package fixture
+d=$(new_clean_repo tb-testdata-helper)
+mkdir -p "$d/e2e/testdata/helper"
+cat >"$d/e2e/import_test.go" <<'EOF'
+package e2e
+
+import _ "example.com/evalspan/e2e/testdata/helper"
 EOF
-expect_pass "$clean" "testdata *_test.go fixture is ignored"
+printf 'package helper\n' >"$d/e2e/testdata/helper/helper.go"
+expect_pass "$d" "e2e can import a testdata helper"
+printf 'import _ "example.com/evalspan/internal/plan"\n' >>"$d/e2e/testdata/helper/helper.go"
+(cd "$d" && GOWORK=off go test -c -o "$tmp/e2e.test" ./e2e)
+expect_failure "$d" 1 "e2e/testdata/helper/helper.go:2: e2e package imports internal package" "rejects compiled testdata helper importing internal/"
+
+for sub in testdata vendor .hidden; do
+	d=$(new_clean_repo "tb-$sub")
+	mkdir -p "$d/internal/plan/$sub"
+	rel="internal/plan/$sub/fixture_test.go"
+	printf 'package fixture\n' >"$d/$rel.txt"
+	expect_pass "$d" "ignores inert fixture text in $sub"
+	mv "$d/$rel.txt" "$d/$rel"
+	expect_failure "$d" 1 "$rel: test file outside e2e/ and tools/" "rejects *_test.go outside the boundary in $sub"
+done
 
 d=$(new_clean_repo tb-internal-test)
 cat >"$d/internal/plan/plan_test.go" <<'EOF'
@@ -96,7 +109,7 @@ import "testing"
 
 func TestPlan(t *testing.T) {}
 EOF
-expect_fail "$d" "internal/plan/plan_test.go" "rejects *_test.go under internal/"
+expect_failure "$d" 1 "internal/plan/plan_test.go: test file outside e2e/ and tools/" "rejects *_test.go under internal/"
 
 d=$(new_clean_repo tb-cmd-test)
 cat >"$d/cmd/evalspan/main_test.go" <<'EOF'
@@ -106,7 +119,7 @@ import "testing"
 
 func TestMainFn(t *testing.T) {}
 EOF
-expect_fail "$d" "cmd/evalspan/main_test.go" "rejects *_test.go under cmd/"
+expect_failure "$d" 1 "cmd/evalspan/main_test.go: test file outside e2e/ and tools/" "rejects *_test.go under cmd/"
 
 d=$(new_clean_repo tb-root-test)
 cat >"$d/root_test.go" <<'EOF'
@@ -116,7 +129,7 @@ import "testing"
 
 func TestRoot(t *testing.T) {}
 EOF
-expect_fail "$d" "root_test.go" "rejects *_test.go at repo root"
+expect_failure "$d" 1 "root_test.go: test file outside e2e/ and tools/" "rejects *_test.go at repo root"
 
 d=$(new_clean_repo tb-e2e-internal-import)
 cat >"$d/e2e/bad_test.go" <<'EOF'
@@ -130,7 +143,7 @@ import (
 
 func TestBad(t *testing.T) { _ = plan.Name() }
 EOF
-expect_fail "$d" "e2e/bad_test.go" "rejects direct e2e import of internal/"
+expect_failure "$d" 1 "e2e/bad_test.go:6: e2e package imports internal package" "rejects direct e2e import of internal/"
 
 d=$(new_clean_repo tb-e2e-alias-import)
 cat >"$d/e2e/helper.go" <<'EOF'
@@ -138,7 +151,7 @@ package e2e
 
 import _ "example.com/evalspan/internal/plan"
 EOF
-expect_fail "$d" "e2e/helper.go" "rejects non-test e2e helper blank-importing internal/"
+expect_failure "$d" 1 "e2e/helper.go:3: e2e package imports internal package" "rejects non-test e2e helper blank-importing internal/"
 
 d=$(new_clean_repo tb-e2e-buildtag)
 mkdir -p "$d/e2e/sub"
@@ -151,20 +164,30 @@ import p "example.com/evalspan/internal/plan"
 
 var _ = p.Name
 EOF
-expect_fail "$d" "e2e/sub/linux_only_test.go" "rejects build-tagged nested e2e import of internal/"
+expect_failure "$d" 1 "e2e/sub/linux_only_test.go:5: e2e package imports internal package" "rejects build-tagged nested e2e import of internal/"
 
 empty="$tmp/tb-empty"
 mkdir -p "$empty"
-expect_fail "$empty" "go.mod" "fails closed when go.mod is missing"
+expect_failure "$empty" 2 "open $empty/go.mod:" "fails closed when go.mod is missing"
 
 no_go="$tmp/tb-no-go"
 mkdir -p "$no_go"
 printf 'module example.com/evalspan\n\ngo 1.27.5\n' >"$no_go/go.mod"
-expect_fail "$no_go" "no Go files" "fails closed when repo has no Go files"
+expect_failure "$no_go" 2 "no Go files found to check" "fails closed when repo has no Go files"
 
 bad_syntax=$(new_clean_repo tb-syntax)
-printf 'package plan\nfunc (\n' >"$bad_syntax/internal/plan/broken.go"
-expect_fail "$bad_syntax" "internal/plan/broken.go" "fails closed on invalid Go syntax"
+printf 'package plan\n\nimport "encoding/json"\n\nvar decodeFn = json.\n' >"$bad_syntax/internal/plan/fn.go"
+expect_failure "$bad_syntax" 2 "internal/plan/fn.go:5:" "syntax error at the decoder reference is an inspection failure"
+
+unmarshal_fixture() {
+	cat <<EOF
+package $1
+
+import "encoding/json"
+
+func Read(data []byte, v any) error { return json.Unmarshal(data, v) }
+EOF
+}
 
 sj_clean=$(new_clean_repo sj-clean)
 mkdir -p \
@@ -205,13 +228,7 @@ func TestParse(t *testing.T) {
 	_ = json.NewDecoder(strings.NewReader("{}")).Decode(&v)
 }
 EOF
-cat >"$sj_clean/tools/helper/parse.go" <<'EOF'
-package helper
-
-import "encoding/json"
-
-func Parse(data []byte, v any) error { return json.Unmarshal(data, v) }
-EOF
+unmarshal_fixture helper >"$sj_clean/tools/helper/parse.go"
 cat >"$sj_clean/internal/strictjson/strictjson.go" <<'EOF'
 package strictjson
 
@@ -225,41 +242,11 @@ func DecodeOpen(data []byte, v any) error {
 	return json.Unmarshal(data, v)
 }
 EOF
-cat >"$sj_clean/internal/fakemodel/fakemodel.go" <<'EOF'
-package fakemodel
-
-import "encoding/json"
-
-func Read(data []byte, v any) error { return json.Unmarshal(data, v) }
-EOF
-cat >"$sj_clean/internal/claudecode/translate.go" <<'EOF'
-package claudecode
-
-import "encoding/json"
-
-func Read(data []byte, v any) error { return json.Unmarshal(data, v) }
-EOF
-cat >"$sj_clean/internal/pi/translate.go" <<'EOF'
-package pi
-
-import "encoding/json"
-
-func Read(data []byte, v any) error { return json.Unmarshal(data, v) }
-EOF
-cat >"$sj_clean/internal/events/events.go" <<'EOF'
-package events
-
-import "encoding/json"
-
-func Read(data []byte, v any) error { return json.Unmarshal(data, v) }
-EOF
-cat >"$sj_clean/internal/compat/builtin.go" <<'EOF'
-package compat
-
-import "encoding/json"
-
-func Read(data []byte, v any) error { return json.Unmarshal(data, v) }
-EOF
+unmarshal_fixture fakemodel >"$sj_clean/internal/fakemodel/fakemodel.go"
+unmarshal_fixture claudecode >"$sj_clean/internal/claudecode/translate.go"
+unmarshal_fixture pi >"$sj_clean/internal/pi/translate.go"
+unmarshal_fixture events >"$sj_clean/internal/events/events.go"
+unmarshal_fixture compat >"$sj_clean/internal/compat/builtin.go"
 cat >"$sj_clean/internal/check/tool.go" <<'EOF'
 package check
 
@@ -296,73 +283,28 @@ EOF
 expect_pass "$sj_clean" "clean repo with allowlisted translators and non-encoding/json passes"
 
 expect_file_fail() {
-	name=$1
-	rel=$2
-	want=$3
-	label=$4
+	local name=$1 rel=$2 line=$3 symbol=$4 d
 	d=$(new_clean_repo "$name")
 	mkdir -p "$d/$(dirname "$rel")"
 	cat >"$d/$rel"
-	expect_fail "$d" "$want" "$label"
+	expect_failure "$d" 1 "$rel:$line: raw $symbol is forbidden here; use internal/strictjson" "$name"
 }
 
-expect_file_fail sj-plan-unmarshal internal/plan/bad.go "internal/plan/bad.go:5:" "rejects json.Unmarshal in internal/plan" <<'EOF'
-package plan
+expect_unmarshal_failure() {
+	local name=$1 pkg=$2 rel=$3
+	unmarshal_fixture "$pkg" | expect_file_fail "$name" "$rel" 5 encoding/json.Unmarshal
+}
 
-import "encoding/json"
+expect_unmarshal_failure sj-plan-unmarshal plan internal/plan/bad.go
+expect_unmarshal_failure sj-batch-unmarshal batch internal/batch/batch.go
+expect_unmarshal_failure sj-compat-store compat internal/compat/store.go
+expect_unmarshal_failure sj-claudecode-non-translate claudecode internal/claudecode/claudecode.go
+expect_unmarshal_failure sj-check-tool-unmarshal check internal/check/tool.go
+expect_unmarshal_failure sj-cmd-evalspan main cmd/evalspan/bad.go
+expect_unmarshal_failure sj-new-internal-pkg judge internal/judge/reply.go
+expect_unmarshal_failure sj-hidden helper internal/plan/.hidden/helper.go
 
-func Read(data []byte, v any) error { return json.Unmarshal(data, v) }
-EOF
-
-expect_file_fail sj-batch-unmarshal internal/batch/batch.go "internal/batch/batch.go:5:" "rejects json.Unmarshal in internal/batch" <<'EOF'
-package batch
-
-import "encoding/json"
-
-func Read(data []byte, v any) error { return json.Unmarshal(data, v) }
-EOF
-
-expect_file_fail sj-compat-store internal/compat/store.go "internal/compat/store.go:5:" "rejects json.Unmarshal in internal/compat/store.go" <<'EOF'
-package compat
-
-import "encoding/json"
-
-func Load(data []byte, v any) error { return json.Unmarshal(data, v) }
-EOF
-
-expect_file_fail sj-claudecode-non-translate internal/claudecode/claudecode.go "internal/claudecode/claudecode.go:5:" "rejects json.Unmarshal outside translate.go in internal/claudecode" <<'EOF'
-package claudecode
-
-import "encoding/json"
-
-func Status(data []byte, v any) error { return json.Unmarshal(data, v) }
-EOF
-
-expect_file_fail sj-check-tool-unmarshal internal/check/tool.go "internal/check/tool.go:5:" "rejects json.Unmarshal in internal/check/tool.go even though NewDecoder is allowlisted" <<'EOF'
-package check
-
-import "encoding/json"
-
-func Bad(data []byte, v any) error { return json.Unmarshal(data, v) }
-EOF
-
-expect_file_fail sj-cmd-evalspan cmd/evalspan/bad.go "cmd/evalspan/bad.go:5:" "rejects json.Unmarshal in cmd/evalspan" <<'EOF'
-package main
-
-import "encoding/json"
-
-func read(data []byte, v any) error { return json.Unmarshal(data, v) }
-EOF
-
-expect_file_fail sj-new-internal-pkg internal/judge/reply.go "internal/judge/reply.go:5:" "default-deny catches json.Unmarshal in a new internal package" <<'EOF'
-package judge
-
-import "encoding/json"
-
-func Parse(data []byte, v any) error { return json.Unmarshal(data, v) }
-EOF
-
-expect_file_fail sj-alias internal/adapter/bad.go "internal/adapter/bad.go:5:" "rejects aliased encoding/json Unmarshal" <<'EOF'
+expect_file_fail sj-alias internal/adapter/bad.go 5 encoding/json.Unmarshal <<'EOF'
 package adapter
 
 import rawjson "encoding/json"
@@ -370,7 +312,7 @@ import rawjson "encoding/json"
 func Parse(data []byte, v any) error { return rawjson.Unmarshal(data, v) }
 EOF
 
-expect_file_fail sj-dot-import internal/adapter/dot.go "internal/adapter/dot.go:5:" "rejects dot-imported encoding/json Unmarshal" <<'EOF'
+expect_file_fail sj-dot-import internal/adapter/dot.go 5 encoding/json.Unmarshal <<'EOF'
 package adapter
 
 import . "encoding/json"
@@ -378,7 +320,7 @@ import . "encoding/json"
 func Parse(data []byte, v any) error { return Unmarshal(data, v) }
 EOF
 
-expect_file_fail sj-fn-value internal/plan/fn.go "internal/plan/fn.go:5:" "rejects function-value reference to json.Unmarshal" <<'EOF'
+expect_file_fail sj-fn-value internal/plan/fn.go 5 encoding/json.Unmarshal <<'EOF'
 package plan
 
 import "encoding/json"
@@ -386,7 +328,7 @@ import "encoding/json"
 var decodeFn = json.Unmarshal
 EOF
 
-expect_file_fail sj-new-decoder internal/plan/dec.go "internal/plan/dec.go:8:" "rejects json.NewDecoder in internal/plan" <<'EOF'
+expect_file_fail sj-new-decoder internal/plan/dec.go 8 encoding/json.NewDecoder <<'EOF'
 package plan
 
 import (
@@ -397,13 +339,39 @@ import (
 func Parse(data []byte, v any) error { return json.NewDecoder(bytes.NewReader(data)).Decode(v) }
 EOF
 
-expect_file_fail sj-v2 internal/plan/v2.go "internal/plan/v2.go:5:" "rejects encoding/json/v2 Unmarshal in internal/plan" <<'EOF'
+d=$(new_clean_repo sj-v2-types)
+cat >"$d/internal/plan/types.go" <<'EOF'
+package plan
+
+import (
+	jsonv2 "encoding/json/v2"
+	"time"
+)
+
+var _ jsonv2.Unmarshaler = (*time.Time)(nil)
+var _ jsonv2.UnmarshalerFrom
+var _ *jsonv2.Unmarshalers
+EOF
+(cd "$d" && GOWORK=off go build ./internal/plan)
+expect_pass "$d" "allows encoding/json/v2 type references"
+
+expect_file_fail sj-v2 internal/plan/v2.go 5 encoding/json/v2.Unmarshal <<'EOF'
 package plan
 
 import jsonv2 "encoding/json/v2"
 
 func Parse(data []byte, v any) error { return jsonv2.Unmarshal(data, v) }
 EOF
+
+for symbol in UnmarshalRead UnmarshalDecode; do
+	expect_file_fail "sj-v2-$symbol" internal/plan/v2.go 5 "encoding/json/v2.$symbol" <<EOF
+package plan
+
+import jsonv2 "encoding/json/v2"
+
+var decodeFn = jsonv2.$symbol
+EOF
+done
 
 "$checker" --list-allowlist >"$tmp/allow.out" 2>"$tmp/allow.err"
 if [ -s "$tmp/allow.err" ]; then
