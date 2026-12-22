@@ -36,7 +36,7 @@ expect_fail() {
 		printf 'expected failure (%s), got pass\nstdout:\n%s\n' "$label" "$(cat "$tmp/out")" >&2
 		exit 1
 	fi
-	if ! grep -Fq -- "$want" "$tmp/out" && ! grep -Fq -- "$want" "$tmp/err"; then
+	if ! LC_ALL=C grep -aFq -- "$want" "$tmp/out" "$tmp/err"; then
 		printf 'failure (%s) did not mention %q:\nstdout:\n%s\nstderr:\n%s\n' "$label" "$want" "$(cat "$tmp/out")" "$(cat "$tmp/err")" >&2
 		exit 1
 	fi
@@ -106,10 +106,15 @@ h_root="/home"
 win_root='C:\Users'
 win_slash='C:/Users'
 win_esc='C:\\Users'
+u_esc='\/Users'
+h_esc='\/home'
 cat >"$pp_ok/docs.md" <<EOF
 Placeholders: ${u_root}/<name>/project ${h_root}/<user>/repo file://${u_root}/<name>/x ${u_root}/\$USER/work ${h_root}/\${USER}/work ${win_root}\\<name>\\proj ${win_root}\\%USERNAME%\\proj
+Escaped: "error\n${u_root}/<name>/x" "https:\/\/example.test\/home\/docs" "\/Users\/<name>\/x"
 Nested: \$RUN/sandbox${h_root}/.codex <parent>${h_root}/.codex "${h_root}/.codex" https://example.test${h_root}/docs
 EOF
+ln -s "../sandbox${h_root}/docs" "$pp_ok/link"
+printf '\000\377 %s/<name>/x\n' "$u_root" >"$pp_ok/data.bin"
 stage_all "$pp_ok"
 expect_pass "$pp_ok" "$private_paths_bin" "private-paths allows placeholders and nested home paths"
 
@@ -127,7 +132,15 @@ for sample in \
 	"\"${h_root}/bob\"" \
 	"${win_root}\\alice\\project" \
 	"${win_slash}/alice/project" \
-	"${win_esc}\\\\alice\\\\project"
+	"${win_esc}\\\\alice\\\\project" \
+	"\"error\\n${u_root}/alice/project\"" \
+	"\"error\\r${u_root}/alice/project\"" \
+	"\"error\\t${h_root}/bob/project\"" \
+	"\"error\\n${win_esc}\\\\alice\"" \
+	"\"${u_esc}\\/alice\\/project\"" \
+	"\"error\\n${h_esc}\\/bob\"" \
+	"\"file:\\/\\/${u_esc}\\/alice\"" \
+	"\"file:\\/\\/localhost${u_esc}\\/alice\""
 do
 	pp_bad="$tmp/pp-bad"
 	rm -rf "$pp_bad"
@@ -136,3 +149,19 @@ do
 	stage_all "$pp_bad"
 	expect_fail "$pp_bad" "$private_paths_bin" "leak.txt:2:" "private-paths catches $sample"
 done
+
+for bytes in '\000' '\377'; do
+	pp_binary="$tmp/pp-binary"
+	rm -rf "$pp_binary"
+	init_repo "$pp_binary"
+	printf "header\n${bytes} leaked: %s\n" "${u_root}/alice/project" >"$pp_binary/leak.bin"
+	stage_all "$pp_binary"
+	expect_fail "$pp_binary" "$private_paths_bin" "leak.bin:2:" "private-paths catches a leak after byte $bytes"
+done
+
+pp_link="$tmp/pp-link"
+init_repo "$pp_link"
+printf 'clean\n' >"$pp_link/README.md"
+ln -s "${u_root}/alice/project" "$pp_link/leak-link"
+stage_all "$pp_link"
+expect_fail "$pp_link" "$private_paths_bin" "leak-link:1:" "private-paths catches a symlink target"

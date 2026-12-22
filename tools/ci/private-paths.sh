@@ -1,33 +1,41 @@
 #!/bin/bash
 set -euo pipefail
+export LC_ALL=C
 
-files=()
-while IFS= read -r -d '' f; do
-	if [ ! -f "$f" ] || [ -L "$f" ]; then continue; fi
-	files+=("$f")
-done < <(git ls-files -z)
-
-if [ "${#files[@]}" -eq 0 ]; then
-	echo "no tracked files found to scan for private paths" >&2
-	exit 1
-fi
-
-pattern='(^|://|file://localhost|[^A-Za-z0-9_/])/(Users|home)/[A-Za-z0-9_][A-Za-z0-9._-]*|(^|[^A-Za-z0-9_])[A-Za-z]:(\\|/)+Users(\\|/)+[A-Za-z0-9_][A-Za-z0-9._-]*'
+pattern='(^|:\\*/\\*/|file:\\*/\\*/localhost|\\[nrt]|[^A-Za-z0-9_/\\])\\*/(Users|home)\\*/[A-Za-z0-9_][A-Za-z0-9._-]*|(^|\\[nrt]|[^A-Za-z0-9_])[A-Za-z]:(\\|/)+Users(\\|/)+[A-Za-z0-9_][A-Za-z0-9._-]*'
 
 found=0
-i=0
-chunk=200
-while [ "$i" -lt "${#files[@]}" ]; do
-	batch=("${files[@]:i:chunk}")
-	set +e
-	grep -HnEI -- "$pattern" "${batch[@]}"
-	rc=$?
-	set -e
+scan() {
+	local rc=0
+	grep -HnaE "$@" || rc=$?
 	case "$rc" in
 	0) found=1 ;;
 	1) ;;
 	*) exit "$rc" ;;
 	esac
+}
+
+files=()
+links=0
+while IFS= read -r -d '' f; do
+	if [ -L "$f" ]; then
+		target=$(readlink -- "$f")
+		scan --label="$f" -e "$pattern" <<<"$target"
+		links=$((links + 1))
+	elif [ -f "$f" ]; then
+		files+=("$f")
+	fi
+done < <(git ls-files -z)
+
+if [ "$((${#files[@]} + links))" -eq 0 ]; then
+	echo "no tracked files found to scan for private paths" >&2
+	exit 1
+fi
+
+i=0
+chunk=200
+while [ "$i" -lt "${#files[@]}" ]; do
+	scan -e "$pattern" -- "${files[@]:i:chunk}"
 	i=$((i + chunk))
 done
 
