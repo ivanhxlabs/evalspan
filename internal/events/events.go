@@ -75,15 +75,46 @@ var schemas = map[string]map[string]validator{
 }
 
 type Summary struct {
-	Counts    map[string]int
-	Answer    *string
-	Model     string
-	Settings  *Settings
-	Usage     *Usage
-	Ended     bool
-	EndStatus string
-	EndReason string
-	Captured  *bool
+	Contract         int
+	Adapter, Harness adapter.Version
+	Counts           map[string]int
+	Answer           *string
+	Model            string
+	Settings         *Settings
+	Usage            *Usage
+	Agents           []Agent
+	Requests         []Request
+	Results          []Result
+	Refusals         []Refusal
+	BlindSpots       *[]string
+	Ended            bool
+	EndStatus        string
+	EndReason        string
+	Captured         *bool
+}
+
+type Agent struct {
+	ID        *string
+	Name      *string
+	CreatedBy *string
+}
+
+type Request struct {
+	ID              *string
+	Agent           *string
+	Tool            *string
+	Input           json.RawMessage
+	EquivalentTool  *string
+	EquivalentInput json.RawMessage
+}
+
+type Result struct {
+	Request *string
+	Status  *string
+}
+
+type Refusal struct {
+	Request *string
 }
 
 type Settings struct {
@@ -199,11 +230,20 @@ func Read(r io.Reader) (Summary, error) {
 		summary.Counts[kind]++
 
 		var event struct {
-			Contract                 *int
-			Model, ID, Request, Text *string
-			Agent, Status, Reason    string
-			Final                    bool
-			Captured                 *bool
+			Contract                   *int
+			Adapter, Harness           adapter.Version
+			Model, ID, Name, CreatedBy *string
+			Request, Text, Tool        *string
+			Agent                      *string
+			Status, Reason             string
+			Final                      bool
+			Captured                   *bool
+			Input                      json.RawMessage
+			Equivalent                 *struct {
+				Tool  *string         `json:"tool"`
+				Input json.RawMessage `json:"input"`
+			}
+			BlindSpots *[]string `json:"blindSpots"`
 		}
 		if err := json.Unmarshal(raw, &event); err != nil {
 			return fail("(%s) cannot decode event: %v", kind, err)
@@ -233,6 +273,10 @@ func Read(r io.Reader) (Summary, error) {
 		}
 		switch kind {
 		case "start":
+			summary.Adapter, summary.Harness = event.Adapter, event.Harness
+			if event.Contract != nil {
+				summary.Contract = *event.Contract
+			}
 			if event.Contract != nil && *event.Contract != adapter.ContractVersion {
 				return fail("(start) reports contract %d, and this EvalSpan speaks only %d", *event.Contract, adapter.ContractVersion)
 			}
@@ -249,6 +293,8 @@ func Read(r io.Reader) (Summary, error) {
 				}
 				summary.Model = m
 			}
+		case "agent":
+			summary.Agents = append(summary.Agents, Agent{ID: event.ID, Name: event.Name, CreatedBy: event.CreatedBy})
 		case "request":
 			if event.ID != nil {
 				id := *event.ID
@@ -257,18 +303,39 @@ func Read(r io.Reader) (Summary, error) {
 				}
 				requests[id] = true
 			}
-		case "result", "refusal":
-			if event.Request != nil && !requests[*event.Request] {
-				return fail("(%s) answers request %q, which no earlier request event has", kind, *event.Request)
+			r := Request{ID: event.ID, Agent: event.Agent, Tool: event.Tool, Input: event.Input}
+			if event.Equivalent != nil {
+				r.EquivalentTool = event.Equivalent.Tool
+				r.EquivalentInput = event.Equivalent.Input
 			}
+			summary.Requests = append(summary.Requests, r)
+		case "result":
+			if event.Request != nil && !requests[*event.Request] {
+				return fail("(result) answers request %q, which no earlier request event has", *event.Request)
+			}
+			var status *string
+			if !missing["status"] {
+				s := event.Status
+				status = &s
+			}
+			summary.Results = append(summary.Results, Result{Request: event.Request, Status: status})
+		case "refusal":
+			if event.Request != nil && !requests[*event.Request] {
+				return fail("(refusal) answers request %q, which no earlier request event has", *event.Request)
+			}
+			summary.Refusals = append(summary.Refusals, Refusal{Request: event.Request})
 		case "message":
-			mayBeCaller := missing["agent"] || event.Agent == Caller
+			agentName := ""
+			if event.Agent != nil {
+				agentName = *event.Agent
+			}
+			mayBeCaller := missing["agent"] || agentName == Caller
 			mayBeFinal := missing["final"] || event.Final
 			if mayBeCaller && mayBeFinal && (missing["agent"] || missing["final"] || missing["text"]) {
 				answerUnknown = true
 				summary.Answer = nil
 			}
-			if !answerUnknown && event.Final && event.Agent == Caller && event.Text != nil {
+			if !answerUnknown && event.Final && agentName == Caller && event.Text != nil {
 				if summary.Answer != nil && *summary.Answer != *event.Text {
 					summary.Answer = nil
 					return fail("(message) reports conflicting final answers from the caller")
@@ -280,6 +347,7 @@ func Read(r io.Reader) (Summary, error) {
 			summary.EndStatus = event.Status
 			summary.EndReason = event.Reason
 			summary.Captured = event.Captured
+			summary.BlindSpots = event.BlindSpots
 		}
 	}
 	if err := sc.Err(); err != nil {

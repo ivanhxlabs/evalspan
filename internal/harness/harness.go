@@ -2,6 +2,7 @@ package harness
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -47,6 +48,7 @@ type Spec struct {
 	BypassLoopbackProxy                 bool
 	StatusOnStderr                      bool
 	Prelaunch                           func(req Request, stream Stream) (args []string, stop func() error, err error)
+	TranslateExtras                     func(stream Stream, extras map[string][]byte) error
 	LaunchCheck                         func(ctx context.Context, c CheckRun) error
 	AlsoDenied                          func() []string
 }
@@ -82,6 +84,7 @@ type Request struct {
 	Env           map[string]string
 	Folders       *trial.Folders
 	HarnessOutput io.Writer
+	StopGrace     time.Duration
 	Save          func(name string, src io.Reader) error
 	Extra         []string
 	Denied        []string
@@ -299,13 +302,15 @@ func (t *trialHome) unlink() error {
 }
 
 type Prepared struct {
-	h          *Harness
-	home       *trialHome
-	privateTmp string
-	trialTmp   string
-	req        Request
-	SignIn     SignIn
-	removed    bool
+	h             *Harness
+	home          *trialHome
+	privateTmp    string
+	trialTmp      string
+	req           Request
+	SignIn        SignIn
+	StartedAt     time.Time
+	LiveAfterStop bool
+	removed       bool
 }
 
 func (h *Harness) Prepare(ctx context.Context, req Request) (*Prepared, error) {
@@ -515,7 +520,7 @@ func (p *Prepared) runCheck(ctx context.Context, exports map[string]string, args
 		return err
 	}
 	waitErr := cmd.Wait()
-	live := liveMembers(cmd.Process.Pid)
+	live := LiveMembers(cmd.Process.Pid)
 	var killErr error
 	if err := cmd.Cancel(); err != nil && !errors.Is(err, unix.ESRCH) {
 		killErr = err
@@ -553,6 +558,11 @@ func (p *Prepared) Run(ctx context.Context, events io.Writer) error {
 	}
 	args, stdin := p.h.Args(p.req)
 	cmd := p.launch(ctx, args...)
+	killGroup, drainTimeout := cmd.Cancel, cmd.WaitDelay
+	if p.req.StopGrace > 0 {
+		cmd.Cancel = func() error { return unix.Kill(-cmd.Process.Pid, unix.SIGTERM) }
+		cmd.WaitDelay = p.req.StopGrace
+	}
 	cmd.Stdin = strings.NewReader(stdin)
 	reader, writer, err := os.Pipe()
 	if err != nil {
@@ -562,6 +572,7 @@ func (p *Prepared) Run(ctx context.Context, events io.Writer) error {
 	if err := cmd.Start(); err != nil {
 		return errors.Join(err, writer.Close(), reader.Close(), stop())
 	}
+	p.StartedAt = time.Now()
 	closeErr := writer.Close()
 	scanned := make(chan error, 1)
 	go func() {
@@ -579,14 +590,21 @@ func (p *Prepared) Run(ctx context.Context, events io.Writer) error {
 		scanned <- err
 	}()
 	waitErr := cmd.Wait()
-	live := liveMembers(cmd.Process.Pid)
+	live := LiveMembers(cmd.Process.Pid)
 	var groupErr error
-	if err := cmd.Cancel(); err != nil && !errors.Is(err, unix.ESRCH) {
+	if err := killGroup(); err != nil && !errors.Is(err, unix.ESRCH) {
 		groupErr = fmt.Errorf("terminate %s process group: %w", p.h.Label, err)
 	} else if live {
 		groupErr = errors.New("the " + p.h.Label + " process group still had members after exit")
 	}
-	deadlineErr := reader.SetReadDeadline(time.Now().Add(cmd.WaitDelay))
+	if live {
+		deadline := time.Now().Add(500 * time.Millisecond)
+		for LiveMembers(cmd.Process.Pid) && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	p.LiveAfterStop = LiveMembers(cmd.Process.Pid)
+	deadlineErr := reader.SetReadDeadline(time.Now().Add(drainTimeout))
 	if deadlineErr != nil {
 		deadlineErr = errors.Join(deadlineErr, reader.Close())
 	}
@@ -596,4 +614,19 @@ func (p *Prepared) Run(ctx context.Context, events io.Writer) error {
 	}
 	scanErr = errors.Join(scanErr, stop())
 	return tr.Finish(ctx.Err(), scanErr, waitErr)
+}
+
+func (h *Harness) Translate(req Request, harnessOutput []byte, extras map[string][]byte, events io.Writer) error {
+	tr := h.NewStream(h.Version, req, events)
+	if h.TranslateExtras != nil {
+		if err := h.TranslateExtras(tr, extras); err != nil {
+			return err
+		}
+	}
+	sc := bufio.NewScanner(bytes.NewReader(harnessOutput))
+	sc.Buffer(make([]byte, 0, 64<<10), 64<<20)
+	for sc.Scan() {
+		tr.Line(sc.Bytes())
+	}
+	return tr.Finish(nil, sc.Err(), nil)
 }

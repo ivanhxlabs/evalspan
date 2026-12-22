@@ -2,6 +2,9 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -9,11 +12,19 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"net/http"
+	"net/url"
 	"os"
+	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
+	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/ivanhxlabs/evalspan/internal/fileio"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
@@ -48,6 +59,14 @@ type runFixture struct {
 	RecordWorkspaceTo           string            `json:"recordWorkspaceTo"`
 	ReplaceWorkspaceWithLinkTo  string            `json:"replaceWorkspaceWithLinkTo"`
 	WriteFiles                  map[string]string `json:"writeFiles"`
+	FakeModel                   string            `json:"fakeModel"`
+	Helper                      *helperFixture    `json:"helper"`
+}
+
+type helperFixture struct {
+	File     string `json:"file"`
+	Detached bool   `json:"detached"`
+	HoldMS   int    `json:"holdMs"`
 }
 
 type runRequest struct {
@@ -334,26 +353,295 @@ func replay(fx fixture, requestsPath string, stdin io.Reader, stdout, stderr io.
 		diagnosticln(stderr, "write harness output:", err)
 		return 1
 	}
-	for _, ev := range run.Events {
-		var line []byte
-		if ev[0] == '"' {
-			var verbatim string
-			if err := json.Unmarshal(ev, &verbatim); err != nil {
-				diagnosticln(stderr, "decode event line:", err)
-				return 1
-			}
-			line = []byte(verbatim)
-		} else {
-			var compact bytes.Buffer
-			if err := json.Compact(&compact, ev); err != nil {
-				diagnosticln(stderr, err)
-				return 1
-			}
-			line = compact.Bytes()
+	if run.FakeModel != "" {
+		if err := callFakeModel(run, req.Model); err != nil {
+			diagnosticln(stderr, "fake model:", err)
+			return 1
 		}
-		if _, err := stdout.Write(append(line, '\n')); err != nil {
+	}
+	if run.Helper != nil {
+		return runWithHelper(run, req.Workspace, stdout, stderr)
+	}
+	for _, ev := range run.Events {
+		if err := writeEventLine(stdout, ev); err != nil {
+			diagnosticln(stderr, err)
 			return 1
 		}
 	}
 	return run.Exit
 }
+
+func writeEventLine(stdout io.Writer, ev json.RawMessage) error {
+	var line []byte
+	if ev[0] == '"' {
+		var verbatim string
+		if err := json.Unmarshal(ev, &verbatim); err != nil {
+			return fmt.Errorf("decode event line: %w", err)
+		}
+		line = []byte(verbatim)
+	} else {
+		var compact bytes.Buffer
+		if err := json.Compact(&compact, ev); err != nil {
+			return err
+		}
+		line = compact.Bytes()
+	}
+	_, err := stdout.Write(append(line, '\n'))
+	return err
+}
+
+func runWithHelper(run *runFixture, workspace string, stdout, stderr io.Writer) int {
+	if len(run.Events) > 0 {
+		if err := writeEventLine(stdout, run.Events[0]); err != nil {
+			diagnosticln(stderr, err)
+			return 1
+		}
+	}
+	root, err := os.OpenRoot(workspace)
+	if err != nil {
+		diagnosticln(stderr, "open helper workspace:", err)
+		return 1
+	}
+	defer func() { _ = root.Close() }()
+	if err := fileio.VerifyDirectory(workspace, root); err != nil {
+		diagnosticln(stderr, err)
+		return 1
+	}
+	file, err := root.OpenFile(run.Helper.File, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	if err != nil {
+		diagnosticln(stderr, "open helper file:", err)
+		return 1
+	}
+	defer func() { _ = file.Close() }()
+	pulse, err := root.OpenFile("helper.live", os.O_WRONLY|unix.O_NONBLOCK, 0)
+	if err != nil {
+		diagnosticln(stderr, "open helper probe:", err)
+		return 1
+	}
+	cmd := exec.Command("/bin/sh", "-c", `i=0; while [ $i -lt 80 ]; do echo tick >&3; printf . >&4; i=$((i+1)); sleep 0.025 4>&-; done`)
+	cmd.ExtraFiles = []*os.File{file, pulse}
+	if run.Helper.Detached {
+		cmd.SysProcAttr = &unix.SysProcAttr{Setsid: true}
+	}
+	err = cmd.Start()
+	_ = pulse.Close()
+	if err != nil {
+		diagnosticln(stderr, "start helper:", err)
+		return 1
+	}
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGTERM, os.Interrupt)
+	defer signal.Stop(sig)
+
+	hold := time.Duration(run.Helper.HoldMS) * time.Millisecond
+	if hold <= 0 {
+		hold = 5 * time.Second
+	}
+	select {
+	case <-sig:
+	case <-time.After(hold):
+	}
+	if !run.Helper.Detached {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	}
+	if len(run.Events) > 1 {
+		for _, ev := range run.Events[1:] {
+			if err := writeEventLine(stdout, ev); err != nil {
+				return 1
+			}
+		}
+	}
+	return run.Exit
+}
+
+func fakeModelClient() (*http.Client, error) {
+	proxyStr := os.Getenv("HTTPS_PROXY")
+	if proxyStr == "" {
+		return nil, errors.New("HTTPS_PROXY is not set")
+	}
+	proxyURL, err := url.Parse(proxyStr)
+	if err != nil {
+		return nil, err
+	}
+	if proxyURL.Scheme != "http" || proxyURL.Hostname() != "127.0.0.1" || proxyURL.Port() == "" {
+		return nil, errors.New("expected a loopback fake model proxy")
+	}
+	caPath := os.Getenv("SSL_CERT_FILE")
+	if caPath == "" {
+		caPath = os.Getenv("NODE_EXTRA_CA_CERTS")
+	}
+	caPEM, err := os.ReadFile(caPath) //nolint:gosec // G304: SSL_CERT_FILE is provided by EvalSpan's fake model service.
+	if err != nil {
+		return nil, err
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(caPEM) {
+		return nil, errors.New("unusable fake CA certificate")
+	}
+	return &http.Client{
+		Timeout: 10 * time.Second,
+		Transport: &http.Transport{
+			Proxy: http.ProxyURL(proxyURL),
+			OnProxyConnectResponse: func(_ context.Context, _ *url.URL, _ *http.Request, resp *http.Response) error {
+				if resp.StatusCode == http.StatusBadGateway {
+					return errRefusedHost
+				}
+				return nil
+			},
+			TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12},
+		},
+	}, nil
+}
+
+func callFakeModel(run *runFixture, model string) error {
+	client, err := fakeModelClient()
+	if err != nil {
+		return err
+	}
+	defer client.CloseIdleConnections()
+	token := os.Getenv("ANTHROPIC_AUTH_TOKEN")
+	switch run.FakeModel {
+	case "messages", "cutoff":
+	case "refresh", "refresh-reuse":
+		token, err = refreshShared(client, run.FakeModel == "refresh-reuse")
+	case "no-refresh":
+		token = "expired"
+	case "external-host":
+		resp, probeErr := client.Get("https://example.com/")
+		if probeErr == nil {
+			return errors.Join(errors.New("unexpected external response"), resp.Body.Close())
+		}
+		if !errors.Is(probeErr, errRefusedHost) {
+			return probeErr
+		}
+	default:
+		return fmt.Errorf("unknown fakeModel mode %q", run.FakeModel)
+	}
+	if err != nil {
+		return err
+	}
+	messages := []map[string]any{{"role": "user", "content": "check"}}
+	for range 8 {
+		body, err := postFake(client, "https://api.anthropic.com/v1/messages", token, map[string]any{
+			"model": model, "stream": false, "messages": messages, "tools": []map[string]string{{"name": "scripted"}},
+		})
+		if run.FakeModel == "cutoff" && errors.Is(err, io.ErrUnexpectedEOF) && len(body) > 0 {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var reply struct {
+			Stop    string `json:"stop_reason"`
+			Content []struct {
+				Type, ID, Name string
+				Input          json.RawMessage
+			}
+		}
+		if err := strictjson.DecodeOpen(body, &reply); err != nil {
+			return err
+		}
+		if reply.Stop == "end_turn" {
+			return nil
+		}
+		if reply.Stop != "tool_use" || len(reply.Content) != 1 {
+			return errors.New("expected one tool request")
+		}
+		tool := reply.Content[0]
+		if tool.Type != "tool_use" || tool.ID == "" || tool.Name == "" || len(tool.Input) == 0 {
+			return errors.New("incomplete fake tool response")
+		}
+		placeholder, err := json.Marshal(map[string]string{"$model": tool.Name})
+		if err != nil {
+			return err
+		}
+		for i, ev := range run.Events {
+			run.Events[i] = bytes.ReplaceAll(ev, placeholder, tool.Input)
+		}
+		messages = append(messages, map[string]any{"role": "user", "content": []map[string]string{{"type": "tool_result", "tool_use_id": tool.ID, "content": "done"}}})
+	}
+	return errors.New("too many fake model turns")
+}
+
+func postFake(client *http.Client, endpoint, token string, input any) ([]byte, error) {
+	payload, err := json.Marshal(input)
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	body, readErr := io.ReadAll(resp.Body)
+	if err := resp.Body.Close(); err != nil {
+		return nil, errors.Join(err, readErr)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, errors.Join(fmt.Errorf("fake service HTTP %d", resp.StatusCode), readErr)
+	}
+	return body, readErr
+}
+
+func refreshShared(client *http.Client, reuse bool) (_ string, err error) {
+	root, err := os.OpenRoot(filepath.Join(os.Getenv("HOME"), ".claude"))
+	if err != nil {
+		return "", err
+	}
+	defer func() { err = errors.Join(err, root.Close()) }()
+	lock, err := root.Open("check-signin.json")
+	if err != nil {
+		return "", err
+	}
+	defer func() { err = errors.Join(err, lock.Close()) }()
+	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX); err != nil {
+		return "", err
+	}
+	data, err := io.ReadAll(lock)
+	if err != nil {
+		return "", err
+	}
+	var state struct {
+		Access  string `json:"access_token"`
+		Refresh string `json:"refresh_token"`
+	}
+	if err := strictjson.DecodeOpen(data, &state); err != nil {
+		return "", err
+	}
+	if state.Access != "" && !reuse {
+		return state.Access, nil
+	}
+	const endpoint = "https://console.anthropic.com/v1/oauth/token"
+	payload := map[string]string{"refresh_token": state.Refresh}
+	body, err := postFake(client, endpoint, "", payload)
+	if err != nil {
+		return "", err
+	}
+	state.Access, state.Refresh = "", ""
+	if err := strictjson.DecodeOpen(body, &state); err != nil {
+		return "", err
+	}
+	if state.Access == "" || state.Refresh == "" || state.Refresh == payload["refresh_token"] {
+		return "", errors.New("expected rotated fake tokens")
+	}
+	if reuse {
+		_, err := postFake(client, endpoint, "", payload)
+		if err != nil {
+			return "", err
+		}
+	}
+	if err := root.WriteFile("check-signin.json", body, 0o600); err != nil {
+		return "", err
+	}
+	return state.Access, nil
+}
+
+var errRefusedHost = errors.New("fake model proxy refused the host")

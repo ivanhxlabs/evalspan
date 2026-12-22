@@ -3,6 +3,7 @@ package claudecode
 import (
 	"errors"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/ivanhxlabs/evalspan/internal/harness"
@@ -52,7 +53,7 @@ func parseStatus(_ string, data []byte) (harness.SignIn, error) {
 }
 
 func args(req harness.Request) ([]string, string) {
-	args := []string{"-p", "--output-format", "stream-json", "--verbose", "--model", req.Model, "--tools", strings.Join(Tools, ","),
+	args := []string{"-p", "--output-format", "stream-json", "--verbose", "--model", req.Model, "--tools", strings.Join(slices.Concat(Tools, req.Extra), ","),
 		"--setting-sources", "", "--strict-mcp-config", "--no-session-persistence", "--permission-mode", "dontAsk", "--settings", settings(req)}
 	if req.Effort != "" {
 		args = append(args, "--effort", req.Effort)
