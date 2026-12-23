@@ -46,13 +46,6 @@ func ValidWeight(w float64) bool {
 	return !math.IsNaN(w) && !math.IsInf(w, 0) && w >= MinWeight && w <= MaxWeight
 }
 
-func normalizeWeight(w float64) float64 {
-	if w == 0 {
-		return 1
-	}
-	return w
-}
-
 type ActivationPolarity string
 
 const (
@@ -61,12 +54,11 @@ const (
 )
 
 type Base struct {
-	Name       string             `json:"name"`
-	Type       string             `json:"type"`
-	Category   string             `json:"category"`
-	Weight     float64            `json:"weight"`
-	Expected   string             `json:"expected"`
-	Activation ActivationPolarity `json:"-"`
+	Name     string  `json:"name"`
+	Type     string  `json:"type"`
+	Category string  `json:"category"`
+	Weight   float64 `json:"weight"`
+	Expected string  `json:"expected"`
 }
 
 func (b Base) Info() Base { return b }

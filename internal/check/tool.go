@@ -99,17 +99,8 @@ func NewToolUsed(o ToolUsedOptions) (ToolUsed, error) {
 	if err != nil {
 		return ToolUsed{}, err
 	}
-	var activation ActivationPolarity
-	if o.Category == "activation" && o.Tool == "Skill" {
-		switch {
-		case o.Min >= 1:
-			activation = ActivationPositive
-		case o.Max != nil && *o.Max == 0:
-			activation = ActivationNegative
-		}
-	}
 	t := ToolUsed{
-		Base:        Base{Name: o.Name, Type: "tool_used", Category: o.Category, Weight: normalizeWeight(o.Weight), Activation: activation},
+		Base:        Base{Name: o.Name, Type: "tool_used", Category: o.Category, Weight: o.Weight},
 		ToolMatcher: matcher,
 		Min:         o.Min,
 		Max:         o.Max,
@@ -144,7 +135,7 @@ type ToolOrder struct {
 
 func NewToolOrder(name, category string, weight float64, before, after ToolMatcher) ToolOrder {
 	t := ToolOrder{
-		Base:   Base{Name: name, Type: "tool_order", Category: category, Weight: normalizeWeight(weight)},
+		Base:   Base{Name: name, Type: "tool_order", Category: category, Weight: weight},
 		Before: before,
 		After:  after,
 	}

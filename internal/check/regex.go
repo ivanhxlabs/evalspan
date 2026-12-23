@@ -57,7 +57,7 @@ type RegexOptions struct {
 }
 
 func NewRegex(o RegexOptions) (Regex, error) {
-	r := Regex{Base: Base{Name: o.Name, Type: "regex", Category: o.Category, Weight: normalizeWeight(o.Weight)}, Target: o.Target, Pattern: o.Pattern, Flags: o.Flags, Match: o.Match}
+	r := Regex{Base: Base{Name: o.Name, Type: "regex", Category: o.Category, Weight: o.Weight}, Target: o.Target, Pattern: o.Pattern, Flags: o.Flags, Match: o.Match}
 	match := o.Match
 	if r.Target.File != "" {
 		if err := CheckRelative(r.Target.File, false); err != nil {

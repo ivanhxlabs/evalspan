@@ -276,9 +276,9 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	if readErr != nil {
 		problems = append(problems, fmt.Sprintf("adapter %q broke the event contract: %v", l.Target.Adapter, readErr))
 	}
-	adapterError := len(problems) != 0
+	t.AdapterFailed = len(problems) != 0
 	refusals := []Refusal{}
-	if !adapterError {
+	if !t.AdapterFailed {
 		refusals = collectRefusals(summary)
 		if summary.Settings != nil {
 			t.InvokedSkills = summary.Settings.InvokedSkills
@@ -286,7 +286,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	}
 	t.Refusals = &refusals
 	switch {
-	case adapterError:
+	case t.AdapterFailed:
 		t.Status = AdapterError
 		if l.BuiltIn != nil && summary.EndStatus == "failed" && summary.EndReason != "" {
 			problems = append(problems, summary.EndReason)
@@ -328,7 +328,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	}
 	var trace *string
 	var traceErr error
-	if !adapterError && needsTrace(l.Case.Checks) && caps[check.Trace] {
+	if !t.AdapterFailed && needsTrace(l.Case.Checks) && caps[check.Trace] {
 		trace, traceErr = readTrace(attempt)
 	}
 	evidence := check.Evidence{
@@ -383,7 +383,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	}
 	return o.decideAll(t, l, func(c check.Check) check.Decision {
 		switch {
-		case adapterError:
+		case t.AdapterFailed:
 			return check.Decision{Outcome: check.Inconclusive, Seen: "nothing that can be trusted: " + t.Problem,
 				Reason: "the adapter broke its contract, so its evidence can't decide this check"}
 		case c.Reads() == check.Files && listErr != nil:
@@ -419,14 +419,11 @@ func (o *Owner) decideAll(t Trial, l Launch, decide func(check.Check) check.Deci
 	for _, c := range l.Case.Checks {
 		info := c.Info()
 		d := decide(c)
-		w := info.Weight
-		var act *check.ActivationPolarity
-		if info.Activation != "" {
-			v := info.Activation
-			act = &v
-		}
-		f := Finding{Check: info.Name, Type: info.Type, Category: info.Category, Weight: &w, Activation: act, Expected: info.Expected, Reads: c.Reads(),
+		f := Finding{Check: info.Name, Type: info.Type, Category: info.Category, Weight: &info.Weight, Expected: info.Expected, Reads: c.Reads(),
 			Outcome: d.Outcome, Reason: d.Reason, Matches: d.Matches, Seen: d.Seen}
+		if tool, ok := c.(check.ToolUsed); ok {
+			f.setActivation(tool.Tool, tool.Min, tool.Max)
+		}
 		t.Findings = append(t.Findings, f)
 		if err := o.grade(t.Attempt, l, f); err != nil {
 			return t, err

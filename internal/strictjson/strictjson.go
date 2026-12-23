@@ -116,7 +116,11 @@ func jsonKind(k string) string {
 func checkKeys(data []byte, t reflect.Type, record bool) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
-	if err := walk(dec, t, "$", record, true); err != nil {
+	var groups map[string]string
+	if record {
+		groups = make(map[string]string)
+	}
+	if err := walk(dec, t, "$", groups, true); err != nil {
 		return explain(err)
 	}
 	return nil
@@ -124,8 +128,8 @@ func checkKeys(data []byte, t reflect.Type, record bool) error {
 
 var rawMessage = reflect.TypeFor[json.RawMessage]()
 
-func walk(dec *json.Decoder, t reflect.Type, path string, record, allowNull bool) error {
-	nullable := record && allowNull && t != nil && t.Kind() == reflect.Pointer
+func walk(dec *json.Decoder, t reflect.Type, path string, groups map[string]string, allowNull bool) error {
+	nullable := groups != nil && allowNull && t != nil && t.Kind() == reflect.Pointer
 	for t != nil && t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
@@ -175,17 +179,32 @@ func walk(dec *json.Decoder, t reflect.Type, path string, record, allowNull bool
 					child = t.Elem()
 				}
 			}
-			if err := walk(dec, child, path+"."+key, record, childAllowNull); err != nil {
+			if err := walk(dec, child, path+"."+key, groups, childAllowNull); err != nil {
 				return err
 			}
 		}
-		if record && t != nil && t.Kind() == reflect.Struct {
+		if groups != nil && t != nil && t.Kind() == reflect.Struct {
 			for _, f := range reflect.VisibleFields(t) {
 				name, opts, _ := strings.Cut(f.Tag.Get("json"), ",")
 				if name == "" {
 					name = f.Name
 				}
-				if f.IsExported() && name != "-" && opts != "omitempty" && f.Tag.Get("added") == "" && !seen[name] {
+				if !f.IsExported() || f.Anonymous || name == "-" || opts == "omitempty" || f.Tag.Get("added") != "" {
+					continue
+				}
+				if group := f.Tag.Get("group"); group != "" {
+					missing, known := groups[group]
+					if !known {
+						if !seen[name] {
+							missing = path + "." + name
+						}
+						groups[group] = missing
+					} else if missing != "" && seen[name] {
+						return fmt.Errorf("incomplete %s: missing %s", group, missing)
+					} else if missing == "" && !seen[name] {
+						return fmt.Errorf("incomplete %s: missing %s.%s", group, path, name)
+					}
+				} else if !seen[name] {
 					return fmt.Errorf("missing field %q at %s", name, path)
 				}
 			}
@@ -196,7 +215,7 @@ func walk(dec *json.Decoder, t reflect.Type, path string, record, allowNull bool
 			elem = t.Elem()
 		}
 		for i := 0; dec.More(); i++ {
-			if err := walk(dec, elem, path+"["+strconv.Itoa(i)+"]", record, true); err != nil {
+			if err := walk(dec, elem, path+"["+strconv.Itoa(i)+"]", groups, true); err != nil {
 				return err
 			}
 		}

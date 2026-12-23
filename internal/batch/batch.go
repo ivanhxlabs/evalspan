@@ -171,7 +171,7 @@ func Load(h *home.Folder, id string) (Result, error) {
 	if r.Format != FormatVersion {
 		return Result{}, fmt.Errorf("batch %s has format %d, which this EvalSpan can't read", id, r.Format)
 	}
-	if err := r.validate(id); err != nil {
+	if err := r.validate(id, folder); err != nil {
 		return Result{}, fmt.Errorf("invalid result of batch %s: %w", id, err)
 	}
 	return r, nil

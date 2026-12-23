@@ -16,7 +16,7 @@ func NewFileExists(name, category string, weight float64, pattern string, exists
 	if err := CheckRelative(pattern, true); err != nil {
 		return FileExists{}, fmt.Errorf("path %w", err)
 	}
-	f := FileExists{Base: Base{Name: name, Type: "file_exists", Category: category, Weight: normalizeWeight(weight)}, Path: pattern, Exists: exists}
+	f := FileExists{Base: Base{Name: name, Type: "file_exists", Category: category, Weight: weight}, Path: pattern, Exists: exists}
 	f.Expected = "a file matching " + pattern + " is created during the trial"
 	if !exists {
 		f.Expected = "no file matching " + pattern + " is created during the trial"

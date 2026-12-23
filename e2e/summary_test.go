@@ -152,6 +152,7 @@ type summaryResult struct {
 	Categories          *categorySummaries `json:"categories"`
 	AuthorizationFailed *bool              `json:"authorizationFailed"`
 	Activation          *activationSummary `json:"activation"`
+	ActivationUnknown   string             `json:"activationUnknown"`
 	Evaluations         []struct {
 		Target              string             `json:"target"`
 		Counts              map[string]int     `json:"counts"`
@@ -556,6 +557,45 @@ func TestActivationMetricsPrecisionRecallF1FalseTriggerRateAndInconclusive(t *te
 		}
 	})
 
+	for _, tc := range []struct {
+		name, bounds string
+		events       []string
+		fp, fn       int
+	}{
+		{"false positive only", `"min":0,"max":0`, skillReq, 1, 0},
+		{"false negative only", `"min":1`, noSkillReq, 0, 1},
+		{"true negative only", `"min":0,"max":0`, noSkillReq, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSandbox(t)
+			s.newCheckedAdapter("replay", fullCapabilitiesDescribe("7.2.0"), nil, map[string]any{"events": rawEvents(tc.events), "harnessOutput": "ok\n"})
+			s.writeSuite("evals/act.json", `{"version":1,"evals":[{"id":1,"prompt":"Check geo","checks":[{"name":"geo","type":"tool_used","tool":"Skill",`+tc.bounds+`}]}]}`)
+			res := s.runAnswering("y\n", "--json", "1", "run", s.writePlan("plan.json", plan))
+			if res.exit != tc.fp+tc.fn {
+				t.Fatalf("exit %d: %s", res.exit, res.stdout)
+			}
+			r := decodeSummary(t, res.stdout)
+			env, shown := s.runJSON("show", r.Batch)
+			if shown.exit != 0 || !env.OK {
+				t.Fatalf("show: %s", shown.stdout)
+			}
+			want := "F1=unknown,"
+			if tc.fp+tc.fn > 0 {
+				want = "F1=0,"
+			}
+			for _, a := range []*activationSummary{r.Activation, decodeSummary(t, shown.stdout).Activation} {
+				if a == nil || a.FalsePositives != tc.fp || a.FalseNegatives != tc.fn || (a.Precision == nil) != (tc.fp == 0) || (a.Recall == nil) != (tc.fn == 0) ||
+					tc.fp+tc.fn == 0 && a.F1 != nil || tc.fp+tc.fn > 0 && !approx(a.F1, 0) {
+					t.Errorf("unexpected activation: %+v", a)
+				}
+			}
+			if plain := s.run("show", r.Batch); plain.exit != 0 || !strings.Contains(plain.stdout, want) {
+				t.Errorf("want %s in %s", want, plain.stdout)
+			}
+		})
+	}
+
 	t.Run("zero TP with FP and FN produces zero F1 without NaN", func(t *testing.T) {
 		t.Parallel()
 		s := newSandbox(t)
@@ -629,6 +669,19 @@ func TestActivationMetricsPrecisionRecallF1FalseTriggerRateAndInconclusive(t *te
 		if r.Categories.Activation.Failed != 2 || r.Activation == nil || r.Activation.TruePositives != 1 || r.Activation.FalseNegatives != 1 {
 			t.Errorf("bounded positive = cat %+v act %+v", r.Categories.Activation, r.Activation)
 		}
+		writeDoc := savedResultWriter(t, r.Folder)
+		writeDoc(func(doc map[string]any) {
+			trialOf(doc)["findings"].([]any)[0].(map[string]any)["reason"] = "more requests than allowed"
+		})
+		env, shown := s.runJSON("show", r.Batch)
+		if shown.exit != 0 || !env.OK || decodeSummary(t, shown.stdout).Activation.TruePositives != 1 {
+			t.Fatalf("explanation changed activation metrics: %s", shown.stdout)
+		}
+		writeDoc(func(doc map[string]any) {
+			trialOf(doc)["findings"].([]any)[0].(map[string]any)["matches"] = 1
+		})
+		env, shown = s.runJSON("show", r.Batch)
+		expectError(t, env, shown, 6, "batch_unreadable")
 	})
 
 	t.Run("under-triggered positive Skill check with at most in input_match stays FN", func(t *testing.T) {
@@ -689,17 +742,18 @@ func TestModelNotReportedCountsWhileWrongModelIsSetAside(t *testing.T) {
 	otherModelSettings := strings.Replace(evSettings, "replay-model-1", "replay-model-2", 1)
 
 	for _, tc := range []struct {
-		name        string
-		events      []string
-		exit        int
-		status      string
-		modelStatus string
-		passed      int
-		failed      int
-		setAside    int
-		tp          int
-		actSetAside int
-		plainHas    string
+		name          string
+		events        []string
+		exit          int
+		status        string
+		modelStatus   string
+		passed        int
+		failed        int
+		setAside      int
+		tp            int
+		actSetAside   int
+		adapterErrors int
+		plainHas      string
 	}{
 		{
 			name:        "no model reported passes and counts",
@@ -733,6 +787,18 @@ func TestModelNotReportedCountsWhileWrongModelIsSetAside(t *testing.T) {
 			plainHas:    "the plan named replay-model-1 and the adapter reported replay-model-2",
 		},
 		{
+			name:   "malformed event after model mismatch",
+			events: []string{evStart, otherModelSettings, evAnswer, `{"type":"message",`},
+			exit:   3, status: "set aside", modelStatus: "different model",
+			setAside: 1, actSetAside: 1, adapterErrors: 1, plainHas: "1 adapter errors",
+		},
+		{
+			name:   "malformed event after matching model",
+			events: []string{evStart, evSettings, evAnswer, `{"type":"message",`},
+			exit:   3, status: "adapter error", modelStatus: "matched",
+			adapterErrors: 1, plainHas: "1 adapter errors",
+		},
+		{
 			name:        "planned model matches (control)",
 			events:      []string{evStart, evSettings, skillEvent, evAnswer, evEnd},
 			exit:        0,
@@ -763,6 +829,17 @@ func TestModelNotReportedCountsWhileWrongModelIsSetAside(t *testing.T) {
 			if r.Counts["passed"] != tc.passed || r.Counts["failed"] != tc.failed || r.Counts["setAside"] != tc.setAside {
 				t.Errorf("counts = %v", r.Counts)
 			}
+			env, shown := s.runJSON("show", r.Batch)
+			if shown.exit != 0 || !env.OK {
+				t.Fatalf("show: %s", shown.stdout)
+			}
+			for _, got := range []summaryResult{r, decodeSummary(t, shown.stdout)} {
+				for _, counts := range []map[string]int{got.Counts, got.Evaluations[0].Counts} {
+					if counts["adapterErrors"] != tc.adapterErrors || counts["erroredTrials"] != tc.adapterErrors || counts["setAside"] != tc.setAside || counts["completedTrials"]+counts["incompleteTrials"]+counts["setAside"] != 1 {
+						t.Errorf("adapter error accounting: %v", counts)
+					}
+				}
+			}
 			if tc.setAside == 1 {
 				if len(tr.Findings) != 2 || tr.Answer == nil || r.Categories.Correctness.SetAside != 1 || r.Categories.Correctness.Score != nil {
 					t.Errorf("set aside trial lost inspection or polluted category: trial=%+v corr=%+v", tr, r.Categories.Correctness)
@@ -776,6 +853,98 @@ func TestModelNotReportedCountsWhileWrongModelIsSetAside(t *testing.T) {
 				t.Errorf("plain show lacks %q:\n%s", tc.plainHas, plain.stdout)
 			}
 		})
+	}
+}
+
+func savedResultWriter(t *testing.T, folder string) func(func(map[string]any)) {
+	t.Helper()
+	saved := filepath.Join(folder, "result.json")
+	original, err := os.ReadFile(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return func(mutate func(map[string]any)) {
+		t.Helper()
+		var doc map[string]any
+		if err := json.Unmarshal(original, &doc); err != nil {
+			t.Fatal(err)
+		}
+		mutate(doc)
+		data, err := json.MarshalIndent(doc, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(saved, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func makeLegacyResult(doc map[string]any) {
+	delete(doc, "categories")
+	delete(doc, "authorizationFailed")
+	delete(doc, "activation")
+	counts := doc["counts"].(map[string]any)
+	for _, k := range []string{"adapterErrors", "setupErrors", "erroredTrials", "missingTrials", "ungraded"} {
+		delete(counts, k)
+	}
+	for _, rawEv := range doc["evaluations"].([]any) {
+		ev := rawEv.(map[string]any)
+		delete(ev, "counts")
+		delete(ev, "categories")
+		delete(ev, "authorizationFailed")
+		delete(ev, "activation")
+		for _, rawTr := range ev["trials"].([]any) {
+			tr := rawTr.(map[string]any)
+			delete(tr, "modelStatus")
+			delete(tr, "adapterFailed")
+			for _, rawF := range tr["findings"].([]any) {
+				f := rawF.(map[string]any)
+				delete(f, "weight")
+				delete(f, "activation")
+			}
+		}
+	}
+}
+
+func TestActivationMetricsValidateSavedToolEvidence(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	s.newCheckedAdapter("replay", fullCapabilitiesDescribe("7.2.0"), nil, map[string]any{
+		"events": rawEvents(skillActivationEvents()), "harnessOutput": "ok\n",
+	})
+	suite := `{"version":1,"evals":[{"id":1,"prompt":"Request geo only","checks":[
+		{"name":"on","type":"tool_used","tool":"Skill","min":1,"max":1},
+		{"name":"off","type":"tool_used","tool":"Skill","input_match":"other","min":0,"max":0},
+		{"name":"custom","type":"tool_used","tool":"Skill request(s)","category":"activation","min":0,"max":0}
+	]}]}`
+	path := s.writePlan("plan.json", planFor(s.writeSuite("evals/geo.json", suite), "replay"))
+	res := s.runAnswering("y\n", "--json", "1", "run", path)
+	if res.exit != 0 {
+		t.Fatalf("run: %s", res.stdout)
+	}
+	r := decodeSummary(t, res.stdout)
+	env, shown := s.runJSON("show", r.Batch)
+	if shown.exit != 0 || !env.OK {
+		t.Fatalf("custom tool rejected: %s", shown.stdout)
+	}
+	for _, got := range []summaryResult{r, decodeSummary(t, shown.stdout)} {
+		if got.Activation == nil || got.Activation.TruePositives != 1 || got.Activation.TrueNegatives != 1 || got.Evaluations[0].Trials[0].Findings[2].Activation != nil {
+			t.Fatalf("custom tool counted as Skill: %+v", got.Activation)
+		}
+	}
+	writeDoc := savedResultWriter(t, r.Folder)
+	for _, tc := range []struct{ index, matches int }{{0, 0}, {0, 2}, {1, 1}, {0, -1}, {1, -1}} {
+		writeDoc(func(doc map[string]any) {
+			f := trialOf(doc)["findings"].([]any)[tc.index].(map[string]any)
+			if tc.matches < 0 {
+				delete(f, "matches")
+			} else {
+				f["matches"] = tc.matches
+			}
+		})
+		env, shown := s.runJSON("show", r.Batch)
+		expectError(t, env, shown, 6, "batch_unreadable")
 	}
 }
 
@@ -796,27 +965,7 @@ func TestShowValidatesMissingTrialsUngradedChecksLegacyRecordsAndTampering(t *te
 		t.Fatalf("run: exit %d\n%s", res.exit, res.stdout)
 	}
 	r := decodeSummary(t, res.stdout)
-	saved := filepath.Join(r.Folder, "result.json")
-	original, err := os.ReadFile(saved)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	writeDoc := func(mutate func(doc map[string]any)) {
-		t.Helper()
-		var doc map[string]any
-		if err := json.Unmarshal(original, &doc); err != nil {
-			t.Fatal(err)
-		}
-		mutate(doc)
-		data, err := json.MarshalIndent(doc, "", "  ")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(saved, data, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
+	writeDoc := savedResultWriter(t, r.Folder)
 
 	writeDoc(func(doc map[string]any) {
 		doc["outcome"] = "incomplete"
@@ -878,27 +1027,7 @@ func TestShowValidatesMissingTrialsUngradedChecksLegacyRecordsAndTampering(t *te
 		t.Errorf("plain show ungraded:\n%s", plain.stdout)
 	}
 
-	writeDoc(func(doc map[string]any) {
-		delete(doc, "categories")
-		delete(doc, "authorizationFailed")
-		delete(doc, "activation")
-		counts := doc["counts"].(map[string]any)
-		for _, k := range []string{"adapterErrors", "setupErrors", "erroredTrials", "missingTrials", "ungraded"} {
-			delete(counts, k)
-		}
-		ev := doc["evaluations"].([]any)[0].(map[string]any)
-		delete(ev, "counts")
-		delete(ev, "categories")
-		delete(ev, "authorizationFailed")
-		delete(ev, "activation")
-		tr := ev["trials"].([]any)[0].(map[string]any)
-		delete(tr, "modelStatus")
-		for _, rawF := range tr["findings"].([]any) {
-			f := rawF.(map[string]any)
-			delete(f, "weight")
-			delete(f, "activation")
-		}
-	})
+	writeDoc(makeLegacyResult)
 	env, shown = s.runJSON("show", r.Batch)
 	if shown.exit != 0 || !env.OK {
 		t.Fatalf("legacy pre-137 batch rejected: exit %d\n%s", shown.exit, shown.stdout)
@@ -907,11 +1036,41 @@ func TestShowValidatesMissingTrialsUngradedChecksLegacyRecordsAndTampering(t *te
 	if sr.Categories == nil || sr.Categories.Correctness.Passed != 1 || sr.Categories.Activation.Passed != 1 {
 		t.Errorf("legacy recomputed categories = %+v", sr.Categories)
 	}
+	tr := sr.Evaluations[0].Trials[0]
+	if tr.ModelStatus == nil || *tr.ModelStatus != "matched" || tr.Findings[1].Activation == nil || *tr.Findings[1].Activation != "positive" || sr.Activation == nil || sr.Activation.TruePositives != 1 || sr.ActivationUnknown != "" {
+		t.Errorf("legacy model or activation not recovered: %s", shown.stdout)
+	}
+	planFile := filepath.Join(r.Folder, "plan.json")
+	if err := os.Rename(planFile, planFile+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	env, shown = s.runJSON("show", r.Batch)
+	if shown.exit != 0 || !env.OK {
+		t.Fatalf("legacy batch without plan rejected: %s", shown.stdout)
+	}
+	sr = decodeSummary(t, shown.stdout)
+	if sr.Activation != nil || sr.ActivationUnknown == "" || sr.Evaluations[0].Trials[0].Findings[1].Activation != nil {
+		t.Errorf("legacy activation without check metadata: %s", shown.stdout)
+	}
+	if plain := s.run("show", r.Batch); plain.exit != 0 || !strings.Contains(plain.stdout, "activation metrics: unknown") {
+		t.Errorf("legacy unknown activation: %s", plain.stdout)
+	}
+	if err := os.WriteFile(planFile, []byte(`{"cases":[]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env, shown = s.runJSON("show", r.Batch)
+	expectError(t, env, shown, 6, "batch_unreadable")
+	if err := os.Rename(planFile+".saved", planFile); err != nil {
+		t.Fatal(err)
+	}
 
 	for _, tc := range []struct {
 		name   string
 		mutate func(doc map[string]any)
 	}{
+		{"passed Skill check with zero matches", func(doc map[string]any) {
+			trialOf(doc)["findings"].([]any)[1].(map[string]any)["matches"] = 0
+		}},
 		{"tampered category score", func(doc map[string]any) {
 			doc["categories"].(map[string]any)["correctness"].(map[string]any)["score"] = 0.5
 		}},
@@ -920,6 +1079,12 @@ func TestShowValidatesMissingTrialsUngradedChecksLegacyRecordsAndTampering(t *te
 		}},
 		{"tampered activation TP", func(doc map[string]any) {
 			doc["activation"].(map[string]any)["truePositives"] = 9
+		}},
+		{"missing batch adapterErrors", func(doc map[string]any) {
+			delete(doc["counts"].(map[string]any), "adapterErrors")
+		}},
+		{"missing evaluation ungraded", func(doc map[string]any) {
+			delete(doc["evaluations"].([]any)[0].(map[string]any)["counts"].(map[string]any), "ungraded")
 		}},
 		{"tampered adapterErrors", func(doc map[string]any) {
 			doc["counts"].(map[string]any)["adapterErrors"] = 1
@@ -964,27 +1129,11 @@ func TestShowValidatesMissingTrialsUngradedChecksLegacyRecordsAndTampering(t *te
 			f["expected"] = "at least 1 Read request(s)"
 		}},
 		{"ungraded check stripped of summary fields", func(doc map[string]any) {
-			delete(doc, "categories")
-			delete(doc, "authorizationFailed")
-			delete(doc, "activation")
-			counts := doc["counts"].(map[string]any)
-			counts["passed"] = 1
-			counts["ungraded"] = 0
+			makeLegacyResult(doc)
+			doc["counts"].(map[string]any)["passed"] = 1
 			doc["outcome"] = "incomplete"
 			doc["exitCode"] = 3
-			ev := doc["evaluations"].([]any)[0].(map[string]any)
-			delete(ev, "counts")
-			delete(ev, "categories")
-			delete(ev, "authorizationFailed")
-			delete(ev, "activation")
-			tr := ev["trials"].([]any)[0].(map[string]any)
-			delete(tr, "modelStatus")
-			for _, rawF := range tr["findings"].([]any) {
-				f := rawF.(map[string]any)
-				delete(f, "weight")
-				delete(f, "activation")
-			}
-			tr["findings"].([]any)[0].(map[string]any)["outcome"] = "ungraded"
+			trialOf(doc)["findings"].([]any)[0].(map[string]any)["outcome"] = "ungraded"
 		}},
 		{"explicit null categories", func(doc map[string]any) {
 			doc["categories"] = nil
@@ -1075,59 +1224,19 @@ func TestMultiTargetEvaluationsSummarizeCategoriesAndActivationSeparately(t *tes
 		t.Errorf("plain show multi-target:\n%s", plain.stdout)
 	}
 
-	saved := filepath.Join(r.Folder, "result.json")
-	original, err := os.ReadFile(saved)
-	if err != nil {
-		t.Fatal(err)
+	writeDoc := savedResultWriter(t, r.Folder)
+	writeDoc(makeLegacyResult)
+	legacyEnv, legacyShown := s.runJSON("show", r.Batch)
+	if legacyShown.exit != 0 || !legacyEnv.OK {
+		t.Fatalf("complete legacy multi-target batch rejected: exit %d\n%s", legacyShown.exit, legacyShown.stdout)
 	}
-	writeMT := func(mutate func(doc map[string]any)) {
-		t.Helper()
-		var doc map[string]any
-		if err := json.Unmarshal(original, &doc); err != nil {
-			t.Fatal(err)
-		}
-		mutate(doc)
-		data, err := json.MarshalIndent(doc, "", "  ")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(saved, data, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	stripLegacy := func(doc map[string]any) {
-		delete(doc, "categories")
-		delete(doc, "authorizationFailed")
-		delete(doc, "activation")
-		counts := doc["counts"].(map[string]any)
-		for _, k := range []string{"adapterErrors", "setupErrors", "erroredTrials", "missingTrials", "ungraded"} {
-			delete(counts, k)
-		}
-		for _, rawEv := range doc["evaluations"].([]any) {
-			ev := rawEv.(map[string]any)
-			delete(ev, "counts")
-			delete(ev, "categories")
-			delete(ev, "authorizationFailed")
-			delete(ev, "activation")
-			for _, rawTr := range ev["trials"].([]any) {
-				tr := rawTr.(map[string]any)
-				delete(tr, "modelStatus")
-				for _, rawF := range tr["findings"].([]any) {
-					f := rawF.(map[string]any)
-					delete(f, "weight")
-					delete(f, "activation")
-				}
-			}
-		}
+	legacy := decodeSummary(t, legacyShown.stdout)
+	if legacy.Activation != nil || legacy.Evaluations[0].Activation == nil || legacy.Evaluations[0].Activation.TrueNegatives != 1 || legacy.Evaluations[1].Activation == nil || legacy.Evaluations[1].Activation.FalsePositives != 1 {
+		t.Errorf("legacy metrics were lost or pooled: %s", legacyShown.stdout)
 	}
 
-	writeMT(stripLegacy)
-	if env, shown := s.runJSON("show", r.Batch); shown.exit != 0 || !env.OK {
-		t.Fatalf("complete legacy multi-target batch rejected: exit %d\n%s", shown.exit, shown.stdout)
-	}
-
-	writeMT(func(doc map[string]any) {
-		stripLegacy(doc)
+	writeDoc(func(doc map[string]any) {
+		makeLegacyResult(doc)
 		doc["counts"].(map[string]any)["plannedTrials"] = 5
 		doc["outcome"] = "failed and incomplete"
 		doc["exitCode"] = 4
@@ -1153,33 +1262,20 @@ func TestMultiTargetEvaluationsSummarizeCategoriesAndActivationSeparately(t *tes
 		t.Fatalf("3-target run: exit %d\n%s", res3.exit, res3.stdout)
 	}
 	r3 := decodeSummary(t, res3.stdout)
-	saved3 := filepath.Join(r3.Folder, "result.json")
-	raw3, err := os.ReadFile(saved3)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var doc3 map[string]any
-	if err := json.Unmarshal(raw3, &doc3); err != nil {
-		t.Fatal(err)
-	}
-	const maxInt64 = int64(^uint64(0) >> 1)
-	overflowPlanned := []int64{maxInt64, maxInt64, 10}
-	for i, rawEv := range doc3["evaluations"].([]any) {
-		evCounts := rawEv.(map[string]any)["counts"].(map[string]any)
-		evCounts["plannedTrials"] = overflowPlanned[i]
-		evCounts["missingTrials"] = overflowPlanned[i] - 1
-	}
-	doc3["counts"].(map[string]any)["plannedTrials"] = 8
-	doc3["counts"].(map[string]any)["missingTrials"] = 5
-	doc3["outcome"] = "incomplete"
-	doc3["exitCode"] = 3
-	overData, err := json.MarshalIndent(doc3, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(saved3, overData, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeOverflow := savedResultWriter(t, r3.Folder)
+	writeOverflow(func(doc map[string]any) {
+		const maxInt64 = int64(^uint64(0) >> 1)
+		overflowPlanned := []int64{maxInt64, maxInt64, 10}
+		for i, rawEv := range doc["evaluations"].([]any) {
+			evCounts := rawEv.(map[string]any)["counts"].(map[string]any)
+			evCounts["plannedTrials"] = overflowPlanned[i]
+			evCounts["missingTrials"] = overflowPlanned[i] - 1
+		}
+		doc["counts"].(map[string]any)["plannedTrials"] = 8
+		doc["counts"].(map[string]any)["missingTrials"] = 5
+		doc["outcome"] = "incomplete"
+		doc["exitCode"] = 3
+	})
 	env3, shown3 := s3.runJSON("show", r3.Batch)
 	expectError(t, env3, shown3, 6, "batch_unreadable")
 }

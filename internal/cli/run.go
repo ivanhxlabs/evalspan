@@ -738,14 +738,17 @@ func formatResult(r batch.Result) string {
 	}
 	fmt.Fprintf(&b, "\nBatch %s: %s\n", r.Batch, r.Outcome)
 	writeSummaryBlock(&b, r.Summary())
+	if r.ActivationUnknown != "" {
+		fmt.Fprintf(&b, "  activation metrics: unknown: %s\n", r.ActivationUnknown)
+	}
 	fmt.Fprintf(&b, "  open it again with: evalspan show %s\n", r.Batch)
 	return b.String()
 }
 
 func writeSummaryBlock(b *strings.Builder, s batch.Summary) {
 	c := s.Counts
-	fmt.Fprintf(b, "  trials: %d planned, %d completed, %d incomplete (%d adapter errors, %d setup errors), %d set aside, %d missing\n",
-		c.PlannedTrials, c.CompletedTrials, c.IncompleteTrials, c.AdapterErrors, c.SetupErrors, c.SetAside, c.MissingTrials)
+	fmt.Fprintf(b, "  trials: %d planned, %d completed, %d incomplete, %d set aside, %d missing; %d adapter errors, %d setup errors\n",
+		c.PlannedTrials, c.CompletedTrials, c.IncompleteTrials, c.SetAside, c.MissingTrials, c.AdapterErrors, c.SetupErrors)
 	fmt.Fprintf(b, "  checks: %d passed, %d failed, %d inconclusive, %d grader errors, %d ungraded\n",
 		c.Passed, c.Failed, c.Inconclusive, c.GraderErrors, c.Ungraded)
 	if s.AuthorizationFailed != nil && *s.AuthorizationFailed {
