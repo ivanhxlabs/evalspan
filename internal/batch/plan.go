@@ -1,11 +1,14 @@
 package batch
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/ivanhxlabs/evalspan/internal/home"
@@ -18,6 +21,76 @@ type savedPlan struct {
 	suites       []SuitePlan
 	suitePlanned map[string]int
 	totalTrials  int
+	emptySuite   string
+}
+
+type savedPlanFile struct {
+	Path         string        `json:"path"`
+	Trials       *int          `json:"trials,omitempty" nullable:"no"`
+	Suites       []savedSuite  `json:"suites"`
+	Targets      []savedTarget `json:"targets"`
+	Cases        []savedCase   `json:"cases"`
+	PrivateFiles []string      `json:"privateFiles" added:"125"`
+}
+
+type savedSuite struct {
+	Alias  string `json:"alias"`
+	Format string `json:"format"`
+	File   string `json:"file"`
+}
+
+type savedTarget struct {
+	Name    string                 `json:"name"`
+	Adapter string                 `json:"adapter"`
+	Model   string                 `json:"model"`
+	Effort  string                 `json:"effort" added:"122"`
+	Sources map[string]plan.Source `json:"sources" added:"131"`
+}
+
+type savedInput struct {
+	Entry string `json:"entry"`
+	Root  string `json:"root" added:"214"`
+	From  string `json:"from"`
+	To    string `json:"to"`
+	Dir   bool   `json:"dir"`
+}
+
+type savedSetup struct {
+	Entry string `json:"entry"`
+	Root  string `json:"root" added:"214"`
+	Path  string `json:"path"`
+}
+
+type savedCase struct {
+	Suite    string          `json:"suite"`
+	ID       int64           `json:"id"`
+	Name     string          `json:"name,omitempty"`
+	Prompt   string          `json:"prompt"`
+	Runs     int             `json:"runs"`
+	Inputs   []savedInput    `json:"inputs" added:"129"`
+	Setup    json.RawMessage `json:"setup" added:"129"`
+	EnvNames *[]string       `json:"env" added:"122"`
+	Checks   []savedCheck    `json:"checks"`
+}
+
+func (c savedCase) ref() string {
+	return c.Suite + ":" + strconv.FormatInt(c.ID, 10)
+}
+
+func validateSavedSetup(raw json.RawMessage) error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	var legacyPath string
+	if err := strictjson.Decode(trimmed, &legacyPath); err == nil {
+		return nil
+	}
+	var setup savedSetup
+	if err := strictjson.DecodeRecord(trimmed, &setup); err != nil {
+		return err
+	}
+	return nil
 }
 
 func readSavedPlan(folder *home.Folder) (*savedPlan, error) {
@@ -25,14 +98,7 @@ func readSavedPlan(folder *home.Folder) (*savedPlan, error) {
 	if err != nil {
 		return nil, err
 	}
-	var saved struct {
-		plan.Plan
-		Cases []struct {
-			plan.Case
-			EnvNames *[]string    `json:"env"`
-			Checks   []savedCheck `json:"checks"`
-		} `json:"cases"`
-	}
+	var saved savedPlanFile
 	if err := strictjson.DecodeRecord(data, &saved); err != nil {
 		return nil, fmt.Errorf("invalid saved plan: %w", err)
 	}
@@ -41,6 +107,9 @@ func readSavedPlan(folder *home.Folder) (*savedPlan, error) {
 	}
 	if len(saved.Suites) == 0 {
 		return nil, errors.New(`saved plan "suites" must not be empty`)
+	}
+	if len(saved.Targets) == 0 {
+		return nil, errors.New(`saved plan "targets" must not be empty`)
 	}
 	if len(saved.Cases) == 0 {
 		return nil, errors.New(`saved plan "cases" must not be empty`)
@@ -62,33 +131,42 @@ func readSavedPlan(folder *home.Folder) (*savedPlan, error) {
 	suitePlanned := make(map[string]int, len(saved.Suites))
 	totalTrials := 0
 	for _, c := range saved.Cases {
+		ref := c.ref()
 		if !listedSuites[c.Suite] {
-			return nil, fmt.Errorf("saved plan case %q references unknown suite %q", c.Ref(), c.Suite)
+			return nil, fmt.Errorf("saved plan case %q references unknown suite %q", ref, c.Suite)
 		}
-		if cases[c.Ref()] != nil {
-			return nil, fmt.Errorf("saved plan has duplicate case %q", c.Ref())
+		if cases[ref] != nil {
+			return nil, fmt.Errorf("saved plan has duplicate case %q", ref)
 		}
-		trials := saved.TrialsFor(c.Case)
-		if trials < 1 {
-			return nil, fmt.Errorf("saved plan case %q has invalid trial count %d", c.Ref(), trials)
+		if err := validateSavedSetup(c.Setup); err != nil {
+			return nil, fmt.Errorf("saved plan case %q has invalid setup: %w", ref, err)
+		}
+		if c.Runs < 1 {
+			return nil, fmt.Errorf("saved plan case %q has invalid runs %d", ref, c.Runs)
+		}
+		trials := c.Runs
+		if saved.Trials != nil {
+			trials = *saved.Trials
 		}
 		if trials > math.MaxInt-suitePlanned[c.Suite] || trials > math.MaxInt-totalTrials {
-			return nil, fmt.Errorf("saved plan case %q in suite %q overflows planned trial count", c.Ref(), c.Suite)
+			return nil, fmt.Errorf("saved plan case %q in suite %q overflows planned trial count", ref, c.Suite)
 		}
 		suitePlanned[c.Suite] += trials
 		totalTrials += trials
 		checks := make(map[string]savedCheck, len(c.Checks))
 		for _, ch := range c.Checks {
 			if _, ok := checks[ch.Name]; ok {
-				return nil, fmt.Errorf("saved plan case %q has duplicate check %q", c.Ref(), ch.Name)
+				return nil, fmt.Errorf("saved plan case %q has duplicate check %q", ref, ch.Name)
 			}
 			checks[ch.Name] = ch
 		}
-		cases[c.Ref()] = checks
+		cases[ref] = checks
 	}
+	emptySuite := ""
 	for _, s := range saved.Suites {
 		if suitePlanned[s.Alias] < 1 {
-			return nil, fmt.Errorf("saved plan suite %q has no cases", s.Alias)
+			emptySuite = s.Alias
+			break
 		}
 	}
 	suites := make([]SuitePlan, 0, len(suitePlanned))
@@ -100,5 +178,6 @@ func readSavedPlan(folder *home.Folder) (*savedPlan, error) {
 		suites:       suites,
 		suitePlanned: suitePlanned,
 		totalTrials:  totalTrials,
+		emptySuite:   emptySuite,
 	}, nil
 }

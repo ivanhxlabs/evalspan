@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/ivanhxlabs/evalspan/internal/home"
@@ -120,6 +121,9 @@ func (o *Owner) log(r launchRecord) error {
 }
 
 func (o *Owner) Finish(evals []Evaluation, evalPlanned [][]SuitePlan) (Result, error) {
+	if len(evals) == 0 {
+		return Result{}, errors.New("at least one evaluation is required")
+	}
 	if len(evalPlanned) != len(evals) {
 		return Result{}, fmt.Errorf("planned counts (%d) do not match evaluations (%d)", len(evalPlanned), len(evals))
 	}
@@ -129,15 +133,44 @@ func (o *Owner) Finish(evals []Evaluation, evalPlanned [][]SuitePlan) (Result, e
 		if len(suites) == 0 {
 			return Result{}, fmt.Errorf("evaluation %d has no planned suites", i)
 		}
+		recBySuite := make(map[string]int, len(suites))
+		for _, t := range evals[i].Trials {
+			suite, ok := trialSuite(t.Case)
+			if !ok {
+				return Result{}, fmt.Errorf("evaluation %d has trial with invalid case %q", i, t.Case)
+			}
+			recBySuite[suite]++
+		}
+		seenSuites := make(map[string]bool, len(suites))
+		seenFolded := make(map[string]bool, len(suites))
+		prevSuite := ""
 		for _, sp := range suites {
 			if !plan.ValidName(sp.Suite) || sp.PlannedTrials < 1 {
 				return Result{}, fmt.Errorf("evaluation %d has invalid planned suite %q", i, sp.Suite)
 			}
+			folded := strings.ToLower(sp.Suite)
+			if seenSuites[sp.Suite] || seenFolded[folded] {
+				return Result{}, fmt.Errorf("evaluation %d has duplicate planned suite %q", i, sp.Suite)
+			}
+			if prevSuite != "" && sp.Suite < prevSuite {
+				return Result{}, fmt.Errorf("evaluation %d planned suites must be in alphabetical order (%q before %q)", i, sp.Suite, prevSuite)
+			}
+			if sp.PlannedTrials < recBySuite[sp.Suite] {
+				return Result{}, fmt.Errorf("evaluation %d suite %q planned trials (%d) cannot be fewer than recorded trials (%d)", i, sp.Suite, sp.PlannedTrials, recBySuite[sp.Suite])
+			}
 			if sp.PlannedTrials > math.MaxInt-evalTotals[i] || sp.PlannedTrials > math.MaxInt-planned {
 				return Result{}, fmt.Errorf("evaluation %d suite %q planned trial count overflows", i, sp.Suite)
 			}
+			seenSuites[sp.Suite] = true
+			seenFolded[folded] = true
+			prevSuite = sp.Suite
 			evalTotals[i] += sp.PlannedTrials
 			planned += sp.PlannedTrials
+		}
+		for suite := range recBySuite {
+			if !seenSuites[suite] {
+				return Result{}, fmt.Errorf("evaluation %d has trial from unlisted suite %q", i, suite)
+			}
 		}
 	}
 	r := Result{Batch: o.ID, Folder: o.folder.Dir, Format: FormatVersion, Status: "finished", Evaluations: evals}

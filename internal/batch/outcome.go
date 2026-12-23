@@ -852,6 +852,9 @@ func (r *Result) validateSavedSuites(evalPlanned []int, evalRecordedBySuite []ma
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, nil, err
 	}
+	if sp != nil && sp.emptySuite != "" {
+		return nil, nil, fmt.Errorf("saved plan suite %q has no cases", sp.emptySuite)
+	}
 	evalSuites := make([][]SuitePlan, len(r.Evaluations))
 	savedEvalSuites := make([][]SuiteSummary, len(r.Evaluations))
 	for i, e := range r.Evaluations {
@@ -875,8 +878,14 @@ func (r *Result) validateSavedSuites(evalPlanned []int, evalRecordedBySuite []ma
 			if prevSuite != "" && ss.Suite < prevSuite {
 				return nil, nil, fmt.Errorf("evaluation %q suites must be in alphabetical order (%q before %q)", e.Target, ss.Suite, prevSuite)
 			}
-			if sp != nil && sp.suitePlanned[ss.Suite] == 0 {
-				return nil, nil, fmt.Errorf("evaluation %q lists unknown suite %q not in saved plan", e.Target, ss.Suite)
+			if sp != nil {
+				wantPlanned, ok := sp.suitePlanned[ss.Suite]
+				if !ok {
+					return nil, nil, fmt.Errorf("evaluation %q lists unknown suite %q not in saved plan", e.Target, ss.Suite)
+				}
+				if ss.Counts.PlannedTrials != wantPlanned {
+					return nil, nil, fmt.Errorf(`evaluation %q suite %q "plannedTrials" (%d) does not match saved plan (%d)`, e.Target, ss.Suite, ss.Counts.PlannedTrials, wantPlanned)
+				}
 			}
 			seenSuites[ss.Suite] = true
 			seenFolded[folded] = true
@@ -929,18 +938,8 @@ func (r *Result) deriveLegacySuites(evalPlanned []int, evalRecordedBySuite []map
 			return nil, err
 		}
 		if sp != nil {
-			if len(sp.suites) == 1 {
-				only := sp.suites[0].Suite
-				for suite := range recBySuite {
-					if suite != only {
-						return nil, fmt.Errorf("evaluation %q has trial from suite %q not in saved plan", e.Target, suite)
-					}
-				}
-				evalSuites[i] = []SuitePlan{{Suite: only, PlannedTrials: evalPlanned[i]}}
-				continue
-			}
 			if sp.totalTrials != evalPlanned[i] {
-				return nil, fmt.Errorf(`evaluation %q has missing trials across multiple suites and saved plan total (%d) does not match evaluation "plannedTrials" (%d)`, e.Target, sp.totalTrials, evalPlanned[i])
+				return nil, fmt.Errorf(`evaluation %q saved plan total (%d) does not match evaluation "plannedTrials" (%d)`, e.Target, sp.totalTrials, evalPlanned[i])
 			}
 			for suite, count := range recBySuite {
 				plannedCount, ok := sp.suitePlanned[suite]
