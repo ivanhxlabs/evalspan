@@ -651,7 +651,10 @@ func (r *Result) validate(id string, folder *home.Folder) error {
 			attempt++
 			trials[t.Case]++
 			suite, ok := trialSuite(t.Case)
-			if !ok || t.Asked == "" || t.Trial != trials[t.Case] || t.Attempt != attempt || len(t.Findings) == 0 {
+			if !ok {
+				return fmt.Errorf("invalid case %q at attempt %d", t.Case, attempt)
+			}
+			if t.Asked == "" || t.Trial != trials[t.Case] || t.Attempt != attempt || len(t.Findings) == 0 {
 				return fmt.Errorf("invalid trial at attempt %d", attempt)
 			}
 			recordedBySuite[suite]++
@@ -870,7 +873,7 @@ func (r *Result) validateSavedSuites(evalPlanned []int, evalRecordedBySuite []ma
 				return nil, nil, fmt.Errorf("evaluation %q has duplicate suite %q", e.Target, ss.Suite)
 			}
 			if prevSuite != "" && ss.Suite < prevSuite {
-				return nil, nil, fmt.Errorf("evaluation %q suites must be in alphabetical order", e.Target)
+				return nil, nil, fmt.Errorf("evaluation %q suites must be in alphabetical order (%q before %q)", e.Target, ss.Suite, prevSuite)
 			}
 			if sp != nil && sp.suitePlanned[ss.Suite] == 0 {
 				return nil, nil, fmt.Errorf("evaluation %q lists unknown suite %q not in saved plan", e.Target, ss.Suite)

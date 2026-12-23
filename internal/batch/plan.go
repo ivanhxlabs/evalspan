@@ -37,17 +37,23 @@ func readSavedPlan(folder *home.Folder) (*savedPlan, error) {
 		return nil, fmt.Errorf("invalid saved plan: %w", err)
 	}
 	if saved.Trials != nil && *saved.Trials < 1 {
-		return nil, errors.New("invalid trials in saved plan")
+		return nil, fmt.Errorf(`saved plan "trials" (%d) must be at least 1`, *saved.Trials)
 	}
-	if len(saved.Suites) == 0 || len(saved.Cases) == 0 {
-		return nil, errors.New("saved plan must list suites and cases")
+	if len(saved.Suites) == 0 {
+		return nil, errors.New(`saved plan "suites" must not be empty`)
+	}
+	if len(saved.Cases) == 0 {
+		return nil, errors.New(`saved plan "cases" must not be empty`)
 	}
 	listedSuites := make(map[string]bool, len(saved.Suites))
 	foldedSuites := make(map[string]bool, len(saved.Suites))
 	for _, s := range saved.Suites {
+		if !plan.ValidName(s.Alias) {
+			return nil, fmt.Errorf("saved plan has invalid suite alias %q", s.Alias)
+		}
 		folded := strings.ToLower(s.Alias)
-		if !plan.ValidName(s.Alias) || listedSuites[s.Alias] || foldedSuites[folded] {
-			return nil, errors.New("invalid or duplicate suite in saved plan")
+		if listedSuites[s.Alias] || foldedSuites[folded] {
+			return nil, fmt.Errorf("saved plan has duplicate suite alias %q", s.Alias)
 		}
 		listedSuites[s.Alias] = true
 		foldedSuites[folded] = true
@@ -57,32 +63,32 @@ func readSavedPlan(folder *home.Folder) (*savedPlan, error) {
 	totalTrials := 0
 	for _, c := range saved.Cases {
 		if !listedSuites[c.Suite] {
-			return nil, errors.New("case references unknown suite in saved plan")
+			return nil, fmt.Errorf("saved plan case %q references unknown suite %q", c.Ref(), c.Suite)
 		}
 		if cases[c.Ref()] != nil {
-			return nil, errors.New("duplicate case in saved plan")
+			return nil, fmt.Errorf("saved plan has duplicate case %q", c.Ref())
 		}
 		trials := saved.TrialsFor(c.Case)
 		if trials < 1 {
-			return nil, errors.New("invalid trial count in saved plan")
+			return nil, fmt.Errorf("saved plan case %q has invalid trial count %d", c.Ref(), trials)
 		}
 		if trials > math.MaxInt-suitePlanned[c.Suite] || trials > math.MaxInt-totalTrials {
-			return nil, errors.New("planned trial count overflows in saved plan")
+			return nil, fmt.Errorf("saved plan case %q in suite %q overflows planned trial count", c.Ref(), c.Suite)
 		}
 		suitePlanned[c.Suite] += trials
 		totalTrials += trials
 		checks := make(map[string]savedCheck, len(c.Checks))
 		for _, ch := range c.Checks {
 			if _, ok := checks[ch.Name]; ok {
-				return nil, errors.New("duplicate check in saved plan")
+				return nil, fmt.Errorf("saved plan case %q has duplicate check %q", c.Ref(), ch.Name)
 			}
 			checks[ch.Name] = ch
 		}
 		cases[c.Ref()] = checks
 	}
-	for alias := range listedSuites {
-		if suitePlanned[alias] < 1 {
-			return nil, errors.New("saved plan has suite without cases")
+	for _, s := range saved.Suites {
+		if suitePlanned[s.Alias] < 1 {
+			return nil, fmt.Errorf("saved plan suite %q has no cases", s.Alias)
 		}
 	}
 	suites := make([]SuitePlan, 0, len(suitePlanned))

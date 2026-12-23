@@ -134,7 +134,7 @@ func (o *Owner) Finish(evals []Evaluation, evalPlanned [][]SuitePlan) (Result, e
 				return Result{}, fmt.Errorf("evaluation %d has invalid planned suite %q", i, sp.Suite)
 			}
 			if sp.PlannedTrials > math.MaxInt-evalTotals[i] || sp.PlannedTrials > math.MaxInt-planned {
-				return Result{}, errors.New("planned trial count overflows")
+				return Result{}, fmt.Errorf("evaluation %d suite %q planned trial count overflows", i, sp.Suite)
 			}
 			evalTotals[i] += sp.PlannedTrials
 			planned += sp.PlannedTrials
