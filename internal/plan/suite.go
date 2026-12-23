@@ -305,7 +305,7 @@ func readCheck(rc rawCheck, at string) (check.Check, error) {
 	weight := 1.0
 	if rc.Weight != nil {
 		if !check.ValidWeight(*rc.Weight) {
-			return fail(`"weight" must be a finite number greater than 0 and at most %g`, check.MaxWeight)
+			return fail(`"weight" must be a finite number between %g and %g`, check.MinWeight, check.MaxWeight)
 		}
 		weight = *rc.Weight
 	}

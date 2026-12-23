@@ -33,14 +33,17 @@ const (
 	Delegation Capability = "delegation"
 )
 
-const MaxWeight = 1e9
+const (
+	MinWeight = 1e-6
+	MaxWeight = 1e9
+)
 
 var Categories = []string{"correctness", "activation", "adherence", "authorization", "efficiency"}
 
 func ValidCategory(c string) bool { return slices.Contains(Categories, c) }
 
 func ValidWeight(w float64) bool {
-	return !math.IsNaN(w) && !math.IsInf(w, 0) && w > 0 && w <= MaxWeight
+	return !math.IsNaN(w) && !math.IsInf(w, 0) && w >= MinWeight && w <= MaxWeight
 }
 
 func normalizeWeight(w float64) float64 {

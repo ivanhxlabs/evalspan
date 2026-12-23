@@ -791,7 +791,14 @@ func formatFloat(v float64) string {
 }
 
 func formatRate(v float64) string {
-	return strconv.FormatFloat(math.Round(v*10000)/10000, 'f', -1, 64)
+	rounded := math.Round(v*10000) / 10000
+	if v < 1 && rounded == 1 {
+		return "<1"
+	}
+	if v > 0 && rounded == 0 {
+		return ">0"
+	}
+	return strconv.FormatFloat(rounded, 'f', -1, 64)
 }
 
 func count(n *int64) string {

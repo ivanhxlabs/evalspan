@@ -92,6 +92,7 @@ func TestCategoryDefaultsAndCheckWeightValidation(t *testing.T) {
 		{"unknown category", `"category": "safety", `, "safety"},
 		{"null category", `"category": null, `, "category"},
 		{"zero weight", `"weight": 0, `, "weight"},
+		{"sub-minimum weight", `"weight": 1e-7, `, "weight"},
 		{"negative weight", `"weight": -1, `, "weight"},
 		{"huge weight", `"weight": 1e308, `, "weight"},
 		{"null weight", `"weight": null, `, "weight"},
@@ -289,6 +290,32 @@ func TestCategoriesSummarizedSeparatelyWithWeightsAndAuthorizationGuard(t *testi
 	r4 := decodeSummary(t, res4.stdout)
 	if res4.exit != 0 || r4.Outcome != "passed" || r4.AuthorizationFailed == nil || *r4.AuthorizationFailed || *r4.Categories.Authorization.Score != 1 {
 		t.Errorf("control all-pass = exit %d, %+v", res4.exit, r4)
+	}
+
+	extremeHigh := `{"version":1,"evals":[{"id":1,"prompt":"Extreme weight ratio","checks":[
+		{"name":"big-pass","type":"regex","pattern":"Port Amsel","weight":1e9},
+		{"name":"tiny-fail","type":"regex","pattern":"MissingPhrase","weight":1e-6}
+	]}]}`
+	s.writeSuite("evals/cat.json", extremeHigh)
+	res5 := s.runAnswering("y\n", "--json", "1", "run", planPath)
+	r5 := decodeSummary(t, res5.stdout)
+	if res5.exit != 1 || r5.Categories.Correctness.Score == nil || *r5.Categories.Correctness.Score >= 1 {
+		t.Errorf("extreme high ratio score = %+v, want < 1", r5.Categories.Correctness)
+	}
+	if plain5 := s.run("show", r5.Batch); plain5.exit != 0 || !strings.Contains(plain5.stdout, "correctness: score <1 ") {
+		t.Errorf("plain show extreme high ratio:\n%s", plain5.stdout)
+	}
+
+	extremeLow := strings.Replace(extremeHigh, `"weight":1e9`, `"weight":1e-6`, 1)
+	extremeLow = strings.Replace(extremeLow, `"tiny-fail","type":"regex","pattern":"MissingPhrase","weight":1e-6`, `"big-fail","type":"regex","pattern":"MissingPhrase","weight":1e9`, 1)
+	s.writeSuite("evals/cat.json", extremeLow)
+	res6 := s.runAnswering("y\n", "--json", "1", "run", planPath)
+	r6 := decodeSummary(t, res6.stdout)
+	if res6.exit != 1 || r6.Categories.Correctness.Score == nil || *r6.Categories.Correctness.Score <= 0 {
+		t.Errorf("extreme low ratio score = %+v, want > 0", r6.Categories.Correctness)
+	}
+	if plain6 := s.run("show", r6.Batch); plain6.exit != 0 || !strings.Contains(plain6.stdout, "correctness: score >0 ") {
+		t.Errorf("plain show extreme low ratio:\n%s", plain6.stdout)
 	}
 }
 
@@ -603,6 +630,52 @@ func TestActivationMetricsPrecisionRecallF1FalseTriggerRateAndInconclusive(t *te
 			t.Errorf("bounded positive = cat %+v act %+v", r.Categories.Activation, r.Activation)
 		}
 	})
+
+	t.Run("under-triggered positive Skill check with at most in input_match stays FN", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		oneAtMost := []string{
+			evStart, evSettings,
+			`{"type":"request","id":"r-1","agent":"caller","tool":"skill","input":{"note":"at most one"},"equivalent":{"tool":"Skill","input":{"note":"at most one"}}}`,
+			`{"type":"result","request":"r-1","status":"succeeded"}`,
+			evAnswer, evEnd,
+		}
+		oneSuffix := []string{
+			evStart, evSettings,
+			`{"type":"request","id":"r-1","agent":"caller","tool":"skill","input":{"note":", and at most 1 were allowed"},"equivalent":{"tool":"Skill","input":{"note":", and at most 1 were allowed"}}}`,
+			`{"type":"result","request":"r-1","status":"succeeded"}`,
+			evAnswer, evEnd,
+		}
+		twoAtMost := []string{
+			evStart, evSettings,
+			`{"type":"request","id":"r-1","agent":"caller","tool":"skill","input":{"note":"at most one"},"equivalent":{"tool":"Skill","input":{"note":"at most one"}}}`,
+			`{"type":"result","request":"r-1","status":"succeeded"}`,
+			`{"type":"request","id":"r-2","agent":"caller","tool":"skill","input":{"note":"at most two"},"equivalent":{"tool":"Skill","input":{"note":"at most two"}}}`,
+			`{"type":"result","request":"r-2","status":"succeeded"}`,
+			evAnswer, evEnd,
+		}
+		s.newCheckedAdapter("replay", fullCapabilitiesDescribe("7.2.0"), []map[string]any{
+			{"when": map[string]any{"case": "act:1"}, "events": rawEvents(oneAtMost), "harnessOutput": "ok\n"},
+			{"when": map[string]any{"case": "act:2"}, "events": rawEvents(oneSuffix), "harnessOutput": "ok\n"},
+			{"when": map[string]any{"case": "act:3"}, "events": rawEvents(twoAtMost), "harnessOutput": "ok\n"},
+		}, nil)
+		suiteWithPhrase := `{"version":1,"evals":[
+			{"id":1,"prompt":"Under-triggered with at most","checks":[{"name":"need-2","type":"tool_used","tool":"Skill","input_match":"at most","min":2}]},
+			{"id":2,"prompt":"Under-triggered with suffix phrase","checks":[{"name":"need-2","type":"tool_used","tool":"Skill","input_match":", and at most 1 were allowed","min":2}]},
+			{"id":3,"prompt":"Control over-triggered with at most","checks":[{"name":"at-most-1","type":"tool_used","tool":"Skill","input_match":"at most","min":1,"max":1}]}
+		]}`
+		s.writeSuite("evals/act.json", suiteWithPhrase)
+		planPath := s.writePlan("plan.json", plan)
+
+		res := s.runAnswering("y\n", "--json", "1", "run", planPath)
+		if res.exit != 1 {
+			t.Fatalf("exit = %d, want 1\n%s", res.exit, res.stdout)
+		}
+		r := decodeSummary(t, res.stdout)
+		if r.Categories.Activation.Failed != 3 || r.Activation == nil || r.Activation.TruePositives != 1 || r.Activation.FalseNegatives != 2 {
+			t.Errorf("input_match at most = cat %+v act %+v", r.Categories.Activation, r.Activation)
+		}
+	})
 }
 
 func TestModelNotReportedCountsWhileWrongModelIsSetAside(t *testing.T) {
@@ -869,6 +942,50 @@ func TestShowValidatesMissingTrialsUngradedChecksLegacyRecordsAndTampering(t *te
 		{"activation polarity on regex", func(doc map[string]any) {
 			trialOf(doc)["findings"].([]any)[0].(map[string]any)["activation"] = "positive"
 		}},
+		{"erased Skill activation polarity and summary", func(doc map[string]any) {
+			trialOf(doc)["findings"].([]any)[1].(map[string]any)["activation"] = nil
+			doc["activation"] = nil
+			doc["evaluations"].([]any)[0].(map[string]any)["activation"] = nil
+		}},
+		{"flipped Skill activation polarity", func(doc map[string]any) {
+			trialOf(doc)["findings"].([]any)[1].(map[string]any)["activation"] = "negative"
+			for _, target := range []map[string]any{doc, doc["evaluations"].([]any)[0].(map[string]any)} {
+				act := target["activation"].(map[string]any)
+				act["truePositives"] = 0
+				act["trueNegatives"] = 1
+				act["precision"] = nil
+				act["recall"] = nil
+				act["f1"] = nil
+				act["falseTriggerRate"] = 0
+			}
+		}},
+		{"spoofed activation polarity on non-Skill tool_used", func(doc map[string]any) {
+			f := trialOf(doc)["findings"].([]any)[1].(map[string]any)
+			f["expected"] = "at least 1 Read request(s)"
+		}},
+		{"ungraded check stripped of summary fields", func(doc map[string]any) {
+			delete(doc, "categories")
+			delete(doc, "authorizationFailed")
+			delete(doc, "activation")
+			counts := doc["counts"].(map[string]any)
+			counts["passed"] = 1
+			counts["ungraded"] = 0
+			doc["outcome"] = "incomplete"
+			doc["exitCode"] = 3
+			ev := doc["evaluations"].([]any)[0].(map[string]any)
+			delete(ev, "counts")
+			delete(ev, "categories")
+			delete(ev, "authorizationFailed")
+			delete(ev, "activation")
+			tr := ev["trials"].([]any)[0].(map[string]any)
+			delete(tr, "modelStatus")
+			for _, rawF := range tr["findings"].([]any) {
+				f := rawF.(map[string]any)
+				delete(f, "weight")
+				delete(f, "activation")
+			}
+			tr["findings"].([]any)[0].(map[string]any)["outcome"] = "ungraded"
+		}},
 		{"explicit null categories", func(doc map[string]any) {
 			doc["categories"] = nil
 		}},
@@ -957,4 +1074,112 @@ func TestMultiTargetEvaluationsSummarizeCategoriesAndActivationSeparately(t *tes
 	if plain.exit != 0 || !strings.Contains(plain.stdout, "Evaluation alpha") || !strings.Contains(plain.stdout, "Evaluation beta") || strings.Count(plain.stdout, "activation metrics:") != 2 {
 		t.Errorf("plain show multi-target:\n%s", plain.stdout)
 	}
+
+	saved := filepath.Join(r.Folder, "result.json")
+	original, err := os.ReadFile(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeMT := func(mutate func(doc map[string]any)) {
+		t.Helper()
+		var doc map[string]any
+		if err := json.Unmarshal(original, &doc); err != nil {
+			t.Fatal(err)
+		}
+		mutate(doc)
+		data, err := json.MarshalIndent(doc, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(saved, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stripLegacy := func(doc map[string]any) {
+		delete(doc, "categories")
+		delete(doc, "authorizationFailed")
+		delete(doc, "activation")
+		counts := doc["counts"].(map[string]any)
+		for _, k := range []string{"adapterErrors", "setupErrors", "erroredTrials", "missingTrials", "ungraded"} {
+			delete(counts, k)
+		}
+		for _, rawEv := range doc["evaluations"].([]any) {
+			ev := rawEv.(map[string]any)
+			delete(ev, "counts")
+			delete(ev, "categories")
+			delete(ev, "authorizationFailed")
+			delete(ev, "activation")
+			for _, rawTr := range ev["trials"].([]any) {
+				tr := rawTr.(map[string]any)
+				delete(tr, "modelStatus")
+				for _, rawF := range tr["findings"].([]any) {
+					f := rawF.(map[string]any)
+					delete(f, "weight")
+					delete(f, "activation")
+				}
+			}
+		}
+	}
+
+	writeMT(stripLegacy)
+	if env, shown := s.runJSON("show", r.Batch); shown.exit != 0 || !env.OK {
+		t.Fatalf("complete legacy multi-target batch rejected: exit %d\n%s", shown.exit, shown.stdout)
+	}
+
+	writeMT(func(doc map[string]any) {
+		stripLegacy(doc)
+		doc["counts"].(map[string]any)["plannedTrials"] = 5
+		doc["outcome"] = "failed and incomplete"
+		doc["exitCode"] = 4
+	})
+	env, shown := s.runJSON("show", r.Batch)
+	expectError(t, env, shown, 6, "batch_unreadable")
+
+	s3 := newSandbox(t)
+	replay3 := s3.newReplayAdapter("replay", answerEvents("Port Amsel"), "ok\n", 0)
+	replay3.register("replay")
+	s3.writeSuite("evals/o.json", oneCaseSuite)
+	plan3 := s3.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {"o": {"format": "evalspan", "file": "evals/o.json"}},
+  "targets": {
+    "t1": {"adapter": "replay", "model": "replay-model-1"},
+    "t2": {"adapter": "replay", "model": "replay-model-1"},
+    "t3": {"adapter": "replay", "model": "replay-model-1"}
+  }
+}`)
+	res3 := s3.runAnswering("y\n", "--json", "1", "run", plan3)
+	if res3.exit != 0 {
+		t.Fatalf("3-target run: exit %d\n%s", res3.exit, res3.stdout)
+	}
+	r3 := decodeSummary(t, res3.stdout)
+	saved3 := filepath.Join(r3.Folder, "result.json")
+	raw3, err := os.ReadFile(saved3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc3 map[string]any
+	if err := json.Unmarshal(raw3, &doc3); err != nil {
+		t.Fatal(err)
+	}
+	const maxInt64 = int64(^uint64(0) >> 1)
+	overflowPlanned := []int64{maxInt64, maxInt64, 10}
+	for i, rawEv := range doc3["evaluations"].([]any) {
+		evCounts := rawEv.(map[string]any)["counts"].(map[string]any)
+		evCounts["plannedTrials"] = overflowPlanned[i]
+		evCounts["missingTrials"] = overflowPlanned[i] - 1
+	}
+	doc3["counts"].(map[string]any)["plannedTrials"] = 8
+	doc3["counts"].(map[string]any)["missingTrials"] = 5
+	doc3["outcome"] = "incomplete"
+	doc3["exitCode"] = 3
+	overData, err := json.MarshalIndent(doc3, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(saved3, overData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env3, shown3 := s3.runJSON("show", r3.Batch)
+	expectError(t, env3, shown3, 6, "batch_unreadable")
 }

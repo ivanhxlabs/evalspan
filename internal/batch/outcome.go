@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/ivanhxlabs/evalspan/internal/check"
@@ -101,6 +103,11 @@ func (cs *CategorySummaries) finish() {
 	for _, c := range []*CategorySummary{&cs.Correctness, &cs.Activation, &cs.Adherence, &cs.Authorization, &cs.Efficiency} {
 		if c.DecidedWeight > 0 {
 			s := c.PassedWeight / c.DecidedWeight
+			if c.Failed > 0 && s >= 1 {
+				s = math.Nextafter(1, 0)
+			} else if c.Passed > 0 && s <= 0 {
+				s = math.SmallestNonzeroFloat64
+			}
 			c.Score = &s
 		} else {
 			c.Score = nil
@@ -391,7 +398,7 @@ func summarizeTrials(trials []Trial, planned int) trialSummary {
 				}
 				if f.Activation != nil {
 					if *f.Activation == check.ActivationPositive {
-						if f.Matches != nil && *f.Matches > 0 && strings.Contains(f.Reason, "at most") {
+						if f.Matches != nil && *f.Matches > 0 && exceededMaxReason(f.Reason) {
 							act.TruePositives++
 						} else {
 							act.FalseNegatives++
@@ -642,7 +649,8 @@ func (r *Result) validate(id string) error {
 					return fmt.Errorf("invalid check weight at attempt %d", attempt)
 				}
 				if f.Activation != nil {
-					if (*f.Activation != check.ActivationPositive && *f.Activation != check.ActivationNegative) || f.Type != "tool_used" || f.Category != "activation" {
+					wantAct := expectedActivation(f)
+					if wantAct == "" || *f.Activation != wantAct {
 						return fmt.Errorf("invalid activation polarity at attempt %d", attempt)
 					}
 				}
@@ -660,6 +668,16 @@ func (r *Result) validate(id string) error {
 	for _, e := range r.Evaluations {
 		if e.Counts != nil || e.Categories != nil || e.AuthorizationFailed != nil || e.Activation != nil {
 			hasSummary = true
+		}
+		for _, t := range e.Trials {
+			if t.ModelStatus != nil {
+				hasSummary = true
+			}
+			for _, f := range t.Findings {
+				if f.Weight != nil || f.Activation != nil || f.Outcome == check.Ungraded {
+					hasSummary = true
+				}
+			}
 		}
 	}
 	evalPlanned := make([]int, len(r.Evaluations))
@@ -681,6 +699,8 @@ func (r *Result) validate(id string) error {
 				return fmt.Errorf(`evaluation %q is missing "authorizationFailed"`, e.Target)
 			case e.Counts.PlannedTrials < len(e.Trials):
 				return fmt.Errorf(`evaluation %q "plannedTrials" (%d) cannot be fewer than recorded trials (%d)`, e.Target, e.Counts.PlannedTrials, len(e.Trials))
+			case e.Counts.PlannedTrials > r.Counts.PlannedTrials-sumPlanned:
+				return fmt.Errorf(`evaluation "plannedTrials" sum exceeds batch "plannedTrials" (%d)`, r.Counts.PlannedTrials)
 			}
 			evalPlanned[i] = e.Counts.PlannedTrials
 			sumPlanned += e.Counts.PlannedTrials
@@ -698,12 +718,18 @@ func (r *Result) validate(id string) error {
 					if f.Weight == nil {
 						return fmt.Errorf(`missing check "weight" at attempt %d`, t.Attempt)
 					}
+					if wantAct := expectedActivation(f); wantAct != "" && f.Activation == nil {
+						return fmt.Errorf(`missing check "activation" at attempt %d`, t.Attempt)
+					}
 				}
 			}
 		}
 	} else {
 		if r.Counts.AdapterErrors != 0 || r.Counts.SetupErrors != 0 || r.Counts.ErroredTrials != 0 || r.Counts.MissingTrials != 0 || r.Counts.Ungraded != 0 {
 			return errors.New(`non-zero extended "counts" fields require "categories"`)
+		}
+		if len(r.Evaluations) > 1 && r.Counts.PlannedTrials != attempt {
+			return errors.New(`multi-target batch with missing trials requires per-evaluation "counts"`)
 		}
 		for i, e := range r.Evaluations {
 			evalPlanned[i] = len(e.Trials)
@@ -740,6 +766,62 @@ func (r *Result) validate(id string) error {
 		}
 	}
 	return nil
+}
+
+func exceededMaxReason(reason string) bool {
+	i := strings.LastIndex(reason, ", and at most ")
+	if i < 0 {
+		return false
+	}
+	num, ok := strings.CutSuffix(reason[i+len(", and at most "):], " were allowed")
+	if !ok || num == "" {
+		return false
+	}
+	for _, ch := range num {
+		if ch < '0' || ch > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func expectedActivation(f Finding) check.ActivationPolarity {
+	if f.Type != "tool_used" || f.Category != "activation" {
+		return ""
+	}
+	const skillReq = "Skill request"
+	hasSkillDesc := func(rest string) bool {
+		if !strings.HasPrefix(rest, skillReq) {
+			return false
+		}
+		tail := rest[len(skillReq):]
+		return tail == "" || strings.HasPrefix(tail, "(s)") || strings.HasPrefix(tail, " matching /") || strings.HasPrefix(tail, " with a succeeded result")
+	}
+	if rest, ok := strings.CutPrefix(f.Expected, "no "); ok && hasSkillDesc(rest) {
+		return check.ActivationNegative
+	}
+	for _, prefix := range []string{"at least ", "exactly "} {
+		if rest, ok := strings.CutPrefix(f.Expected, prefix); ok {
+			num, after, found := strings.Cut(rest, " ")
+			if !found || !hasSkillDesc(after) {
+				return ""
+			}
+			n, err := strconv.Atoi(num)
+			if err == nil && n >= 1 {
+				return check.ActivationPositive
+			}
+			return ""
+		}
+	}
+	if left, right, ok := strings.Cut(f.Expected, " to "); ok {
+		minN, err1 := strconv.Atoi(left)
+		maxStr, after, found := strings.Cut(right, " ")
+		maxN, err2 := strconv.Atoi(maxStr)
+		if err1 == nil && err2 == nil && found && minN >= 1 && maxN >= minN && hasSkillDesc(after) {
+			return check.ActivationPositive
+		}
+	}
+	return ""
 }
 
 func validPathList(names []string) bool {
