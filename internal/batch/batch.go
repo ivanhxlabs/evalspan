@@ -141,37 +141,15 @@ func (o *Owner) Finish(evals []Evaluation, evalPlanned [][]SuitePlan) (Result, e
 			}
 			recBySuite[suite]++
 		}
-		seenSuites := make(map[string]bool, len(suites))
-		seenFolded := make(map[string]bool, len(suites))
-		prevSuite := ""
-		for _, sp := range suites {
-			if !plan.ValidName(sp.Suite) || sp.PlannedTrials < 1 {
-				return Result{}, fmt.Errorf("evaluation %d has invalid planned suite %q", i, sp.Suite)
-			}
-			folded := strings.ToLower(sp.Suite)
-			if seenSuites[sp.Suite] || seenFolded[folded] {
-				return Result{}, fmt.Errorf("evaluation %d has duplicate planned suite %q", i, sp.Suite)
-			}
-			if prevSuite != "" && sp.Suite < prevSuite {
-				return Result{}, fmt.Errorf("evaluation %d planned suites must be in alphabetical order (%q before %q)", i, sp.Suite, prevSuite)
-			}
-			if sp.PlannedTrials < recBySuite[sp.Suite] {
-				return Result{}, fmt.Errorf("evaluation %d suite %q planned trials (%d) cannot be fewer than recorded trials (%d)", i, sp.Suite, sp.PlannedTrials, recBySuite[sp.Suite])
-			}
-			if sp.PlannedTrials > math.MaxInt-evalTotals[i] || sp.PlannedTrials > math.MaxInt-planned {
-				return Result{}, fmt.Errorf("evaluation %d suite %q planned trial count overflows", i, sp.Suite)
-			}
-			seenSuites[sp.Suite] = true
-			seenFolded[folded] = true
-			prevSuite = sp.Suite
-			evalTotals[i] += sp.PlannedTrials
-			planned += sp.PlannedTrials
+		total, err := checkSuitePlans(suites, recBySuite)
+		if err != nil {
+			return Result{}, fmt.Errorf("evaluation %d: %w", i, err)
 		}
-		for suite := range recBySuite {
-			if !seenSuites[suite] {
-				return Result{}, fmt.Errorf("evaluation %d has trial from unlisted suite %q", i, suite)
-			}
+		if total > math.MaxInt-planned {
+			return Result{}, fmt.Errorf("evaluation %d planned trial count overflows", i)
 		}
+		evalTotals[i] = total
+		planned += total
 	}
 	r := Result{Batch: o.ID, Folder: o.folder.Dir, Format: FormatVersion, Status: "finished", Evaluations: evals}
 	r.summarize(evalPlanned)
@@ -180,6 +158,43 @@ func (o *Owner) Finish(evals []Evaluation, evalPlanned [][]SuitePlan) (Result, e
 		return r, err
 	}
 	return r, o.folder.WriteFile("result.json", append(data, '\n'))
+}
+
+func checkSuitePlans(suites []SuitePlan, recorded map[string]int) (int, error) {
+	seen := make(map[string]bool, len(suites))
+	seenFolded := make(map[string]bool, len(suites))
+	prev := ""
+	total := 0
+	for _, sp := range suites {
+		if !plan.ValidName(sp.Suite) {
+			return 0, fmt.Errorf("invalid suite alias %q", sp.Suite)
+		}
+		folded := strings.ToLower(sp.Suite)
+		if seen[sp.Suite] || seenFolded[folded] {
+			return 0, fmt.Errorf("duplicate suite %q", sp.Suite)
+		}
+		if prev != "" && sp.Suite < prev {
+			return 0, fmt.Errorf("suites must be in alphabetical order (%q before %q)", sp.Suite, prev)
+		}
+		switch {
+		case sp.PlannedTrials < 1:
+			return 0, fmt.Errorf("suite %q planned trials must be at least 1", sp.Suite)
+		case sp.PlannedTrials < recorded[sp.Suite]:
+			return 0, fmt.Errorf("suite %q planned trials (%d) cannot be fewer than recorded trials (%d)", sp.Suite, sp.PlannedTrials, recorded[sp.Suite])
+		case sp.PlannedTrials > math.MaxInt-total:
+			return 0, fmt.Errorf("suite %q planned trial count overflows", sp.Suite)
+		}
+		seen[sp.Suite] = true
+		seenFolded[folded] = true
+		prev = sp.Suite
+		total += sp.PlannedTrials
+	}
+	for suite := range recorded {
+		if !seen[suite] {
+			return 0, fmt.Errorf("trial from unlisted suite %q", suite)
+		}
+	}
+	return total, nil
 }
 
 var ErrNotFound = errors.New("no such batch")

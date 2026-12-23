@@ -2384,6 +2384,15 @@ func TestShowLegacyPlanCompatibilityAndPlanMismatchTampering(t *testing.T) {
 	env, shown = s2.runJSON("show", r2.Batch)
 	expectError(t, env, shown, 6, "batch_unreadable")
 
+	if err := os.Remove(filepath.Join(r2.Folder, "plan.json")); err != nil {
+		t.Fatal(err)
+	}
+	env, shown = s2.runJSON("show", r2.Batch)
+	expectError(t, env, shown, 6, "batch_unreadable")
+	writeResult2(dropBeta2Honest)
+	env, shown = s2.runJSON("show", r2.Batch)
+	expectError(t, env, shown, 6, "batch_unreadable")
+
 	s3 := newSandbox(t)
 	replay3 := s3.newReplayAdapter("replay", answerEvents("Port Amsel"), "ok\n", 0)
 	replay3.register("replay")
@@ -2404,11 +2413,21 @@ func TestShowLegacyPlanCompatibilityAndPlanMismatchTampering(t *testing.T) {
 		t.Fatalf("run3: exit %d\n%s", res3.exit, res3.stdout)
 	}
 	r3 := decodeSummary(t, res3.stdout)
-	if err := os.Remove(filepath.Join(r3.Folder, "plan.json")); err != nil {
+	if env, shown := s3.runJSON("show", r3.Batch); shown.exit != 0 || !env.OK {
+		t.Fatalf("valid multi-suite batch with plan.json rejected: %s", shown.stdout)
+	}
+	planFile3 := filepath.Join(r3.Folder, "plan.json")
+	origPlan3, err := os.ReadFile(planFile3)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if env, shown := s3.runJSON("show", r3.Batch); shown.exit != 0 || !env.OK {
-		t.Fatalf("valid multi-suite batch without plan.json rejected: %s", shown.stdout)
+	if err := os.Remove(planFile3); err != nil {
+		t.Fatal(err)
+	}
+	env, shown = s3.runJSON("show", r3.Batch)
+	expectError(t, env, shown, 6, "batch_unreadable")
+	if err := os.WriteFile(planFile3, origPlan3, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	writeResult3 := savedResultWriter(t, r3.Folder)
 	writeResult3(func(doc map[string]any) {

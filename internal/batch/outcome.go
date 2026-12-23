@@ -507,9 +507,11 @@ func (r *Result) summarize(evalSuites [][]SuitePlan) {
 		r.Evaluations[i].Activation = es.activation
 		bySuite := make(map[string][]Trial, len(evalSuites[i]))
 		for _, t := range r.Evaluations[i].Trials {
-			if suite, ok := trialSuite(t.Case); ok {
-				bySuite[suite] = append(bySuite[suite], t)
+			suite, ok := trialSuite(t.Case)
+			if !ok {
+				panic(fmt.Sprintf("summarize: trial has invalid case %q", t.Case))
 			}
+			bySuite[suite] = append(bySuite[suite], t)
 		}
 		suites := make([]SuiteSummary, 0, len(evalSuites[i]))
 		for _, sp := range evalSuites[i] {
@@ -849,10 +851,10 @@ func (r *Result) validate(id string, folder *home.Folder) error {
 
 func (r *Result) validateSavedSuites(evalPlanned []int, evalRecordedBySuite []map[string]int, loadPlan func() (*savedPlan, error)) ([][]SuitePlan, [][]SuiteSummary, error) {
 	sp, err := loadPlan()
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, nil, err
+	if err != nil {
+		return nil, nil, fmt.Errorf(`saved "suites" require plan.json: %w`, err)
 	}
-	if sp != nil && sp.emptySuite != "" {
+	if sp.emptySuite != "" {
 		return nil, nil, fmt.Errorf("saved plan suite %q has no cases", sp.emptySuite)
 	}
 	evalSuites := make([][]SuitePlan, len(r.Evaluations))
@@ -862,59 +864,26 @@ func (r *Result) validateSavedSuites(evalPlanned []int, evalRecordedBySuite []ma
 			return nil, nil, fmt.Errorf(`evaluation %q "suites" cannot be empty`, e.Target)
 		}
 		savedEvalSuites[i] = slices.Clone(e.Suites)
-		seenSuites := make(map[string]bool, len(e.Suites))
-		seenFolded := make(map[string]bool, len(e.Suites))
-		prevSuite := ""
-		suiteSum := 0
 		plans := make([]SuitePlan, 0, len(e.Suites))
 		for _, ss := range e.Suites {
-			if !plan.ValidName(ss.Suite) {
-				return nil, nil, fmt.Errorf("evaluation %q has invalid suite alias %q", e.Target, ss.Suite)
+			wantPlanned, ok := sp.suitePlanned[ss.Suite]
+			if !ok {
+				return nil, nil, fmt.Errorf("evaluation %q lists unknown suite %q not in saved plan", e.Target, ss.Suite)
 			}
-			folded := strings.ToLower(ss.Suite)
-			if seenSuites[ss.Suite] || seenFolded[folded] {
-				return nil, nil, fmt.Errorf("evaluation %q has duplicate suite %q", e.Target, ss.Suite)
+			if ss.Counts.PlannedTrials != wantPlanned {
+				return nil, nil, fmt.Errorf(`evaluation %q suite %q "plannedTrials" (%d) does not match saved plan (%d)`, e.Target, ss.Suite, ss.Counts.PlannedTrials, wantPlanned)
 			}
-			if prevSuite != "" && ss.Suite < prevSuite {
-				return nil, nil, fmt.Errorf("evaluation %q suites must be in alphabetical order (%q before %q)", e.Target, ss.Suite, prevSuite)
-			}
-			if sp != nil {
-				wantPlanned, ok := sp.suitePlanned[ss.Suite]
-				if !ok {
-					return nil, nil, fmt.Errorf("evaluation %q lists unknown suite %q not in saved plan", e.Target, ss.Suite)
-				}
-				if ss.Counts.PlannedTrials != wantPlanned {
-					return nil, nil, fmt.Errorf(`evaluation %q suite %q "plannedTrials" (%d) does not match saved plan (%d)`, e.Target, ss.Suite, ss.Counts.PlannedTrials, wantPlanned)
-				}
-			}
-			seenSuites[ss.Suite] = true
-			seenFolded[folded] = true
-			prevSuite = ss.Suite
-			rec := evalRecordedBySuite[i][ss.Suite]
-			if sp == nil && rec == 0 {
-				return nil, nil, fmt.Errorf("evaluation %q lists unstarted suite %q without saved plan", e.Target, ss.Suite)
-			}
-			switch {
-			case ss.Counts.PlannedTrials < 1:
-				return nil, nil, fmt.Errorf(`evaluation %q suite %q "plannedTrials" must be at least 1`, e.Target, ss.Suite)
-			case ss.Counts.PlannedTrials < rec:
-				return nil, nil, fmt.Errorf(`evaluation %q suite %q "plannedTrials" (%d) cannot be fewer than recorded trials (%d)`, e.Target, ss.Suite, ss.Counts.PlannedTrials, rec)
-			case ss.Counts.PlannedTrials > evalPlanned[i]-suiteSum:
-				return nil, nil, fmt.Errorf(`evaluation %q suite "plannedTrials" sum exceeds evaluation "plannedTrials" (%d)`, e.Target, evalPlanned[i])
-			}
-			suiteSum += ss.Counts.PlannedTrials
 			plans = append(plans, SuitePlan{Suite: ss.Suite, PlannedTrials: ss.Counts.PlannedTrials})
 		}
-		if sp != nil && len(seenSuites) != len(sp.suites) {
+		suiteSum, err := checkSuitePlans(plans, evalRecordedBySuite[i])
+		if err != nil {
+			return nil, nil, fmt.Errorf("evaluation %q: %w", e.Target, err)
+		}
+		if len(plans) != len(sp.suites) {
 			return nil, nil, fmt.Errorf("evaluation %q suites do not match saved plan suites", e.Target)
 		}
 		if suiteSum != evalPlanned[i] {
 			return nil, nil, fmt.Errorf(`evaluation %q suite "plannedTrials" sum (%d) does not match evaluation "plannedTrials" (%d)`, e.Target, suiteSum, evalPlanned[i])
-		}
-		for suite := range evalRecordedBySuite[i] {
-			if !seenSuites[suite] {
-				return nil, nil, fmt.Errorf("evaluation %q has trial from unlisted suite %q", e.Target, suite)
-			}
 		}
 		evalSuites[i] = plans
 	}
