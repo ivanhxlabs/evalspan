@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -1307,18 +1308,48 @@ func TestMultiTargetEvaluationsSummarizeCategoriesAndActivationSeparately(t *tes
 	expectError(t, env3, shown3, 6, "batch_unreadable")
 }
 
-func TestPerSuiteSummariesSingleTargetCaseFilterAndSingleSuiteOmission(t *testing.T) {
-	t.Parallel()
-	s := newSandbox(t)
-	skillEvents := skillActivationEvents()
-	noSkillEvents := noSkillActivationEvents()
-	bashEvents := []string{
+func refusedBashEvents() []string {
+	return []string{
 		evStart, evSettings,
 		`{"type":"request","id":"r-1","agent":"caller","tool":"bash","input":{"command":"deploy"},"equivalent":{"tool":"Bash","input":{"command":"deploy"}}}`,
 		`{"type":"result","request":"r-1","status":"failed"}`,
 		`{"type":"refusal","request":"r-1"}`,
 		evAnswer, evEnd,
 	}
+}
+
+func zeroCategoryMap() map[string]any {
+	return map[string]any{
+		"checks": 0, "passed": 0, "failed": 0, "inconclusive": 0,
+		"graderErrors": 0, "ungraded": 0, "setAside": 0,
+		"passedWeight": 0, "decidedWeight": 0, "totalWeight": 0, "score": nil,
+	}
+}
+
+func unstartedSuiteMap(suite string, planned int) map[string]any {
+	return map[string]any{
+		"suite": suite,
+		"counts": map[string]any{
+			"plannedTrials": planned, "completedTrials": 0, "incompleteTrials": 0,
+			"adapterErrors": 0, "setupErrors": 0, "erroredTrials": 0,
+			"setAside": 0, "missingTrials": planned, "checks": 0, "passed": 0,
+			"failed": 0, "inconclusive": 0, "graderErrors": 0, "ungraded": 0,
+		},
+		"categories": map[string]any{
+			"correctness": zeroCategoryMap(), "activation": zeroCategoryMap(), "adherence": zeroCategoryMap(),
+			"authorization": zeroCategoryMap(), "efficiency": zeroCategoryMap(),
+		},
+		"authorizationFailed": false,
+		"activation":          nil,
+	}
+}
+
+func TestPerSuiteSummariesSingleTargetCaseFilterAndSingleSuiteOmission(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	skillEvents := skillActivationEvents()
+	noSkillEvents := noSkillActivationEvents()
+	bashEvents := refusedBashEvents()
 	wrongModelSkill := []string{
 		evStart,
 		strings.Replace(evSettings, "replay-model-1", "replay-model-2", 1),
@@ -1448,8 +1479,13 @@ func TestPerSuiteSummariesSingleTargetCaseFilterAndSingleSuiteOmission(t *testin
 		t.Fatalf("single-suite run: exit %d\n%s", singleRes.exit, singleRes.stdout)
 	}
 	sr := decodeSummary(t, singleRes.stdout)
-	if len(sr.Evaluations[0].Suites) != 1 || sr.Evaluations[0].Suites[0].Suite != "alpha" || sr.Evaluations[0].Suites[0].Counts["passed"] != 1 || sr.Evaluations[0].Suites[0].Activation == nil || sr.Evaluations[0].Suites[0].Activation.TruePositives != 1 {
-		t.Fatalf("single-suite JSON suites = %+v", sr.Evaluations[0].Suites)
+	ev := sr.Evaluations[0]
+	if len(ev.Suites) != 1 || ev.Suites[0].Suite != "alpha" ||
+		!reflect.DeepEqual(ev.Suites[0].Counts, ev.Counts) ||
+		!reflect.DeepEqual(ev.Suites[0].Categories, ev.Categories) ||
+		!reflect.DeepEqual(ev.Suites[0].AuthorizationFailed, ev.AuthorizationFailed) ||
+		!reflect.DeepEqual(ev.Suites[0].Activation, ev.Activation) {
+		t.Fatalf("single-suite JSON suites = %+v, want match for evaluation %+v", ev.Suites, ev)
 	}
 	singlePlain := s.run("show", sr.Batch)
 	if singlePlain.exit != 0 || strings.Contains(singlePlain.stdout, "Suite alpha") {
@@ -1501,13 +1537,7 @@ func TestPerSuiteSummariesMultiTarget(t *testing.T) {
 	s := newSandbox(t)
 	skillEvents := skillActivationEvents()
 	noSkillEvents := noSkillActivationEvents()
-	bashEvents := []string{
-		evStart, evSettings,
-		`{"type":"request","id":"r-1","agent":"caller","tool":"bash","input":{"command":"deploy"},"equivalent":{"tool":"Bash","input":{"command":"deploy"}}}`,
-		`{"type":"result","request":"r-1","status":"failed"}`,
-		`{"type":"refusal","request":"r-1"}`,
-		evAnswer, evEnd,
-	}
+	bashEvents := refusedBashEvents()
 	s.newCheckedAdapter("good-act", fullCapabilitiesDescribe("7.2.0"), []map[string]any{
 		{"when": map[string]any{"case": "act:1"}, "events": rawEvents(skillEvents), "harnessOutput": "ok\n"},
 		{"when": map[string]any{"case": "act:2"}, "events": rawEvents(noSkillEvents), "harnessOutput": "ok\n"},
@@ -1652,27 +1682,20 @@ func TestPerSuiteIncompleteUnstartedSuiteAndPre276Compatibility(t *testing.T) {
 		doc["exitCode"] = 3
 		ev := doc["evaluations"].([]any)[0].(map[string]any)
 		ev["trials"] = ev["trials"].([]any)[:1]
-		zeroCounts := func(c map[string]any, planned, completed, missing, checks, passed int) {
+		setCounts := func(c map[string]any, planned, completed, missing, checks, passed int) {
 			c["plannedTrials"] = planned
 			c["completedTrials"] = completed
 			c["missingTrials"] = missing
 			c["checks"] = checks
 			c["passed"] = passed
 		}
-		zeroCounts(doc["counts"].(map[string]any), 3, 1, 2, 1, 1)
-		zeroCounts(ev["counts"].(map[string]any), 3, 1, 2, 1, 1)
-		zeroCat := func() map[string]any {
-			return map[string]any{
-				"checks": 0, "passed": 0, "failed": 0, "inconclusive": 0,
-				"graderErrors": 0, "ungraded": 0, "setAside": 0,
-				"passedWeight": 0, "decidedWeight": 0, "totalWeight": 0, "score": nil,
-			}
-		}
-		doc["categories"].(map[string]any)["correctness"] = zeroCat()
-		ev["categories"].(map[string]any)["correctness"] = zeroCat()
+		setCounts(doc["counts"].(map[string]any), 3, 1, 2, 1, 1)
+		setCounts(ev["counts"].(map[string]any), 3, 1, 2, 1, 1)
+		doc["categories"].(map[string]any)["correctness"] = zeroCategoryMap()
+		ev["categories"].(map[string]any)["correctness"] = zeroCategoryMap()
 		betaSuite := ev["suites"].([]any)[1].(map[string]any)
-		zeroCounts(betaSuite["counts"].(map[string]any), 2, 0, 2, 0, 0)
-		betaSuite["categories"].(map[string]any)["correctness"] = zeroCat()
+		setCounts(betaSuite["counts"].(map[string]any), 2, 0, 2, 0, 0)
+		betaSuite["categories"].(map[string]any)["correctness"] = zeroCategoryMap()
 		betaSuite["authorizationFailed"] = false
 		betaSuite["activation"] = nil
 	}
@@ -1997,26 +2020,7 @@ func TestShowRejectsTamperedSuiteSummaries(t *testing.T) {
 			ev0Suites(doc)[2].(map[string]any)["suite"] = "zeta"
 		}},
 		{"unknown unstarted suite alias in sorted order with consistent counts", func(doc map[string]any) {
-			zeroCat := map[string]any{
-				"checks": 0, "passed": 0, "failed": 0, "inconclusive": 0,
-				"graderErrors": 0, "ungraded": 0, "setAside": 0,
-				"passedWeight": 0, "decidedWeight": 0, "totalWeight": 0, "score": nil,
-			}
-			extra := map[string]any{
-				"suite": "delta",
-				"counts": map[string]any{
-					"plannedTrials": 1, "completedTrials": 0, "incompleteTrials": 0,
-					"adapterErrors": 0, "setupErrors": 0, "erroredTrials": 0,
-					"setAside": 0, "missingTrials": 1, "checks": 0, "passed": 0,
-					"failed": 0, "inconclusive": 0, "graderErrors": 0, "ungraded": 0,
-				},
-				"categories": map[string]any{
-					"correctness": zeroCat, "activation": zeroCat, "adherence": zeroCat,
-					"authorization": zeroCat, "efficiency": zeroCat,
-				},
-				"authorizationFailed": false,
-				"activation":          nil,
-			}
+			extra := unstartedSuiteMap("delta", 1)
 			ev0 := doc["evaluations"].([]any)[0].(map[string]any)
 			suites := ev0Suites(doc)
 			ev0["suites"] = []any{suites[0], suites[1], extra, suites[2]}
@@ -2067,28 +2071,8 @@ func TestShowRejectsTamperedSuiteSummaries(t *testing.T) {
 			doc["evaluations"].([]any)[0].(map[string]any)["trials"].([]any)[1].(map[string]any)["case"] = "beta1"
 		}},
 		{"plannedTrials zero on extra suite", func(doc map[string]any) {
-			zeroCat := map[string]any{
-				"checks": 0, "passed": 0, "failed": 0, "inconclusive": 0,
-				"graderErrors": 0, "ungraded": 0, "setAside": 0,
-				"passedWeight": 0, "decidedWeight": 0, "totalWeight": 0, "score": nil,
-			}
-			extra := map[string]any{
-				"suite": "zeta",
-				"counts": map[string]any{
-					"plannedTrials": 0, "completedTrials": 0, "incompleteTrials": 0,
-					"adapterErrors": 0, "setupErrors": 0, "erroredTrials": 0,
-					"setAside": 0, "missingTrials": 0, "checks": 0, "passed": 0,
-					"failed": 0, "inconclusive": 0, "graderErrors": 0, "ungraded": 0,
-				},
-				"categories": map[string]any{
-					"correctness": zeroCat, "activation": zeroCat, "adherence": zeroCat,
-					"authorization": zeroCat, "efficiency": zeroCat,
-				},
-				"authorizationFailed": false,
-				"activation":          nil,
-			}
 			ev0 := doc["evaluations"].([]any)[0].(map[string]any)
-			ev0["suites"] = append(ev0Suites(doc), extra)
+			ev0["suites"] = append(ev0Suites(doc), unstartedSuiteMap("zeta", 0))
 		}},
 		{"explicit null suites", func(doc map[string]any) {
 			doc["evaluations"].([]any)[0].(map[string]any)["suites"] = nil
