@@ -4,13 +4,16 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"math"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/ivanhxlabs/evalspan/internal/check"
 	"github.com/ivanhxlabs/evalspan/internal/events"
 	"github.com/ivanhxlabs/evalspan/internal/home"
+	"github.com/ivanhxlabs/evalspan/internal/plan"
 	"github.com/ivanhxlabs/evalspan/internal/usage"
 )
 
@@ -252,6 +255,30 @@ func (e Evaluation) Summary() (Summary, bool) {
 	}, true
 }
 
+type SuitePlan struct {
+	Suite         string
+	PlannedTrials int
+}
+
+type SuiteSummary struct {
+	Suite               string             `json:"suite"`
+	Counts              Counts             `json:"counts"`
+	Categories          CategorySummaries  `json:"categories"`
+	AuthorizationFailed bool               `json:"authorizationFailed"`
+	Activation          *ActivationSummary `json:"activation"`
+}
+
+func (s SuiteSummary) Summary() Summary {
+	cats := s.Categories
+	authFailed := s.AuthorizationFailed
+	return Summary{
+		Counts:              s.Counts,
+		Categories:          &cats,
+		AuthorizationFailed: &authFailed,
+		Activation:          s.Activation,
+	}
+}
+
 type Evaluation struct {
 	Target              string             `json:"target"`
 	Adapter             string             `json:"adapter"`
@@ -260,6 +287,7 @@ type Evaluation struct {
 	Categories          *CategorySummaries `json:"categories" group:"summary" nullable:"no"`
 	AuthorizationFailed *bool              `json:"authorizationFailed" group:"summary" nullable:"no"`
 	Activation          *ActivationSummary `json:"activation" group:"summary"`
+	Suites              []SuiteSummary     `json:"suites" group:"suites" nullable:"no"`
 	Trials              []Trial            `json:"trials"`
 }
 
@@ -455,14 +483,48 @@ func summarizeTrials(trials []Trial, planned int) trialSummary {
 	}
 }
 
-func (r *Result) summarize(planned int, evalPlanned []int) {
+func trialSuite(caseRef string) (string, bool) {
+	suite, id, ok := strings.Cut(caseRef, ":")
+	if !ok || !plan.ValidName(suite) || id == "" {
+		return "", false
+	}
+	return suite, true
+}
+
+func (r *Result) summarize(evalSuites [][]SuitePlan) {
 	var allTrials []Trial
+	planned := 0
 	for i := range r.Evaluations {
-		es := summarizeTrials(r.Evaluations[i].Trials, evalPlanned[i])
+		evalTotal := 0
+		for _, sp := range evalSuites[i] {
+			evalTotal += sp.PlannedTrials
+		}
+		planned += evalTotal
+		es := summarizeTrials(r.Evaluations[i].Trials, evalTotal)
 		r.Evaluations[i].Counts = &es.counts
 		r.Evaluations[i].Categories = &es.categories
 		r.Evaluations[i].AuthorizationFailed = &es.authFailed
 		r.Evaluations[i].Activation = es.activation
+		bySuite := make(map[string][]Trial, len(evalSuites[i]))
+		for _, t := range r.Evaluations[i].Trials {
+			suite, ok := trialSuite(t.Case)
+			if !ok {
+				panic(fmt.Sprintf("summarize: trial has invalid case %q", t.Case))
+			}
+			bySuite[suite] = append(bySuite[suite], t)
+		}
+		suites := make([]SuiteSummary, 0, len(evalSuites[i]))
+		for _, sp := range evalSuites[i] {
+			ss := summarizeTrials(bySuite[sp.Suite], sp.PlannedTrials)
+			suites = append(suites, SuiteSummary{
+				Suite:               sp.Suite,
+				Counts:              ss.counts,
+				Categories:          ss.categories,
+				AuthorizationFailed: ss.authFailed,
+				Activation:          ss.activation,
+			})
+		}
+		r.Evaluations[i].Suites = suites
 		allTrials = append(allTrials, r.Evaluations[i].Trials...)
 	}
 	bs := summarizeTrials(allTrials, planned)
@@ -562,22 +624,42 @@ func (r *Result) validate(id string, folder *home.Folder) error {
 		return errors.New("unexpected activationUnknown in saved result")
 	}
 	hasSummary := r.Categories != nil
-	var savedChecks map[string]map[string]savedCheck
+	hasSuites := r.Evaluations[0].Suites != nil
+	if hasSuites && !hasSummary {
+		return errors.New(`saved "suites" requires summary fields`)
+	}
+	var cachedPlan *savedPlan
+	var planErr error
+	planLoaded := false
+	loadPlan := func() (*savedPlan, error) {
+		if !planLoaded {
+			cachedPlan, planErr = readSavedPlan(folder)
+			planLoaded = true
+		}
+		return cachedPlan, planErr
+	}
+	evalRecordedBySuite := make([]map[string]int, len(r.Evaluations))
 	targets := map[string]bool{}
 	attempt := 0
-	for _, e := range r.Evaluations {
+	for evalIdx, e := range r.Evaluations {
 		if e.Target == "" || targets[e.Target] || e.Adapter == "" || e.Model == "" || len(e.Trials) == 0 {
 			return errors.New("invalid or duplicate evaluation")
 		}
 		targets[e.Target] = true
+		recordedBySuite := map[string]int{}
 		trials := map[string]int{}
 		for i := range e.Trials {
 			t := &e.Trials[i]
 			attempt++
 			trials[t.Case]++
-			if t.Case == "" || t.Asked == "" || t.Trial != trials[t.Case] || t.Attempt != attempt || len(t.Findings) == 0 {
+			suite, ok := trialSuite(t.Case)
+			if !ok {
+				return fmt.Errorf("invalid case %q at attempt %d", t.Case, attempt)
+			}
+			if t.Asked == "" || t.Trial != trials[t.Case] || t.Attempt != attempt || len(t.Findings) == 0 {
 				return fmt.Errorf("invalid trial at attempt %d", attempt)
 			}
+			recordedBySuite[suite]++
 			for kind, count := range t.Events {
 				if kind == "" || count < 1 {
 					return fmt.Errorf("invalid event count at attempt %d", attempt)
@@ -671,22 +753,20 @@ func (r *Result) validate(id string, folder *home.Folder) error {
 				if f.Type != "tool_used" || f.Category != "activation" || r.ActivationUnknown != "" {
 					continue
 				}
-				if savedChecks == nil {
-					var err error
-					savedChecks, err = readSavedChecks(folder)
-					if !hasSummary && errors.Is(err, fs.ErrNotExist) {
-						r.ActivationUnknown = "the legacy batch has no saved plan to identify Skill checks"
-						continue
-					}
-					if err != nil {
-						return err
-					}
+				sp, err := loadPlan()
+				if !hasSummary && errors.Is(err, fs.ErrNotExist) {
+					r.ActivationUnknown = "the legacy batch has no saved plan to identify Skill checks"
+					continue
 				}
-				if err := f.validateActivation(savedChecks[t.Case][f.Check], t.Events["request"], hasSummary); err != nil {
+				if err != nil {
+					return err
+				}
+				if err := f.validateActivation(sp.checks[t.Case][f.Check], t.Events["request"], hasSummary); err != nil {
 					return fmt.Errorf("check %q at attempt %d: %w", f.Check, attempt, err)
 				}
 			}
 		}
+		evalRecordedBySuite[evalIdx] = recordedBySuite
 	}
 	if r.Counts.PlannedTrials < attempt {
 		return errors.New("planned trials cannot be fewer than recorded trials")
@@ -718,6 +798,18 @@ func (r *Result) validate(id string, folder *home.Folder) error {
 			evalPlanned[0] = r.Counts.PlannedTrials
 		}
 	}
+	var evalSuites [][]SuitePlan
+	var savedEvalSuites [][]SuiteSummary
+	var err error
+	if hasSuites {
+		evalSuites, savedEvalSuites, err = r.validateSavedSuites(evalPlanned, evalRecordedBySuite, loadPlan)
+	} else {
+		evalSuites, err = r.deriveLegacySuites(evalPlanned, evalRecordedBySuite, loadPlan)
+	}
+	if err != nil {
+		return err
+	}
+
 	savedBatch := r.Summary()
 	savedOutcome, savedExit := r.Outcome, r.ExitCode
 	savedEvals := make([]Summary, len(r.Evaluations))
@@ -727,7 +819,7 @@ func (r *Result) validate(id string, folder *home.Folder) error {
 		}
 	}
 
-	r.summarize(r.Counts.PlannedTrials, evalPlanned)
+	r.summarize(evalSuites)
 	if savedOutcome != r.Outcome || savedExit != r.ExitCode {
 		return errors.New("summary doesn't match the saved trials")
 	}
@@ -744,8 +836,98 @@ func (r *Result) validate(id string, folder *home.Folder) error {
 		if savedEvals[i].Counts != *e.Counts || !equalCategorySummaries(savedEvals[i].Categories, e.Categories) || !equalPtr(savedEvals[i].AuthorizationFailed, e.AuthorizationFailed) || !equalActivationSummary(savedEvals[i].Activation, e.Activation) {
 			return fmt.Errorf("evaluation %q summary doesn't match the saved trials", e.Target)
 		}
+		if !hasSuites {
+			continue
+		}
+		for j, got := range e.Suites {
+			saved := savedEvalSuites[i][j]
+			if saved.Suite != got.Suite || saved.Counts != got.Counts || !equalCategorySummaries(&saved.Categories, &got.Categories) || saved.AuthorizationFailed != got.AuthorizationFailed || !equalActivationSummary(saved.Activation, got.Activation) {
+				return fmt.Errorf("evaluation %q suite %q summary doesn't match the saved trials", e.Target, got.Suite)
+			}
+		}
 	}
 	return nil
+}
+
+func (r *Result) validateSavedSuites(evalPlanned []int, evalRecordedBySuite []map[string]int, loadPlan func() (*savedPlan, error)) ([][]SuitePlan, [][]SuiteSummary, error) {
+	sp, err := loadPlan()
+	if err != nil {
+		return nil, nil, fmt.Errorf(`saved "suites" require plan.json: %w`, err)
+	}
+	if sp.emptySuite != "" {
+		return nil, nil, fmt.Errorf("saved plan suite %q has no cases", sp.emptySuite)
+	}
+	evalSuites := make([][]SuitePlan, len(r.Evaluations))
+	savedEvalSuites := make([][]SuiteSummary, len(r.Evaluations))
+	for i, e := range r.Evaluations {
+		if len(e.Suites) == 0 {
+			return nil, nil, fmt.Errorf(`evaluation %q "suites" cannot be empty`, e.Target)
+		}
+		savedEvalSuites[i] = slices.Clone(e.Suites)
+		plans := make([]SuitePlan, 0, len(e.Suites))
+		for _, ss := range e.Suites {
+			wantPlanned, ok := sp.suitePlanned[ss.Suite]
+			if !ok {
+				return nil, nil, fmt.Errorf("evaluation %q lists unknown suite %q not in saved plan", e.Target, ss.Suite)
+			}
+			if ss.Counts.PlannedTrials != wantPlanned {
+				return nil, nil, fmt.Errorf(`evaluation %q suite %q "plannedTrials" (%d) does not match saved plan (%d)`, e.Target, ss.Suite, ss.Counts.PlannedTrials, wantPlanned)
+			}
+			plans = append(plans, SuitePlan{Suite: ss.Suite, PlannedTrials: ss.Counts.PlannedTrials})
+		}
+		suiteSum, err := checkSuitePlans(plans, evalRecordedBySuite[i])
+		if err != nil {
+			return nil, nil, fmt.Errorf("evaluation %q: %w", e.Target, err)
+		}
+		if len(plans) != len(sp.suites) {
+			return nil, nil, fmt.Errorf("evaluation %q suites do not match saved plan suites", e.Target)
+		}
+		if suiteSum != evalPlanned[i] {
+			return nil, nil, fmt.Errorf(`evaluation %q suite "plannedTrials" sum (%d) does not match evaluation "plannedTrials" (%d)`, e.Target, suiteSum, evalPlanned[i])
+		}
+		evalSuites[i] = plans
+	}
+	return evalSuites, savedEvalSuites, nil
+}
+
+func (r *Result) deriveLegacySuites(evalPlanned []int, evalRecordedBySuite []map[string]int, loadPlan func() (*savedPlan, error)) ([][]SuitePlan, error) {
+	evalSuites := make([][]SuitePlan, len(r.Evaluations))
+	for i, e := range r.Evaluations {
+		recBySuite := evalRecordedBySuite[i]
+		if evalPlanned[i] == len(e.Trials) {
+			plans := make([]SuitePlan, 0, len(recBySuite))
+			for _, alias := range slices.Sorted(maps.Keys(recBySuite)) {
+				plans = append(plans, SuitePlan{Suite: alias, PlannedTrials: recBySuite[alias]})
+			}
+			evalSuites[i] = plans
+			continue
+		}
+		sp, err := loadPlan()
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+		if sp != nil {
+			if sp.totalTrials != evalPlanned[i] {
+				return nil, fmt.Errorf(`evaluation %q saved plan total (%d) does not match evaluation "plannedTrials" (%d)`, e.Target, sp.totalTrials, evalPlanned[i])
+			}
+			for suite, count := range recBySuite {
+				plannedCount, ok := sp.suitePlanned[suite]
+				if !ok || count > plannedCount {
+					return nil, fmt.Errorf("evaluation %q recorded trials for suite %q do not match saved plan", e.Target, suite)
+				}
+			}
+			evalSuites[i] = sp.suites
+			continue
+		}
+		if len(recBySuite) == 1 {
+			for alias := range recBySuite {
+				evalSuites[i] = []SuitePlan{{Suite: alias, PlannedTrials: evalPlanned[i]}}
+			}
+			continue
+		}
+		return nil, fmt.Errorf(`evaluation %q has missing trials across multiple suites without saved "suites" or plan.json`, e.Target)
+	}
+	return evalSuites, nil
 }
 
 func validPathList(names []string) bool {

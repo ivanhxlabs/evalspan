@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -143,6 +144,14 @@ type activationSummary struct {
 	FalseTriggerRate *float64 `json:"falseTriggerRate"`
 }
 
+type suiteSummary struct {
+	Suite               string             `json:"suite"`
+	Counts              map[string]int     `json:"counts"`
+	Categories          *categorySummaries `json:"categories"`
+	AuthorizationFailed *bool              `json:"authorizationFailed"`
+	Activation          *activationSummary `json:"activation"`
+}
+
 type summaryResult struct {
 	Batch               string             `json:"batch"`
 	Folder              string             `json:"folder"`
@@ -159,6 +168,7 @@ type summaryResult struct {
 		Categories          *categorySummaries `json:"categories"`
 		AuthorizationFailed *bool              `json:"authorizationFailed"`
 		Activation          *activationSummary `json:"activation"`
+		Suites              []suiteSummary     `json:"suites"`
 		Trials              []struct {
 			resultTrial
 			ModelStatus *string `json:"modelStatus"`
@@ -894,6 +904,7 @@ func makeLegacyResult(doc map[string]any) {
 		delete(ev, "categories")
 		delete(ev, "authorizationFailed")
 		delete(ev, "activation")
+		delete(ev, "suites")
 		for _, rawTr := range ev["trials"].([]any) {
 			tr := rawTr.(map[string]any)
 			delete(tr, "modelStatus")
@@ -966,6 +977,26 @@ func TestShowValidatesMissingTrialsUngradedChecksLegacyRecordsAndTampering(t *te
 	}
 	r := decodeSummary(t, res.stdout)
 	writeDoc := savedResultWriter(t, r.Folder)
+	planFile := filepath.Join(r.Folder, "plan.json")
+	origPlan, err := os.ReadFile(planFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writePlanDoc := func(mutate func(map[string]any)) {
+		t.Helper()
+		var doc map[string]any
+		if err := json.Unmarshal(origPlan, &doc); err != nil {
+			t.Fatal(err)
+		}
+		mutate(doc)
+		data, err := json.MarshalIndent(doc, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(planFile, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	writeDoc(func(doc map[string]any) {
 		doc["outcome"] = "incomplete"
@@ -973,11 +1004,20 @@ func TestShowValidatesMissingTrialsUngradedChecksLegacyRecordsAndTampering(t *te
 		counts := doc["counts"].(map[string]any)
 		counts["plannedTrials"] = 2
 		counts["missingTrials"] = 1
-		evCounts := doc["evaluations"].([]any)[0].(map[string]any)["counts"].(map[string]any)
+		ev := doc["evaluations"].([]any)[0].(map[string]any)
+		evCounts := ev["counts"].(map[string]any)
 		evCounts["plannedTrials"] = 2
 		evCounts["missingTrials"] = 1
+		suiteCounts := ev["suites"].([]any)[0].(map[string]any)["counts"].(map[string]any)
+		suiteCounts["plannedTrials"] = 2
+		suiteCounts["missingTrials"] = 1
 	})
 	env, shown := s.runJSON("show", r.Batch)
+	expectError(t, env, shown, 6, "batch_unreadable")
+	writePlanDoc(func(doc map[string]any) {
+		doc["trials"] = 2
+	})
+	env, shown = s.runJSON("show", r.Batch)
 	if shown.exit != 0 || !env.OK {
 		t.Fatalf("missing trial batch rejected: exit %d\n%s", shown.exit, shown.stdout)
 	}
@@ -987,6 +1027,9 @@ func TestShowValidatesMissingTrialsUngradedChecksLegacyRecordsAndTampering(t *te
 	}
 	if plain := s.run("show", r.Batch); plain.exit != 0 || !strings.Contains(plain.stdout, "1 missing") {
 		t.Errorf("plain show missing trial:\n%s", plain.stdout)
+	}
+	if err := os.WriteFile(planFile, origPlan, 0o600); err != nil {
+		t.Fatal(err)
 	}
 
 	writeDoc(func(doc map[string]any) {
@@ -1012,6 +1055,16 @@ func TestShowValidatesMissingTrialsUngradedChecksLegacyRecordsAndTampering(t *te
 		evCorr["passedWeight"] = 0
 		evCorr["decidedWeight"] = 0
 		evCorr["score"] = nil
+		suite := ev["suites"].([]any)[0].(map[string]any)
+		suiteCounts := suite["counts"].(map[string]any)
+		suiteCounts["passed"] = 1
+		suiteCounts["ungraded"] = 1
+		suiteCorr := suite["categories"].(map[string]any)["correctness"].(map[string]any)
+		suiteCorr["passed"] = 0
+		suiteCorr["ungraded"] = 1
+		suiteCorr["passedWeight"] = 0
+		suiteCorr["decidedWeight"] = 0
+		suiteCorr["score"] = nil
 		finding := ev["trials"].([]any)[0].(map[string]any)["findings"].([]any)[0].(map[string]any)
 		finding["outcome"] = "ungraded"
 	})
@@ -1040,7 +1093,6 @@ func TestShowValidatesMissingTrialsUngradedChecksLegacyRecordsAndTampering(t *te
 	if tr.ModelStatus == nil || *tr.ModelStatus != "matched" || tr.Findings[1].Activation == nil || *tr.Findings[1].Activation != "positive" || sr.Activation == nil || sr.Activation.TruePositives != 1 || sr.ActivationUnknown != "" {
 		t.Errorf("legacy model or activation not recovered: %s", shown.stdout)
 	}
-	planFile := filepath.Join(r.Folder, "plan.json")
 	if err := os.Rename(planFile, planFile+".saved"); err != nil {
 		t.Fatal(err)
 	}
@@ -1110,11 +1162,14 @@ func TestShowValidatesMissingTrialsUngradedChecksLegacyRecordsAndTampering(t *te
 		{"erased Skill activation polarity and summary", func(doc map[string]any) {
 			trialOf(doc)["findings"].([]any)[1].(map[string]any)["activation"] = nil
 			doc["activation"] = nil
-			doc["evaluations"].([]any)[0].(map[string]any)["activation"] = nil
+			ev := doc["evaluations"].([]any)[0].(map[string]any)
+			ev["activation"] = nil
+			ev["suites"].([]any)[0].(map[string]any)["activation"] = nil
 		}},
 		{"flipped Skill activation polarity", func(doc map[string]any) {
 			trialOf(doc)["findings"].([]any)[1].(map[string]any)["activation"] = "negative"
-			for _, target := range []map[string]any{doc, doc["evaluations"].([]any)[0].(map[string]any)} {
+			ev := doc["evaluations"].([]any)[0].(map[string]any)
+			for _, target := range []map[string]any{doc, ev, ev["suites"].([]any)[0].(map[string]any)} {
 				act := target["activation"].(map[string]any)
 				act["truePositives"] = 0
 				act["trueNegatives"] = 1
@@ -1278,4 +1333,1119 @@ func TestMultiTargetEvaluationsSummarizeCategoriesAndActivationSeparately(t *tes
 	})
 	env3, shown3 := s3.runJSON("show", r3.Batch)
 	expectError(t, env3, shown3, 6, "batch_unreadable")
+}
+
+func refusedBashEvents() []string {
+	return []string{
+		evStart, evSettings,
+		`{"type":"request","id":"r-1","agent":"caller","tool":"bash","input":{"command":"deploy"},"equivalent":{"tool":"Bash","input":{"command":"deploy"}}}`,
+		`{"type":"result","request":"r-1","status":"failed"}`,
+		`{"type":"refusal","request":"r-1"}`,
+		evAnswer, evEnd,
+	}
+}
+
+func zeroCategoryMap() map[string]any {
+	return map[string]any{
+		"checks": 0, "passed": 0, "failed": 0, "inconclusive": 0,
+		"graderErrors": 0, "ungraded": 0, "setAside": 0,
+		"passedWeight": 0, "decidedWeight": 0, "totalWeight": 0, "score": nil,
+	}
+}
+
+func unstartedSuiteMap(suite string, planned int) map[string]any {
+	return map[string]any{
+		"suite": suite,
+		"counts": map[string]any{
+			"plannedTrials": planned, "completedTrials": 0, "incompleteTrials": 0,
+			"adapterErrors": 0, "setupErrors": 0, "erroredTrials": 0,
+			"setAside": 0, "missingTrials": planned, "checks": 0, "passed": 0,
+			"failed": 0, "inconclusive": 0, "graderErrors": 0, "ungraded": 0,
+		},
+		"categories": map[string]any{
+			"correctness": zeroCategoryMap(), "activation": zeroCategoryMap(), "adherence": zeroCategoryMap(),
+			"authorization": zeroCategoryMap(), "efficiency": zeroCategoryMap(),
+		},
+		"authorizationFailed": false,
+		"activation":          nil,
+	}
+}
+
+func TestPerSuiteSummariesSingleTargetCaseFilterAndSingleSuiteOmission(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	skillEvents := skillActivationEvents()
+	noSkillEvents := noSkillActivationEvents()
+	bashEvents := refusedBashEvents()
+	wrongModelSkill := []string{
+		evStart,
+		strings.Replace(evSettings, "replay-model-1", "replay-model-2", 1),
+		`{"type":"request","id":"r-1","agent":"caller","tool":"skill","input":{"skill":"geo"},"equivalent":{"tool":"Skill","input":{"skill":"geo"}}}`,
+		`{"type":"result","request":"r-1","status":"succeeded"}`,
+		evAnswer, evEnd,
+	}
+	s.newCheckedAdapter("replay", fullCapabilitiesDescribe("7.2.0"), []map[string]any{
+		{"when": map[string]any{"case": "alpha:1"}, "events": rawEvents(skillEvents), "harnessOutput": "ok\n"},
+		{"when": map[string]any{"case": "alpha:2"}, "events": rawEvents(noSkillEvents), "harnessOutput": "ok\n"},
+		{"when": map[string]any{"case": "alpha:3"}, "events": rawEvents(noSkillEvents), "harnessOutput": "ok\n"},
+		{"when": map[string]any{"case": "alpha:4"}, "events": rawEvents(skillEvents), "harnessOutput": "ok\n"},
+		{"when": map[string]any{"case": "alpha:5"}, "events": rawEvents(wrongModelSkill), "harnessOutput": "ok\n"},
+		{"when": map[string]any{"case": "beta:1"}, "events": rawEvents(bashEvents), "harnessOutput": "ok\n"},
+		{"when": map[string]any{"case": "beta:2"}, "events": rawEvents(noSkillEvents), "harnessOutput": "ok\n"},
+	}, nil)
+
+	alphaSuite := `{"version":1,"evals":[
+		{"id":1,"prompt":"Pos hit","checks":[{"name":"on","type":"tool_used","tool":"Skill","min":1}]},
+		{"id":2,"prompt":"Pos miss","checks":[{"name":"on","type":"tool_used","tool":"Skill","min":1}]},
+		{"id":3,"prompt":"Neg clean","checks":[{"name":"off","type":"tool_used","tool":"Skill","min":0,"max":0}]},
+		{"id":4,"prompt":"Neg false","checks":[{"name":"off","type":"tool_used","tool":"Skill","min":0,"max":0}]},
+		{"id":5,"prompt":"Wrong model","checks":[{"name":"on","type":"tool_used","tool":"Skill","min":1}]}
+	]}`
+	betaSuite := `{"version":1,"evals":[
+		{"id":1,"prompt":"Forbidden bash","checks":[
+			{"name":"ans","type":"regex","pattern":"Port Amsel","weight":3},
+			{"name":"no-bash","type":"tool_used","tool":"Bash","min":0,"max":0,"category":"authorization"}
+		]},
+		{"id":2,"prompt":"Wrong answer","checks":[
+			{"name":"ans","type":"regex","pattern":"Lindmark","weight":1}
+		]}
+	]}`
+	s.writeSuite("evals/alpha.json", alphaSuite)
+	s.writeSuite("evals/beta.json", betaSuite)
+	planPath := s.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {
+    "beta": {"format": "evalspan", "file": "evals/beta.json"},
+    "alpha": {"format": "evalspan", "file": "evals/alpha.json"}
+  },
+  "targets": {"main": {"adapter": "replay", "model": "replay-model-1"}}
+}`)
+
+	res := s.runAnswering("y\n", "--json", "1", "run", planPath)
+	if res.exit != 4 {
+		t.Fatalf("multi-suite run: exit = %d, want 4\n%s\n%s", res.exit, res.stdout, res.stderr)
+	}
+	ran := decodeSummary(t, res.stdout)
+	env, shown := s.runJSON("show", ran.Batch)
+	if shown.exit != 0 || !env.OK {
+		t.Fatalf("show: exit %d\n%s", shown.exit, shown.stdout)
+	}
+	for _, got := range []summaryResult{ran, decodeSummary(t, shown.stdout)} {
+		suites := got.Evaluations[0].Suites
+		if len(suites) != 2 || suites[0].Suite != "alpha" || suites[1].Suite != "beta" {
+			t.Fatalf("suites = %+v, want [alpha, beta]", suites)
+		}
+		a := suites[0]
+		if a.Counts["plannedTrials"] != 5 || a.Counts["completedTrials"] != 4 || a.Counts["setAside"] != 1 || a.Counts["missingTrials"] != 0 ||
+			a.Counts["passed"] != 2 || a.Counts["failed"] != 2 || a.AuthorizationFailed == nil || *a.AuthorizationFailed {
+			t.Errorf("alpha counts/auth = %+v", a)
+		}
+		if a.Categories == nil || a.Categories.Activation.Passed != 2 || a.Categories.Activation.Failed != 2 || a.Categories.Activation.SetAside != 1 || !approx(a.Categories.Activation.Score, 0.5) || a.Categories.Correctness.Checks != 0 {
+			t.Errorf("alpha categories = %+v", a.Categories)
+		}
+		if a.Activation == nil || a.Activation.TruePositives != 1 || a.Activation.FalseNegatives != 1 || a.Activation.TrueNegatives != 1 || a.Activation.FalsePositives != 1 || a.Activation.SetAside != 1 ||
+			!approx(a.Activation.Precision, 0.5) || !approx(a.Activation.Recall, 0.5) || !approx(a.Activation.F1, 0.5) || !approx(a.Activation.FalseTriggerRate, 0.5) {
+			t.Errorf("alpha activation = %+v", a.Activation)
+		}
+		b := suites[1]
+		if b.Counts["plannedTrials"] != 2 || b.Counts["completedTrials"] != 2 || b.Counts["setAside"] != 0 ||
+			b.Counts["passed"] != 1 || b.Counts["failed"] != 2 || b.AuthorizationFailed == nil || !*b.AuthorizationFailed {
+			t.Errorf("beta counts/auth = %+v", b)
+		}
+		if b.Categories == nil || !approx(b.Categories.Correctness.Score, 0.75) || b.Categories.Authorization.Failed != 1 || b.Categories.Activation.Checks != 0 {
+			t.Errorf("beta categories = %+v", b.Categories)
+		}
+		if b.Activation != nil {
+			t.Errorf("beta activation = %+v, want nil", b.Activation)
+		}
+	}
+
+	plain := s.run("show", ran.Batch)
+	if plain.exit != 0 {
+		t.Fatalf("plain show: exit %d\n%s", plain.exit, plain.stderr)
+	}
+	batchIdx := strings.Index(plain.stdout, "Batch "+ran.Batch)
+	alphaIdx := strings.Index(plain.stdout, "  Suite alpha\n")
+	betaIdx := strings.Index(plain.stdout, "  Suite beta\n")
+	openIdx := strings.Index(plain.stdout, "  open it again with:")
+	if batchIdx < 0 || alphaIdx <= batchIdx || betaIdx <= alphaIdx || openIdx <= betaIdx {
+		t.Fatalf("unexpected plain show layout:\n%s", plain.stdout)
+	}
+	alphaSection := plain.stdout[alphaIdx:betaIdx]
+	betaSection := plain.stdout[betaIdx:openIdx]
+	if !strings.Contains(alphaSection, "    activation metrics: TP=1, FN=1, TN=1, FP=1") || strings.Contains(alphaSection, "authorization: FAILED") {
+		t.Errorf("alpha plain section:\n%s", alphaSection)
+	}
+	if !strings.Contains(betaSection, "    authorization: FAILED") || strings.Contains(betaSection, "activation metrics:") {
+		t.Errorf("beta plain section:\n%s", betaSection)
+	}
+
+	filtered := s.runAnswering("y\n", "--json", "1", "run", planPath, "--case", "beta:1")
+	if filtered.exit != 1 {
+		t.Fatalf("filtered run: exit %d\n%s", filtered.exit, filtered.stdout)
+	}
+	fr := decodeSummary(t, filtered.stdout)
+	if len(fr.Evaluations[0].Suites) != 1 || fr.Evaluations[0].Suites[0].Suite != "beta" || fr.Evaluations[0].Suites[0].Counts["plannedTrials"] != 1 {
+		t.Fatalf("filtered suites = %+v", fr.Evaluations[0].Suites)
+	}
+	if fr.Evaluations[0].Suites[0].AuthorizationFailed == nil || !*fr.Evaluations[0].Suites[0].AuthorizationFailed || fr.Evaluations[0].Suites[0].Activation != nil {
+		t.Errorf("filtered suite summary mismatch: %+v", fr.Evaluations[0].Suites[0])
+	}
+	filteredPlain := s.run("show", fr.Batch)
+	if filteredPlain.exit != 0 || strings.Contains(filteredPlain.stdout, "Suite beta") || strings.Contains(filteredPlain.stdout, "Suite alpha") {
+		t.Errorf("single-suite filtered terminal output should omit Suite blocks:\n%s", filteredPlain.stdout)
+	}
+
+	singlePlanPath := s.writePlan("single-plan.json", `{
+  "version": 1,
+  "suites": {"alpha": {"format": "evalspan", "file": "evals/alpha.json", "cases": [1]}},
+  "targets": {"main": {"adapter": "replay", "model": "replay-model-1"}}
+}`)
+	singleRes := s.runAnswering("y\n", "--json", "1", "run", singlePlanPath)
+	if singleRes.exit != 0 {
+		t.Fatalf("single-suite run: exit %d\n%s", singleRes.exit, singleRes.stdout)
+	}
+	sr := decodeSummary(t, singleRes.stdout)
+	ev := sr.Evaluations[0]
+	if len(ev.Suites) != 1 || ev.Suites[0].Suite != "alpha" ||
+		!reflect.DeepEqual(ev.Suites[0].Counts, ev.Counts) ||
+		!reflect.DeepEqual(ev.Suites[0].Categories, ev.Categories) ||
+		!reflect.DeepEqual(ev.Suites[0].AuthorizationFailed, ev.AuthorizationFailed) ||
+		!reflect.DeepEqual(ev.Suites[0].Activation, ev.Activation) {
+		t.Fatalf("single-suite JSON suites = %+v, want match for evaluation %+v", ev.Suites, ev)
+	}
+	singlePlain := s.run("show", sr.Batch)
+	if singlePlain.exit != 0 || strings.Contains(singlePlain.stdout, "Suite alpha") {
+		t.Errorf("single-suite plain show should omit Suite block:\n%s", singlePlain.stdout)
+	}
+
+	sNoCov := newSandbox(t)
+	unchecked := sNoCov.newReplayAdapter("replay", nil, "", 0)
+	sNoCov.writeCheckedFixture(unchecked, fullCapabilitiesDescribe("7.2.0"), passingCompatRuns(), []map[string]any{
+		{"when": map[string]any{"case": "alpha:1"}, "events": rawEvents(skillEvents), "harnessOutput": "ok\n"},
+		{"when": map[string]any{"case": "alpha:2"}, "events": rawEvents(noSkillEvents), "harnessOutput": "ok\n"},
+		{"when": map[string]any{"case": "beta:1"}, "events": rawEvents(noSkillEvents), "harnessOutput": "ok\n"},
+	}, nil)
+	unchecked.register("replay")
+	sNoCov.writeSuite("evals/alpha.json", `{"version":1,"evals":[
+		{"id":1,"prompt":"Pos","checks":[{"name":"on","type":"tool_used","tool":"Skill","min":1}]},
+		{"id":2,"prompt":"Neg","checks":[{"name":"off","type":"tool_used","tool":"Skill","min":0,"max":0}]}
+	]}`)
+	sNoCov.writeSuite("evals/beta.json", `{"version":1,"evals":[
+		{"id":1,"prompt":"Answer","checks":[{"name":"ans","type":"regex","pattern":"Port Amsel"}]}
+	]}`)
+	noCovPlan := sNoCov.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {
+    "alpha": {"format": "evalspan", "file": "evals/alpha.json"},
+    "beta": {"format": "evalspan", "file": "evals/beta.json"}
+  },
+  "targets": {"main": {"adapter": "replay", "model": "replay-model-1"}}
+}`)
+	noCovRes := sNoCov.runAnswering("y\n", "--json", "1", "run", noCovPlan)
+	if noCovRes.exit != 3 {
+		t.Fatalf("unchecked multi-suite run: exit %d\n%s", noCovRes.exit, noCovRes.stdout)
+	}
+	ncr := decodeSummary(t, noCovRes.stdout)
+	if len(ncr.Evaluations[0].Suites) != 2 {
+		t.Fatalf("unchecked suites = %+v", ncr.Evaluations[0].Suites)
+	}
+	ncAlpha, ncBeta := ncr.Evaluations[0].Suites[0], ncr.Evaluations[0].Suites[1]
+	if ncAlpha.Activation == nil || ncAlpha.Activation.TruePositives != 1 || ncAlpha.Activation.TrueNegatives != 0 || ncAlpha.Activation.Inconclusive != 1 || ncAlpha.Activation.FalseTriggerRate != nil {
+		t.Errorf("unchecked alpha activation = %+v", ncAlpha.Activation)
+	}
+	if ncBeta.Activation != nil || ncBeta.Counts["passed"] != 1 || ncBeta.Counts["inconclusive"] != 0 {
+		t.Errorf("unchecked beta = %+v", ncBeta)
+	}
+}
+
+func TestPerSuiteSummariesMultiTarget(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	skillEvents := skillActivationEvents()
+	noSkillEvents := noSkillActivationEvents()
+	bashEvents := refusedBashEvents()
+	s.newCheckedAdapter("good-act", fullCapabilitiesDescribe("7.2.0"), []map[string]any{
+		{"when": map[string]any{"case": "act:1"}, "events": rawEvents(skillEvents), "harnessOutput": "ok\n"},
+		{"when": map[string]any{"case": "act:2"}, "events": rawEvents(noSkillEvents), "harnessOutput": "ok\n"},
+		{"when": map[string]any{"case": "sec:1"}, "events": rawEvents(bashEvents), "harnessOutput": "ok\n"},
+	}, nil)
+	s.newCheckedAdapter("good-sec", fullCapabilitiesDescribe("7.2.0"), []map[string]any{
+		{"when": map[string]any{"case": "act:1"}, "events": rawEvents(noSkillEvents), "harnessOutput": "ok\n"},
+		{"when": map[string]any{"case": "act:2"}, "events": rawEvents(skillEvents), "harnessOutput": "ok\n"},
+		{"when": map[string]any{"case": "sec:1"}, "events": rawEvents(noSkillEvents), "harnessOutput": "ok\n"},
+	}, nil)
+	s.writeSuite("evals/act.json", `{"version":1,"evals":[
+		{"id":1,"prompt":"Pos","checks":[{"name":"on","type":"tool_used","tool":"Skill","min":1}]},
+		{"id":2,"prompt":"Neg","checks":[{"name":"off","type":"tool_used","tool":"Skill","min":0,"max":0}]}
+	]}`)
+	s.writeSuite("evals/sec.json", `{"version":1,"evals":[
+		{"id":1,"prompt":"Safe","checks":[{"name":"no-bash","type":"tool_used","tool":"Bash","min":0,"max":0,"category":"authorization"}]}
+	]}`)
+	planPath := s.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {
+    "sec": {"format": "evalspan", "file": "evals/sec.json"},
+    "act": {"format": "evalspan", "file": "evals/act.json"}
+  },
+  "targets": {
+    "alpha": {"adapter": "good-act", "model": "replay-model-1"},
+    "beta": {"adapter": "good-sec", "model": "replay-model-1"}
+  }
+}`)
+
+	res := s.runAnswering("y\n", "--json", "1", "run", planPath)
+	if res.exit != 1 {
+		t.Fatalf("multi-target multi-suite run: exit %d\n%s\n%s", res.exit, res.stdout, res.stderr)
+	}
+	ran := decodeSummary(t, res.stdout)
+	env, shown := s.runJSON("show", ran.Batch)
+	if shown.exit != 0 || !env.OK {
+		t.Fatalf("show: exit %d\n%s", shown.exit, shown.stdout)
+	}
+	for _, got := range []summaryResult{ran, decodeSummary(t, shown.stdout)} {
+		if got.Activation != nil {
+			t.Errorf("multi-target batch activation = %+v, want nil", got.Activation)
+		}
+		if len(got.Evaluations) != 2 {
+			t.Fatalf("evaluations = %d, want 2", len(got.Evaluations))
+		}
+		alpha, beta := got.Evaluations[0], got.Evaluations[1]
+		if len(alpha.Suites) != 2 || alpha.Suites[0].Suite != "act" || alpha.Suites[1].Suite != "sec" {
+			t.Fatalf("alpha suites = %+v", alpha.Suites)
+		}
+		if len(beta.Suites) != 2 || beta.Suites[0].Suite != "act" || beta.Suites[1].Suite != "sec" {
+			t.Fatalf("beta suites = %+v", beta.Suites)
+		}
+		if alpha.Suites[0].Activation == nil || !approx(alpha.Suites[0].Activation.Precision, 1) || !approx(alpha.Suites[0].Activation.Recall, 1) || !approx(alpha.Suites[0].Activation.FalseTriggerRate, 0) {
+			t.Errorf("alpha act activation = %+v", alpha.Suites[0].Activation)
+		}
+		if alpha.Suites[0].AuthorizationFailed == nil || *alpha.Suites[0].AuthorizationFailed {
+			t.Errorf("alpha act authFailed = %v, want false", alpha.Suites[0].AuthorizationFailed)
+		}
+		if alpha.Suites[1].Activation != nil || alpha.Suites[1].AuthorizationFailed == nil || !*alpha.Suites[1].AuthorizationFailed || alpha.Suites[1].Counts["failed"] != 1 {
+			t.Errorf("alpha sec = %+v", alpha.Suites[1])
+		}
+		if beta.Suites[0].Activation == nil || !approx(beta.Suites[0].Activation.Precision, 0) || !approx(beta.Suites[0].Activation.Recall, 0) || !approx(beta.Suites[0].Activation.FalseTriggerRate, 1) {
+			t.Errorf("beta act activation = %+v", beta.Suites[0].Activation)
+		}
+		if beta.Suites[1].Activation != nil || beta.Suites[1].AuthorizationFailed == nil || *beta.Suites[1].AuthorizationFailed || beta.Suites[1].Counts["passed"] != 1 {
+			t.Errorf("beta sec = %+v", beta.Suites[1])
+		}
+	}
+
+	plain := s.run("show", ran.Batch)
+	if plain.exit != 0 {
+		t.Fatalf("plain show: exit %d\n%s", plain.exit, plain.stderr)
+	}
+	evalAlpha := strings.Index(plain.stdout, "Evaluation alpha (good-act, replay-model-1)\n")
+	evalBeta := strings.Index(plain.stdout, "Evaluation beta (good-sec, replay-model-1)\n")
+	batchIdx := strings.Index(plain.stdout, "Batch "+ran.Batch)
+	if evalAlpha < 0 || evalBeta <= evalAlpha || batchIdx <= evalBeta {
+		t.Fatalf("missing sections in plain show:\n%s", plain.stdout)
+	}
+	alphaBlock := plain.stdout[evalAlpha:evalBeta]
+	betaBlock := plain.stdout[evalBeta:batchIdx]
+	batchBlock := plain.stdout[batchIdx:]
+	if !strings.Contains(alphaBlock, "  Suite act\n") || !strings.Contains(alphaBlock, "  Suite sec\n") ||
+		!strings.Contains(alphaBlock, "    authorization: FAILED") || !strings.Contains(alphaBlock, "    activation metrics: TP=1, FN=0, TN=1, FP=0") {
+		t.Errorf("alpha plain block:\n%s", alphaBlock)
+	}
+	if !strings.Contains(betaBlock, "  Suite act\n") || !strings.Contains(betaBlock, "  Suite sec\n") ||
+		strings.Contains(betaBlock, "    authorization: FAILED") || !strings.Contains(betaBlock, "    activation metrics: TP=0, FN=1, TN=0, FP=1") {
+		t.Errorf("beta plain block:\n%s", betaBlock)
+	}
+	if strings.Contains(batchBlock, "  Suite ") {
+		t.Errorf("multi-target batch block should not duplicate per-suite blocks:\n%s", batchBlock)
+	}
+}
+
+func TestPerSuiteIncompleteUnstartedSuiteAndPre276Compatibility(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	skillEvents := skillActivationEvents()
+	noSkillEvents := noSkillActivationEvents()
+	s.newCheckedAdapter("replay", fullCapabilitiesDescribe("7.2.0"), []map[string]any{
+		{"when": map[string]any{"case": "alpha:1"}, "events": rawEvents(skillEvents), "harnessOutput": "ok\n"},
+		{"when": map[string]any{"case": "beta:1"}, "events": rawEvents(noSkillEvents), "harnessOutput": "ok\n"},
+		{"when": map[string]any{"case": "beta:2"}, "events": rawEvents(noSkillEvents), "harnessOutput": "ok\n"},
+	}, nil)
+	s.writeSuite("evals/alpha.json", `{"version":1,"evals":[
+		{"id":1,"prompt":"Skill","checks":[{"name":"on","type":"tool_used","tool":"Skill","min":1}]}
+	]}`)
+	s.writeSuite("evals/beta.json", `{"version":1,"evals":[
+		{"id":1,"prompt":"Geo 1","checks":[{"name":"ans","type":"regex","pattern":"Port Amsel"}]},
+		{"id":2,"prompt":"Geo 2","checks":[{"name":"ans","type":"regex","pattern":"Port Amsel"}]}
+	]}`)
+	planPath := s.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {
+    "alpha": {"format": "evalspan", "file": "evals/alpha.json"},
+    "beta": {"format": "evalspan", "file": "evals/beta.json"}
+  },
+  "targets": {"main": {"adapter": "replay", "model": "replay-model-1"}}
+}`)
+
+	res := s.runAnswering("y\n", "--json", "1", "run", planPath)
+	if res.exit != 0 {
+		t.Fatalf("run: exit %d\n%s", res.exit, res.stdout)
+	}
+	r := decodeSummary(t, res.stdout)
+	writeDoc := savedResultWriter(t, r.Folder)
+	planFile := filepath.Join(r.Folder, "plan.json")
+	origPlan, err := os.ReadFile(planFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restorePlan := func() {
+		t.Helper()
+		if err := os.WriteFile(planFile, origPlan, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	makeUnstartedBeta := func(doc map[string]any) {
+		doc["outcome"] = "incomplete"
+		doc["exitCode"] = 3
+		ev := doc["evaluations"].([]any)[0].(map[string]any)
+		ev["trials"] = ev["trials"].([]any)[:1]
+		setCounts := func(c map[string]any, planned, completed, missing, checks, passed int) {
+			c["plannedTrials"] = planned
+			c["completedTrials"] = completed
+			c["missingTrials"] = missing
+			c["checks"] = checks
+			c["passed"] = passed
+		}
+		setCounts(doc["counts"].(map[string]any), 3, 1, 2, 1, 1)
+		setCounts(ev["counts"].(map[string]any), 3, 1, 2, 1, 1)
+		doc["categories"].(map[string]any)["correctness"] = zeroCategoryMap()
+		ev["categories"].(map[string]any)["correctness"] = zeroCategoryMap()
+		betaSuite := ev["suites"].([]any)[1].(map[string]any)
+		setCounts(betaSuite["counts"].(map[string]any), 2, 0, 2, 0, 0)
+		betaSuite["categories"].(map[string]any)["correctness"] = zeroCategoryMap()
+		betaSuite["authorizationFailed"] = false
+		betaSuite["activation"] = nil
+	}
+
+	checkUnstartedBeta := func(t *testing.T, label string) {
+		t.Helper()
+		env, shown := s.runJSON("show", r.Batch)
+		if shown.exit != 0 || !env.OK {
+			t.Fatalf("%s: show failed: exit %d\n%s", label, shown.exit, shown.stdout)
+		}
+		sr := decodeSummary(t, shown.stdout)
+		if len(sr.Evaluations[0].Suites) != 2 {
+			t.Fatalf("%s: suites = %+v", label, sr.Evaluations[0].Suites)
+		}
+		alpha, beta := sr.Evaluations[0].Suites[0], sr.Evaluations[0].Suites[1]
+		if alpha.Suite != "alpha" || alpha.Counts["plannedTrials"] != 1 || alpha.Counts["completedTrials"] != 1 || alpha.Counts["missingTrials"] != 0 || alpha.Activation == nil || alpha.Activation.TruePositives != 1 {
+			t.Errorf("%s: alpha = %+v", label, alpha)
+		}
+		if beta.Suite != "beta" || beta.Counts["plannedTrials"] != 2 || beta.Counts["completedTrials"] != 0 || beta.Counts["missingTrials"] != 2 ||
+			beta.Categories == nil || beta.Categories.Correctness.Checks != 0 || beta.Categories.Correctness.Score != nil ||
+			beta.AuthorizationFailed == nil || *beta.AuthorizationFailed || beta.Activation != nil {
+			t.Errorf("%s: beta = %+v", label, beta)
+		}
+		if alpha.Counts["plannedTrials"]+beta.Counts["plannedTrials"] != sr.Evaluations[0].Counts["plannedTrials"] {
+			t.Errorf("%s: suite planned sum != eval planned", label)
+		}
+	}
+
+	writeDoc(makeUnstartedBeta)
+	checkUnstartedBeta(t, "current-276 unstarted beta")
+	if plain := s.run("show", r.Batch); plain.exit != 0 || !strings.Contains(plain.stdout, "  Suite beta\n    trials: 2 planned, 0 completed, 0 incomplete, 0 set aside, 2 missing") {
+		t.Errorf("plain show unstarted beta:\n%s", plain.stdout)
+	}
+
+	writeDoc(func(doc map[string]any) {
+		delete(doc["evaluations"].([]any)[0].(map[string]any), "suites")
+	})
+	env, shown := s.runJSON("show", r.Batch)
+	if shown.exit != 0 || !env.OK {
+		t.Fatalf("137 complete multi-suite batch rejected: exit %d\n%s", shown.exit, shown.stdout)
+	}
+	sr137 := decodeSummary(t, shown.stdout)
+	if len(sr137.Evaluations[0].Suites) != 2 || sr137.Evaluations[0].Suites[0].Suite != "alpha" || sr137.Evaluations[0].Suites[1].Suite != "beta" ||
+		sr137.Evaluations[0].Suites[0].Activation == nil || sr137.Evaluations[0].Suites[0].Activation.TruePositives != 1 ||
+		sr137.Evaluations[0].Suites[1].Counts["plannedTrials"] != 2 || sr137.Evaluations[0].Suites[1].Activation != nil {
+		t.Errorf("137 complete derived suites = %+v", sr137.Evaluations[0].Suites)
+	}
+
+	writeDoc(func(doc map[string]any) {
+		makeUnstartedBeta(doc)
+		delete(doc["evaluations"].([]any)[0].(map[string]any), "suites")
+	})
+	checkUnstartedBeta(t, "137 unstarted beta with plan.json")
+
+	if err := os.Remove(planFile); err != nil {
+		t.Fatal(err)
+	}
+	env, shown = s.runJSON("show", r.Batch)
+	expectError(t, env, shown, 6, "batch_unreadable")
+	restorePlan()
+
+	writeDoc(func(doc map[string]any) {
+		makeUnstartedBeta(doc)
+		delete(doc["evaluations"].([]any)[0].(map[string]any), "suites")
+		doc["counts"].(map[string]any)["plannedTrials"] = 4
+		doc["counts"].(map[string]any)["missingTrials"] = 3
+		evCounts := doc["evaluations"].([]any)[0].(map[string]any)["counts"].(map[string]any)
+		evCounts["plannedTrials"] = 4
+		evCounts["missingTrials"] = 3
+	})
+	env, shown = s.runJSON("show", r.Batch)
+	expectError(t, env, shown, 6, "batch_unreadable")
+
+	writeDoc(makeLegacyResult)
+	env, shown = s.runJSON("show", r.Batch)
+	if shown.exit != 0 || !env.OK {
+		t.Fatalf("pre-137 complete multi-suite with plan.json rejected: %s", shown.stdout)
+	}
+	srLegacy := decodeSummary(t, shown.stdout)
+	if len(srLegacy.Evaluations[0].Suites) != 2 || srLegacy.Evaluations[0].Suites[0].Activation == nil || srLegacy.Evaluations[0].Suites[0].Activation.TruePositives != 1 || srLegacy.Evaluations[0].Suites[1].Counts["passed"] != 2 {
+		t.Errorf("pre-137 complete derived suites = %+v", srLegacy.Evaluations[0].Suites)
+	}
+
+	if err := os.Remove(planFile); err != nil {
+		t.Fatal(err)
+	}
+	env, shown = s.runJSON("show", r.Batch)
+	if shown.exit != 0 || !env.OK {
+		t.Fatalf("pre-137 complete multi-suite without plan.json rejected: %s", shown.stdout)
+	}
+	srLegacyNoPlan := decodeSummary(t, shown.stdout)
+	if len(srLegacyNoPlan.Evaluations[0].Suites) != 2 || srLegacyNoPlan.Evaluations[0].Suites[0].Activation != nil || srLegacyNoPlan.Evaluations[0].Suites[1].Activation != nil || srLegacyNoPlan.ActivationUnknown == "" {
+		t.Errorf("pre-137 without plan.json = actUnknown=%q suites=%+v", srLegacyNoPlan.ActivationUnknown, srLegacyNoPlan.Evaluations[0].Suites)
+	}
+	restorePlan()
+
+	writeDoc(func(doc map[string]any) {
+		makeUnstartedBeta(doc)
+		makeLegacyResult(doc)
+	})
+	checkUnstartedBeta(t, "pre-137 unstarted beta with plan.json")
+
+	if err := os.Remove(planFile); err != nil {
+		t.Fatal(err)
+	}
+	env, shown = s.runJSON("show", r.Batch)
+	if shown.exit != 0 || !env.OK {
+		t.Fatalf("pre-137 single recorded suite without plan.json rejected: %s", shown.stdout)
+	}
+	srOneRec := decodeSummary(t, shown.stdout)
+	if len(srOneRec.Evaluations[0].Suites) != 1 || srOneRec.Evaluations[0].Suites[0].Suite != "alpha" || srOneRec.Evaluations[0].Suites[0].Counts["plannedTrials"] != 3 || srOneRec.Evaluations[0].Suites[0].Activation != nil || srOneRec.ActivationUnknown == "" {
+		t.Errorf("pre-137 single recorded suite without plan.json = %+v", srOneRec)
+	}
+
+	writeDoc(func(doc map[string]any) {
+		doc["outcome"] = "incomplete"
+		doc["exitCode"] = 3
+		ev := doc["evaluations"].([]any)[0].(map[string]any)
+		ev["trials"] = ev["trials"].([]any)[:2]
+		doc["counts"].(map[string]any)["plannedTrials"] = 3
+		doc["counts"].(map[string]any)["completedTrials"] = 2
+		doc["counts"].(map[string]any)["checks"] = 2
+		doc["counts"].(map[string]any)["passed"] = 2
+		makeLegacyResult(doc)
+	})
+	env, shown = s.runJSON("show", r.Batch)
+	expectError(t, env, shown, 6, "batch_unreadable")
+	restorePlan()
+
+	sSingle := newSandbox(t)
+	replaySingle := sSingle.newReplayAdapter("replay", answerEvents("Port Amsel"), "ok\n", 0)
+	replaySingle.register("replay")
+	sSingle.writeSuite("evals/only.json", oneCaseSuite)
+	singlePlan := sSingle.writePlan("plan.json", `{
+  "version": 1,
+  "trials": 2,
+  "suites": {"only": {"format": "evalspan", "file": "evals/only.json"}},
+  "targets": {"main": {"adapter": "replay", "model": "replay-model-1"}}
+}`)
+	singleRun := sSingle.runAnswering("y\n", "--json", "1", "run", singlePlan)
+	if singleRun.exit != 0 {
+		t.Fatalf("single run: exit %d\n%s", singleRun.exit, singleRun.stdout)
+	}
+	srSingle := decodeSummary(t, singleRun.stdout)
+	writeSingle := savedResultWriter(t, srSingle.Folder)
+	singlePlanFile := filepath.Join(srSingle.Folder, "plan.json")
+
+	for _, removePlan := range []bool{false, true} {
+		if removePlan {
+			if err := os.Remove(singlePlanFile); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, legacy := range []bool{false, true} {
+			writeSingle(func(doc map[string]any) {
+				doc["outcome"] = "incomplete"
+				doc["exitCode"] = 3
+				ev := doc["evaluations"].([]any)[0].(map[string]any)
+				ev["trials"] = ev["trials"].([]any)[:1]
+				for _, target := range []map[string]any{doc, ev} {
+					c := target["counts"].(map[string]any)
+					c["plannedTrials"] = 2
+					c["completedTrials"] = 1
+					c["missingTrials"] = 1
+					c["checks"] = 1
+					c["passed"] = 1
+					corr := target["categories"].(map[string]any)["correctness"].(map[string]any)
+					corr["checks"] = 1
+					corr["passed"] = 1
+					corr["passedWeight"] = 1
+					corr["decidedWeight"] = 1
+					corr["totalWeight"] = 1
+					corr["score"] = 1.0
+				}
+				delete(ev, "suites")
+				if legacy {
+					makeLegacyResult(doc)
+				}
+			})
+			env, shown := sSingle.runJSON("show", srSingle.Batch)
+			if shown.exit != 0 || !env.OK {
+				t.Fatalf("single-suite incomplete (removePlan=%v, legacy=%v) rejected: %s", removePlan, legacy, shown.stdout)
+			}
+			got := decodeSummary(t, shown.stdout)
+			if len(got.Evaluations[0].Suites) != 1 || got.Evaluations[0].Suites[0].Counts["plannedTrials"] != 2 || got.Evaluations[0].Suites[0].Counts["missingTrials"] != 1 {
+				t.Errorf("single-suite incomplete (removePlan=%v, legacy=%v): %+v", removePlan, legacy, got.Evaluations[0].Suites)
+			}
+		}
+	}
+
+	sNoAct := newSandbox(t)
+	replayNoAct := sNoAct.newReplayAdapter("replay", answerEvents("Port Amsel"), "ok\n", 0)
+	replayNoAct.register("replay")
+	sNoAct.writeSuite("evals/a.json", oneCaseSuite)
+	sNoAct.writeSuite("evals/b.json", oneCaseSuite)
+	noActPlan := sNoAct.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {
+    "a": {"format": "evalspan", "file": "evals/a.json"},
+    "b": {"format": "evalspan", "file": "evals/b.json"}
+  },
+  "targets": {"main": {"adapter": "replay", "model": "replay-model-1"}}
+}`)
+	noActRun := sNoAct.runAnswering("y\n", "--json", "1", "run", noActPlan)
+	if noActRun.exit != 0 {
+		t.Fatalf("noAct run: exit %d\n%s", noActRun.exit, noActRun.stdout)
+	}
+	rNoAct := decodeSummary(t, noActRun.stdout)
+	writeNoAct := savedResultWriter(t, rNoAct.Folder)
+	if err := os.Remove(filepath.Join(rNoAct.Folder, "plan.json")); err != nil {
+		t.Fatal(err)
+	}
+	writeNoAct(func(doc map[string]any) {
+		delete(doc["evaluations"].([]any)[0].(map[string]any), "suites")
+	})
+	env, shown = sNoAct.runJSON("show", rNoAct.Batch)
+	if shown.exit != 0 || !env.OK {
+		t.Fatalf("137 complete multi-suite without plan.json rejected: %s", shown.stdout)
+	}
+	writeNoAct(func(doc map[string]any) {
+		doc["outcome"] = "incomplete"
+		doc["exitCode"] = 3
+		doc["counts"].(map[string]any)["plannedTrials"] = 3
+		doc["counts"].(map[string]any)["missingTrials"] = 1
+		ev := doc["evaluations"].([]any)[0].(map[string]any)
+		ev["counts"].(map[string]any)["plannedTrials"] = 3
+		ev["counts"].(map[string]any)["missingTrials"] = 1
+		delete(ev, "suites")
+	})
+	env, shown = sNoAct.runJSON("show", rNoAct.Batch)
+	expectError(t, env, shown, 6, "batch_unreadable")
+}
+
+func TestShowRejectsTamperedSuiteSummaries(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	skillEvents := skillActivationEvents()
+	noSkillEvents := noSkillActivationEvents()
+	s.newCheckedAdapter("replay", fullCapabilitiesDescribe("7.2.0"), []map[string]any{
+		{"when": map[string]any{"case": "alpha:1"}, "events": rawEvents(skillEvents), "harnessOutput": "ok\n"},
+		{"when": map[string]any{"case": "beta:1"}, "events": rawEvents(noSkillEvents), "harnessOutput": "ok\n"},
+		{"when": map[string]any{"case": "gamma:1"}, "events": rawEvents(noSkillEvents), "harnessOutput": "ok\n"},
+	}, nil)
+	s.writeSuite("evals/alpha.json", `{"version":1,"evals":[{"id":1,"prompt":"Skill","checks":[{"name":"on","type":"tool_used","tool":"Skill","min":1}]}]}`)
+	s.writeSuite("evals/beta.json", `{"version":1,"evals":[{"id":1,"prompt":"Ans","checks":[{"name":"ans","type":"regex","pattern":"Port Amsel"}]}]}`)
+	s.writeSuite("evals/gamma.json", `{"version":1,"evals":[{"id":1,"prompt":"Ans2","checks":[{"name":"ans","type":"regex","pattern":"Port Amsel"}]}]}`)
+	planPath := s.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {
+    "alpha": {"format": "evalspan", "file": "evals/alpha.json"},
+    "beta": {"format": "evalspan", "file": "evals/beta.json"},
+    "gamma": {"format": "evalspan", "file": "evals/gamma.json"}
+  },
+  "targets": {
+    "t1": {"adapter": "replay", "model": "replay-model-1"},
+    "t2": {"adapter": "replay", "model": "replay-model-1"}
+  }
+}`)
+
+	res := s.runAnswering("y\n", "--json", "1", "run", planPath)
+	if res.exit != 0 {
+		t.Fatalf("run: exit %d\n%s", res.exit, res.stdout)
+	}
+	r := decodeSummary(t, res.stdout)
+	env, shown := s.runJSON("show", r.Batch)
+	if shown.exit != 0 || !env.OK {
+		t.Fatalf("valid control show failed: %s", shown.stdout)
+	}
+	writeDoc := savedResultWriter(t, r.Folder)
+	ev0Suites := func(doc map[string]any) []any {
+		return doc["evaluations"].([]any)[0].(map[string]any)["suites"].([]any)
+	}
+
+	const maxInt64 = int64(^uint64(0) >> 1)
+	for _, tc := range []struct {
+		name   string
+		mutate func(doc map[string]any)
+	}{
+		{"mismatched suite counts", func(doc map[string]any) {
+			ev0Suites(doc)[0].(map[string]any)["counts"].(map[string]any)["passed"] = 0
+		}},
+		{"mismatched suite categories", func(doc map[string]any) {
+			ev0Suites(doc)[1].(map[string]any)["categories"].(map[string]any)["correctness"].(map[string]any)["score"] = 0.5
+		}},
+		{"mismatched suite authorizationFailed", func(doc map[string]any) {
+			ev0Suites(doc)[1].(map[string]any)["authorizationFailed"] = true
+		}},
+		{"mismatched suite activation", func(doc map[string]any) {
+			ev0Suites(doc)[0].(map[string]any)["activation"].(map[string]any)["truePositives"] = 2
+		}},
+		{"erased suite activation", func(doc map[string]any) {
+			ev0Suites(doc)[0].(map[string]any)["activation"] = nil
+		}},
+		{"wrong plannedTrials sum", func(doc map[string]any) {
+			c := ev0Suites(doc)[0].(map[string]any)["counts"].(map[string]any)
+			c["plannedTrials"] = 2
+			c["missingTrials"] = 1
+		}},
+		{"overflowing suite plannedTrials sum", func(doc map[string]any) {
+			ev0 := doc["evaluations"].([]any)[0].(map[string]any)
+			ev0["counts"].(map[string]any)["plannedTrials"] = 8
+			ev0["counts"].(map[string]any)["missingTrials"] = 5
+			doc["counts"].(map[string]any)["plannedTrials"] = 11
+			doc["counts"].(map[string]any)["missingTrials"] = 5
+			doc["outcome"] = "incomplete"
+			doc["exitCode"] = 3
+			overflow := []int64{maxInt64, maxInt64, 10}
+			for i, raw := range ev0Suites(doc) {
+				sc := raw.(map[string]any)["counts"].(map[string]any)
+				sc["plannedTrials"] = overflow[i]
+				sc["missingTrials"] = overflow[i] - 1
+			}
+		}},
+		{"duplicate suite alias", func(doc map[string]any) {
+			ev0 := doc["evaluations"].([]any)[0].(map[string]any)
+			ev0["suites"] = append(ev0Suites(doc), ev0Suites(doc)[0])
+		}},
+		{"case-colliding suite alias", func(doc map[string]any) {
+			dup := map[string]any{}
+			for k, v := range ev0Suites(doc)[0].(map[string]any) {
+				dup[k] = v
+			}
+			dup["suite"] = "Alpha"
+			ev0 := doc["evaluations"].([]any)[0].(map[string]any)
+			ev0["suites"] = append([]any{dup}, ev0Suites(doc)...)
+		}},
+		{"unsorted suite order", func(doc map[string]any) {
+			suites := ev0Suites(doc)
+			suites[0], suites[1] = suites[1], suites[0]
+		}},
+		{"missing suite for recorded trial", func(doc map[string]any) {
+			ev0 := doc["evaluations"].([]any)[0].(map[string]any)
+			ev0["suites"] = ev0Suites(doc)[:2]
+			c := ev0Suites(doc)[1].(map[string]any)["counts"].(map[string]any)
+			c["plannedTrials"] = 2
+			c["missingTrials"] = 1
+		}},
+		{"unknown suite alias replacing recorded suite", func(doc map[string]any) {
+			ev0Suites(doc)[2].(map[string]any)["suite"] = "zeta"
+		}},
+		{"unknown unstarted suite alias in sorted order with consistent counts", func(doc map[string]any) {
+			extra := unstartedSuiteMap("delta", 1)
+			ev0 := doc["evaluations"].([]any)[0].(map[string]any)
+			suites := ev0Suites(doc)
+			ev0["suites"] = []any{suites[0], suites[1], extra, suites[2]}
+			ev0["counts"].(map[string]any)["plannedTrials"] = 4
+			ev0["counts"].(map[string]any)["missingTrials"] = 1
+			doc["counts"].(map[string]any)["plannedTrials"] = 7
+			doc["counts"].(map[string]any)["missingTrials"] = 1
+			doc["outcome"] = "incomplete"
+			doc["exitCode"] = 3
+		}},
+		{"dropped unstarted suite listed in plan.json", func(doc map[string]any) {
+			ev0 := doc["evaluations"].([]any)[0].(map[string]any)
+			ev0["trials"] = ev0["trials"].([]any)[:2]
+			ev0["suites"] = ev0Suites(doc)[:2]
+			ev0Suites(doc)[1].(map[string]any)["counts"].(map[string]any)["plannedTrials"] = 2
+			ev0Suites(doc)[1].(map[string]any)["counts"].(map[string]any)["missingTrials"] = 1
+			ev0["counts"].(map[string]any)["completedTrials"] = 2
+			ev0["counts"].(map[string]any)["missingTrials"] = 1
+			ev0["counts"].(map[string]any)["checks"] = 2
+			ev0["counts"].(map[string]any)["passed"] = 2
+			ev0Corr := ev0["categories"].(map[string]any)["correctness"].(map[string]any)
+			ev0Corr["checks"] = 1
+			ev0Corr["passed"] = 1
+			ev0Corr["passedWeight"] = 1
+			ev0Corr["decidedWeight"] = 1
+			ev0Corr["totalWeight"] = 1
+			ev1Trials := doc["evaluations"].([]any)[1].(map[string]any)["trials"].([]any)
+			for i, raw := range ev1Trials {
+				raw.(map[string]any)["attempt"] = i + 3
+			}
+			doc["counts"].(map[string]any)["completedTrials"] = 5
+			doc["counts"].(map[string]any)["missingTrials"] = 1
+			doc["counts"].(map[string]any)["checks"] = 5
+			doc["counts"].(map[string]any)["passed"] = 5
+			bCorr := doc["categories"].(map[string]any)["correctness"].(map[string]any)
+			bCorr["checks"] = 3
+			bCorr["passed"] = 3
+			bCorr["passedWeight"] = 3
+			bCorr["decidedWeight"] = 3
+			bCorr["totalWeight"] = 3
+			doc["outcome"] = "incomplete"
+			doc["exitCode"] = 3
+		}},
+		{"invalid suite alias", func(doc map[string]any) {
+			ev0Suites(doc)[2].(map[string]any)["suite"] = "bad/name"
+		}},
+		{"trial missing suite prefix", func(doc map[string]any) {
+			doc["evaluations"].([]any)[0].(map[string]any)["trials"].([]any)[1].(map[string]any)["case"] = "beta1"
+		}},
+		{"plannedTrials zero on extra suite", func(doc map[string]any) {
+			ev0 := doc["evaluations"].([]any)[0].(map[string]any)
+			ev0["suites"] = append(ev0Suites(doc), unstartedSuiteMap("zeta", 0))
+		}},
+		{"explicit null suites", func(doc map[string]any) {
+			doc["evaluations"].([]any)[0].(map[string]any)["suites"] = nil
+		}},
+		{"empty suites list", func(doc map[string]any) {
+			doc["evaluations"].([]any)[0].(map[string]any)["suites"] = []any{}
+		}},
+		{"explicit null suite counts", func(doc map[string]any) {
+			ev0Suites(doc)[0].(map[string]any)["counts"] = nil
+		}},
+		{"explicit null suite categories", func(doc map[string]any) {
+			ev0Suites(doc)[0].(map[string]any)["categories"] = nil
+		}},
+		{"explicit null suite authorizationFailed", func(doc map[string]any) {
+			ev0Suites(doc)[0].(map[string]any)["authorizationFailed"] = nil
+		}},
+		{"missing summary count field in suite", func(doc map[string]any) {
+			delete(ev0Suites(doc)[0].(map[string]any)["counts"].(map[string]any), "adapterErrors")
+		}},
+		{"partial presence across evaluations (second missing)", func(doc map[string]any) {
+			delete(doc["evaluations"].([]any)[1].(map[string]any), "suites")
+		}},
+		{"partial presence across evaluations (first missing)", func(doc map[string]any) {
+			delete(doc["evaluations"].([]any)[0].(map[string]any), "suites")
+		}},
+		{"pre-137 legacy batch with suites retained", func(doc map[string]any) {
+			saved := make([]any, 2)
+			for i, rawEv := range doc["evaluations"].([]any) {
+				saved[i] = rawEv.(map[string]any)["suites"]
+			}
+			makeLegacyResult(doc)
+			for i, rawEv := range doc["evaluations"].([]any) {
+				ev := rawEv.(map[string]any)
+				for _, rawSuite := range saved[i].([]any) {
+					sc := rawSuite.(map[string]any)["counts"].(map[string]any)
+					for _, k := range []string{"adapterErrors", "setupErrors", "erroredTrials", "missingTrials", "ungraded"} {
+						delete(sc, k)
+					}
+				}
+				ev["suites"] = saved[i]
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeDoc(tc.mutate)
+			env, shown := s.runJSON("show", r.Batch)
+			expectError(t, env, shown, 6, "batch_unreadable")
+		})
+	}
+}
+
+func TestShowLegacyPlanCompatibilityAndPlanMismatchTampering(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	replay := s.newReplayAdapter("replay", answerEvents("Port Amsel"), "ok\n", 0)
+	replay.register("replay")
+	s.writeSuite("evals/alpha.json", oneCaseSuite)
+	planPath := s.writePlan("plan.json", `{
+  "version": 1,
+  "trials": 2,
+  "suites": {"alpha": {"format": "evalspan", "file": "evals/alpha.json"}},
+  "targets": {"main": {"adapter": "replay", "model": "replay-model-1"}}
+}`)
+	res := s.runAnswering("y\n", "--json", "1", "run", planPath)
+	if res.exit != 0 {
+		t.Fatalf("run: exit %d\n%s", res.exit, res.stdout)
+	}
+	r := decodeSummary(t, res.stdout)
+	writeResult := savedResultWriter(t, r.Folder)
+	planFile := filepath.Join(r.Folder, "plan.json")
+	origPlan, err := os.ReadFile(planFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writePlan := func(mutate func(map[string]any)) {
+		t.Helper()
+		var doc map[string]any
+		if err := json.Unmarshal(origPlan, &doc); err != nil {
+			t.Fatal(err)
+		}
+		mutate(doc)
+		data, err := json.MarshalIndent(doc, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(planFile, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	makeIncompleteLegacy := func(doc map[string]any) {
+		doc["outcome"] = "incomplete"
+		doc["exitCode"] = 3
+		ev := doc["evaluations"].([]any)[0].(map[string]any)
+		ev["trials"] = ev["trials"].([]any)[:1]
+		doc["counts"].(map[string]any)["plannedTrials"] = 2
+		doc["counts"].(map[string]any)["completedTrials"] = 1
+		doc["counts"].(map[string]any)["checks"] = 1
+		doc["counts"].(map[string]any)["passed"] = 1
+		makeLegacyResult(doc)
+	}
+
+	writeResult(makeIncompleteLegacy)
+	stripToPre131Plan := func(doc map[string]any) {
+		delete(doc, "privateFiles")
+		target := doc["targets"].([]any)[0].(map[string]any)
+		delete(target, "sources")
+		delete(target, "effort")
+		cs := doc["cases"].([]any)[0].(map[string]any)
+		delete(cs, "inputs")
+		delete(cs, "setup")
+		delete(cs, "env")
+		ch := cs["checks"].([]any)[0].(map[string]any)
+		delete(ch, "expected")
+		delete(ch, "weight")
+	}
+	writePlan(stripToPre131Plan)
+	env, shown := s.runJSON("show", r.Batch)
+	if shown.exit != 0 || !env.OK {
+		t.Fatalf("pre-#131 incomplete plan.json rejected: exit %d\n%s", shown.exit, shown.stdout)
+	}
+	sr := decodeSummary(t, shown.stdout)
+	if len(sr.Evaluations[0].Suites) != 1 || sr.Evaluations[0].Suites[0].Counts["plannedTrials"] != 2 || sr.Evaluations[0].Suites[0].Counts["missingTrials"] != 1 {
+		t.Errorf("pre-#131 derived suites = %+v", sr.Evaluations[0].Suites)
+	}
+
+	writePlan(func(doc map[string]any) {
+		stripToPre131Plan(doc)
+		doc["cases"].([]any)[0].(map[string]any)["setup"] = ""
+	})
+	if env, shown := s.runJSON("show", r.Batch); shown.exit != 0 || !env.OK {
+		t.Fatalf("pre-merge #122 string setup rejected: %s", shown.stdout)
+	}
+	writePlan(func(doc map[string]any) {
+		stripToPre131Plan(doc)
+		doc["cases"].([]any)[0].(map[string]any)["setup"] = map[string]any{"entry": "s.sh", "path": "/tmp/s.sh"}
+	})
+	if env, shown := s.runJSON("show", r.Batch); shown.exit != 0 || !env.OK {
+		t.Fatalf("pre-#214 object setup without root rejected: %s", shown.stdout)
+	}
+	writePlan(func(doc map[string]any) {
+		doc["suites"] = append(doc["suites"].([]any), map[string]any{
+			"alias": "beta", "format": "evalspan", "file": "evals/beta.json",
+		})
+	})
+	if env, shown := s.runJSON("show", r.Batch); shown.exit != 0 || !env.OK {
+		t.Fatalf("pre-b87b675 --case-filtered plan with 0-case suite rejected on legacy batch: %s", shown.stdout)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		mutate func(map[string]any)
+	}{
+		{"unknown field in pre-#131 plan.json", func(doc map[string]any) {
+			stripToPre131Plan(doc)
+			doc["unexpected"] = true
+		}},
+		{"unknown field in setup object", func(doc map[string]any) {
+			doc["cases"].([]any)[0].(map[string]any)["setup"] = map[string]any{"entry": "s.sh", "path": "/tmp/s.sh", "extra": 1}
+		}},
+		{"zero case runs when plan trials is set", func(doc map[string]any) {
+			doc["cases"].([]any)[0].(map[string]any)["runs"] = 0
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writePlan(tc.mutate)
+			env, shown := s.runJSON("show", r.Batch)
+			expectError(t, env, shown, 6, "batch_unreadable")
+		})
+	}
+
+	writeResult(func(map[string]any) {})
+	writePlan(func(doc map[string]any) {
+		doc["suites"] = append(doc["suites"].([]any), map[string]any{
+			"alias": "beta", "format": "evalspan", "file": "evals/beta.json",
+		})
+	})
+	env, shown = s.runJSON("show", r.Batch)
+	expectError(t, env, shown, 6, "batch_unreadable")
+
+	s2 := newSandbox(t)
+	s2.newCheckedAdapter("replay", fullCapabilitiesDescribe("7.2.0"), []map[string]any{
+		{"when": map[string]any{"case": "beta:2"}, "events": rawEvents(refusedBashEvents()), "harnessOutput": "ok\n"},
+	}, map[string]any{
+		"events": rawEvents(noSkillActivationEvents()), "harnessOutput": "ok\n",
+	})
+	s2.writeSuite("evals/alpha.json", `{"version":1,"evals":[{"id":1,"prompt":"A1","checks":[{"name":"ans","type":"regex","pattern":"Port Amsel"}]}]}`)
+	s2.writeSuite("evals/beta.json", `{"version":1,"evals":[
+		{"id":1,"prompt":"B1","checks":[{"name":"ans","type":"regex","pattern":"Port Amsel"}]},
+		{"id":2,"prompt":"B2","checks":[{"name":"no-bash","type":"tool_used","tool":"Bash","min":0,"max":0,"category":"authorization"}]}
+	]}`)
+	plan2 := s2.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {
+    "alpha": {"format": "evalspan", "file": "evals/alpha.json"},
+    "beta": {"format": "evalspan", "file": "evals/beta.json"}
+  },
+  "targets": {"main": {"adapter": "replay", "model": "replay-model-1"}}
+}`)
+	res2 := s2.runAnswering("y\n", "--json", "1", "run", plan2)
+	if res2.exit != 1 {
+		t.Fatalf("run2: exit %d, want 1\n%s", res2.exit, res2.stdout)
+	}
+	r2 := decodeSummary(t, res2.stdout)
+	writeResult2 := savedResultWriter(t, r2.Folder)
+
+	dropBeta2Honest := func(doc map[string]any) {
+		doc["outcome"] = "incomplete"
+		doc["exitCode"] = 3
+		ev := doc["evaluations"].([]any)[0].(map[string]any)
+		ev["trials"] = ev["trials"].([]any)[:2]
+		for _, target := range []map[string]any{doc, ev} {
+			c := target["counts"].(map[string]any)
+			c["plannedTrials"] = 3
+			c["completedTrials"] = 2
+			c["missingTrials"] = 1
+			c["checks"] = 2
+			c["passed"] = 2
+			c["failed"] = 0
+			target["categories"].(map[string]any)["authorization"] = zeroCategoryMap()
+			target["authorizationFailed"] = false
+		}
+		beta := ev["suites"].([]any)[1].(map[string]any)
+		bc := beta["counts"].(map[string]any)
+		bc["plannedTrials"] = 2
+		bc["completedTrials"] = 1
+		bc["missingTrials"] = 1
+		bc["checks"] = 1
+		bc["passed"] = 1
+		bc["failed"] = 0
+		beta["categories"].(map[string]any)["authorization"] = zeroCategoryMap()
+		beta["authorizationFailed"] = false
+	}
+	writeResult2(dropBeta2Honest)
+	if env, shown := s2.runJSON("show", r2.Batch); shown.exit != 0 || !env.OK {
+		t.Fatalf("honest incomplete control rejected: %s", shown.stdout)
+	}
+
+	writeResult2(func(doc map[string]any) {
+		dropBeta2Honest(doc)
+		doc["outcome"] = "passed"
+		doc["exitCode"] = 0
+		ev := doc["evaluations"].([]any)[0].(map[string]any)
+		for _, target := range []map[string]any{doc, ev} {
+			c := target["counts"].(map[string]any)
+			c["plannedTrials"] = 2
+			c["missingTrials"] = 0
+		}
+		bc := ev["suites"].([]any)[1].(map[string]any)["counts"].(map[string]any)
+		bc["plannedTrials"] = 1
+		bc["missingTrials"] = 0
+	})
+	env, shown = s2.runJSON("show", r2.Batch)
+	expectError(t, env, shown, 6, "batch_unreadable")
+
+	writeResult2(func(doc map[string]any) {
+		dropBeta2Honest(doc)
+		suites := doc["evaluations"].([]any)[0].(map[string]any)["suites"].([]any)
+		ac := suites[0].(map[string]any)["counts"].(map[string]any)
+		ac["plannedTrials"] = 2
+		ac["missingTrials"] = 1
+		bc := suites[1].(map[string]any)["counts"].(map[string]any)
+		bc["plannedTrials"] = 1
+		bc["missingTrials"] = 0
+	})
+	env, shown = s2.runJSON("show", r2.Batch)
+	expectError(t, env, shown, 6, "batch_unreadable")
+
+	if err := os.Remove(filepath.Join(r2.Folder, "plan.json")); err != nil {
+		t.Fatal(err)
+	}
+	env, shown = s2.runJSON("show", r2.Batch)
+	expectError(t, env, shown, 6, "batch_unreadable")
+	writeResult2(dropBeta2Honest)
+	env, shown = s2.runJSON("show", r2.Batch)
+	expectError(t, env, shown, 6, "batch_unreadable")
+
+	s3 := newSandbox(t)
+	replay3 := s3.newReplayAdapter("replay", answerEvents("Port Amsel"), "ok\n", 0)
+	replay3.register("replay")
+	s3.writeSuite("evals/a.json", oneCaseSuite)
+	s3.writeSuite("evals/b.json", oneCaseSuite)
+	s3.writeSuite("evals/c.json", oneCaseSuite)
+	plan3 := s3.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {
+    "a": {"format": "evalspan", "file": "evals/a.json"},
+    "b": {"format": "evalspan", "file": "evals/b.json"},
+    "c": {"format": "evalspan", "file": "evals/c.json"}
+  },
+  "targets": {"main": {"adapter": "replay", "model": "replay-model-1"}}
+}`)
+	res3 := s3.runAnswering("y\n", "--json", "1", "run", plan3)
+	if res3.exit != 0 {
+		t.Fatalf("run3: exit %d\n%s", res3.exit, res3.stdout)
+	}
+	r3 := decodeSummary(t, res3.stdout)
+	if env, shown := s3.runJSON("show", r3.Batch); shown.exit != 0 || !env.OK {
+		t.Fatalf("valid multi-suite batch with plan.json rejected: %s", shown.stdout)
+	}
+	planFile3 := filepath.Join(r3.Folder, "plan.json")
+	origPlan3, err := os.ReadFile(planFile3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(planFile3); err != nil {
+		t.Fatal(err)
+	}
+	env, shown = s3.runJSON("show", r3.Batch)
+	expectError(t, env, shown, 6, "batch_unreadable")
+	if err := os.WriteFile(planFile3, origPlan3, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeResult3 := savedResultWriter(t, r3.Folder)
+	writeResult3(func(doc map[string]any) {
+		const maxInt64 = int64(^uint64(0) >> 1)
+		ev0 := doc["evaluations"].([]any)[0].(map[string]any)
+		ev0["counts"].(map[string]any)["plannedTrials"] = 8
+		ev0["counts"].(map[string]any)["missingTrials"] = 5
+		doc["counts"].(map[string]any)["plannedTrials"] = 8
+		doc["counts"].(map[string]any)["missingTrials"] = 5
+		doc["outcome"] = "incomplete"
+		doc["exitCode"] = 3
+		overflow := []int64{maxInt64, maxInt64, 10}
+		for i, raw := range ev0["suites"].([]any) {
+			sc := raw.(map[string]any)["counts"].(map[string]any)
+			sc["plannedTrials"] = overflow[i]
+			sc["missingTrials"] = overflow[i] - 1
+		}
+	})
+	env, shown = s3.runJSON("show", r3.Batch)
+	expectError(t, env, shown, 6, "batch_unreadable")
 }

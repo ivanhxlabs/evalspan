@@ -3,13 +3,9 @@ package batch
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 
 	"github.com/ivanhxlabs/evalspan/internal/check"
-	"github.com/ivanhxlabs/evalspan/internal/home"
-	"github.com/ivanhxlabs/evalspan/internal/plan"
-	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
 
 func (f *Finding) setActivation(tool string, min int, max *int) {
@@ -34,7 +30,7 @@ type savedCheck struct {
 	Name       string            `json:"name"`
 	Type       string            `json:"type"`
 	Category   string            `json:"category"`
-	Expected   string            `json:"expected"`
+	Expected   string            `json:"expected" added:"129"`
 	Weight     float64           `json:"weight,omitempty"`
 	Tool       string            `json:"tool,omitempty"`
 	Min        *int              `json:"min,omitempty" nullable:"no"`
@@ -49,39 +45,6 @@ type savedCheck struct {
 	Target     json.RawMessage   `json:"target,omitempty"`
 	Path       string            `json:"path,omitempty"`
 	Exists     bool              `json:"exists,omitempty"`
-}
-
-func readSavedChecks(folder *home.Folder) (map[string]map[string]savedCheck, error) {
-	data, err := folder.ReadFile("plan.json")
-	if err != nil {
-		return nil, err
-	}
-	var saved struct {
-		plan.Plan
-		Cases []struct {
-			plan.Case
-			EnvNames *[]string    `json:"env"`
-			Checks   []savedCheck `json:"checks"`
-		} `json:"cases"`
-	}
-	if err := strictjson.DecodeRecord(data, &saved); err != nil {
-		return nil, fmt.Errorf("invalid saved plan: %w", err)
-	}
-	cases := make(map[string]map[string]savedCheck)
-	for _, c := range saved.Cases {
-		if cases[c.Ref()] != nil {
-			return nil, errors.New("duplicate case in saved plan")
-		}
-		checks := make(map[string]savedCheck)
-		for _, ch := range c.Checks {
-			if _, ok := checks[ch.Name]; ok {
-				return nil, errors.New("duplicate check in saved plan")
-			}
-			checks[ch.Name] = ch
-		}
-		cases[c.Ref()] = checks
-	}
-	return cases, nil
 }
 
 func (f *Finding) validateActivation(ch savedCheck, requests int, current bool) error {

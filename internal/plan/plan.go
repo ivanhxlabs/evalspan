@@ -231,7 +231,7 @@ func Read(path string) (*Plan, error) {
 	folded := map[string]string{}
 	for _, alias := range slices.Sorted(maps.Keys(*f.Suites)) {
 		entry := (*f.Suites)[alias]
-		if !validName(alias) {
+		if !ValidName(alias) {
 			return fail("suite alias %q must be letters, digits, hyphens and underscores", alias)
 		}
 		if other, ok := folded[strings.ToLower(alias)]; ok {
@@ -335,7 +335,7 @@ func Read(path string) (*Plan, error) {
 	}
 	for _, name := range slices.Sorted(maps.Keys(*f.Targets)) {
 		entry := (*f.Targets)[name]
-		if !validName(name) {
+		if !ValidName(name) {
 			return fail("target name %q must be letters, digits, hyphens and underscores", name)
 		}
 		if field := unbuilt(entry); field != "" {
@@ -445,7 +445,7 @@ func readRegular(path string) ([]byte, os.FileInfo, error) {
 	return data, info, err
 }
 
-func validName(s string) bool {
+func ValidName(s string) bool {
 	if s == "" || len(s) > 64 {
 		return false
 	}

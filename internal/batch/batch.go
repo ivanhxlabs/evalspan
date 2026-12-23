@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/ivanhxlabs/evalspan/internal/home"
@@ -118,21 +120,81 @@ func (o *Owner) log(r launchRecord) error {
 	return o.folder.AppendFile("launches.jsonl", append(line, '\n'))
 }
 
-func (o *Owner) Finish(evals []Evaluation, evalPlanned []int) (Result, error) {
+func (o *Owner) Finish(evals []Evaluation, evalPlanned [][]SuitePlan) (Result, error) {
+	if len(evals) == 0 {
+		return Result{}, errors.New("at least one evaluation is required")
+	}
 	if len(evalPlanned) != len(evals) {
 		return Result{}, fmt.Errorf("planned counts (%d) do not match evaluations (%d)", len(evalPlanned), len(evals))
 	}
+	evalTotals := make([]int, len(evals))
 	planned := 0
-	for _, n := range evalPlanned {
-		planned += n
+	for i, suites := range evalPlanned {
+		if len(suites) == 0 {
+			return Result{}, fmt.Errorf("evaluation %d has no planned suites", i)
+		}
+		recBySuite := make(map[string]int, len(suites))
+		for _, t := range evals[i].Trials {
+			suite, ok := trialSuite(t.Case)
+			if !ok {
+				return Result{}, fmt.Errorf("evaluation %d has trial with invalid case %q", i, t.Case)
+			}
+			recBySuite[suite]++
+		}
+		total, err := checkSuitePlans(suites, recBySuite)
+		if err != nil {
+			return Result{}, fmt.Errorf("evaluation %d: %w", i, err)
+		}
+		if total > math.MaxInt-planned {
+			return Result{}, fmt.Errorf("evaluation %d planned trial count overflows", i)
+		}
+		evalTotals[i] = total
+		planned += total
 	}
 	r := Result{Batch: o.ID, Folder: o.folder.Dir, Format: FormatVersion, Status: "finished", Evaluations: evals}
-	r.summarize(planned, evalPlanned)
+	r.summarize(evalPlanned)
 	data, err := json.MarshalIndent(r, "", "  ")
 	if err != nil {
 		return r, err
 	}
 	return r, o.folder.WriteFile("result.json", append(data, '\n'))
+}
+
+func checkSuitePlans(suites []SuitePlan, recorded map[string]int) (int, error) {
+	seen := make(map[string]bool, len(suites))
+	seenFolded := make(map[string]bool, len(suites))
+	prev := ""
+	total := 0
+	for _, sp := range suites {
+		if !plan.ValidName(sp.Suite) {
+			return 0, fmt.Errorf("invalid suite alias %q", sp.Suite)
+		}
+		folded := strings.ToLower(sp.Suite)
+		if seen[sp.Suite] || seenFolded[folded] {
+			return 0, fmt.Errorf("duplicate suite %q", sp.Suite)
+		}
+		if prev != "" && sp.Suite < prev {
+			return 0, fmt.Errorf("suites must be in alphabetical order (%q before %q)", sp.Suite, prev)
+		}
+		switch {
+		case sp.PlannedTrials < 1:
+			return 0, fmt.Errorf("suite %q planned trials must be at least 1", sp.Suite)
+		case sp.PlannedTrials < recorded[sp.Suite]:
+			return 0, fmt.Errorf("suite %q planned trials (%d) cannot be fewer than recorded trials (%d)", sp.Suite, sp.PlannedTrials, recorded[sp.Suite])
+		case sp.PlannedTrials > math.MaxInt-total:
+			return 0, fmt.Errorf("suite %q planned trial count overflows", sp.Suite)
+		}
+		seen[sp.Suite] = true
+		seenFolded[folded] = true
+		prev = sp.Suite
+		total += sp.PlannedTrials
+	}
+	for suite := range recorded {
+		if !seen[suite] {
+			return 0, fmt.Errorf("trial from unlisted suite %q", suite)
+		}
+	}
+	return total, nil
 }
 
 var ErrNotFound = errors.New("no such batch")
