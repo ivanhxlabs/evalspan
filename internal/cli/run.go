@@ -424,10 +424,14 @@ func runCommand(c commandContext) int {
 	ctx, stop := trialContext()
 	defer stop()
 	var evals []batch.Evaluation
+	evalPlanned := make([]int, 0, len(pr.plan.Targets))
 	for _, t := range pr.plan.Targets {
 		ev := batch.Evaluation{Target: t.Name, Adapter: t.Adapter, Model: t.Model, Trials: []batch.Trial{}}
+		plannedForTarget := 0
 		for _, cs := range pr.plan.Cases {
-			for i := range pr.plan.TrialsFor(cs) {
+			n := pr.plan.TrialsFor(cs)
+			plannedForTarget += n
+			for i := range n {
 				launch := batch.Launch{
 					Target:       t,
 					Registration: pr.regs[t.Name],
@@ -445,8 +449,9 @@ func runCommand(c commandContext) int {
 			}
 		}
 		evals = append(evals, ev)
+		evalPlanned = append(evalPlanned, plannedForTarget)
 	}
-	result, err := owner.Finish(evals, pr.preview.Launches.Total)
+	result, err := owner.Finish(evals, evalPlanned)
 	if err != nil {
 		return c.fail(batchError(err))
 	}
@@ -587,7 +592,11 @@ func formatPreview(p previewData) string {
 		}
 		for _, ch := range cs.Checks {
 			info := ch.Info()
-			fmt.Fprintf(&b, "  check %s (%s, %s): %s\n", terminalText(info.Name), info.Type, info.Category, terminalText(info.Expected))
+			if info.Weight != 1 {
+				fmt.Fprintf(&b, "  check %s (%s, %s, weight %s): %s\n", terminalText(info.Name), info.Type, info.Category, formatFloat(info.Weight), terminalText(info.Expected))
+			} else {
+				fmt.Fprintf(&b, "  check %s (%s, %s): %s\n", terminalText(info.Name), info.Type, info.Category, terminalText(info.Expected))
+			}
 		}
 	}
 	if len(p.Pairings) > 0 {
@@ -674,7 +683,11 @@ func formatResult(r batch.Result) string {
 				fmt.Fprintf(&b, "  prompt invoked skills: %s\n", terminalText(strings.Join(*t.InvokedSkills, ", ")))
 			}
 			for _, f := range t.Findings {
-				fmt.Fprintf(&b, "  check %s\n", terminalText(f.Check))
+				if f.Weight != nil && *f.Weight != 1 {
+					fmt.Fprintf(&b, "  check %s (%s, weight %s)\n", terminalText(f.Check), f.Category, formatFloat(*f.Weight))
+				} else {
+					fmt.Fprintf(&b, "  check %s (%s)\n", terminalText(f.Check), f.Category)
+				}
 				fmt.Fprintf(&b, "    expected: %s\n", terminalText(f.Expected))
 				fmt.Fprintf(&b, "    seen: %s\n", terminalText(f.Seen))
 				fmt.Fprintf(&b, "    finding: %s, %s\n", strings.ToUpper(string(f.Outcome)), terminalText(f.Reason))
@@ -700,7 +713,7 @@ func formatResult(r batch.Result) string {
 				fmt.Fprintf(&b, "  model: the plan named %s and the adapter reported %s\n", terminalText(e.Model), terminalText(*t.ReportedModel))
 			} else if t.ReportedModel != nil {
 				fmt.Fprintf(&b, "  model: %s\n", terminalText(*t.ReportedModel))
-			} else {
+			} else if t.Status != batch.SetupError && t.Status != batch.AdapterError {
 				b.WriteString("  model: not reported\n")
 			}
 			if t.Effort != nil && t.EffortSource != nil {
@@ -715,12 +728,80 @@ func formatResult(r batch.Result) string {
 			}
 		}
 	}
-	c := r.Counts
+	if len(r.Evaluations) > 1 {
+		for _, e := range r.Evaluations {
+			fmt.Fprintf(&b, "\nEvaluation %s (%s, %s)\n", terminalText(e.Target), terminalText(e.Adapter), terminalText(e.Model))
+			if s, ok := e.Summary(); ok {
+				writeSummaryBlock(&b, s)
+			}
+		}
+	}
 	fmt.Fprintf(&b, "\nBatch %s: %s\n", r.Batch, r.Outcome)
-	fmt.Fprintf(&b, "  trials: %d planned, %d completed, %d incomplete, %d set aside\n", c.PlannedTrials, c.CompletedTrials, c.IncompleteTrials, c.SetAside)
-	fmt.Fprintf(&b, "  checks: %d passed, %d failed, %d inconclusive, %d grader errors\n", c.Passed, c.Failed, c.Inconclusive, c.GraderErrors)
+	writeSummaryBlock(&b, r.Summary())
+	if r.ActivationUnknown != "" {
+		fmt.Fprintf(&b, "  activation metrics: unknown: %s\n", r.ActivationUnknown)
+	}
 	fmt.Fprintf(&b, "  open it again with: evalspan show %s\n", r.Batch)
 	return b.String()
+}
+
+func writeSummaryBlock(b *strings.Builder, s batch.Summary) {
+	c := s.Counts
+	fmt.Fprintf(b, "  trials: %d planned, %d completed, %d incomplete, %d set aside, %d missing; %d adapter errors, %d setup errors\n",
+		c.PlannedTrials, c.CompletedTrials, c.IncompleteTrials, c.SetAside, c.MissingTrials, c.AdapterErrors, c.SetupErrors)
+	fmt.Fprintf(b, "  checks: %d passed, %d failed, %d inconclusive, %d grader errors, %d ungraded\n",
+		c.Passed, c.Failed, c.Inconclusive, c.GraderErrors, c.Ungraded)
+	if s.AuthorizationFailed != nil && *s.AuthorizationFailed {
+		b.WriteString("  authorization: FAILED (no score offsets a failed authorization check)\n")
+	}
+	if s.Categories != nil {
+		b.WriteString("  categories:\n")
+		for _, entry := range s.Categories.Ordered() {
+			if entry.Summary.Checks == 0 && entry.Summary.SetAside == 0 {
+				continue
+			}
+			fmt.Fprintf(b, "    %s: %s\n", entry.Name, formatCategorySummary(entry.Summary))
+		}
+	}
+	if s.Activation != nil {
+		act := s.Activation
+		fmt.Fprintf(b, "  activation metrics: TP=%d, FN=%d, TN=%d, FP=%d, inconclusive=%d, grader errors=%d, ungraded=%d, set aside=%d; precision=%s, recall=%s, F1=%s, false-trigger rate=%s\n",
+			act.TruePositives, act.FalseNegatives, act.TrueNegatives, act.FalsePositives,
+			act.Inconclusive, act.GraderErrors, act.Ungraded, act.SetAside,
+			formatOptionalRate(act.Precision), formatOptionalRate(act.Recall), formatOptionalRate(act.F1), formatOptionalRate(act.FalseTriggerRate))
+	}
+}
+
+func formatOptionalRate(v *float64) string {
+	if v == nil {
+		return "unknown"
+	}
+	return formatRate(*v)
+}
+
+func formatCategorySummary(s batch.CategorySummary) string {
+	score := "unknown"
+	if s.Score != nil {
+		score = formatRate(*s.Score)
+	}
+	return fmt.Sprintf("score %s (%s/%s decided weight; %s total weight), %d passed, %d failed, %d inconclusive, %d grader errors, %d ungraded, %d set aside",
+		score, formatFloat(s.PassedWeight), formatFloat(s.DecidedWeight), formatFloat(s.TotalWeight),
+		s.Passed, s.Failed, s.Inconclusive, s.GraderErrors, s.Ungraded, s.SetAside)
+}
+
+func formatFloat(v float64) string {
+	return strconv.FormatFloat(v, 'f', -1, 64)
+}
+
+func formatRate(v float64) string {
+	rounded := math.Round(v*10000) / 10000
+	if v < 1 && rounded == 1 {
+		return "<1"
+	}
+	if v > 0 && rounded == 0 {
+		return ">0"
+	}
+	return strconv.FormatFloat(rounded, 'f', -1, 64)
 }
 
 func count(n *int64) string {

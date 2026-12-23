@@ -56,7 +56,7 @@ type rawCheck struct {
 	Flags      *string         `json:"flags" only:"regex"`
 	Match      *string         `json:"match" only:"regex"`
 	Target     json.RawMessage `json:"target" only:"regex"`
-	Weight     json.RawMessage `json:"weight" built:"no"`
+	Weight     *float64        `json:"weight"`
 	Arm        json.RawMessage `json:"arm" built:"no"`
 	Actor      json.RawMessage `json:"actor" built:"no"`
 	Result     *string         `json:"result" only:"tool_used"`
@@ -73,8 +73,6 @@ type rawCheck struct {
 }
 
 var checkTypes = []string{"regex", "tool_used", "tool_order", "file_exists", "llm"}
-
-var categories = []string{"correctness", "activation", "adherence", "authorization", "efficiency"}
 
 type Case struct {
 	Suite    string            `json:"suite"`
@@ -299,10 +297,17 @@ func readCheck(rc rawCheck, at string) (check.Check, error) {
 		category = "adherence"
 	}
 	if rc.Category != nil {
-		if !slices.Contains(categories, *rc.Category) {
-			return fail("unknown category %q; the categories are %s", *rc.Category, strings.Join(categories, ", "))
+		if !check.ValidCategory(*rc.Category) {
+			return fail("unknown category %q; the categories are %s", *rc.Category, strings.Join(check.Categories, ", "))
 		}
 		category = *rc.Category
+	}
+	weight := 1.0
+	if rc.Weight != nil {
+		if !check.ValidWeight(*rc.Weight) {
+			return fail(`"weight" must be a finite number between %g and %g`, check.MinWeight, check.MaxWeight)
+		}
+		weight = *rc.Weight
 	}
 	switch typ {
 	case "file_exists":
@@ -313,7 +318,7 @@ func readCheck(rc rawCheck, at string) (check.Check, error) {
 		if rc.Exists != nil {
 			exists = *rc.Exists
 		}
-		f, err := check.NewFileExists(*rc.Name, category, *rc.Path, exists)
+		f, err := check.NewFileExists(*rc.Name, category, weight, *rc.Path, exists)
 		if err != nil {
 			return fail("%v", err)
 		}
@@ -329,6 +334,7 @@ func readCheck(rc rawCheck, at string) (check.Check, error) {
 		tu, err := check.NewToolUsed(check.ToolUsedOptions{
 			Name:       *rc.Name,
 			Category:   category,
+			Weight:     weight,
 			Tool:       *rc.Tool,
 			InputMatch: rc.InputMatch,
 			Min:        minCount,
@@ -354,7 +360,7 @@ func readCheck(rc rawCheck, at string) (check.Check, error) {
 		if err != nil {
 			return fail("%v", err)
 		}
-		return check.NewToolOrder(*rc.Name, category, before, after), nil
+		return check.NewToolOrder(*rc.Name, category, weight, before, after), nil
 	}
 	var target check.Target
 	if rc.Target != nil {
@@ -401,7 +407,7 @@ func readCheck(rc rawCheck, at string) (check.Check, error) {
 	if rc.Match != nil {
 		match = *rc.Match
 	}
-	r, err := check.NewRegex(check.RegexOptions{Name: *rc.Name, Category: category, Pattern: *rc.Pattern, Flags: flags, Match: match, Target: target})
+	r, err := check.NewRegex(check.RegexOptions{Name: *rc.Name, Category: category, Weight: weight, Pattern: *rc.Pattern, Flags: flags, Match: match, Target: target})
 	if err != nil {
 		return fail("%v", err)
 	}

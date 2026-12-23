@@ -4,42 +4,263 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"path/filepath"
 	"strings"
 
 	"github.com/ivanhxlabs/evalspan/internal/check"
 	"github.com/ivanhxlabs/evalspan/internal/events"
+	"github.com/ivanhxlabs/evalspan/internal/home"
 	"github.com/ivanhxlabs/evalspan/internal/usage"
 )
 
 type Result struct {
-	Batch       string       `json:"batch"`
-	Folder      string       `json:"folder"`
-	Format      int          `json:"format"`
-	Status      string       `json:"status"`
-	Outcome     string       `json:"outcome"`
-	ExitCode    int          `json:"exitCode"`
-	Counts      Counts       `json:"counts"`
-	Evaluations []Evaluation `json:"evaluations"`
+	Batch               string             `json:"batch"`
+	Folder              string             `json:"folder"`
+	Format              int                `json:"format"`
+	Status              string             `json:"status"`
+	Outcome             string             `json:"outcome"`
+	ExitCode            int                `json:"exitCode"`
+	Counts              Counts             `json:"counts"`
+	Categories          *CategorySummaries `json:"categories" group:"summary" nullable:"no"`
+	AuthorizationFailed *bool              `json:"authorizationFailed" group:"summary" nullable:"no"`
+	Activation          *ActivationSummary `json:"activation" group:"summary"`
+	ActivationUnknown   string             `json:"activationUnknown,omitempty"`
+	Evaluations         []Evaluation       `json:"evaluations"`
 }
 
 type Counts struct {
 	PlannedTrials    int `json:"plannedTrials"`
 	CompletedTrials  int `json:"completedTrials"`
 	IncompleteTrials int `json:"incompleteTrials"`
+	AdapterErrors    int `json:"adapterErrors" group:"summary"`
+	SetupErrors      int `json:"setupErrors" group:"summary"`
+	ErroredTrials    int `json:"erroredTrials" group:"summary"`
 	SetAside         int `json:"setAside"`
+	MissingTrials    int `json:"missingTrials" group:"summary"`
 	Checks           int `json:"checks"`
 	Passed           int `json:"passed"`
 	Failed           int `json:"failed"`
 	Inconclusive     int `json:"inconclusive"`
 	GraderErrors     int `json:"graderErrors"`
+	Ungraded         int `json:"ungraded" group:"summary"`
+}
+
+type CategorySummary struct {
+	Checks        int      `json:"checks"`
+	Passed        int      `json:"passed"`
+	Failed        int      `json:"failed"`
+	Inconclusive  int      `json:"inconclusive"`
+	GraderErrors  int      `json:"graderErrors"`
+	Ungraded      int      `json:"ungraded"`
+	SetAside      int      `json:"setAside"`
+	PassedWeight  float64  `json:"passedWeight"`
+	DecidedWeight float64  `json:"decidedWeight"`
+	TotalWeight   float64  `json:"totalWeight"`
+	Score         *float64 `json:"score"`
+}
+
+type CategorySummaries struct {
+	Correctness   CategorySummary `json:"correctness"`
+	Activation    CategorySummary `json:"activation"`
+	Adherence     CategorySummary `json:"adherence"`
+	Authorization CategorySummary `json:"authorization"`
+	Efficiency    CategorySummary `json:"efficiency"`
+}
+
+type NamedCategorySummary struct {
+	Name    string
+	Summary CategorySummary
+}
+
+func (cs CategorySummaries) Ordered() []NamedCategorySummary {
+	return []NamedCategorySummary{
+		{Name: "correctness", Summary: cs.Correctness},
+		{Name: "activation", Summary: cs.Activation},
+		{Name: "adherence", Summary: cs.Adherence},
+		{Name: "authorization", Summary: cs.Authorization},
+		{Name: "efficiency", Summary: cs.Efficiency},
+	}
+}
+
+func (cs *CategorySummaries) byName(name string) *CategorySummary {
+	switch name {
+	case "correctness":
+		return &cs.Correctness
+	case "activation":
+		return &cs.Activation
+	case "adherence":
+		return &cs.Adherence
+	case "authorization":
+		return &cs.Authorization
+	case "efficiency":
+		return &cs.Efficiency
+	default:
+		return nil
+	}
+}
+
+func (cs *CategorySummaries) finish() {
+	for _, c := range []*CategorySummary{&cs.Correctness, &cs.Activation, &cs.Adherence, &cs.Authorization, &cs.Efficiency} {
+		if c.DecidedWeight > 0 {
+			s := c.PassedWeight / c.DecidedWeight
+			if c.Failed > 0 && s >= 1 {
+				s = math.Nextafter(1, 0)
+			} else if c.Passed > 0 && s <= 0 {
+				s = math.SmallestNonzeroFloat64
+			}
+			c.Score = &s
+		} else {
+			c.Score = nil
+		}
+	}
+}
+
+func equalPtr[T comparable](a, b *T) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func equalCategorySummary(a, b CategorySummary) bool {
+	return a.Checks == b.Checks &&
+		a.Passed == b.Passed &&
+		a.Failed == b.Failed &&
+		a.Inconclusive == b.Inconclusive &&
+		a.GraderErrors == b.GraderErrors &&
+		a.Ungraded == b.Ungraded &&
+		a.SetAside == b.SetAside &&
+		a.PassedWeight == b.PassedWeight &&
+		a.DecidedWeight == b.DecidedWeight &&
+		a.TotalWeight == b.TotalWeight &&
+		equalPtr(a.Score, b.Score)
+}
+
+func equalCategorySummaries(a, b *CategorySummaries) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return equalCategorySummary(a.Correctness, b.Correctness) &&
+		equalCategorySummary(a.Activation, b.Activation) &&
+		equalCategorySummary(a.Adherence, b.Adherence) &&
+		equalCategorySummary(a.Authorization, b.Authorization) &&
+		equalCategorySummary(a.Efficiency, b.Efficiency)
+}
+
+type ActivationSummary struct {
+	TruePositives    int      `json:"truePositives"`
+	FalseNegatives   int      `json:"falseNegatives"`
+	TrueNegatives    int      `json:"trueNegatives"`
+	FalsePositives   int      `json:"falsePositives"`
+	Inconclusive     int      `json:"inconclusive"`
+	GraderErrors     int      `json:"graderErrors"`
+	Ungraded         int      `json:"ungraded"`
+	SetAside         int      `json:"setAside"`
+	Precision        *float64 `json:"precision"`
+	Recall           *float64 `json:"recall"`
+	F1               *float64 `json:"f1"`
+	FalseTriggerRate *float64 `json:"falseTriggerRate"`
+}
+
+func (a *ActivationSummary) finish() {
+	tp, fn, tn, fp := a.TruePositives, a.FalseNegatives, a.TrueNegatives, a.FalsePositives
+	if tp+fp > 0 {
+		v := float64(tp) / float64(tp+fp)
+		a.Precision = &v
+	}
+	if tp+fn > 0 {
+		v := float64(tp) / float64(tp+fn)
+		a.Recall = &v
+	}
+	if denominator := 2*tp + fp + fn; denominator > 0 {
+		v := float64(2*tp) / float64(denominator)
+		a.F1 = &v
+	}
+	if fp+tn > 0 {
+		v := float64(fp) / float64(fp+tn)
+		a.FalseTriggerRate = &v
+	}
+}
+
+func equalActivationSummary(a, b *ActivationSummary) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.TruePositives == b.TruePositives &&
+		a.FalseNegatives == b.FalseNegatives &&
+		a.TrueNegatives == b.TrueNegatives &&
+		a.FalsePositives == b.FalsePositives &&
+		a.Inconclusive == b.Inconclusive &&
+		a.GraderErrors == b.GraderErrors &&
+		a.Ungraded == b.Ungraded &&
+		a.SetAside == b.SetAside &&
+		equalPtr(a.Precision, b.Precision) &&
+		equalPtr(a.Recall, b.Recall) &&
+		equalPtr(a.F1, b.F1) &&
+		equalPtr(a.FalseTriggerRate, b.FalseTriggerRate)
+}
+
+type ModelStatus string
+
+const (
+	ModelMatched     ModelStatus = "matched"
+	ModelDifferent   ModelStatus = "different model"
+	ModelNotReported ModelStatus = "model not reported"
+)
+
+func modelStatusFor(status TrialStatus, reported *string, planned string) *ModelStatus {
+	if reported == nil {
+		if status == SetupError || status == AdapterError {
+			return nil
+		}
+		v := ModelNotReported
+		return &v
+	}
+	v := ModelMatched
+	if *reported != planned {
+		v = ModelDifferent
+	}
+	return &v
+}
+
+type Summary struct {
+	Counts              Counts
+	Categories          *CategorySummaries
+	AuthorizationFailed *bool
+	Activation          *ActivationSummary
+}
+
+func (r Result) Summary() Summary {
+	return Summary{
+		Counts:              r.Counts,
+		Categories:          r.Categories,
+		AuthorizationFailed: r.AuthorizationFailed,
+		Activation:          r.Activation,
+	}
+}
+
+func (e Evaluation) Summary() (Summary, bool) {
+	if e.Counts == nil {
+		return Summary{}, false
+	}
+	return Summary{
+		Counts:              *e.Counts,
+		Categories:          e.Categories,
+		AuthorizationFailed: e.AuthorizationFailed,
+		Activation:          e.Activation,
+	}, true
 }
 
 type Evaluation struct {
-	Target  string  `json:"target"`
-	Adapter string  `json:"adapter"`
-	Model   string  `json:"model"`
-	Trials  []Trial `json:"trials"`
+	Target              string             `json:"target"`
+	Adapter             string             `json:"adapter"`
+	Model               string             `json:"model"`
+	Counts              *Counts            `json:"counts" group:"summary" nullable:"no"`
+	Categories          *CategorySummaries `json:"categories" group:"summary" nullable:"no"`
+	AuthorizationFailed *bool              `json:"authorizationFailed" group:"summary" nullable:"no"`
+	Activation          *ActivationSummary `json:"activation" group:"summary"`
+	Trials              []Trial            `json:"trials"`
 }
 
 type Trial struct {
@@ -49,9 +270,11 @@ type Trial struct {
 	Trial         int            `json:"trial"`
 	Attempt       int            `json:"attempt"`
 	Status        TrialStatus    `json:"status"`
+	AdapterFailed bool           `json:"adapterFailed,omitempty"`
 	Problem       string         `json:"problem,omitempty"`
 	Answer        *string        `json:"answer"`
 	ReportedModel *string        `json:"reportedModel"`
+	ModelStatus   *ModelStatus   `json:"modelStatus" group:"summary"`
 	Effort        *string        `json:"effort" added:"122"`
 	EffortSource  *string        `json:"effortSource" added:"122"`
 	DeniedReads   *[]string      `json:"deniedReads" added:"125"`
@@ -84,48 +307,181 @@ const (
 )
 
 type Finding struct {
-	Expected string           `json:"expected"`
-	Seen     string           `json:"seen"`
-	Check    string           `json:"check"`
-	Type     string           `json:"type"`
-	Category string           `json:"category"`
-	Reads    check.Capability `json:"reads"`
-	Outcome  check.Outcome    `json:"outcome"`
-	Reason   string           `json:"reason"`
-	Matches  *int             `json:"matches,omitempty"`
+	Expected      string                    `json:"expected"`
+	Seen          string                    `json:"seen"`
+	Check         string                    `json:"check"`
+	Type          string                    `json:"type"`
+	Category      string                    `json:"category"`
+	Weight        *float64                  `json:"weight" group:"summary" nullable:"no"`
+	Activation    *check.ActivationPolarity `json:"activation" group:"summary"`
+	Reads         check.Capability          `json:"reads"`
+	Outcome       check.Outcome             `json:"outcome"`
+	Reason        string                    `json:"reason"`
+	Matches       *int                      `json:"matches,omitempty"`
+	activationMin int
 }
 
-func (r *Result) summarize(planned int) {
-	r.Counts = Counts{PlannedTrials: planned}
-	for _, e := range r.Evaluations {
-		for _, t := range e.Trials {
-			switch t.Status {
-			case Completed:
-				r.Counts.CompletedTrials++
-			case SetAside:
-				r.Counts.SetAside++
-				continue
-			default:
-				r.Counts.IncompleteTrials++
-			}
+func findingWeight(f Finding) float64 {
+	if f.Weight != nil {
+		return *f.Weight
+	}
+	return 1
+}
+
+type trialSummary struct {
+	counts     Counts
+	categories CategorySummaries
+	authFailed bool
+	activation *ActivationSummary
+}
+
+func summarizeTrials(trials []Trial, planned int) trialSummary {
+	counts := Counts{PlannedTrials: planned}
+	var cats CategorySummaries
+	var act ActivationSummary
+	hasAct := false
+	for _, t := range trials {
+		if t.AdapterFailed {
+			counts.AdapterErrors++
+			counts.ErroredTrials++
+		}
+		switch t.Status {
+		case Completed:
+			counts.CompletedTrials++
+		case SetAside:
+			counts.SetAside++
 			for _, f := range t.Findings {
-				r.Counts.Checks++
-				switch f.Outcome {
-				case check.Passed:
-					r.Counts.Passed++
-				case check.Failed:
-					r.Counts.Failed++
-				case check.Inconclusive:
-					r.Counts.Inconclusive++
-				case check.GraderError:
-					r.Counts.GraderErrors++
+				if c := cats.byName(f.Category); c != nil {
+					c.SetAside++
+				}
+				if f.Activation != nil {
+					hasAct = true
+					act.SetAside++
+				}
+			}
+			continue
+		case SetupError:
+			counts.IncompleteTrials++
+			counts.SetupErrors++
+			counts.ErroredTrials++
+		default:
+			counts.IncompleteTrials++
+		}
+		for _, f := range t.Findings {
+			w := findingWeight(f)
+			counts.Checks++
+			c := cats.byName(f.Category)
+			if c != nil {
+				c.Checks++
+				c.TotalWeight += w
+			}
+			if f.Activation != nil {
+				hasAct = true
+			}
+			switch f.Outcome {
+			case check.Passed:
+				counts.Passed++
+				if c != nil {
+					c.Passed++
+					c.PassedWeight += w
+					c.DecidedWeight += w
+				}
+				if f.Activation != nil {
+					if *f.Activation == check.ActivationPositive {
+						act.TruePositives++
+					} else {
+						act.TrueNegatives++
+					}
+				}
+			case check.Failed:
+				counts.Failed++
+				if c != nil {
+					c.Failed++
+					c.DecidedWeight += w
+				}
+				if f.Activation != nil {
+					if *f.Activation == check.ActivationPositive {
+						if *f.Matches >= f.activationMin {
+							act.TruePositives++
+						} else {
+							act.FalseNegatives++
+						}
+					} else {
+						act.FalsePositives++
+					}
+				}
+			case check.Inconclusive:
+				counts.Inconclusive++
+				if c != nil {
+					c.Inconclusive++
+				}
+				if f.Activation != nil {
+					act.Inconclusive++
+				}
+			case check.GraderError:
+				counts.GraderErrors++
+				if c != nil {
+					c.GraderErrors++
+				}
+				if f.Activation != nil {
+					act.GraderErrors++
+				}
+			case check.Ungraded:
+				counts.Ungraded++
+				if c != nil {
+					c.Ungraded++
+				}
+				if f.Activation != nil {
+					act.Ungraded++
 				}
 			}
 		}
 	}
+	recorded := counts.CompletedTrials + counts.IncompleteTrials + counts.SetAside
+	if planned > recorded {
+		counts.MissingTrials = planned - recorded
+	}
+	cats.finish()
+	var actOut *ActivationSummary
+	if hasAct {
+		act.finish()
+		actOut = &act
+	}
+	return trialSummary{
+		counts:     counts,
+		categories: cats,
+		authFailed: cats.Authorization.Failed > 0,
+		activation: actOut,
+	}
+}
+
+func (r *Result) summarize(planned int, evalPlanned []int) {
+	var allTrials []Trial
+	for i := range r.Evaluations {
+		es := summarizeTrials(r.Evaluations[i].Trials, evalPlanned[i])
+		r.Evaluations[i].Counts = &es.counts
+		r.Evaluations[i].Categories = &es.categories
+		r.Evaluations[i].AuthorizationFailed = &es.authFailed
+		r.Evaluations[i].Activation = es.activation
+		allTrials = append(allTrials, r.Evaluations[i].Trials...)
+	}
+	bs := summarizeTrials(allTrials, planned)
+	r.Counts = bs.counts
+	r.Categories = &bs.categories
+	r.AuthorizationFailed = &bs.authFailed
+	if len(r.Evaluations) == 1 {
+		r.Activation = bs.activation
+	} else {
+		r.Activation = nil
+	}
+
 	failed := r.Counts.Failed > 0
-	incomplete := r.Counts.IncompleteTrials > 0 || r.Counts.SetAside > 0 || r.Counts.Inconclusive > 0 || r.Counts.GraderErrors > 0 ||
-		r.Counts.CompletedTrials+r.Counts.IncompleteTrials+r.Counts.SetAside < planned
+	incomplete := r.Counts.IncompleteTrials > 0 ||
+		r.Counts.SetAside > 0 ||
+		r.Counts.MissingTrials > 0 ||
+		r.Counts.Inconclusive > 0 ||
+		r.Counts.GraderErrors > 0 ||
+		r.Counts.Ungraded > 0
 	switch {
 	case failed && incomplete:
 		r.Outcome, r.ExitCode = "failed and incomplete", 4
@@ -162,7 +518,13 @@ func (t Trial) supports(f Finding) bool {
 	if f.Matches != nil && f.Outcome != check.Passed && f.Outcome != check.Failed {
 		return false
 	}
-	if t.Status == AdapterError || t.Status == SetupError || f.Reads == check.Answer && t.Answer == nil {
+	if t.AdapterFailed || t.Status == SetupError {
+		return f.Outcome == check.Inconclusive
+	}
+	if f.Outcome == check.Ungraded {
+		return f.Reads != check.Files || t.Created != nil
+	}
+	if f.Reads == check.Answer && t.Answer == nil {
 		return f.Outcome == check.Inconclusive
 	}
 	if f.Reads == check.Files && t.Created == nil {
@@ -180,10 +542,27 @@ func (t Trial) supports(f Finding) bool {
 	}
 }
 
-func (r Result) validate(id string) error {
+func legacyCountsEqual(a, b Counts) bool {
+	return a.PlannedTrials == b.PlannedTrials &&
+		a.CompletedTrials == b.CompletedTrials &&
+		a.IncompleteTrials == b.IncompleteTrials &&
+		a.SetAside == b.SetAside &&
+		a.Checks == b.Checks &&
+		a.Passed == b.Passed &&
+		a.Failed == b.Failed &&
+		a.Inconclusive == b.Inconclusive &&
+		a.GraderErrors == b.GraderErrors
+}
+
+func (r *Result) validate(id string, folder *home.Folder) error {
 	if r.Batch != id || !filepath.IsAbs(r.Folder) || filepath.Base(r.Folder) != id || r.Status != "finished" || len(r.Evaluations) == 0 {
 		return errors.New("expected a finished batch with the requested ID and evaluations")
 	}
+	if r.ActivationUnknown != "" {
+		return errors.New("unexpected activationUnknown in saved result")
+	}
+	hasSummary := r.Categories != nil
+	var savedChecks map[string]map[string]savedCheck
 	targets := map[string]bool{}
 	attempt := 0
 	for _, e := range r.Evaluations {
@@ -192,7 +571,8 @@ func (r Result) validate(id string) error {
 		}
 		targets[e.Target] = true
 		trials := map[string]int{}
-		for _, t := range e.Trials {
+		for i := range e.Trials {
+			t := &e.Trials[i]
 			attempt++
 			trials[t.Case]++
 			if t.Case == "" || t.Asked == "" || t.Trial != trials[t.Case] || t.Attempt != attempt || len(t.Findings) == 0 {
@@ -226,10 +606,21 @@ func (r Result) validate(id string) error {
 			default:
 				return fmt.Errorf("invalid status at attempt %d", attempt)
 			}
+			if !hasSummary && t.Status == AdapterError {
+				t.AdapterFailed = true
+			}
+			if t.Status != SetAside && t.AdapterFailed != (t.Status == AdapterError) {
+				return fmt.Errorf("inconsistent adapter failure at attempt %d", attempt)
+			}
 			wrongModel := t.ReportedModel != nil && *t.ReportedModel != e.Model
 			if wrongModel != (t.Status == SetAside) || (t.Status != Completed && t.Problem == "") {
 				return fmt.Errorf("inconsistent status at attempt %d", attempt)
 			}
+			wantModelStatus := modelStatusFor(t.Status, t.ReportedModel, e.Model)
+			if hasSummary && !equalPtr(t.ModelStatus, wantModelStatus) {
+				return fmt.Errorf("inconsistent modelStatus at attempt %d", attempt)
+			}
+			t.ModelStatus = wantModelStatus
 			if (t.Created == nil) != (t.Deleted == nil) || (t.Created == nil) != (t.NotSaved == nil) {
 				return fmt.Errorf("created, deleted and notSaved must all be lists or all be null at attempt %d", attempt)
 			}
@@ -245,11 +636,11 @@ func (r Result) validate(id string) error {
 					return fmt.Errorf("invalid %s at attempt %d", list.field, attempt)
 				}
 			}
-			if t.InvokedSkills != nil && (t.Events["settings"] == 0 || t.Status == AdapterError || t.Status == SetupError) {
+			if t.InvokedSkills != nil && (t.Events["settings"] == 0 || t.AdapterFailed || t.Status == SetupError) {
 				return fmt.Errorf("missing prompt invocation evidence at attempt %d", attempt)
 			}
 			if t.Refusals != nil {
-				if len(*t.Refusals) > 0 && (t.Events["refusal"] == 0 || t.Status == AdapterError || t.Status == SetupError) {
+				if len(*t.Refusals) > 0 && (t.Events["refusal"] == 0 || t.AdapterFailed || t.Status == SetupError) {
 					return fmt.Errorf("missing refusal evidence at attempt %d", attempt)
 				}
 				for _, ref := range *t.Refusals {
@@ -259,24 +650,100 @@ func (r Result) validate(id string) error {
 				}
 			}
 			checks := map[string]bool{}
-			for _, f := range t.Findings {
+			for j := range t.Findings {
+				f := &t.Findings[j]
 				validType := f.Type == "regex" || f.Type == "file_exists" || f.Type == "tool_used" || f.Type == "tool_order"
 				validReads := f.Reads == check.Answer || f.Reads == check.Files || f.Reads == check.Trace || f.Reads == check.Requests
 				if f.Check == "" || checks[f.Check] || f.Expected == "" || f.Seen == "" || f.Reason == "" ||
-					!validType || f.Category == "" || !validReads || f.Matches != nil && *f.Matches < 0 {
+					!validType || !check.ValidCategory(f.Category) || !validReads || f.Matches != nil && *f.Matches < 0 {
 					return fmt.Errorf("invalid finding at attempt %d", attempt)
 				}
+				if f.Weight != nil && !check.ValidWeight(*f.Weight) {
+					return fmt.Errorf("invalid check weight at attempt %d", attempt)
+				}
+				if f.Activation != nil && (f.Type != "tool_used" || f.Category != "activation") {
+					return fmt.Errorf("invalid activation polarity at attempt %d", attempt)
+				}
 				checks[f.Check] = true
-				if !t.supports(f) {
+				if !t.supports(*f) || !hasSummary && f.Outcome == check.Ungraded {
 					return fmt.Errorf("unsupported finding at attempt %d", attempt)
+				}
+				if f.Type != "tool_used" || f.Category != "activation" || r.ActivationUnknown != "" {
+					continue
+				}
+				if savedChecks == nil {
+					var err error
+					savedChecks, err = readSavedChecks(folder)
+					if !hasSummary && errors.Is(err, fs.ErrNotExist) {
+						r.ActivationUnknown = "the legacy batch has no saved plan to identify Skill checks"
+						continue
+					}
+					if err != nil {
+						return err
+					}
+				}
+				if err := f.validateActivation(savedChecks[t.Case][f.Check], t.Events["request"], hasSummary); err != nil {
+					return fmt.Errorf("check %q at attempt %d: %w", f.Check, attempt, err)
 				}
 			}
 		}
 	}
-	counts, outcome, exit := r.Counts, r.Outcome, r.ExitCode
-	r.summarize(attempt)
-	if counts != r.Counts || outcome != r.Outcome || exit != r.ExitCode {
+	if r.Counts.PlannedTrials < attempt {
+		return errors.New("planned trials cannot be fewer than recorded trials")
+	}
+	evalPlanned := make([]int, len(r.Evaluations))
+	if hasSummary {
+		sumPlanned := 0
+		for i, e := range r.Evaluations {
+			switch {
+			case e.Counts.PlannedTrials < len(e.Trials):
+				return fmt.Errorf(`evaluation %q "plannedTrials" (%d) cannot be fewer than recorded trials (%d)`, e.Target, e.Counts.PlannedTrials, len(e.Trials))
+			case e.Counts.PlannedTrials > r.Counts.PlannedTrials-sumPlanned:
+				return fmt.Errorf(`evaluation "plannedTrials" sum exceeds batch "plannedTrials" (%d)`, r.Counts.PlannedTrials)
+			}
+			evalPlanned[i] = e.Counts.PlannedTrials
+			sumPlanned += e.Counts.PlannedTrials
+		}
+		if sumPlanned != r.Counts.PlannedTrials {
+			return fmt.Errorf(`evaluation "plannedTrials" sum (%d) does not match batch "plannedTrials" (%d)`, sumPlanned, r.Counts.PlannedTrials)
+		}
+	} else {
+		if len(r.Evaluations) > 1 && r.Counts.PlannedTrials != attempt {
+			return errors.New(`multi-target batch with missing trials requires per-evaluation "counts"`)
+		}
+		for i, e := range r.Evaluations {
+			evalPlanned[i] = len(e.Trials)
+		}
+		if len(r.Evaluations) == 1 {
+			evalPlanned[0] = r.Counts.PlannedTrials
+		}
+	}
+	savedBatch := r.Summary()
+	savedOutcome, savedExit := r.Outcome, r.ExitCode
+	savedEvals := make([]Summary, len(r.Evaluations))
+	for i, e := range r.Evaluations {
+		if s, ok := e.Summary(); ok {
+			savedEvals[i] = s
+		}
+	}
+
+	r.summarize(r.Counts.PlannedTrials, evalPlanned)
+	if savedOutcome != r.Outcome || savedExit != r.ExitCode {
 		return errors.New("summary doesn't match the saved trials")
+	}
+	if !hasSummary {
+		if !legacyCountsEqual(savedBatch.Counts, r.Counts) {
+			return errors.New("summary doesn't match the saved trials")
+		}
+		return nil
+	}
+	if savedBatch.Counts != r.Counts || !equalCategorySummaries(savedBatch.Categories, r.Categories) || !equalPtr(savedBatch.AuthorizationFailed, r.AuthorizationFailed) || !equalActivationSummary(savedBatch.Activation, r.Activation) {
+		return errors.New("summary doesn't match the saved trials")
+	}
+	for i, e := range r.Evaluations {
+		if savedEvals[i].Counts != *e.Counts || !equalCategorySummaries(savedEvals[i].Categories, e.Categories) || !equalPtr(savedEvals[i].AuthorizationFailed, e.AuthorizationFailed) || !equalActivationSummary(savedEvals[i].Activation, e.Activation) {
+			return fmt.Errorf("evaluation %q summary doesn't match the saved trials", e.Target)
+		}
 	}
 	return nil
 }
