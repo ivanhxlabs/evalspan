@@ -4,6 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"math"
+	"slices"
 	"strings"
 
 	"github.com/ivanhxlabs/evalspan/internal/check"
@@ -51,7 +54,14 @@ type savedCheck struct {
 	Exists     bool              `json:"exists,omitempty"`
 }
 
-func readSavedChecks(folder *home.Folder) (map[string]map[string]savedCheck, error) {
+type savedPlan struct {
+	checks       map[string]map[string]savedCheck
+	suites       []SuitePlan
+	suitePlanned map[string]int
+	totalTrials  int
+}
+
+func readSavedPlan(folder *home.Folder) (*savedPlan, error) {
 	data, err := folder.ReadFile("plan.json")
 	if err != nil {
 		return nil, err
@@ -67,12 +77,45 @@ func readSavedChecks(folder *home.Folder) (map[string]map[string]savedCheck, err
 	if err := strictjson.DecodeRecord(data, &saved); err != nil {
 		return nil, fmt.Errorf("invalid saved plan: %w", err)
 	}
-	cases := make(map[string]map[string]savedCheck)
+	if saved.Trials != nil && *saved.Trials < 1 {
+		return nil, errors.New("invalid trials in saved plan")
+	}
+	if len(saved.Suites) == 0 || len(saved.Cases) == 0 {
+		return nil, errors.New("saved plan must list suites and cases")
+	}
+	listedSuites := make(map[string]bool, len(saved.Suites))
+	foldedSuites := make(map[string]bool, len(saved.Suites))
+	for _, s := range saved.Suites {
+		folded := strings.ToLower(s.Alias)
+		if !plan.ValidName(s.Alias) || listedSuites[s.Alias] || foldedSuites[folded] {
+			return nil, errors.New("invalid or duplicate suite in saved plan")
+		}
+		listedSuites[s.Alias] = true
+		foldedSuites[folded] = true
+	}
+	cases := make(map[string]map[string]savedCheck, len(saved.Cases))
+	suitePlanned := make(map[string]int, len(saved.Suites))
+	totalTrials := 0
 	for _, c := range saved.Cases {
+		if !listedSuites[c.Suite] {
+			return nil, errors.New("case references unknown suite in saved plan")
+		}
 		if cases[c.Ref()] != nil {
 			return nil, errors.New("duplicate case in saved plan")
 		}
-		checks := make(map[string]savedCheck)
+		trials := c.Runs
+		if saved.Trials != nil {
+			trials = *saved.Trials
+		}
+		if trials < 1 {
+			return nil, errors.New("invalid trial count in saved plan")
+		}
+		if trials > math.MaxInt-suitePlanned[c.Suite] || trials > math.MaxInt-totalTrials {
+			return nil, errors.New("planned trial count overflows in saved plan")
+		}
+		suitePlanned[c.Suite] += trials
+		totalTrials += trials
+		checks := make(map[string]savedCheck, len(c.Checks))
 		for _, ch := range c.Checks {
 			if _, ok := checks[ch.Name]; ok {
 				return nil, errors.New("duplicate check in saved plan")
@@ -81,7 +124,21 @@ func readSavedChecks(folder *home.Folder) (map[string]map[string]savedCheck, err
 		}
 		cases[c.Ref()] = checks
 	}
-	return cases, nil
+	for alias := range listedSuites {
+		if suitePlanned[alias] < 1 {
+			return nil, errors.New("saved plan has suite without cases")
+		}
+	}
+	suites := make([]SuitePlan, 0, len(suitePlanned))
+	for _, alias := range slices.Sorted(maps.Keys(suitePlanned)) {
+		suites = append(suites, SuitePlan{Suite: alias, PlannedTrials: suitePlanned[alias]})
+	}
+	return &savedPlan{
+		checks:       cases,
+		suites:       suites,
+		suitePlanned: suitePlanned,
+		totalTrials:  totalTrials,
+	}, nil
 }
 
 func (f *Finding) validateActivation(ch savedCheck, requests int, current bool) error {

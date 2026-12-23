@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"regexp"
 	"time"
@@ -118,16 +119,29 @@ func (o *Owner) log(r launchRecord) error {
 	return o.folder.AppendFile("launches.jsonl", append(line, '\n'))
 }
 
-func (o *Owner) Finish(evals []Evaluation, evalPlanned []int) (Result, error) {
+func (o *Owner) Finish(evals []Evaluation, evalPlanned [][]SuitePlan) (Result, error) {
 	if len(evalPlanned) != len(evals) {
 		return Result{}, fmt.Errorf("planned counts (%d) do not match evaluations (%d)", len(evalPlanned), len(evals))
 	}
+	evalTotals := make([]int, len(evals))
 	planned := 0
-	for _, n := range evalPlanned {
-		planned += n
+	for i, suites := range evalPlanned {
+		if len(suites) == 0 {
+			return Result{}, fmt.Errorf("evaluation %d has no planned suites", i)
+		}
+		for _, sp := range suites {
+			if !plan.ValidName(sp.Suite) || sp.PlannedTrials < 1 {
+				return Result{}, fmt.Errorf("evaluation %d has invalid planned suite %q", i, sp.Suite)
+			}
+			if sp.PlannedTrials > math.MaxInt-evalTotals[i] || sp.PlannedTrials > math.MaxInt-planned {
+				return Result{}, errors.New("planned trial count overflows")
+			}
+			evalTotals[i] += sp.PlannedTrials
+			planned += sp.PlannedTrials
+		}
 	}
 	r := Result{Batch: o.ID, Folder: o.folder.Dir, Format: FormatVersion, Status: "finished", Evaluations: evals}
-	r.summarize(planned, evalPlanned)
+	r.summarize(planned, evalTotals, evalPlanned)
 	data, err := json.MarshalIndent(r, "", "  ")
 	if err != nil {
 		return r, err

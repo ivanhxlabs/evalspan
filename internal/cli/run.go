@@ -423,14 +423,20 @@ func runCommand(c commandContext) int {
 
 	ctx, stop := trialContext()
 	defer stop()
+	plannedBySuite := make(map[string]int, len(pr.plan.Suites))
+	for _, cs := range pr.plan.Cases {
+		plannedBySuite[cs.Suite] += pr.plan.TrialsFor(cs)
+	}
+	suitePlans := make([]batch.SuitePlan, 0, len(pr.plan.Suites))
+	for _, s := range pr.plan.Suites {
+		suitePlans = append(suitePlans, batch.SuitePlan{Suite: s.Alias, PlannedTrials: plannedBySuite[s.Alias]})
+	}
 	var evals []batch.Evaluation
-	evalPlanned := make([]int, 0, len(pr.plan.Targets))
+	evalPlanned := make([][]batch.SuitePlan, 0, len(pr.plan.Targets))
 	for _, t := range pr.plan.Targets {
 		ev := batch.Evaluation{Target: t.Name, Adapter: t.Adapter, Model: t.Model, Trials: []batch.Trial{}}
-		plannedForTarget := 0
 		for _, cs := range pr.plan.Cases {
 			n := pr.plan.TrialsFor(cs)
-			plannedForTarget += n
 			for i := range n {
 				launch := batch.Launch{
 					Target:       t,
@@ -449,7 +455,7 @@ func runCommand(c commandContext) int {
 			}
 		}
 		evals = append(evals, ev)
-		evalPlanned = append(evalPlanned, plannedForTarget)
+		evalPlanned = append(evalPlanned, suitePlans)
 	}
 	result, err := owner.Finish(evals, evalPlanned)
 	if err != nil {
@@ -732,41 +738,65 @@ func formatResult(r batch.Result) string {
 		for _, e := range r.Evaluations {
 			fmt.Fprintf(&b, "\nEvaluation %s (%s, %s)\n", terminalText(e.Target), terminalText(e.Adapter), terminalText(e.Model))
 			if s, ok := e.Summary(); ok {
-				writeSummaryBlock(&b, s)
+				writeSummaryBlock(&b, s, "  ")
 			}
+			writeSuiteSummaries(&b, e.Suites)
 		}
 	}
 	fmt.Fprintf(&b, "\nBatch %s: %s\n", r.Batch, r.Outcome)
-	writeSummaryBlock(&b, r.Summary())
+	writeSummaryBlock(&b, r.Summary(), "  ")
 	if r.ActivationUnknown != "" {
 		fmt.Fprintf(&b, "  activation metrics: unknown: %s\n", r.ActivationUnknown)
+	}
+	if len(r.Evaluations) == 1 {
+		writeSuiteSummaries(&b, r.Evaluations[0].Suites)
 	}
 	fmt.Fprintf(&b, "  open it again with: evalspan show %s\n", r.Batch)
 	return b.String()
 }
 
-func writeSummaryBlock(b *strings.Builder, s batch.Summary) {
+func writeSuiteSummaries(b *strings.Builder, suites []batch.SuiteSummary) {
+	if len(suites) < 2 {
+		return
+	}
+	for _, ss := range suites {
+		fmt.Fprintf(b, "  Suite %s\n", terminalText(ss.Suite))
+		writeSummaryBlock(b, ss.Summary(), "    ")
+	}
+}
+
+func writeSummaryBlock(b *strings.Builder, s batch.Summary, indent string) {
 	c := s.Counts
-	fmt.Fprintf(b, "  trials: %d planned, %d completed, %d incomplete, %d set aside, %d missing; %d adapter errors, %d setup errors\n",
-		c.PlannedTrials, c.CompletedTrials, c.IncompleteTrials, c.SetAside, c.MissingTrials, c.AdapterErrors, c.SetupErrors)
-	fmt.Fprintf(b, "  checks: %d passed, %d failed, %d inconclusive, %d grader errors, %d ungraded\n",
-		c.Passed, c.Failed, c.Inconclusive, c.GraderErrors, c.Ungraded)
+	fmt.Fprintf(b, "%strials: %d planned, %d completed, %d incomplete, %d set aside, %d missing; %d adapter errors, %d setup errors\n",
+		indent, c.PlannedTrials, c.CompletedTrials, c.IncompleteTrials, c.SetAside, c.MissingTrials, c.AdapterErrors, c.SetupErrors)
+	fmt.Fprintf(b, "%schecks: %d passed, %d failed, %d inconclusive, %d grader errors, %d ungraded\n",
+		indent, c.Passed, c.Failed, c.Inconclusive, c.GraderErrors, c.Ungraded)
 	if s.AuthorizationFailed != nil && *s.AuthorizationFailed {
-		b.WriteString("  authorization: FAILED (no score offsets a failed authorization check)\n")
+		fmt.Fprintf(b, "%sauthorization: FAILED (no score offsets a failed authorization check)\n", indent)
 	}
 	if s.Categories != nil {
-		b.WriteString("  categories:\n")
-		for _, entry := range s.Categories.Ordered() {
-			if entry.Summary.Checks == 0 && entry.Summary.SetAside == 0 {
-				continue
+		hasCategories := false
+		ordered := s.Categories.Ordered()
+		for _, entry := range ordered {
+			if entry.Summary.Checks > 0 || entry.Summary.SetAside > 0 {
+				hasCategories = true
+				break
 			}
-			fmt.Fprintf(b, "    %s: %s\n", entry.Name, formatCategorySummary(entry.Summary))
+		}
+		if hasCategories {
+			fmt.Fprintf(b, "%scategories:\n", indent)
+			for _, entry := range ordered {
+				if entry.Summary.Checks == 0 && entry.Summary.SetAside == 0 {
+					continue
+				}
+				fmt.Fprintf(b, "%s  %s: %s\n", indent, entry.Name, formatCategorySummary(entry.Summary))
+			}
 		}
 	}
 	if s.Activation != nil {
 		act := s.Activation
-		fmt.Fprintf(b, "  activation metrics: TP=%d, FN=%d, TN=%d, FP=%d, inconclusive=%d, grader errors=%d, ungraded=%d, set aside=%d; precision=%s, recall=%s, F1=%s, false-trigger rate=%s\n",
-			act.TruePositives, act.FalseNegatives, act.TrueNegatives, act.FalsePositives,
+		fmt.Fprintf(b, "%sactivation metrics: TP=%d, FN=%d, TN=%d, FP=%d, inconclusive=%d, grader errors=%d, ungraded=%d, set aside=%d; precision=%s, recall=%s, F1=%s, false-trigger rate=%s\n",
+			indent, act.TruePositives, act.FalseNegatives, act.TrueNegatives, act.FalsePositives,
 			act.Inconclusive, act.GraderErrors, act.Ungraded, act.SetAside,
 			formatOptionalRate(act.Precision), formatOptionalRate(act.Recall), formatOptionalRate(act.F1), formatOptionalRate(act.FalseTriggerRate))
 	}
