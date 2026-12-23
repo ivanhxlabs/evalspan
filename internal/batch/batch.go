@@ -141,7 +141,7 @@ func (o *Owner) Finish(evals []Evaluation, evalPlanned [][]SuitePlan) (Result, e
 		}
 	}
 	r := Result{Batch: o.ID, Folder: o.folder.Dir, Format: FormatVersion, Status: "finished", Evaluations: evals}
-	r.summarize(planned, evalTotals, evalPlanned)
+	r.summarize(evalPlanned)
 	data, err := json.MarshalIndent(r, "", "  ")
 	if err != nil {
 		return r, err
