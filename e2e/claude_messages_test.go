@@ -58,21 +58,27 @@ func parseTranslatedStream(t *testing.T, out commandOutput) translatedStream {
 		res.rawLines = append(res.rawLines, m)
 		switch m["type"] {
 		case "message":
-			agent, _ := m["agent"].(string)
-			text, _ := m["text"].(string)
-			final, _ := m["final"].(bool)
+			agent, okAgent := m["agent"].(string)
+			text, okText := m["text"].(string)
+			final, okFinal := m["final"].(bool)
+			if !okAgent || !okText || !okFinal || len(m) != 4 {
+				t.Fatalf("event line %d malformed message event: %s", i+1, line)
+			}
 			res.messages = append(res.messages, wireMessage{Agent: agent, Text: text, Final: final})
 		case "end":
-			status, _ := m["status"].(string)
-			reason, _ := m["reason"].(string)
-			captured, _ := m["captured"].(bool)
+			status, okStatus := m["status"].(string)
+			reason, okReason := m["reason"].(string)
+			captured, okCaptured := m["captured"].(bool)
+			if !okStatus || !okReason || !okCaptured {
+				t.Fatalf("event line %d malformed end event: %s", i+1, line)
+			}
 			res.end = &wireEnd{Status: status, Reason: reason, Captured: captured}
 		}
 	}
 	return res
 }
 
-func runAndShowClaudeStream(t *testing.T, lines ...string) (confirmedOutput, resultTrial, resultTrial) {
+func newFakeClaudeSandbox(t *testing.T, promptBody string) *sandbox {
 	t.Helper()
 	if _, err := os.Stat("/bin/zsh"); os.IsNotExist(err) {
 		if _, err := os.Stat("/usr/bin/zsh"); os.IsNotExist(err) {
@@ -83,6 +89,19 @@ func runAndShowClaudeStream(t *testing.T, lines ...string) (confirmedOutput, res
 	bin := filepath.Join(s.dir, "bin")
 	s.env["PATH"] = bin + ":/usr/bin:/bin"
 	s.env["TMPDIR"] = neutralTemp(t)
+	s.writeFile("bin/claude", `#!/bin/sh
+set -eu
+case "$1" in
+--version) echo '2.1.352 (Claude Code)'; exit 0 ;;
+esac
+cat >/dev/null
+`+promptBody+"\n", 0o700)
+	return s
+}
+
+func newFakeClaudeStreamSandbox(t *testing.T, lines ...string) *sandbox {
+	t.Helper()
+	s := newFakeClaudeSandbox(t, "")
 	streamPath := s.writeFile("stream.jsonl", strings.Join(lines, "\n")+"\n", 0o600)
 	s.writeFile("bin/claude", `#!/bin/sh
 set -eu
@@ -92,16 +111,27 @@ esac
 cat >/dev/null
 cat '`+streamPath+`'
 `, 0o700)
+	return s
+}
+
+func registerClaudeReplayPlan(t *testing.T, s *sandbox) string {
+	t.Helper()
 	env, regRes := s.runJSON("adapter", "register", "claude-replay", evalspanBin, "adapter-exec", "claude-code")
 	if regRes.exit != 0 || !env.OK {
 		t.Fatalf("register claude-replay: exit %d\n%s\n%s", regRes.exit, regRes.stdout, regRes.stderr)
 	}
 	suitePath := s.writeSuite("evals/geo.json", claudeSuite)
-	planPath := s.writePlan("plan.json", `{
+	return s.writePlan("plan.json", `{
   "version": 1,
   "suites": {"geo": {"format": "evalspan", "file": `+strconv.Quote(suitePath)+`}},
   "targets": {"claude": {"adapter": "claude-replay", "model": "claude-veloria-1"}}
 }`)
+}
+
+func runAndShowClaudeStream(t *testing.T, lines ...string) (confirmedOutput, resultTrial, resultTrial) {
+	t.Helper()
+	s := newFakeClaudeStreamSandbox(t, lines...)
+	planPath := registerClaudeReplayPlan(t, s)
 	runOut := s.runAnswering("y\n", "--json", "1", "run", planPath)
 	runTrial := decodeResult(t, runOut.stdout).onlyTrial(t)
 	match := batchLine.FindStringSubmatch(runOut.stderr)
@@ -160,6 +190,17 @@ func TestClaudeCodeCallerMessagesMultiTurnAndFiltering(t *testing.T) {
 		if showTrial.Findings[0].Outcome != "passed" {
 			t.Fatalf("finding = %+v", showTrial.Findings[0])
 		}
+
+		wrongStream := append([]string{}, stream[:6]...)
+		wrongStream = append(wrongStream,
+			`{"type":"assistant","parent_tool_use_id":null,"message":{"model":"claude-veloria-1","content":[{"type":"text","text":"The capital of Veloria is Lindmark."}]}}`,
+			`{"type":"result","is_error":false,"result":"The capital of Veloria is Lindmark.","terminal_reason":"completed","usage":{"input_tokens":10,"output_tokens":5},"total_cost_usd":0.01}`,
+		)
+		wrongRun, _, wrongShow := runAndShowClaudeStream(t, wrongStream...)
+		if wrongRun.exit != 1 || wrongShow.Status != "completed" || wrongShow.Events["message"] != 3 ||
+			wrongShow.Answer == nil || *wrongShow.Answer != "The capital of Veloria is Lindmark." || wrongShow.Findings[0].Outcome != "failed" {
+			t.Fatalf("wrong-answer control: exit %d trial=%+v", wrongRun.exit, wrongShow)
+		}
 	})
 
 	t.Run("join-text-blocks-and-skip-non-text-synthetic-whitespace", func(t *testing.T) {
@@ -185,6 +226,18 @@ func TestClaudeCodeCallerMessagesMultiTurnAndFiltering(t *testing.T) {
 		if !reflect.DeepEqual(tr.messages, want) {
 			t.Fatalf("messages = %+v, want %+v\nfull:\n%s", tr.messages, want, tr.out.stdout)
 		}
+
+		realModelStream := append([]string{}, stream...)
+		realModelStream[1] = strings.Replace(realModelStream[1], "<synthetic>", "claude-veloria-1", 1)
+		trControl := translateClaudeStream(t, realModelStream...)
+		wantControl := []wireMessage{
+			{Agent: "caller", Text: "Synthetic banner", Final: false},
+			{Agent: "caller", Text: "Step one.", Final: false},
+			{Agent: "caller", Text: "Port Amsel", Final: true},
+		}
+		if trControl.out.exit != 0 || !reflect.DeepEqual(trControl.messages, wantControl) {
+			t.Fatalf("real-model control: exit %d messages=%+v, want %+v", trControl.out.exit, trControl.messages, wantControl)
+		}
 	})
 
 	t.Run("result-only-backward-compatibility", func(t *testing.T) {
@@ -200,6 +253,14 @@ func TestClaudeCodeCallerMessagesMultiTurnAndFiltering(t *testing.T) {
 		want := []wireMessage{{Agent: "caller", Text: "Port Amsel", Final: true}}
 		if !reflect.DeepEqual(tr.messages, want) {
 			t.Fatalf("messages = %+v, want %+v", tr.messages, want)
+		}
+
+		omittedControl := translateClaudeStream(t,
+			`{"type":"system","subtype":"init","tools":[],"skills":[],"permissionMode":"dontAsk","invokedSkills":[]}`,
+			`{"type":"result","is_error":false,"terminal_reason":"completed"}`,
+		)
+		if omittedControl.out.exit != 0 || len(omittedControl.messages) != 0 {
+			t.Fatalf("omitted result control: exit %d messages=%+v", omittedControl.out.exit, omittedControl.messages)
 		}
 	})
 
@@ -237,15 +298,6 @@ func TestClaudeCodeCallerMessagesMultiTurnAndFiltering(t *testing.T) {
 
 	t.Run("multi-turn-run-matches-translate", func(t *testing.T) {
 		t.Parallel()
-		if _, err := os.Stat("/bin/zsh"); os.IsNotExist(err) {
-			if _, err := os.Stat("/usr/bin/zsh"); os.IsNotExist(err) {
-				t.Skip("zsh isn't installed")
-			}
-		}
-		s := newSandbox(t)
-		bin := filepath.Join(s.dir, "bin")
-		s.env["PATH"] = bin + ":/usr/bin:/bin"
-		s.env["TMPDIR"] = neutralTemp(t)
 		stream := []string{
 			`{"type":"system","subtype":"init","tools":["Read"],"skills":[],"permissionMode":"dontAsk","invokedSkills":[]}`,
 			`{"type":"assistant","parent_tool_use_id":null,"message":{"model":"claude-veloria-1","content":[{"type":"text","text":"Checking file."}]}}`,
@@ -254,15 +306,7 @@ func TestClaudeCodeCallerMessagesMultiTurnAndFiltering(t *testing.T) {
 			`{"type":"assistant","parent_tool_use_id":null,"message":{"model":"claude-veloria-1","content":[{"type":"text","text":"Port Amsel"}]}}`,
 			`{"type":"result","is_error":false,"result":"Port Amsel","terminal_reason":"completed","usage":{"input_tokens":7,"output_tokens":4},"total_cost_usd":0.01}`,
 		}
-		streamPath := s.writeFile("stream.jsonl", strings.Join(stream, "\n")+"\n", 0o600)
-		s.writeFile("bin/claude", `#!/bin/sh
-set -eu
-case "$1" in
---version) echo '2.1.352 (Claude Code)'; exit 0 ;;
-esac
-cat >/dev/null
-cat '`+streamPath+`'
-`, 0o700)
+		s := newFakeClaudeStreamSandbox(t, stream...)
 		workDir := filepath.Join(s.dir, "work")
 		homeDir := filepath.Join(s.dir, "home")
 		for _, d := range []string{workDir, homeDir} {
@@ -335,6 +379,14 @@ func TestClaudeCodeCallerMessagesReconciliation(t *testing.T) {
 		}
 		if tr.end == nil || tr.end.Status != "completed" || !tr.end.Captured {
 			t.Fatalf("end = %+v", tr.end)
+		}
+
+		noToolConflict := translateClaudeStream(t,
+			`{"type":"assistant","parent_tool_use_id":null,"message":{"model":"claude-veloria-1","content":[{"type":"text","text":"Running tool."}]}}`,
+			`{"type":"result","is_error":false,"result":"","terminal_reason":"completed"}`,
+		)
+		if noToolConflict.out.exit == 0 || !strings.Contains(noToolConflict.out.stderr, "conflicting final answers") {
+			t.Fatalf("no-tool conflict control: exit %d stderr=%q", noToolConflict.out.exit, noToolConflict.out.stderr)
 		}
 	})
 
@@ -411,6 +463,14 @@ func TestClaudeCodeCallerMessagesReconciliation(t *testing.T) {
 		}
 		if !reflect.DeepEqual(tr.messages, want) {
 			t.Fatalf("messages = %+v, want %+v", tr.messages, want)
+		}
+
+		noUserConflict := translateClaudeStream(t,
+			`{"type":"assistant","parent_tool_use_id":null,"message":{"model":"claude-veloria-1","content":[{"type":"text","text":"Initial thought."}]}}`,
+			`{"type":"result","is_error":false,"result":"Port Amsel","terminal_reason":"completed"}`,
+		)
+		if noUserConflict.out.exit == 0 || !strings.Contains(noUserConflict.out.stderr, "conflicting final answers") {
+			t.Fatalf("no-user conflict control: exit %d stderr=%q", noUserConflict.out.exit, noUserConflict.out.stderr)
 		}
 	})
 
@@ -491,25 +551,26 @@ func TestClaudeCodeCallerMessagesStrictContentDecoding(t *testing.T) {
 	t.Parallel()
 
 	for _, tc := range []struct {
-		name    string
-		content string
+		name       string
+		content    string
+		wantReason string
 	}{
-		{"null-content", `null`},
-		{"string-content", `"plain text"`},
-		{"object-content", `{"type":"text","text":"Port Amsel"}`},
-		{"number-content", `42`},
-		{"string-entry", `["Port Amsel"]`},
-		{"null-entry", `[null]`},
-		{"number-entry", `[123]`},
-		{"text-block-missing-text", `[{"type":"text"}]`},
-		{"text-block-null-text", `[{"type":"text","text":null}]`},
-		{"text-block-number-text", `[{"type":"text","text":123}]`},
-		{"text-block-wrong-case-text", `[{"type":"text","Text":"Port Amsel"}]`},
-		{"block-number-type", `[{"type":123}]`},
-		{"block-null-type", `[{"type":null}]`},
-		{"block-missing-type", `[{"text":"Port Amsel"}]`},
-		{"block-wrong-case-type", `[{"Type":"text","text":"Port Amsel"}]`},
-		{"block-empty-type", `[{"type":""}]`},
+		{"null-content", `null`, "message.content must be a JSON array"},
+		{"string-content", `"plain text"`, "message.content must be a JSON array"},
+		{"object-content", `{"type":"text","text":"Port Amsel"}`, "message.content must be a JSON array"},
+		{"number-content", `42`, "message.content must be a JSON array"},
+		{"string-entry", `["Port Amsel"]`, "block must be a JSON object"},
+		{"null-entry", `[null]`, "block must be a JSON object"},
+		{"number-entry", `[123]`, "block must be a JSON object"},
+		{"text-block-missing-text", `[{"type":"text"}]`, "missing its text field"},
+		{"text-block-null-text", `[{"type":"text","text":null}]`, "non-string text field"},
+		{"text-block-number-text", `[{"type":"text","text":123}]`, "non-string text field"},
+		{"text-block-wrong-case-text", `[{"type":"text","Text":"Port Amsel"}]`, "missing its text field"},
+		{"block-number-type", `[{"type":123}]`, "non-string or empty type"},
+		{"block-null-type", `[{"type":null}]`, "non-string or empty type"},
+		{"block-missing-type", `[{"text":"Port Amsel"}]`, "missing its type field"},
+		{"block-wrong-case-type", `[{"Type":"text","text":"Port Amsel"}]`, "missing its type field"},
+		{"block-empty-type", `[{"type":""}]`, "non-string or empty type"},
 	} {
 		t.Run("reject-"+tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -518,8 +579,8 @@ func TestClaudeCodeCallerMessagesStrictContentDecoding(t *testing.T) {
 				`{"type":"result","is_error":false,"result":"Port Amsel","terminal_reason":"completed"}`,
 			}
 			tr := translateClaudeStream(t, stream...)
-			if tr.out.exit != 0 || tr.end == nil || tr.end.Status != "failed" || tr.end.Captured {
-				t.Fatalf("malformed %s should fail stream cleanly: exit %d end=%+v stderr=%q", tc.name, tr.out.exit, tr.end, tr.out.stderr)
+			if tr.out.exit != 0 || tr.end == nil || tr.end.Status != "failed" || tr.end.Captured || !strings.Contains(tr.end.Reason, tc.wantReason) {
+				t.Fatalf("malformed %s should fail naming %q: exit %d end=%+v stderr=%q", tc.name, tc.wantReason, tr.out.exit, tr.end, tr.out.stderr)
 			}
 			for _, m := range tr.messages {
 				if m.Final {
@@ -536,7 +597,8 @@ func TestClaudeCodeCallerMessagesStrictContentDecoding(t *testing.T) {
 			`{"type":"result","is_error":false,"result":"Port Amsel","terminal_reason":"completed"}`,
 		}
 		runOut, _, showTrial := runAndShowClaudeStream(t, stream...)
-		if runOut.exit != 3 || showTrial.Status != "incomplete" || showTrial.Answer != nil || showTrial.Findings[0].Outcome != "inconclusive" {
+		if runOut.exit != 3 || showTrial.Status != "incomplete" || showTrial.Answer != nil ||
+			showTrial.Findings[0].Outcome != "inconclusive" || !strings.Contains(showTrial.Problem, "missing its text field") {
 			t.Fatalf("malformed run/show: exit %d trial=%+v", runOut.exit, showTrial)
 		}
 	})
@@ -620,15 +682,7 @@ func TestClaudeCodeCallerMessagesFailureStopAndCutOff(t *testing.T) {
 
 	t.Run("stop-sigterm-emits-seen-text-non-final", func(t *testing.T) {
 		t.Parallel()
-		if _, err := os.Stat("/bin/zsh"); os.IsNotExist(err) {
-			if _, err := os.Stat("/usr/bin/zsh"); os.IsNotExist(err) {
-				t.Skip("zsh isn't installed")
-			}
-		}
-		s := newSandbox(t)
-		bin := filepath.Join(s.dir, "bin")
-		s.env["PATH"] = bin + ":/usr/bin:/bin"
-		s.env["TMPDIR"] = neutralTemp(t)
+		s := newFakeClaudeSandbox(t, "")
 		readyFile := filepath.Join(s.dir, "emitted")
 		s.writeFile("bin/claude", `#!/bin/sh
 set -eu
@@ -691,6 +745,29 @@ sleep 15
 		}
 		if tr.end == nil || tr.end.Status != "stopped" || tr.end.Captured {
 			t.Fatalf("stopped end = %+v", tr.end)
+		}
+
+		sRun := newFakeClaudeSandbox(t, `echo '{"type":"assistant","parent_tool_use_id":null,"message":{"model":"claude-veloria-1","content":[{"type":"text","text":"Working before stop."}]}}'
+trap 'exit 0' TERM
+sleep 0.05
+kill -TERM "$PPID"
+sleep 15 &
+wait`)
+		planPath := registerClaudeReplayPlan(t, sRun)
+		runOut := sRun.runAnswering("y\n", "--json", "1", "run", planPath)
+		match := batchLine.FindStringSubmatch(runOut.stderr)
+		if len(match) != 2 {
+			t.Fatalf("missing batch ID in stderr: %q", runOut.stderr)
+		}
+		showEnv, showRes := sRun.runJSON("show", match[1])
+		if showRes.exit != 0 || !showEnv.OK {
+			t.Fatalf("show %s: exit %d\n%s\n%s", match[1], showRes.exit, showRes.stdout, showRes.stderr)
+		}
+		showTrial := decodeResult(t, showRes.stdout).onlyTrial(t)
+		if runOut.exit != 3 || showTrial.Status != "incomplete" || showTrial.Answer != nil ||
+			showTrial.Events["message"] != 1 || showTrial.Findings[0].Outcome != "inconclusive" ||
+			!strings.Contains(showTrial.Problem, "ended stopped") {
+			t.Fatalf("stopped run/show: exit %d trial=%+v", runOut.exit, showTrial)
 		}
 	})
 
