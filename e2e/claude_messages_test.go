@@ -692,8 +692,10 @@ esac
 cat >/dev/null
 echo '{"type":"assistant","parent_tool_use_id":null,"message":{"model":"claude-veloria-1","content":[{"type":"text","text":"Working before stop."}]}}'
 touch '`+readyFile+`'
-trap 'exit 0' TERM
-sleep 15
+trap 'kill "$pid" 2>/dev/null || true; exit 0' TERM
+sleep 15 &
+pid=$!
+wait
 `, 0o700)
 		workDir := filepath.Join(s.dir, "work")
 		homeDir := filepath.Join(s.dir, "home")
@@ -748,10 +750,11 @@ sleep 15
 		}
 
 		sRun := newFakeClaudeSandbox(t, `echo '{"type":"assistant","parent_tool_use_id":null,"message":{"model":"claude-veloria-1","content":[{"type":"text","text":"Working before stop."}]}}'
-trap 'exit 0' TERM
+trap 'kill "$pid" 2>/dev/null || true; exit 0' TERM
 sleep 0.05
 kill -TERM "$PPID"
 sleep 15 &
+pid=$!
 wait`)
 		planPath := registerClaudeReplayPlan(t, sRun)
 		runOut := sRun.runAnswering("y\n", "--json", "1", "run", planPath)
@@ -781,6 +784,282 @@ wait`)
 		}
 		if tr.out.exit != 0 || !reflect.DeepEqual(tr.messages, want) || tr.end == nil || tr.end.Status != "completed" || !tr.end.Captured {
 			t.Fatalf("completing control: exit %d end=%+v msgs=%+v", tr.out.exit, tr.end, tr.messages)
+		}
+	})
+}
+
+func TestClaudeCodeCallerMessagesHardening(t *testing.T) {
+	t.Parallel()
+
+	t.Run("server-tool-use-splits-pre-and-post-text", func(t *testing.T) {
+		t.Parallel()
+		assistant := `{"type":"assistant","parent_tool_use_id":null,"message":{"model":"claude-veloria-1","content":[{"type":"text","text":"Searching..."},{"type":"server_tool_use","id":"srv_1","name":"web_search","input":{"query":"veloria"}},{"type":"web_search_tool_result","tool_use_id":"srv_1","content":[]},{"type":"text","text":"Port Amsel"}]}}`
+		agree := translateClaudeStream(t,
+			assistant,
+			`{"type":"result","is_error":false,"result":"Port Amsel","terminal_reason":"completed"}`,
+		)
+		wantAgree := []wireMessage{
+			{Agent: "caller", Text: "Searching...", Final: false},
+			{Agent: "caller", Text: "Port Amsel", Final: true},
+		}
+		if agree.out.exit != 0 || agree.out.stderr != "" || !reflect.DeepEqual(agree.messages, wantAgree) || agree.end == nil || agree.end.Status != "completed" {
+			t.Fatalf("server_tool_use agree: exit %d stderr=%q end=%+v msgs=%+v", agree.out.exit, agree.out.stderr, agree.end, agree.messages)
+		}
+
+		conflictStream := []string{
+			assistant,
+			`{"type":"result","is_error":false,"result":"Other answer","terminal_reason":"completed"}`,
+		}
+		conflict := translateClaudeStream(t, conflictStream...)
+		wantConflict := []wireMessage{
+			{Agent: "caller", Text: "Searching...", Final: false},
+			{Agent: "caller", Text: "Port Amsel", Final: false},
+		}
+		if conflict.out.exit == 0 || !strings.Contains(conflict.out.stderr, "conflicting final answers") || !reflect.DeepEqual(conflict.messages, wantConflict) || conflict.end != nil {
+			t.Fatalf("server_tool_use conflict: exit %d stderr=%q end=%+v msgs=%+v", conflict.out.exit, conflict.out.stderr, conflict.end, conflict.messages)
+		}
+
+		runOut, _, showTrial := runAndShowClaudeStream(t, conflictStream...)
+		if runOut.exit != 3 || showTrial.Status != "adapter error" || showTrial.Answer != nil || showTrial.Events["message"] != 2 || showTrial.Findings[0].Outcome != "inconclusive" {
+			t.Fatalf("server_tool_use conflict run/show: exit %d trial=%+v", runOut.exit, showTrial)
+		}
+	})
+
+	t.Run("mcp-tool-use-flushes-pre-tool-text", func(t *testing.T) {
+		t.Parallel()
+		mcp := translateClaudeStream(t,
+			`{"type":"assistant","parent_tool_use_id":null,"message":{"model":"claude-veloria-1","content":[{"type":"text","text":"Calling MCP."},{"type":"mcp_tool_use","id":"mcp_1","name":"lookup","input":{}}]}}`,
+			`{"type":"result","is_error":false,"result":"","terminal_reason":"completed"}`,
+		)
+		want := []wireMessage{
+			{Agent: "caller", Text: "Calling MCP.", Final: false},
+			{Agent: "caller", Text: "", Final: true},
+		}
+		if mcp.out.exit != 0 || mcp.out.stderr != "" || !reflect.DeepEqual(mcp.messages, want) {
+			t.Fatalf("mcp_tool_use: exit %d stderr=%q msgs=%+v", mcp.out.exit, mcp.out.stderr, mcp.messages)
+		}
+
+		noToolControl := translateClaudeStream(t,
+			`{"type":"assistant","parent_tool_use_id":null,"message":{"model":"claude-veloria-1","content":[{"type":"text","text":"Calling MCP."}]}}`,
+			`{"type":"result","is_error":false,"result":"","terminal_reason":"completed"}`,
+		)
+		if noToolControl.out.exit == 0 || !strings.Contains(noToolControl.out.stderr, "conflicting final answers") {
+			t.Fatalf("no-tool control: exit %d stderr=%q", noToolControl.out.exit, noToolControl.out.stderr)
+		}
+	})
+
+	t.Run("exact-case-key-decoding-prevents-case-collisions", func(t *testing.T) {
+		t.Parallel()
+		contentCollision := translateClaudeStream(t,
+			`{"type":"assistant","parent_tool_use_id":null,"message":{"model":"claude-veloria-1","content":"bad","Content":[{"type":"text","text":"spoofed"}]}}`,
+			`{"type":"result","is_error":false,"result":"spoofed","terminal_reason":"completed"}`,
+		)
+		if contentCollision.out.exit != 0 || contentCollision.end == nil || contentCollision.end.Status != "failed" || contentCollision.end.Captured ||
+			!strings.Contains(contentCollision.end.Reason, "message.content must be a JSON array") || len(contentCollision.messages) != 0 {
+			t.Fatalf("content case collision: exit %d end=%+v msgs=%+v", contentCollision.out.exit, contentCollision.end, contentCollision.messages)
+		}
+
+		parentCollision := translateClaudeStream(t,
+			`{"type":"assistant","parent_tool_use_id":"toolu_agent_1","Parent_Tool_Use_ID":null,"message":{"model":"claude-veloria-1","content":[{"type":"text","text":"Delegated note"}]}}`,
+			`{"type":"assistant","parent_tool_use_id":null,"message":{"model":"claude-veloria-1","content":[{"type":"text","text":"Port Amsel"}]}}`,
+			`{"type":"result","is_error":false,"result":"Port Amsel","terminal_reason":"completed"}`,
+		)
+		wantDelegated := []wireMessage{{Agent: "caller", Text: "Port Amsel", Final: true}}
+		if parentCollision.out.exit != 0 || parentCollision.out.stderr != "" || !reflect.DeepEqual(parentCollision.messages, wantDelegated) {
+			t.Fatalf("parent_tool_use_id case collision: exit %d stderr=%q msgs=%+v", parentCollision.out.exit, parentCollision.out.stderr, parentCollision.messages)
+		}
+
+		isErrorCollision := translateClaudeStream(t,
+			`{"type":"assistant","parent_tool_use_id":null,"message":{"model":"claude-veloria-1","content":[{"type":"text","text":"Port Amsel"}]}}`,
+			`{"type":"result","is_error":true,"Is_Error":false,"result":"Port Amsel","terminal_reason":"api_error"}`,
+		)
+		wantErrMsgs := []wireMessage{{Agent: "caller", Text: "Port Amsel", Final: false}}
+		if isErrorCollision.out.exit != 0 || isErrorCollision.end == nil || isErrorCollision.end.Status != "failed" || !reflect.DeepEqual(isErrorCollision.messages, wantErrMsgs) {
+			t.Fatalf("is_error case collision: exit %d end=%+v msgs=%+v", isErrorCollision.out.exit, isErrorCollision.end, isErrorCollision.messages)
+		}
+
+		validControl := translateClaudeStream(t,
+			`{"type":"assistant","parent_tool_use_id":null,"message":{"model":"claude-veloria-1","content":[{"type":"text","text":"Port Amsel"}]}}`,
+			`{"type":"result","is_error":false,"result":"Port Amsel","terminal_reason":"completed"}`,
+		)
+		if validControl.out.exit != 0 || validControl.end == nil || validControl.end.Status != "completed" ||
+			!reflect.DeepEqual(validControl.messages, wantDelegated) {
+			t.Fatalf("exact-case valid control: exit %d end=%+v msgs=%+v", validControl.out.exit, validControl.end, validControl.messages)
+		}
+	})
+
+	t.Run("model-conflict-not-masked-by-malformed-content", func(t *testing.T) {
+		t.Parallel()
+		conflictStream := []string{
+			`{"type":"assistant","parent_tool_use_id":null,"message":{"model":"claude-veloria-1","content":[{"type":"text","text":"Hi"}]}}`,
+			`{"type":"assistant","parent_tool_use_id":null,"message":{"model":"claude-other-2","content":"bad"}}`,
+			`{"type":"result","is_error":false,"result":"Hi","terminal_reason":"completed"}`,
+		}
+		trConflict := translateClaudeStream(t, conflictStream...)
+		if trConflict.out.exit == 0 || !strings.Contains(trConflict.out.stderr, "conflicting Claude Code replies") || trConflict.end != nil {
+			t.Fatalf("model conflict + malformed content: exit %d stderr=%q end=%+v", trConflict.out.exit, trConflict.out.stderr, trConflict.end)
+		}
+		for _, ev := range trConflict.rawLines {
+			if ev["type"] == "settings" {
+				if _, hasModel := ev["model"]; hasModel {
+					t.Fatalf("conflicting model should be omitted from settings: %+v", ev)
+				}
+			}
+		}
+		runConflict, _, showConflict := runAndShowClaudeStream(t, conflictStream...)
+		if runConflict.exit != 3 || showConflict.Status != "adapter error" || showConflict.ReportedModel != nil || showConflict.Answer != nil {
+			t.Fatalf("model conflict run/show: exit %d trial=%+v", runConflict.exit, showConflict)
+		}
+
+		sameModelControl := []string{
+			`{"type":"assistant","parent_tool_use_id":null,"message":{"model":"claude-veloria-1","content":[{"type":"text","text":"Hi"}]}}`,
+			`{"type":"assistant","parent_tool_use_id":null,"message":{"model":"claude-veloria-1","content":"bad"}}`,
+			`{"type":"result","is_error":false,"result":"Hi","terminal_reason":"completed"}`,
+		}
+		trSame := translateClaudeStream(t, sameModelControl...)
+		if trSame.out.exit != 0 || trSame.end == nil || trSame.end.Status != "failed" || trSame.end.Captured {
+			t.Fatalf("same-model malformed control: exit %d end=%+v stderr=%q", trSame.out.exit, trSame.end, trSame.out.stderr)
+		}
+		runSame, _, showSame := runAndShowClaudeStream(t, sameModelControl...)
+		if runSame.exit != 3 || showSame.Status != "incomplete" || showSame.ReportedModel == nil || *showSame.ReportedModel != "claude-veloria-1" || showSame.Answer != nil {
+			t.Fatalf("same-model control run/show: exit %d trial=%+v", runSame.exit, showSame)
+		}
+	})
+
+	t.Run("later-omitted-result-does-not-hide-earlier-conflict", func(t *testing.T) {
+		t.Parallel()
+		conflictStream := []string{
+			`{"type":"assistant","parent_tool_use_id":null,"message":{"model":"claude-veloria-1","content":[{"type":"text","text":"Draft"}]}}`,
+			`{"type":"result","is_error":false,"result":"Port Amsel","terminal_reason":"completed"}`,
+			`{"type":"result","is_error":false,"terminal_reason":"completed"}`,
+		}
+		trConflict := translateClaudeStream(t, conflictStream...)
+		if trConflict.out.exit == 0 || !strings.Contains(trConflict.out.stderr, "conflicting final answers") || trConflict.end != nil {
+			t.Fatalf("later omitted result conflict: exit %d stderr=%q end=%+v", trConflict.out.exit, trConflict.out.stderr, trConflict.end)
+		}
+		runConflict, _, showConflict := runAndShowClaudeStream(t, conflictStream...)
+		if runConflict.exit != 3 || showConflict.Status != "adapter error" || showConflict.Answer != nil {
+			t.Fatalf("later omitted result conflict run/show: exit %d trial=%+v", runConflict.exit, showConflict)
+		}
+
+		agreeControl := translateClaudeStream(t,
+			`{"type":"assistant","parent_tool_use_id":null,"message":{"model":"claude-veloria-1","content":[{"type":"text","text":"Port Amsel"}]}}`,
+			`{"type":"result","is_error":false,"result":"Port Amsel","terminal_reason":"completed"}`,
+			`{"type":"result","is_error":false,"terminal_reason":"completed"}`,
+		)
+		wantAgree := []wireMessage{{Agent: "caller", Text: "Port Amsel", Final: false}}
+		if agreeControl.out.exit != 0 || agreeControl.end == nil || agreeControl.end.Status != "completed" || !reflect.DeepEqual(agreeControl.messages, wantAgree) {
+			t.Fatalf("agreeing omitted control: exit %d end=%+v msgs=%+v stderr=%q", agreeControl.out.exit, agreeControl.end, agreeControl.messages, agreeControl.out.stderr)
+		}
+	})
+
+	t.Run("split-assistant-records-sharing-message-id", func(t *testing.T) {
+		t.Parallel()
+		adjacent := translateClaudeStream(t,
+			`{"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_1","model":"claude-veloria-1","content":[{"type":"text","text":"Line 1"}]}}`,
+			`{"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_1","model":"claude-veloria-1","content":[{"type":"text","text":"Line 2"}]}}`,
+			`{"type":"result","is_error":false,"result":"Line 1Line 2","terminal_reason":"completed"}`,
+		)
+		wantAdj := []wireMessage{{Agent: "caller", Text: "Line 1Line 2", Final: true}}
+		if adjacent.out.exit != 0 || adjacent.out.stderr != "" || !reflect.DeepEqual(adjacent.messages, wantAdj) || adjacent.end == nil || adjacent.end.Status != "completed" {
+			t.Fatalf("adjacent same-id blocks: exit %d stderr=%q end=%+v msgs=%+v", adjacent.out.exit, adjacent.out.stderr, adjacent.end, adjacent.messages)
+		}
+
+		interleaved := translateClaudeStream(t,
+			`{"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_1","model":"claude-veloria-1","content":[{"type":"text","text":"Part A"}]}}`,
+			`{"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_1","model":"claude-veloria-1","content":[{"type":"thinking","thinking":"hmm"}]}}`,
+			`{"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_1","model":"claude-veloria-1","content":[{"type":"text","text":"Part B"}]}}`,
+			`{"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_1","model":"claude-veloria-1","content":[{"type":"text","text":"Part C"}]}}`,
+			`{"type":"result","is_error":false,"result":"Part A\n\nPart BPart C","terminal_reason":"completed"}`,
+		)
+		wantInterleaved := []wireMessage{{Agent: "caller", Text: "Part A\n\nPart BPart C", Final: true}}
+		if interleaved.out.exit != 0 || interleaved.out.stderr != "" || !reflect.DeepEqual(interleaved.messages, wantInterleaved) {
+			t.Fatalf("interleaved same-id blocks: exit %d stderr=%q msgs=%+v", interleaved.out.exit, interleaved.out.stderr, interleaved.messages)
+		}
+
+		interleavedCutOff := translateClaudeStream(t,
+			`{"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_1","model":"claude-veloria-1","content":[{"type":"text","text":"Part A"}]}}`,
+			`{"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_1","model":"claude-veloria-1","content":[{"type":"thinking","thinking":"hmm"}]}}`,
+			`{"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_1","model":"claude-veloria-1","content":[{"type":"text","text":"Part B"}]}}`,
+		)
+		wantCutOff := []wireMessage{{Agent: "caller", Text: "Part A\n\nPart B", Final: false}}
+		if interleavedCutOff.out.exit != 0 || !reflect.DeepEqual(interleavedCutOff.messages, wantCutOff) || interleavedCutOff.end == nil || interleavedCutOff.end.Status != "failed" {
+			t.Fatalf("interleaved cut-off: exit %d end=%+v msgs=%+v", interleavedCutOff.out.exit, interleavedCutOff.end, interleavedCutOff.messages)
+		}
+
+		droppedWhitespace := translateClaudeStream(t,
+			`{"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_1","model":"claude-veloria-1","content":[{"type":"text","text":"Port"}]}}`,
+			`{"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_1","model":"claude-veloria-1","content":[{"type":"text","text":"Amsel"}]}}`,
+			`{"type":"result","is_error":false,"result":"Port   Amsel","terminal_reason":"completed"}`,
+		)
+		wantWS := []wireMessage{{Agent: "caller", Text: "Port   Amsel", Final: true}}
+		if droppedWhitespace.out.exit != 0 || !reflect.DeepEqual(droppedWhitespace.messages, wantWS) {
+			t.Fatalf("dropped whitespace block: exit %d stderr=%q msgs=%+v", droppedWhitespace.out.exit, droppedWhitespace.out.stderr, droppedWhitespace.messages)
+		}
+
+		serverToolSplit := translateClaudeStream(t,
+			`{"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_1","model":"claude-veloria-1","content":[{"type":"text","text":"Searching..."}]}}`,
+			`{"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_1","model":"claude-veloria-1","content":[{"type":"server_tool_use","id":"srv_1","name":"web_search","input":{"query":"veloria"}}]}}`,
+			`{"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_1","model":"claude-veloria-1","content":[{"type":"web_search_tool_result","tool_use_id":"srv_1","content":[]}]}}`,
+			`{"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_1","model":"claude-veloria-1","content":[{"type":"text","text":"Port "}]}}`,
+			`{"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_1","model":"claude-veloria-1","content":[{"type":"text","text":"Amsel"}]}}`,
+			`{"type":"result","is_error":false,"result":"Port Amsel","terminal_reason":"completed"}`,
+		)
+		wantServerSplit := []wireMessage{
+			{Agent: "caller", Text: "Searching...", Final: false},
+			{Agent: "caller", Text: "Port Amsel", Final: true},
+		}
+		if serverToolSplit.out.exit != 0 || !reflect.DeepEqual(serverToolSplit.messages, wantServerSplit) {
+			t.Fatalf("split server_tool_use: exit %d stderr=%q msgs=%+v", serverToolSplit.out.exit, serverToolSplit.out.stderr, serverToolSplit.messages)
+		}
+
+		disagreeControl := translateClaudeStream(t,
+			`{"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_1","model":"claude-veloria-1","content":[{"type":"text","text":"Part A"}]}}`,
+			`{"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_1","model":"claude-veloria-1","content":[{"type":"text","text":"Part B"}]}}`,
+			`{"type":"result","is_error":false,"result":"Part A spoofed Part B","terminal_reason":"completed"}`,
+		)
+		if disagreeControl.out.exit == 0 || !strings.Contains(disagreeControl.out.stderr, "conflicting final answers") || disagreeControl.end != nil {
+			t.Fatalf("same-id disagree control: exit %d stderr=%q end=%+v", disagreeControl.out.exit, disagreeControl.out.stderr, disagreeControl.end)
+		}
+
+		differentIDControl := translateClaudeStream(t,
+			`{"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_1","model":"claude-veloria-1","content":[{"type":"text","text":"First turn."}]}}`,
+			`{"type":"assistant","parent_tool_use_id":null,"message":{"id":"msg_2","model":"claude-veloria-1","content":[{"type":"text","text":"Port Amsel"}]}}`,
+			`{"type":"result","is_error":false,"result":"Port Amsel","terminal_reason":"completed"}`,
+		)
+		wantDiffID := []wireMessage{
+			{Agent: "caller", Text: "First turn.", Final: false},
+			{Agent: "caller", Text: "Port Amsel", Final: true},
+		}
+		if differentIDControl.out.exit != 0 || !reflect.DeepEqual(differentIDControl.messages, wantDiffID) {
+			t.Fatalf("different-id control: exit %d stderr=%q msgs=%+v", differentIDControl.out.exit, differentIDControl.out.stderr, differentIDControl.messages)
+		}
+	})
+
+	t.Run("adapter-version-bumped-consistently", func(t *testing.T) {
+		t.Parallel()
+		s := newFakeClaudeStreamSandbox(t, `{"type":"result","is_error":false,"result":"Port Amsel","terminal_reason":"completed"}`)
+		descOut := s.run("adapter-exec", "claude-code", "describe")
+		if descOut.exit != 0 {
+			t.Fatalf("describe: exit %d stderr=%q", descOut.exit, descOut.stderr)
+		}
+		var desc struct {
+			Adapter struct {
+				Name    string `json:"name"`
+				Version string `json:"version"`
+			} `json:"adapter"`
+		}
+		if err := json.Unmarshal([]byte(descOut.stdout), &desc); err != nil {
+			t.Fatalf("decode describe: %v\n%s", err, descOut.stdout)
+		}
+		tr := translateClaudeStream(t, `{"type":"result","is_error":false,"result":"Port Amsel","terminal_reason":"completed"}`)
+		if tr.out.exit != 0 || len(tr.rawLines) == 0 {
+			t.Fatalf("translate: exit %d stderr=%q", tr.out.exit, tr.out.stderr)
+		}
+		startAdapter, _ := tr.rawLines[0]["adapter"].(map[string]any)
+		startVersion, _ := startAdapter["version"].(string)
+		if desc.Adapter.Version != "0.1.1" || startVersion != "0.1.1" {
+			t.Fatalf("adapter version describe=%q start=%q, want 0.1.1", desc.Adapter.Version, startVersion)
 		}
 	})
 }
