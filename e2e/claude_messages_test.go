@@ -507,6 +507,9 @@ func TestClaudeCodeCallerMessagesStrictContentDecoding(t *testing.T) {
 		{"text-block-wrong-case-text", `[{"type":"text","Text":"Port Amsel"}]`},
 		{"block-number-type", `[{"type":123}]`},
 		{"block-null-type", `[{"type":null}]`},
+		{"block-missing-type", `[{"text":"Port Amsel"}]`},
+		{"block-wrong-case-type", `[{"Type":"text","text":"Port Amsel"}]`},
+		{"block-empty-type", `[{"type":""}]`},
 	} {
 		t.Run("reject-"+tc.name, func(t *testing.T) {
 			t.Parallel()

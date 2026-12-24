@@ -121,14 +121,13 @@ func parseAssistantContent(raw json.RawMessage) (string, bool, error) {
 		if err := json.Unmarshal(blockRaw, &obj); err != nil || obj == nil {
 			return "", false, errors.New("each Claude Code assistant message.content block must be a JSON object")
 		}
-		var blockType *string
-		if rawType, ok := obj["type"]; ok {
-			if err := json.Unmarshal(rawType, &blockType); err != nil || blockType == nil {
-				return "", false, errors.New("a Claude Code assistant content block has a non-string type")
-			}
+		rawType, ok := obj["type"]
+		if !ok {
+			return "", false, errors.New("a Claude Code assistant content block is missing its type field")
 		}
-		if blockType == nil {
-			continue
+		var blockType *string
+		if err := json.Unmarshal(rawType, &blockType); err != nil || blockType == nil || *blockType == "" {
+			return "", false, errors.New("a Claude Code assistant content block has a non-string or empty type")
 		}
 		switch *blockType {
 		case "text":
