@@ -128,6 +128,10 @@ func prelaunch(req harness.Request, stream harness.Stream) ([]string, func() err
 	return []string{`otel.exporter={otlp-http={endpoint="` + r.endpoint() + `",protocol="json"}}`}, stop, nil
 }
 
+func ValidTelemetryName(name string) bool {
+	return strings.HasPrefix(name, "telemetry-") && strings.HasSuffix(name, ".json") && len(name) > len("telemetry-.json")
+}
+
 func translateExtras(stream harness.Stream, extras []harness.ExtraFile) error {
 	tr, ok := stream.(*translator)
 	if !ok {
@@ -138,7 +142,7 @@ func translateExtras(stream harness.Stream, extras []harness.ExtraFile) error {
 		return strings.Compare(a.Name, b.Name)
 	})
 	for _, extra := range ordered {
-		if !strings.HasPrefix(extra.Name, "telemetry-") || !strings.HasSuffix(extra.Name, ".json") || len(extra.Name) <= len("telemetry-.json") {
+		if !ValidTelemetryName(extra.Name) {
 			return fmt.Errorf("unexpected Codex CLI extra file %q", extra.Name)
 		}
 		starts, err := decodeBatch(extra.Data)

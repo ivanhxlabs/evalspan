@@ -28,22 +28,23 @@ const (
 	adapterStopGrace    = 10 * time.Second
 )
 
+func adapterExecFail(stderr io.Writer, code int, format string, a ...any) int {
+	_, _ = fmt.Fprintf(stderr, "evalspan: "+format+"\n", a...)
+	return code
+}
+
 func adapterExecMain(args []string, env Env) int {
-	fail := func(code int, format string, a ...any) int {
-		_, _ = fmt.Fprintf(env.Stderr, "evalspan: "+format+"\n", a...)
-		return code
-	}
 	for _, a := range args {
 		if a == "--" || strings.HasPrefix(a, "-") {
-			return fail(exitInvalid, "adapter-exec accepts no flags: %q", a)
+			return adapterExecFail(env.Stderr, exitInvalid, "adapter-exec accepts no flags: %q", a)
 		}
 	}
 	if len(args) != 2 {
-		return fail(exitInvalid, "usage: evalspan adapter-exec <name> describe|run|translate")
+		return adapterExecFail(env.Stderr, exitInvalid, "usage: evalspan adapter-exec <name> describe|run|translate")
 	}
 	spec, ok := builtIn(args[0])
 	if !ok {
-		return fail(exitInvalid, "unknown built-in adapter %q", args[0])
+		return adapterExecFail(env.Stderr, exitInvalid, "unknown built-in adapter %q", args[0])
 	}
 	switch args[1] {
 	case "describe":
@@ -53,7 +54,7 @@ func adapterExecMain(args []string, env Env) int {
 	case "translate":
 		return adapterExecTranslate(spec, env)
 	default:
-		return fail(exitInvalid, "unknown adapter-exec subcommand %q", args[1])
+		return adapterExecFail(env.Stderr, exitInvalid, "unknown adapter-exec subcommand %q", args[1])
 	}
 }
 
@@ -95,10 +96,18 @@ func readBoundedStdin(r io.Reader) ([]byte, error) {
 	return data, nil
 }
 
-func openRegularFile(path string) (*os.File, error) {
+func splitRegularPath(path string) (string, string, error) {
 	dir, name := filepath.Dir(path), filepath.Base(path)
 	if name == "." || name == "/" || name == ".." {
-		return nil, fmt.Errorf("%s isn't a regular file", path)
+		return "", "", fmt.Errorf("%s isn't a regular file", path)
+	}
+	return dir, name, nil
+}
+
+func openRegularFile(path string) (*os.File, error) {
+	dir, name, err := splitRegularPath(path)
+	if err != nil {
+		return nil, err
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
@@ -113,21 +122,17 @@ func openRegularFile(path string) (*os.File, error) {
 }
 
 func adapterExecTranslate(spec harness.Spec, env Env) int {
-	fail := func(code int, format string, a ...any) int {
-		_, _ = fmt.Fprintf(env.Stderr, "evalspan: "+format+"\n", a...)
-		return code
-	}
 	raw, err := readBoundedStdin(env.Stdin)
 	if err != nil {
-		return fail(exitInvalid, "read stdin: %v", err)
+		return adapterExecFail(env.Stderr, exitInvalid, "read stdin: %v", err)
 	}
 	wire, err := harness.DecodeTranslateRequest(spec, raw)
 	if err != nil {
-		return fail(exitInvalid, "%v", err)
+		return adapterExecFail(env.Stderr, exitInvalid, "%v", err)
 	}
 	outFile, err := openRegularFile(*wire.HarnessOutput)
 	if err != nil {
-		return fail(exitInvalid, "open harnessOutput %s: %v", *wire.HarnessOutput, err)
+		return adapterExecFail(env.Stderr, exitInvalid, "open harnessOutput %s: %v", *wire.HarnessOutput, err)
 	}
 	defer func() { _ = outFile.Close() }()
 
@@ -137,25 +142,23 @@ func adapterExecTranslate(spec harness.Spec, env Env) int {
 		for _, p := range *wire.Extras {
 			base := filepath.Base(p)
 			if seenNames[base] {
-				return fail(exitInvalid, "duplicate extra file name %q", base)
+				return adapterExecFail(env.Stderr, exitInvalid, "duplicate extra file name %q", base)
 			}
-			if spec.Name == codexcli.Name {
-				if !strings.HasPrefix(base, "telemetry-") || !strings.HasSuffix(base, ".json") || len(base) <= len("telemetry-.json") {
-					return fail(exitInvalid, "invalid Codex CLI extra file %q", base)
-				}
+			if spec.Name == codexcli.Name && !codexcli.ValidTelemetryName(base) {
+				return adapterExecFail(env.Stderr, exitInvalid, "invalid Codex CLI extra file %q", base)
 			}
 			seenNames[base] = true
 			f, err := openRegularFile(p)
 			if err != nil {
-				return fail(exitInvalid, "open extra %s: %v", p, err)
+				return adapterExecFail(env.Stderr, exitInvalid, "open extra %s: %v", p, err)
 			}
 			data, readErr := io.ReadAll(io.LimitReader(f, maxExtraFileBytes+1))
 			closeErr := f.Close()
 			if err := errors.Join(readErr, closeErr); err != nil {
-				return fail(exitInvalid, "read extra %s: %v", p, err)
+				return adapterExecFail(env.Stderr, exitInvalid, "read extra %s: %v", p, err)
 			}
 			if len(data) > maxExtraFileBytes {
-				return fail(exitInvalid, "extra %s exceeds %d bytes", p, maxExtraFileBytes)
+				return adapterExecFail(env.Stderr, exitInvalid, "extra %s exceeds %d bytes", p, maxExtraFileBytes)
 			}
 			extras = append(extras, harness.ExtraFile{Name: base, Data: data})
 		}
@@ -173,19 +176,19 @@ func adapterExecTranslate(spec harness.Spec, env Env) int {
 		effort = *wire.Effort
 	}
 	req := harness.Request{
-		Effort:      effort,
-		DeniedReads: deniedReads,
+		Effort:              effort,
+		VerbatimDeniedReads: deniedReads,
 	}
 	if err := spec.Translate(*wire.HarnessVersion, req, outFile, extras, env.Stdout); err != nil {
-		return fail(1, "%v", err)
+		return adapterExecFail(env.Stderr, 1, "%v", err)
 	}
 	return exitOK
 }
 
 func openHarnessOutputForWrite(path string) (*os.File, error) {
-	dir, name := filepath.Dir(path), filepath.Base(path)
-	if name == "." || name == "/" || name == ".." {
-		return nil, fmt.Errorf("%s isn't a regular file", path)
+	dir, name, err := splitRegularPath(path)
+	if err != nil {
+		return nil, err
 	}
 	dirfd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -257,21 +260,17 @@ func (w *execStorageWriter) Err() error {
 }
 
 func adapterExecRun(spec harness.Spec, env Env) int {
-	fail := func(code int, format string, a ...any) int {
-		_, _ = fmt.Fprintf(env.Stderr, "evalspan: "+format+"\n", a...)
-		return code
-	}
 	raw, err := readBoundedStdin(env.Stdin)
 	if err != nil {
-		return fail(exitInvalid, "read stdin: %v", err)
+		return adapterExecFail(env.Stderr, exitInvalid, "read stdin: %v", err)
 	}
 	wire, err := harness.DecodeRunRequest(spec, raw)
 	if err != nil {
-		return fail(exitInvalid, "%v", err)
+		return adapterExecFail(env.Stderr, exitInvalid, "%v", err)
 	}
 	probeHome, err := os.MkdirTemp("", "eh-")
 	if err != nil {
-		return fail(exitInternal, "create probe home: %v", err)
+		return adapterExecFail(env.Stderr, exitInternal, "create probe home: %v", err)
 	}
 	installed, err := spec.Find(func(key string) string {
 		if key == "HOME" {
@@ -286,7 +285,7 @@ func adapterExecRun(spec harness.Spec, env Env) int {
 			_, _ = io.WriteString(env.Stderr, harness.FormatProblem(p.Code, p.Message))
 			return exitInvalid
 		}
-		return fail(exitInternal, "%v", err)
+		return adapterExecFail(env.Stderr, exitInternal, "%v", err)
 	}
 	installed.Getenv = env.Getenv
 
@@ -319,7 +318,7 @@ func adapterExecRun(spec harness.Spec, env Env) int {
 		privateTmp, err = os.MkdirTemp("/tmp", "cc-")
 		if err != nil {
 			_ = outFile.Close()
-			return fail(exitInternal, "create private temp: %v", err)
+			return adapterExecFail(env.Stderr, exitInternal, "create private temp: %v", err)
 		}
 		defer func() { _ = os.RemoveAll(privateTmp) }()
 	}
@@ -332,7 +331,7 @@ func adapterExecRun(spec harness.Spec, env Env) int {
 		ownTmp, err := os.MkdirTemp("", "et-")
 		if err != nil {
 			_ = outFile.Close()
-			return fail(exitInternal, "create temp dir: %v", err)
+			return adapterExecFail(env.Stderr, exitInternal, "create temp dir: %v", err)
 		}
 		defer func() { _ = os.RemoveAll(ownTmp) }()
 		tmpdir = ownTmp
@@ -414,7 +413,7 @@ func adapterExecRun(spec harness.Spec, env Env) int {
 		return exitInternal
 	}
 	if runErr != nil {
-		return fail(1, "%v", runErr)
+		return adapterExecFail(env.Stderr, 1, "%v", runErr)
 	}
 	return exitOK
 }

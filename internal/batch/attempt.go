@@ -618,31 +618,38 @@ func (o *Owner) runBuiltInSubprocess(ctx, parent context.Context, attempt *home.
 		problems = append(problems, fmt.Sprintf("adapter %q process group still had members after exit", l.Target.Adapter))
 	}
 	var exitErr *exec.ExitError
-	if errors.As(waitErr, &exitErr) && exitErr.ExitCode() == 6 && harness.IsStorageError(stderr.Bytes()) {
-		p, _ := harness.ParseProblem(stderr.Bytes())
-		return nil, errors.New(p.Message)
+	if errors.As(waitErr, &exitErr) && exitErr.ExitCode() == 6 {
+		if p, ok := harness.ParseProblem(stderr.Bytes()); ok && p.Code == harness.StorageErrorCode {
+			return nil, errors.New(p.Message)
+		}
 	}
 	if extrasRoot != nil {
 		if err := copyExtras(extrasDir, extrasRoot, attempt); err != nil {
 			return nil, fmt.Errorf("saving harness output: %w", err)
 		}
 	}
+	problems = append(problems, waitProblems(l.Target.Adapter, ctx.Err(), waitErr, record)...)
+	return problems, nil
+}
+
+func waitProblems(name string, ctxErr, waitErr error, record *launchRecord) []string {
+	var exitErr *exec.ExitError
 	switch {
-	case ctx.Err() != nil:
-		problems = append(problems, fmt.Sprintf("adapter %q didn't finish within %s", l.Target.Adapter, attemptTimeout))
+	case ctxErr != nil:
+		return []string{fmt.Sprintf("adapter %q didn't finish within %s", name, attemptTimeout)}
 	case errors.Is(waitErr, exec.ErrWaitDelay):
-		problems = append(problems, fmt.Sprintf("adapter %q left output pipes open after exit: %v", l.Target.Adapter, waitErr))
+		return []string{fmt.Sprintf("adapter %q left output pipes open after exit: %v", name, waitErr)}
 	case errors.As(waitErr, &exitErr):
 		code := exitErr.ExitCode()
 		record.ExitCode = &code
-		problems = append(problems, fmt.Sprintf("adapter %q exited with status %d", l.Target.Adapter, code))
+		return []string{fmt.Sprintf("adapter %q exited with status %d", name, code)}
 	case waitErr != nil:
-		problems = append(problems, fmt.Sprintf("adapter %q failed: %v", l.Target.Adapter, waitErr))
+		return []string{fmt.Sprintf("adapter %q failed: %v", name, waitErr)}
 	default:
 		zero := 0
 		record.ExitCode = &zero
+		return nil
 	}
-	return problems, nil
 }
 
 func copyExtras(extrasDir string, extrasRoot *os.Root, attempt *home.Folder) error {
@@ -708,23 +715,7 @@ func (o *Owner) runRegistered(ctx context.Context, l Launch, folders *trial.Fold
 	case startErr != nil:
 		problems = append(problems, fmt.Sprintf("adapter %q couldn't start: %v", l.Registration.Name, startErr))
 	default:
-		waitErr := cmd.Wait()
-		var exitErr *exec.ExitError
-		switch {
-		case ctx.Err() != nil:
-			problems = append(problems, fmt.Sprintf("adapter %q didn't finish within %s", l.Registration.Name, attemptTimeout))
-		case errors.Is(waitErr, exec.ErrWaitDelay):
-			problems = append(problems, fmt.Sprintf("adapter %q left output pipes open after exit: %v", l.Registration.Name, waitErr))
-		case errors.As(waitErr, &exitErr):
-			code := exitErr.ExitCode()
-			record.ExitCode = &code
-			problems = append(problems, fmt.Sprintf("adapter %q exited with status %d", l.Registration.Name, code))
-		case waitErr != nil:
-			problems = append(problems, fmt.Sprintf("adapter %q failed: %v", l.Registration.Name, waitErr))
-		default:
-			zero := 0
-			record.ExitCode = &zero
-		}
+		problems = append(problems, waitProblems(l.Registration.Name, ctx.Err(), cmd.Wait(), record)...)
 	}
 	return problems, nil
 }

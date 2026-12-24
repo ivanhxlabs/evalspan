@@ -2,7 +2,6 @@ package harness
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -83,23 +82,23 @@ type ExtraFile struct {
 }
 
 type Request struct {
-	Prompt        string
-	Model         string
-	Effort        string
-	Env           map[string]string
-	Folders       *trial.Folders
-	Home          string
-	Workspace     string
-	TrialRoot     string
-	TmpDir        string
-	HarnessOutput io.Writer
-	StopGrace     time.Duration
-	Save          func(name string, src io.Reader) error
-	Extra         []string
-	Denied        []string
-	DeniedReads   []string
-	PrivateTemp   string
-	RealHome      string
+	Prompt              string
+	Model               string
+	Effort              string
+	Env                 map[string]string
+	Folders             *trial.Folders
+	Home                string
+	Workspace           string
+	TrialRoot           string
+	TmpDir              string
+	HarnessOutput       io.Writer
+	StopGrace           time.Duration
+	Save                func(name string, src io.Reader) error
+	Extra               []string
+	Denied              []string
+	VerbatimDeniedReads []string
+	PrivateTemp         string
+	RealHome            string
 }
 
 type Problem struct {
@@ -186,10 +185,24 @@ func (s Spec) SignIn() string {
 
 func (h *Harness) baseEnv(home string) []string {
 	env := append([]string{"HOME=" + home}, h.Environment...)
-	for _, k := range append(allowedEnv, h.Inherit...) {
-		if v := h.Getenv(k); v != "" {
+	return appendAllowedEnv(env, h.Spec, h.Getenv, map[string]bool{"HOME": true})
+}
+
+func appendAllowedEnv(env []string, spec Spec, getenv func(string) string, seen map[string]bool) []string {
+	add := func(k string) {
+		if k == "EVALSPAN_HOME" || seen[k] {
+			return
+		}
+		if v := getenv(k); v != "" {
+			seen[k] = true
 			env = append(env, k+"="+v)
 		}
+	}
+	for _, k := range allowedEnv {
+		add(k)
+	}
+	for _, k := range spec.Inherit {
+		add(k)
 	}
 	return env
 }
@@ -573,18 +586,6 @@ func (p *Prepared) Close() error {
 	return err
 }
 
-func (p *Prepared) Run(ctx context.Context, events io.Writer) error {
-	req := p.req
-	req.Home = p.home.dir
-	req.Workspace = p.req.Folders.Workspace
-	req.TrialRoot = p.req.Folders.Root
-	req.TmpDir = p.tmpdir()
-	req.PrivateTemp = p.privateTmp
-	started, live, err := p.h.runDirect(ctx, req, events)
-	p.StartedAt, p.LiveAfterStop = started, live
-	return err
-}
-
 func (h *Harness) RunDirect(ctx context.Context, req Request, events io.Writer) error {
 	_, _, err := h.runDirect(ctx, req, events)
 	return err
@@ -674,8 +675,4 @@ func (s Spec) Translate(version string, req Request, harnessOutput io.Reader, ex
 		tr.Line(sc.Bytes())
 	}
 	return tr.Finish(nil, sc.Err(), nil)
-}
-
-func (h *Harness) Translate(req Request, harnessOutput []byte, extras []ExtraFile, events io.Writer) error {
-	return h.Spec.Translate(h.Version, req, bytes.NewReader(harnessOutput), extras, events)
 }

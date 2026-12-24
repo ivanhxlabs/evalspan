@@ -103,22 +103,13 @@ func SelfExecutable() (string, error) {
 func BuiltInEnv(spec Spec, getenv func(string) string, home, tmpdir string) []string {
 	env := []string{}
 	seen := map[string]bool{}
-	add := func(k, v string) {
-		if k == "EVALSPAN_HOME" || v == "" || seen[k] {
-			return
+	for _, kv := range [][2]string{{"HOME", home}, {"TMPDIR", tmpdir}} {
+		if kv[1] != "" && !seen[kv[0]] {
+			seen[kv[0]] = true
+			env = append(env, kv[0]+"="+kv[1])
 		}
-		seen[k] = true
-		env = append(env, k+"="+v)
 	}
-	add("HOME", home)
-	add("TMPDIR", tmpdir)
-	for _, k := range allowedEnv {
-		add(k, getenv(k))
-	}
-	for _, k := range spec.Inherit {
-		add(k, getenv(k))
-	}
-	return env
+	return appendAllowedEnv(env, spec, getenv, seen)
 }
 
 func FormatProblem(code, msg string) string {
@@ -136,11 +127,6 @@ func ParseProblem(stderr []byte) (*Problem, bool) {
 		return nil, false
 	}
 	return &Problem{Code: code, Message: msg}, true
-}
-
-func IsStorageError(stderr []byte) bool {
-	p, ok := ParseProblem(stderr)
-	return ok && p.Code == StorageErrorCode
 }
 
 func DescribeSubprocess(parent context.Context, spec Spec, getenv func(string) string) (adapter.Description, error) {

@@ -62,7 +62,7 @@ func (r *streamResult) costBasis() string {
 }
 
 func newTranslator(harnessVersion string, req harness.Request, out io.Writer) harness.Stream {
-	denied := req.DeniedReads
+	denied := req.VerbatimDeniedReads
 	if denied == nil {
 		denied = DeniedReads(req)
 	}
