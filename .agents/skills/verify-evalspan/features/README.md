@@ -34,6 +34,7 @@ Each feature file starts with an H1 and one paragraph on what the maintainer see
 - [List adapters](./adapter-list.md): `adapter list` in text and JSON, including an adapter whose describe now fails.
 - [Remove an adapter](./adapter-remove.md): `adapter remove`, built-in and unknown names.
 - [Check an adapter offline after an update](./adapter-check.md): `adapter check NAME` offline against the fake model service, all 24 scenarios, hiding one request/result/refusal, `(adapter, harness, system)` staleness, `preview` status and command, external adapters without `translate`, and built-in `claude-code`.
+- [Built-in adapter subprocess interface (`adapter-exec`)](./builtin-adapter-exec.md): hidden `evalspan adapter-exec <name> describe|run|translate` for `claude-code`, `pi` and `codex-cli`, strict argument/stdin rejection, offline `translate` matching `run`, direct `run` without `builtIn` and `SIGTERM` process-group stop, `evalspan run` subprocess boundary with uniform `request.json` and `0600` Codex telemetry, and unified built-in `adapter check`.
 - [EvalSpan's folder](./evalspan-home.md): `EVALSPAN_HOME`, `~/.evalspan`, repository and permission rules.
 - [Output and exit codes](./output-and-exit-codes.md): `--json 1`, `--help`, usage errors, exit codes 0, 2, 5 and 6.
 - [Preview, run and show](./run.md): native suites and plans, the terminal confirmation, strict events, the batch folder, `run` exit codes 0 to 6.
