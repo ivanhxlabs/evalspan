@@ -191,7 +191,7 @@ func RunCommand(ctx context.Context, spec Spec, getenv func(string) string, home
 	cmd.Stdin = bytes.NewReader(stdin)
 	cmd.SysProcAttr = &unix.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return unix.Kill(-cmd.Process.Pid, unix.SIGTERM) }
-	cmd.WaitDelay = 10 * time.Second
+	cmd.WaitDelay = 12 * time.Second
 	return cmd, nil
 }
 
@@ -226,9 +226,15 @@ func TranslateSubprocess(parent context.Context, spec Spec, req TranslateWireReq
 		return nil, fmt.Errorf("translate didn't finish within %s", translateTimeout)
 	}
 	if err != nil {
-		msg := strings.TrimSpace(string(stderr.Bytes()))
-		if msg != "" {
-			return nil, fmt.Errorf("%s", msg)
+		if p, ok := ParseProblem(stderr.Bytes()); ok {
+			return nil, p
+		}
+		if line, ok := strings.CutPrefix(strings.TrimSpace(string(stderr.Bytes())), "evalspan: "); ok && !strings.ContainsAny(line, "\r\n") && line != "" {
+			return nil, errors.New(line)
+		}
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			return nil, fmt.Errorf("translate exited with status %d", exitErr.ExitCode())
 		}
 		return nil, err
 	}

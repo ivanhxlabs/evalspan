@@ -25,7 +25,7 @@ import (
 const (
 	maxAdapterExecStdin = 16 << 20
 	maxExtraFileBytes   = 128 << 20
-	adapterStopGrace    = 3 * time.Second
+	adapterStopGrace    = 10 * time.Second
 )
 
 func adapterExecMain(args []string, env Env) int {

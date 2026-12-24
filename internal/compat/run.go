@@ -34,7 +34,7 @@ const (
 	scenarioTimeout  = 45 * time.Second
 	maxCheckEvents   = 16 << 20
 	maxCheckStderr   = 1 << 20
-	stopGracePeriod  = 5 * time.Second
+	stopGracePeriod  = 12 * time.Second
 	helperWatchDelay = 200 * time.Millisecond
 )
 
