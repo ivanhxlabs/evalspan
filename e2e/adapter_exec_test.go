@@ -700,6 +700,108 @@ echo '{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":3}}'
 	}
 }
 
+func TestAdapterExecRejectsUnsafeHarnessOutput(t *testing.T) {
+	t.Parallel()
+	if _, err := os.Stat("/bin/zsh"); os.IsNotExist(err) {
+		if _, err := os.Stat("/usr/bin/zsh"); os.IsNotExist(err) {
+			t.Skip("zsh isn't installed")
+		}
+	}
+	s := newSandbox(t)
+	bin := filepath.Join(s.dir, "bin")
+	s.env["PATH"] = bin + ":/usr/bin:/bin"
+	s.env["TMPDIR"] = neutralTemp(t)
+	s.writeFile("bin/pi", `#!/bin/sh
+set -eu
+case "$1" in
+--version) echo '1.10.0'; exit 0 ;;
+esac
+cat >/dev/null
+echo '{"type":"agent_end","messages":[{"role":"assistant","provider":"openai","model":"gpt-5.4","stopReason":"stop","content":[{"type":"text","text":"Port Amsel"}]}]}'
+echo '{"type":"agent_settled","aborted":false}'
+`, 0o700)
+	workDir := filepath.Join(s.dir, "work")
+	homeDir := filepath.Join(s.dir, "home")
+	for _, d := range []string{workDir, homeDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runWithOutput := func(outPath string) commandOutput {
+		req, _ := json.Marshal(map[string]any{
+			"contract": 1, "batch": "b-1", "case": "geo:1", "trial": 1, "attempt": 1,
+			"prompt": "hi", "model": "openai/gpt-5.4", "tools": []string{},
+			"workspace": workDir, "home": homeDir, "harnessOutput": outPath,
+		})
+		return s.runWithStdin(string(req)+"\n", "adapter-exec", "pi", "run")
+	}
+
+	t.Run("regular-file-control", func(t *testing.T) {
+		regularPath := filepath.Join(s.dir, "regular.jsonl")
+		if err := os.WriteFile(regularPath, []byte("old"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		out := runWithOutput(regularPath)
+		if out.exit != 0 {
+			t.Fatalf("regular control failed: exit %d stderr=%q", out.exit, out.stderr)
+		}
+		info, err := os.Lstat(regularPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Errorf("regular harnessOutput perm = %o, want 0600", info.Mode().Perm())
+		}
+	})
+
+	t.Run("fifo-does-not-stall", func(t *testing.T) {
+		fifoPath := filepath.Join(s.dir, "planted.fifo")
+		if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan commandOutput, 1)
+		go func() { done <- runWithOutput(fifoPath) }()
+		select {
+		case out := <-done:
+			if out.exit == 0 || out.stdout != "" {
+				t.Fatalf("FIFO harnessOutput succeeded: exit %d stdout=%q stderr=%q", out.exit, out.stdout, out.stderr)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("adapter-exec stalled opening FIFO harnessOutput")
+		}
+	})
+
+	t.Run("symlink-target-untouched", func(t *testing.T) {
+		target := s.writeFile("target.txt", "keep-me\n", 0o600)
+		linkPath := filepath.Join(s.dir, "planted.link")
+		if err := os.Symlink(target, linkPath); err != nil {
+			t.Fatal(err)
+		}
+		out := runWithOutput(linkPath)
+		if out.exit == 0 || out.stdout != "" {
+			t.Fatalf("symlink harnessOutput succeeded: exit %d stdout=%q stderr=%q", out.exit, out.stdout, out.stderr)
+		}
+		if data, err := os.ReadFile(target); err != nil || string(data) != "keep-me\n" {
+			t.Fatalf("symlink target modified: %q, %v", data, err)
+		}
+	})
+
+	t.Run("hardlink-target-untouched", func(t *testing.T) {
+		target := s.writeFile("hard-target.txt", "keep-hard\n", 0o600)
+		hardPath := filepath.Join(s.dir, "planted.hard")
+		if err := os.Link(target, hardPath); err != nil {
+			t.Fatal(err)
+		}
+		out := runWithOutput(hardPath)
+		if out.exit == 0 || out.stdout != "" {
+			t.Fatalf("hardlink harnessOutput succeeded: exit %d stdout=%q stderr=%q", out.exit, out.stdout, out.stderr)
+		}
+		if data, err := os.ReadFile(target); err != nil || string(data) != "keep-hard\n" {
+			t.Fatalf("hardlink target modified: %q, %v", data, err)
+		}
+	})
+}
+
 func TestRunBuiltInSubprocessBoundaryAndSavedEvidence(t *testing.T) {
 	t.Parallel()
 	if _, err := os.Stat("/bin/zsh"); os.IsNotExist(err) {

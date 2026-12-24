@@ -15,6 +15,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/ivanhxlabs/evalspan/internal/codexcli"
 	"github.com/ivanhxlabs/evalspan/internal/fileio"
 	"github.com/ivanhxlabs/evalspan/internal/harness"
@@ -185,27 +187,44 @@ func openHarnessOutputForWrite(path string) (*os.File, error) {
 	if name == "." || name == "/" || name == ".." {
 		return nil, fmt.Errorf("%s isn't a regular file", path)
 	}
-	root, err := os.OpenRoot(dir)
+	dirfd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return nil, err
+		return nil, &os.PathError{Op: "open", Path: dir, Err: err}
 	}
-	f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
-	closeErr := root.Close()
+	defer func() { _ = unix.Close(dirfd) }()
+	fd, err := unix.Openat(dirfd, name, unix.O_WRONLY|unix.O_CREAT|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0o600)
 	if err != nil {
-		return nil, err
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
 	}
-	if closeErr != nil {
+	f := os.NewFile(uintptr(fd), path)
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
 		_ = f.Close()
-		return nil, closeErr
+		return nil, &os.PathError{Op: "stat", Path: path, Err: err}
 	}
-	info, err := f.Stat()
-	if err != nil {
-		_ = f.Close()
-		return nil, err
-	}
-	if !info.Mode().IsRegular() {
+	if st.Mode&unix.S_IFMT != unix.S_IFREG {
 		_ = f.Close()
 		return nil, fmt.Errorf("%s isn't a regular file", path)
+	}
+	if int(st.Uid) != os.Geteuid() {
+		_ = f.Close()
+		return nil, fmt.Errorf("%s is owned by user %d, not you", path, st.Uid)
+	}
+	if st.Mode&0o022 != 0 {
+		_ = f.Close()
+		return nil, fmt.Errorf("%s is writable by the group or others", path)
+	}
+	if st.Nlink != 1 {
+		_ = f.Close()
+		return nil, fmt.Errorf("%s must have exactly one hard link", path)
+	}
+	if err := f.Chmod(0o600); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if err := f.Truncate(0); err != nil {
+		_ = f.Close()
+		return nil, err
 	}
 	return f, nil
 }
