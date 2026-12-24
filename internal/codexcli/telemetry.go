@@ -7,14 +7,20 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/ivanhxlabs/evalspan/internal/capture"
+	"github.com/ivanhxlabs/evalspan/internal/fileio"
+	"github.com/ivanhxlabs/evalspan/internal/harness"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
 
 const maxTelemetryBatch = 64 << 20
+const MaxExtraFileBytes = 128 << 20
 
 var errAttributeConflict = errors.New("conflicting Codex CLI telemetry attributes")
 
@@ -60,10 +66,7 @@ func (r *receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, "receiver closed", http.StatusServiceUnavailable)
 		return
 	}
-	status, err := r.ingest(req.Body)
-	if r.err == nil || errors.Is(err, errAttributeConflict) {
-		r.err = err
-	}
+	status, err := r.receive(req.Body)
 	r.mu.Unlock()
 	if err != nil {
 		http.Error(w, http.StatusText(status), status)
@@ -73,10 +76,62 @@ func (r *receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	_, _ = io.WriteString(w, "{}")
 }
 
+func readExtras(paths []string) (func(harness.Stream) error, error) {
+	slices.SortFunc(paths, func(a, b string) int { return strings.Compare(filepath.Base(a), filepath.Base(b)) })
+	var r receiver
+	var previous string
+	for _, path := range paths {
+		name := filepath.Base(path)
+		if !ValidTelemetryName(name) {
+			return nil, fmt.Errorf("invalid Codex CLI extra file %q", name)
+		}
+		if name == previous {
+			return nil, fmt.Errorf("duplicate extra file name %q", name)
+		}
+		previous = name
+		f, err := fileio.OpenRegularPath(path)
+		if err != nil {
+			return nil, fmt.Errorf("open extra %s: %w", path, err)
+		}
+		info, err := f.Stat()
+		if err != nil {
+			return nil, errors.Join(err, f.Close())
+		}
+		if info.Size() > MaxExtraFileBytes {
+			return nil, errors.Join(fmt.Errorf("extra %s exceeds %d bytes", path, MaxExtraFileBytes), f.Close())
+		}
+		status, readErr := r.receive(io.LimitReader(f, maxTelemetryBatch+1))
+		closeErr := f.Close()
+		if status == http.StatusInternalServerError || closeErr != nil {
+			return nil, fmt.Errorf("read extra %s: %w", path, errors.Join(readErr, closeErr))
+		}
+	}
+	return func(stream harness.Stream) error {
+		tr, ok := stream.(*translator)
+		if !ok {
+			return errors.New("unexpected Codex CLI stream")
+		}
+		tr.telemetry, tr.telemetryErr = r.starts, r.err
+		return nil
+	}, nil
+}
+
+func (r *receiver) receive(src io.Reader) (int, error) {
+	status, err := r.ingest(src)
+	if r.err == nil || errors.Is(err, errAttributeConflict) {
+		r.err = err
+	}
+	return status, err
+}
+
 func (r *receiver) ingest(src io.Reader) (int, error) {
 	r.batches++
 	body := &capture.Buffer{Limit: maxTelemetryBatch}
-	if err := r.save(fmt.Sprintf("telemetry-%04d.json", r.batches), io.TeeReader(src, body)); err != nil {
+	if r.save != nil {
+		if err := r.save(fmt.Sprintf("telemetry-%04d.json", r.batches), io.TeeReader(src, body)); err != nil {
+			return http.StatusInternalServerError, fmt.Errorf("receiving telemetry: %w", err)
+		}
+	} else if _, err := io.Copy(body, src); err != nil {
 		return http.StatusInternalServerError, fmt.Errorf("receiving telemetry: %w", err)
 	}
 	if body.Truncated {

@@ -199,3 +199,17 @@ func (f *Folders) MakeTemp() (string, error) {
 	}
 	return filepath.Join(f.Root, "tmp"), nil
 }
+
+func (f *Folders) MakeExtras() (string, *os.Root, error) {
+	if err := f.verify(); err != nil {
+		return "", nil, err
+	}
+	if err := f.root.Mkdir("extras", 0o700); err != nil {
+		return "", nil, err
+	}
+	root, err := f.root.OpenRoot("extras")
+	if err != nil {
+		return "", nil, err
+	}
+	return filepath.Join(f.Root, "extras"), root, nil
+}

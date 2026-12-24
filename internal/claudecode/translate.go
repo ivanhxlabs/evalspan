@@ -62,7 +62,11 @@ func (r *streamResult) costBasis() string {
 }
 
 func newTranslator(harnessVersion string, req harness.Request, out io.Writer) harness.Stream {
-	t := &translator{out: out, harnessVersion: harnessVersion, effort: req.Effort, deniedReads: DeniedReads(req)}
+	denied := req.VerbatimDeniedReads
+	if denied == nil {
+		denied = DeniedReads(req)
+	}
+	t := &translator{out: out, harnessVersion: harnessVersion, effort: req.Effort, deniedReads: denied}
 	t.start()
 	return t
 }

@@ -219,7 +219,7 @@ func TestASetupScriptSwappedAfterThePreviewNeverRunsOnClaudeCode(t *testing.T) {
 
 func TestInterruptedTrialCleansUpBeforeExiting(t *testing.T) {
 	t.Parallel()
-	w, plan := offlineClaude(t, signedIn, `kill -INT "$PPID"; exec sleep 15`, `"runs":2,`)
+	w, plan := offlineClaude(t, signedIn, `owner=$(ps -o ppid= -p "$PPID" | tr -d ' '); kill -INT "$owner"; exec sleep 15`, `"runs":2,`)
 	res := w.runAnswering("y\n", "--json", "1", "run", plan)
 	expectError(t, parseEnvelope(t, res.commandOutput), res.commandOutput, 6, "batch_interrupted")
 	assertTrialRemoved(t, w)
@@ -228,7 +228,8 @@ func TestInterruptedTrialCleansUpBeforeExiting(t *testing.T) {
 func TestInterruptedTrialReportsLinkCleanupFailure(t *testing.T) {
 	t.Parallel()
 	w, plan := offlineClaude(t, signedIn, `rm "$HOME/.claude"; mkdir "$HOME/.claude"
-kill -INT "$PPID"; exec sleep 15`, "")
+owner=$(ps -o ppid= -p "$PPID" | tr -d ' ')
+kill -INT "$owner"; exec sleep 15`, "")
 	res := w.runAnswering("y\n", "--json", "1", "run", plan)
 	env := parseEnvelope(t, res.commandOutput)
 	expectError(t, env, res.commandOutput, 6, "batch_interrupted")
@@ -240,7 +241,8 @@ kill -INT "$PPID"; exec sleep 15`, "")
 
 func TestRawOutputStorageFailureStopsTheBatch(t *testing.T) {
 	t.Parallel()
-	w, plan := offlineClaude(t, signedIn, `dd if=/dev/zero bs=1024 count=512; `+goodResult, "")
+	w, plan := offlineClaude(t, signedIn, `dd if=/dev/zero bs=1024 count=512; `+goodResult, `"runs":2,`)
+	w.env["EVALSPAN_HOME"] += "\nprivate"
 	res := w.answerProgram("y\n", nil, "/bin/sh", "-c", `ulimit -f 128 && exec "$@"`, "limit", evalspanBin, "--json", "1", "run", plan)
 	expectError(t, parseEnvelope(t, res.commandOutput), res.commandOutput, 6, "batch_unwritable")
 	assertTrialRemoved(t, w)
