@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"sync"
 	"time"
 
@@ -26,6 +25,7 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/harness"
 	"github.com/ivanhxlabs/evalspan/internal/home"
 	"github.com/ivanhxlabs/evalspan/internal/plan"
+	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 	"github.com/ivanhxlabs/evalspan/internal/trial"
 )
 
@@ -331,14 +331,19 @@ func (r checkRunner) check(ctx context.Context, spec ScenarioSpec, attempt int) 
 	return evaluateScenario(spec, out, stats, turns), nil
 }
 
-func (r checkRunner) runTranslate(parent context.Context, w *scenarioWorld, spec ScenarioSpec, attempt int) (ScenarioResult, error) {
+func (r checkRunner) runTranslate(parent context.Context, w *scenarioWorld, spec ScenarioSpec, attempt int) (_ ScenarioResult, err error) {
 	var extrasDir string
+	var extrasRoot *os.Root
 	if r.spec.Prelaunch != nil {
-		var err error
 		extrasDir, err = os.MkdirTemp(r.scratch, "extras-")
 		if err != nil {
 			return ScenarioResult{}, err
 		}
+		extrasRoot, err = os.OpenRoot(extrasDir)
+		if err != nil {
+			return ScenarioResult{}, err
+		}
+		defer func() { err = errors.Join(err, extrasRoot.Close()) }()
 	}
 	out, outPath, err := r.runScenario(parent, w, spec, attempt, extrasDir)
 	if err != nil {
@@ -348,18 +353,18 @@ func (r checkRunner) runTranslate(parent context.Context, w *scenarioWorld, spec
 		return *failed, nil
 	}
 	var extraPaths *[]string
-	if extrasDir != "" {
-		entries, err := os.ReadDir(extrasDir)
+	if extrasRoot != nil {
+		if err := fileio.VerifyDirectory(extrasDir, extrasRoot); err != nil {
+			return failScenario(spec, "invalid translation extras: %v", err), nil
+		}
+		entries, err := fs.ReadDir(extrasRoot.FS(), ".")
 		if err != nil {
-			return ScenarioResult{}, err
+			return failScenario(spec, "reading translation extras: %v", err), nil
 		}
-		paths := []string{}
+		paths := make([]string, 0, len(entries))
 		for _, e := range entries {
-			if e.Type().IsRegular() {
-				paths = append(paths, filepath.Join(extrasDir, e.Name()))
-			}
+			paths = append(paths, filepath.Join(extrasDir, e.Name()))
 		}
-		slices.Sort(paths)
 		extraPaths = &paths
 	}
 	contract := adapter.ContractVersion
@@ -439,10 +444,6 @@ func (r checkRunner) prepareCmd(ctx context.Context, w *scenarioWorld, folders *
 	if err := os.WriteFile(outPath, nil, 0o600); err != nil {
 		return nil, "", nil, err
 	}
-	tools := spec.Tools
-	if tools == nil {
-		tools = []string{}
-	}
 	if r.builtIn {
 		prep, err := w.harness.Prepare(ctx, harness.Request{Folders: folders, Model: r.model})
 		if err != nil {
@@ -470,16 +471,17 @@ func (r checkRunner) prepareCmd(ctx context.Context, w *scenarioWorld, folders *
 			Attempt:       &attemptNum,
 			Prompt:        &prompt,
 			Model:         &model,
-			Tools:         &tools,
+			Tools:         &[]string{},
 			Workspace:     &workspace,
 			Home:          &trialHome,
 			HarnessOutput: &outPath,
 			BuiltIn: &harness.BuiltInPlumbing{
-				RealHome:    w.fakeHome,
-				PrivateTemp: prep.PrivateTemp(),
-				TrialRoot:   folders.Root,
-				ExtrasDir:   extrasDir,
-				ExtraTools:  builtInExtraTools(r.spec.Name, spec),
+				RealHome:      w.fakeHome,
+				PrivateTemp:   prep.PrivateTemp(),
+				TrialRoot:     folders.Root,
+				ExtrasDir:     extrasDir,
+				ExtraTools:    builtInExtraTools(r.spec.Name, spec),
+				ObserveLaunch: spec.Kind == "signin-refresh",
 			},
 		}
 		reqBytes, err := json.Marshal(wire)
@@ -500,6 +502,10 @@ func (r checkRunner) prepareCmd(ctx context.Context, w *scenarioWorld, folders *
 		}
 	} else if err := stageProbeWorkspace(folders.Work()); err != nil {
 		return nil, outPath, nil, err
+	}
+	tools := spec.Tools
+	if tools == nil {
+		tools = []string{}
 	}
 	reqBytes, err := json.Marshal(runRequest{
 		Contract:      adapter.ContractVersion,
@@ -613,6 +619,12 @@ func (r checkRunner) runCutOffBuiltIn(parent context.Context, w *scenarioWorld, 
 	}
 	defer func() { err = out.cleanupError(err, cleanup()) }()
 
+	file, openErr := fileio.OpenRegularPath(outPath)
+	if openErr != nil {
+		return attemptOutcome{runErr: openErr}, nil
+	}
+	defer func() { err = errors.Join(err, file.Close()) }()
+
 	captured := &capture.Buffer{Limit: maxCheckEvents}
 	cmd.Stdout = captured
 	if _, startErr := r.startCmd(cmd); startErr != nil {
@@ -624,61 +636,73 @@ func (r checkRunner) runCutOffBuiltIn(parent context.Context, w *scenarioWorld, 
 
 	ticker := time.NewTicker(15 * time.Millisecond)
 	defer ticker.Stop()
-	interrupted := false
-	var waitErr error
-	exited := false
-	stopGroup := func() error {
-		_ = unix.Kill(-pid, unix.SIGTERM)
+	var observeErr error
+	var line []byte
+	var chunk [64 << 10]byte
+observe:
+	for {
 		select {
-		case err := <-waitDone:
-			return err
-		case <-time.After(stopGracePeriod):
+		case waitErr := <-waitDone:
 			_ = unix.Kill(-pid, unix.SIGKILL)
-			select {
-			case err := <-waitDone:
-				return err
-			case <-time.After(2 * time.Second):
-				return errors.New("adapter didn't exit after forced kill")
-			}
-		}
-	}
-	for !exited {
-		select {
-		case waitErr = <-waitDone:
-			exited = true
+			return parseOutcome(captured, ctx.Err(), waitErr), nil
 		case <-ctx.Done():
-			waitErr = stopGroup()
-			exited = true
+			observeErr = ctx.Err()
+			break observe
 		case <-ticker.C:
-			raw, readErr := os.ReadFile(outPath) //nolint:gosec // G304: outPath is inside compat's scratch directory.
-			if readErr == nil && bytes.IndexByte(raw, '\n') >= 0 {
-				interrupted = true
-				waitErr = stopGroup()
-				exited = true
+			n, readErr := file.Read(chunk[:])
+			if readErr != nil && !errors.Is(readErr, io.EOF) {
+				observeErr = fmt.Errorf("reading harness output: %w", readErr)
+				break observe
+			}
+			part, _, complete := bytes.Cut(chunk[:n], []byte("\n"))
+			if len(part) > maxCheckEvents-len(line) {
+				observeErr = errors.New("harness output exceeded cutoff observation limit")
+				break observe
+			}
+			line = append(line, part...)
+			if complete {
+				var first struct {
+					Type string `json:"type"`
+				}
+				if decodeErr := strictjson.DecodeOpen(line, &first); decodeErr != nil || first.Type == "" || first.Type == "error" || first.Type == "result" {
+					observeErr = errors.Join(errors.New("invalid harness output before cutoff"), decodeErr)
+				}
+				break observe
 			}
 		}
 	}
+	waitErr, stopErr, waited := stopAndWait(pid, waitDone)
 	_ = unix.Kill(-pid, unix.SIGKILL)
+	if !waited {
+		return attemptOutcome{runErr: errors.Join(observeErr, stopErr)}, nil
+	}
 	out = parseOutcome(captured, ctx.Err(), waitErr)
-	if interrupted {
-		raw, readErr := os.ReadFile(outPath) //nolint:gosec // G304: outPath is inside compat's scratch directory.
-		if readErr != nil {
-			out.runErr = errors.Join(out.runErr, readErr)
-			return out, nil
-		}
-		if len(raw) > 0 {
-			line, _, _ := bytes.Cut(raw, []byte("\n"))
-			var first struct {
-				Type string `json:"type"`
-			}
-			if err := json.Unmarshal(line, &first); err != nil {
-				out.runErr = errors.Join(out.runErr, fmt.Errorf("invalid harness output before cutoff: %w", err))
-				return out, nil
-			}
-			out.interrupted = first.Type != "" && first.Type != "error" && first.Type != "result" && ctx.Err() == nil
+	out.runErr = errors.Join(out.runErr, observeErr, stopErr)
+	out.interrupted = out.runErr == nil && waitErr == nil && ctx.Err() == nil && out.summary.Ended && out.summary.EndStatus == "stopped"
+	return out, nil
+}
+
+func stopAndWait(pid int, done <-chan error) (waitErr, stopErr error, waited bool) {
+	select {
+	case waitErr = <-done:
+		return waitErr, errors.New("adapter exited before stop"), true
+	default:
+	}
+	stopErr = unix.Kill(-pid, unix.SIGTERM)
+	select {
+	case waitErr = <-done:
+		return waitErr, stopErr, true
+	case <-time.After(stopGracePeriod):
+		if err := unix.Kill(-pid, unix.SIGKILL); err != nil && !errors.Is(err, unix.ESRCH) {
+			stopErr = errors.Join(stopErr, err)
 		}
 	}
-	return out, nil
+	select {
+	case waitErr = <-done:
+		return waitErr, stopErr, true
+	case <-time.After(2 * time.Second):
+		return nil, errors.Join(stopErr, errors.New("adapter didn't exit after forced kill")), false
+	}
 }
 
 func (r checkRunner) runStop(parent context.Context, w *scenarioWorld, spec ScenarioSpec, attempt int) (outcome attemptOutcome, live bool, writingAtStop bool, changed bool, retErr error) {
@@ -758,6 +782,7 @@ func (r checkRunner) runStop(parent context.Context, w *scenarioWorld, spec Scen
 
 	pid := cmd.Process.Pid
 	var waitErr, activityErr error
+	waited := true
 	exitedEarly := false
 	select {
 	case <-firstLine:
@@ -794,29 +819,13 @@ func (r checkRunner) runStop(parent context.Context, w *scenarioWorld, spec Scen
 
 	if !exitedEarly {
 		writingAtStop = writingAtStop && ctx.Err() == nil && probe.writerOpen()
-		if err := unix.Kill(-pid, unix.SIGTERM); err != nil {
-			activityErr = errors.Join(activityErr, err)
-		}
-		select {
-		case waitErr = <-waitDone:
-		case <-time.After(stopGracePeriod):
-			_ = unix.Kill(-pid, unix.SIGKILL)
-			select {
-			case waitErr = <-waitDone:
-			case <-time.After(2 * time.Second):
-				waitErr = errors.New("adapter didn't exit after forced kill")
-			}
-		}
+		var stopErr error
+		waitErr, stopErr, waited = stopAndWait(pid, waitDone)
+		activityErr = errors.Join(activityErr, stopErr)
 	}
-	if harness.LiveMembers(pid) {
-		_ = unix.Kill(-pid, unix.SIGKILL)
-		deadline := time.Now().Add(500 * time.Millisecond)
-		for harness.LiveMembers(pid) && time.Now().Before(deadline) {
-			time.Sleep(10 * time.Millisecond)
-		}
-	}
-	liveAfter := harness.LiveMembers(pid)
-	if stderrBuf, ok := cmd.Stderr.(*capture.Buffer); ok {
+	_, liveAfter, killErr := harness.KillGroup(pid)
+	activityErr = errors.Join(activityErr, killErr)
+	if stderrBuf, ok := cmd.Stderr.(*capture.Buffer); ok && waited {
 		if p, ok := harness.ParseProblem(stderrBuf.Bytes()); ok && p.Code == harness.LiveGroupErrorCode {
 			liveAfter = true
 		}
@@ -830,6 +839,9 @@ func (r checkRunner) runStop(parent context.Context, w *scenarioWorld, spec Scen
 		scanErr = errors.Join(scanErr, reader.Close())
 	}
 
+	if !waited {
+		return attemptOutcome{runErr: errors.Join(waitErr, closeErr, activityErr, scanErr)}, liveAfter, writingAtStop, false, nil
+	}
 	wsChanged, snapshotErr := workspaceStillChanging(folders.Workspace, root, helperWatchDelay)
 	out := parseOutcome(captured, ctx.Err(), waitErr)
 	if exitedEarly {

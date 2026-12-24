@@ -57,11 +57,13 @@ type RunWireRequest struct {
 }
 
 type BuiltInPlumbing struct {
-	RealHome    string   `json:"realHome,omitempty"`
-	PrivateTemp string   `json:"privateTemp,omitempty"`
-	TrialRoot   string   `json:"trialRoot,omitempty"`
-	ExtrasDir   string   `json:"extrasDir,omitempty"`
-	ExtraTools  []string `json:"extraTools,omitempty"`
+	RealHome      string   `json:"realHome,omitempty"`
+	PrivateTemp   string   `json:"privateTemp,omitempty"`
+	TrialRoot     string   `json:"trialRoot,omitempty"`
+	ExtrasDir     string   `json:"extrasDir,omitempty"`
+	ExtraTools    []string `json:"extraTools,omitempty"`
+	InheritOutput bool     `json:"inheritOutput,omitempty"`
+	ObserveLaunch bool     `json:"observeLaunch,omitempty"`
 }
 
 type TranslateWireRequest struct {
@@ -113,21 +115,12 @@ func BuiltInEnv(spec Spec, getenv func(string) string, home, tmpdir string) []st
 	return appendAllowedEnv(env, spec, getenv, seen)
 }
 
-func FormatProblem(code, msg string) string {
-	return fmt.Sprintf("evalspan: %s: %s\n", code, msg)
-}
-
 func ParseProblem(stderr []byte) (*Problem, bool) {
-	line := strings.TrimSpace(string(stderr))
-	rest, ok := strings.CutPrefix(line, "evalspan: ")
-	if !ok {
+	var problem Problem
+	if err := strictjson.Decode(stderr, &problem); err != nil || problem.Code == "" || problem.Message == "" {
 		return nil, false
 	}
-	code, msg, ok := strings.Cut(rest, ": ")
-	if !ok || code == "" || msg == "" || strings.ContainsAny(code, " \t\r\n") || strings.ContainsAny(msg, "\r\n") {
-		return nil, false
-	}
-	return &Problem{Code: code, Message: msg}, true
+	return &problem, true
 }
 
 func ParseDiagnostic(stderr []byte) (string, bool) {
@@ -285,6 +278,9 @@ func DecodeRunRequest(spec Spec, data []byte) (RunWireRequest, error) {
 			return RunWireRequest{}, errors.New("run request contains a blank tool name")
 		}
 	}
+	if len(*req.Tools) != 0 {
+		return RunWireRequest{}, fmt.Errorf("tool selection isn't supported by %s", spec.Label)
+	}
 	for _, p := range []struct {
 		name, val string
 	}{
@@ -320,6 +316,9 @@ func DecodeRunRequest(spec Spec, data []byte) (RunWireRequest, error) {
 		}
 	}
 	if req.BuiltIn != nil {
+		if req.BuiltIn.InheritOutput && req.BuiltIn.ObserveLaunch {
+			return RunWireRequest{}, errors.New("builtIn.inheritOutput and builtIn.observeLaunch require separate descriptors")
+		}
 		for _, p := range []struct {
 			name, val string
 		}{

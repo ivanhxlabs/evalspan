@@ -18,20 +18,25 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/ivanhxlabs/evalspan/internal/codexcli"
 	"github.com/ivanhxlabs/evalspan/internal/fileio"
 	"github.com/ivanhxlabs/evalspan/internal/harness"
 )
 
 const (
 	maxAdapterExecStdin = 16 << 20
-	maxExtraFileBytes   = 128 << 20
 	adapterStopGrace    = 10 * time.Second
 )
 
 func adapterExecFail(stderr io.Writer, code int, format string, a ...any) int {
 	_, _ = fmt.Fprintf(stderr, "evalspan: "+format+"\n", a...)
 	return code
+}
+
+func adapterExecProblem(stderr io.Writer, exit int, code, message string) int {
+	if err := json.NewEncoder(stderr).Encode(harness.Problem{Code: code, Message: message}); err != nil {
+		return exitInternal
+	}
+	return exit
 }
 
 func adapterExecMain(args []string, env Env) (code int) {
@@ -70,8 +75,7 @@ func adapterExecDescribe(spec harness.Spec, env Env) int {
 	if err != nil {
 		var p *harness.Problem
 		if errors.As(err, &p) {
-			_, _ = io.WriteString(env.Stderr, harness.FormatProblem(p.Code, p.Message))
-			return exitInvalid
+			return adapterExecProblem(env.Stderr, exitInvalid, p.Code, p.Message)
 		}
 		_, _ = fmt.Fprintf(env.Stderr, "evalspan: %v\n", err)
 		return exitInternal
@@ -103,41 +107,6 @@ func readBoundedStdin(r io.Reader) ([]byte, error) {
 	return data, nil
 }
 
-func splitRegularPath(path string) (string, string, error) {
-	if path == "" || strings.HasSuffix(path, "/") {
-		return "", "", fmt.Errorf("%s isn't a regular file", path)
-	}
-	idx := strings.LastIndexByte(path, '/')
-	dir, name := ".", path
-	if idx >= 0 {
-		dir, name = path[:idx], path[idx+1:]
-		if dir == "" {
-			dir = "/"
-		}
-	}
-	if name == "" || name == "." || name == ".." {
-		return "", "", fmt.Errorf("%s isn't a regular file", path)
-	}
-	return dir, name, nil
-}
-
-func openRegularFile(path string) (*os.File, error) {
-	dir, name, err := splitRegularPath(path)
-	if err != nil {
-		return nil, err
-	}
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return nil, err
-	}
-	f, err := fileio.OpenRegular(root, name)
-	if closeErr := root.Close(); err == nil && closeErr != nil {
-		_ = f.Close()
-		return nil, closeErr
-	}
-	return f, err
-}
-
 func adapterExecTranslate(spec harness.Spec, env Env) int {
 	raw, err := readBoundedStdin(env.Stdin)
 	if err != nil {
@@ -147,44 +116,21 @@ func adapterExecTranslate(spec harness.Spec, env Env) int {
 	if err != nil {
 		return adapterExecFail(env.Stderr, exitInvalid, "%v", err)
 	}
-	outFile, err := openRegularFile(*wire.HarnessOutput)
+	outFile, err := fileio.OpenRegularPath(*wire.HarnessOutput)
 	if err != nil {
 		return adapterExecFail(env.Stderr, exitInvalid, "open harnessOutput %s: %v", *wire.HarnessOutput, err)
 	}
 	defer func() { _ = outFile.Close() }()
 
-	var extras []harness.ExtraFile
-	if wire.Extras != nil {
-		if len(*wire.Extras) > 0 && spec.TranslateExtras == nil {
+	var applyExtras func(harness.Stream) error
+	if wire.Extras != nil && len(*wire.Extras) > 0 {
+		if spec.ReadExtras == nil {
 			return adapterExecFail(env.Stderr, exitInvalid, "%s doesn't accept extras", spec.Label)
 		}
-		seenNames := map[string]bool{}
-		for _, p := range *wire.Extras {
-			base := filepath.Base(p)
-			if seenNames[base] {
-				return adapterExecFail(env.Stderr, exitInvalid, "duplicate extra file name %q", base)
-			}
-			if spec.Name == codexcli.Name && !codexcli.ValidTelemetryName(base) {
-				return adapterExecFail(env.Stderr, exitInvalid, "invalid Codex CLI extra file %q", base)
-			}
-			seenNames[base] = true
-			f, err := openRegularFile(p)
-			if err != nil {
-				return adapterExecFail(env.Stderr, exitInvalid, "open extra %s: %v", p, err)
-			}
-			data, readErr := io.ReadAll(io.LimitReader(f, maxExtraFileBytes+1))
-			closeErr := f.Close()
-			if err := errors.Join(readErr, closeErr); err != nil {
-				return adapterExecFail(env.Stderr, exitInvalid, "read extra %s: %v", p, err)
-			}
-			if len(data) > maxExtraFileBytes {
-				return adapterExecFail(env.Stderr, exitInvalid, "extra %s exceeds %d bytes", p, maxExtraFileBytes)
-			}
-			extras = append(extras, harness.ExtraFile{Name: base, Data: data})
+		applyExtras, err = spec.ReadExtras(*wire.Extras)
+		if err != nil {
+			return adapterExecFail(env.Stderr, exitInvalid, "%v", err)
 		}
-		slices.SortFunc(extras, func(a, b harness.ExtraFile) int {
-			return strings.Compare(a.Name, b.Name)
-		})
 	}
 
 	deniedReads := []string{}
@@ -199,14 +145,24 @@ func adapterExecTranslate(spec harness.Spec, env Env) int {
 		Effort:              effort,
 		VerbatimDeniedReads: deniedReads,
 	}
-	if err := spec.Translate(*wire.HarnessVersion, req, outFile, extras, env.Stdout); err != nil {
+	if err := spec.Translate(*wire.HarnessVersion, req, outFile, applyExtras, env.Stdout); err != nil {
 		return adapterExecFail(env.Stderr, 1, "%v", err)
 	}
 	return exitOK
 }
 
-func openHarnessOutputForWrite(path string) (*os.File, error) {
-	dir, name, err := splitRegularPath(path)
+func openHarnessOutputForWrite(path string, inherited bool) (*os.File, error) {
+	if inherited {
+		var st unix.Stat_t
+		if err := unix.Fstat(3, &st); err != nil {
+			return nil, fmt.Errorf("stat inherited output: %w", err)
+		}
+		if st.Mode&unix.S_IFMT != unix.S_IFREG || int(st.Uid) != os.Geteuid() || st.Mode&0o777 != 0o600 || st.Nlink != 1 {
+			return nil, errors.New("inherited harness output isn't a private regular file")
+		}
+		return os.NewFile(3, path), nil
+	}
+	dir, name, err := fileio.SplitRegularPath(path)
 	if err != nil {
 		return nil, err
 	}
@@ -358,6 +314,25 @@ func adapterExecRun(spec harness.Spec, env Env) int {
 	if err != nil {
 		return adapterExecFail(env.Stderr, exitInvalid, "%v", err)
 	}
+	code, err := runAdapter(ctx, spec, env, wire)
+	if err == nil {
+		return code
+	}
+	if p, ok := errors.AsType[*harness.Problem](err); ok {
+		return adapterExecProblem(env.Stderr, code, p.Code, err.Error())
+	}
+	return adapterExecFail(env.Stderr, code, "%v", err)
+}
+
+func runAdapter(ctx context.Context, spec harness.Spec, env Env, wire harness.RunWireRequest) (code int, err error) {
+	removeTemp := func(path string) {
+		if cleanupErr := os.RemoveAll(path); cleanupErr != nil {
+			err = errors.Join(err, fmt.Errorf("remove temporary directory: %w", cleanupErr))
+			if code == exitOK {
+				code = exitInternal
+			}
+		}
+	}
 	var privateTmp string
 	var realHome string
 	var trialRoot string
@@ -369,14 +344,35 @@ func adapterExecRun(spec harness.Spec, env Env) int {
 		trialRoot = wire.BuiltIn.TrialRoot
 		extrasDir = wire.BuiltIn.ExtrasDir
 		extraTools = slices.Clone(wire.BuiltIn.ExtraTools)
+		if wire.BuiltIn.InheritOutput || wire.BuiltIn.ObserveLaunch {
+			flags, err := unix.FcntlInt(3, unix.F_GETFD, 0)
+			if err != nil {
+				return exitInvalid, fmt.Errorf("check inherited descriptor: %w", err)
+			}
+			if flags&unix.FD_CLOEXEC != 0 {
+				return exitInvalid, errors.New("missing inherited descriptor")
+			}
+			if _, err := unix.FcntlInt(3, unix.F_SETFD, unix.FD_CLOEXEC); err != nil {
+				return exitInvalid, fmt.Errorf("isolate inherited descriptor: %w", err)
+			}
+		}
+		if wire.BuiltIn.ObserveLaunch {
+			var st unix.Stat_t
+			if err := unix.Fstat(3, &st); err != nil {
+				return exitInvalid, fmt.Errorf("stat launch observer: %w", err)
+			}
+			if st.Mode&unix.S_IFMT != unix.S_IFIFO {
+				return exitInvalid, errors.New("launch observer must be a pipe")
+			}
+		}
 	}
 	findHome := realHome
 	if findHome == "" {
 		probeHome, err := os.MkdirTemp("", "eh-")
 		if err != nil {
-			return adapterExecFail(env.Stderr, exitInternal, "create probe home: %v", err)
+			return exitInternal, fmt.Errorf("create probe home: %w", err)
 		}
-		defer func() { _ = os.RemoveAll(probeHome) }()
+		defer removeTemp(probeHome)
 		findHome = probeHome
 	}
 	installed, err := spec.FindContext(ctx, func(key string) string {
@@ -386,19 +382,16 @@ func adapterExecRun(spec harness.Spec, env Env) int {
 		return env.Getenv(key)
 	})
 	if err != nil {
-		var p *harness.Problem
-		if errors.As(err, &p) {
-			_, _ = io.WriteString(env.Stderr, harness.FormatProblem(p.Code, p.Message))
-			return exitInvalid
+		if _, ok := errors.AsType[*harness.Problem](err); ok {
+			return exitInvalid, err
 		}
-		return adapterExecFail(env.Stderr, exitInternal, "%v", err)
+		return exitInternal, err
 	}
 	installed.Getenv = env.Getenv
 
-	outFile, err := openHarnessOutputForWrite(*wire.HarnessOutput)
+	outFile, err := openHarnessOutputForWrite(*wire.HarnessOutput, wire.BuiltIn != nil && wire.BuiltIn.InheritOutput)
 	if err != nil {
-		_, _ = io.WriteString(env.Stderr, harness.FormatProblem(harness.StorageErrorCode, fmt.Sprintf("open harnessOutput %s: %v", *wire.HarnessOutput, err)))
-		return exitInternal
+		return exitInternal, &harness.Problem{Code: harness.StorageErrorCode, Message: fmt.Sprintf("open harnessOutput %s: %v", *wire.HarnessOutput, err)}
 	}
 
 	runCtx, cancelRun := context.WithCancel(ctx)
@@ -409,10 +402,9 @@ func adapterExecRun(spec harness.Spec, env Env) int {
 	if spec.PrivateTempVar != "" && privateTmp == "" {
 		privateTmp, err = os.MkdirTemp("/tmp", "cc-")
 		if err != nil {
-			_ = outFile.Close()
-			return adapterExecFail(env.Stderr, exitInternal, "create private temp: %v", err)
+			return exitInternal, errors.Join(fmt.Errorf("create private temp: %w", err), outFile.Close())
 		}
-		defer func() { _ = os.RemoveAll(privateTmp) }()
+		defer removeTemp(privateTmp)
 	}
 
 	tmpdir := env.Getenv("TMPDIR")
@@ -422,10 +414,9 @@ func adapterExecRun(spec harness.Spec, env Env) int {
 	if spec.TrialTemp && pathWithin(*wire.Home, tmpdir) {
 		ownTmp, err := os.MkdirTemp("", "et-")
 		if err != nil {
-			_ = outFile.Close()
-			return adapterExecFail(env.Stderr, exitInternal, "create temp dir: %v", err)
+			return exitInternal, errors.Join(fmt.Errorf("create temp dir: %w", err), outFile.Close())
 		}
-		defer func() { _ = os.RemoveAll(ownTmp) }()
+		defer removeTemp(ownTmp)
 		tmpdir = ownTmp
 	}
 
@@ -436,9 +427,7 @@ func adapterExecRun(spec harness.Spec, env Env) int {
 	if extrasDir != "" {
 		extraRoot, err = openPrivateDirRoot(extrasDir)
 		if err != nil {
-			_ = outFile.Close()
-			_, _ = io.WriteString(env.Stderr, harness.FormatProblem(harness.StorageErrorCode, fmt.Sprintf("open extrasDir %s: %v", extrasDir, err)))
-			return exitInternal
+			return exitInternal, errors.Join(&harness.Problem{Code: harness.StorageErrorCode, Message: fmt.Sprintf("open extrasDir %s: %v", extrasDir, err)}, outFile.Close())
 		}
 		defer func() { _ = extraRoot.Close() }()
 		saveExtra = func(name string, src io.Reader) error {
@@ -495,21 +484,25 @@ func adapterExecRun(spec harness.Spec, env Env) int {
 		PrivateTemp:   privateTmp,
 		RealHome:      realHome,
 	}
-	liveAfter, runErr := installed.RunDirect(runCtx, req, env.Stdout)
+	started, liveAfter, runErr := installed.RunDirect(runCtx, req, env.Stdout)
+	if wire.BuiltIn != nil && wire.BuiltIn.ObserveLaunch && !started.IsZero() {
+		observer := os.NewFile(3, "harness launch")
+		_, writeErr := fmt.Fprintln(observer, started.UTC().Format(time.RFC3339Nano))
+		runErr = errors.Join(runErr, writeErr, observer.Close())
+	}
 	closeErr := outFile.Close()
 	extraMu.Lock()
 	exErr := extraStorageErr
 	extraMu.Unlock()
-	if storageErr := errors.Join(rawWriter.Err(), closeErr, exErr); storageErr != nil {
-		_, _ = io.WriteString(env.Stderr, harness.FormatProblem(harness.StorageErrorCode, fmt.Sprintf("saving harness output: %v", storageErr)))
-		return exitInternal
-	}
+	storageErr := errors.Join(rawWriter.Err(), closeErr, exErr)
 	if liveAfter {
-		_, _ = io.WriteString(env.Stderr, harness.FormatProblem(harness.LiveGroupErrorCode, "the "+spec.Label+" process group still had live members after forced stop"))
-		return 1
+		return 1, errors.Join(&harness.Problem{Code: harness.LiveGroupErrorCode, Message: "the " + spec.Label + " process group still had live members after forced stop"}, storageErr, runErr)
+	}
+	if storageErr != nil {
+		return exitInternal, errors.Join(&harness.Problem{Code: harness.StorageErrorCode, Message: fmt.Sprintf("saving harness output: %v", storageErr)}, runErr)
 	}
 	if runErr != nil {
-		return adapterExecFail(env.Stderr, 1, "%v", runErr)
+		return 1, runErr
 	}
-	return exitOK
+	return exitOK, nil
 }

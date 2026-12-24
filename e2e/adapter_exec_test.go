@@ -322,7 +322,7 @@ func TestAdapterExecTranslateStrictAndOffline(t *testing.T) {
 		{"missing harnessOutput file", "claude-code", `{"contract":1,"harnessVersion":"2.1.352","harnessOutput":` + strconv.Quote(filepath.Join(s.dir, "missing.jsonl")) + `}`, false},
 		{"unreadable harnessOutput", "claude-code", `{"contract":1,"harnessVersion":"2.1.352","harnessOutput":` + strconv.Quote(unreadable) + `}`, true},
 		{"directory as harnessOutput", "claude-code", `{"contract":1,"harnessVersion":"2.1.352","harnessOutput":` + strconv.Quote(filepath.Dir(claudeRaw)) + `}`, false},
-		{"missing extra file", "codex-cli", `{"contract":1,"harnessVersion":"0.177.4","harnessOutput":` + strconv.Quote(codexRaw) + `,"extras":[` + strconv.Quote(filepath.Join(s.dir, "missing.json")) + `]}`, false},
+		{"missing extra file", "codex-cli", `{"contract":1,"harnessVersion":"0.177.4","harnessOutput":` + strconv.Quote(codexRaw) + `,"extras":[` + strconv.Quote(filepath.Join(s.dir, "telemetry-0003.json")) + `]}`, false},
 		{"unreadable extra file", "codex-cli", `{"contract":1,"harnessVersion":"0.177.4","harnessOutput":` + strconv.Quote(codexRaw) + `,"extras":[` + strconv.Quote(unreadableTel) + `]}`, true},
 		{"invalid codex extra basename", "codex-cli", `{"contract":1,"harnessVersion":"0.177.4","harnessOutput":` + strconv.Quote(codexRaw) + `,"extras":[` + strconv.Quote(codexRaw) + `]}`, false},
 		{"null extras", "codex-cli", `{"contract":1,"harnessVersion":"0.177.4","harnessOutput":` + strconv.Quote(codexRaw) + `,"extras":null}`, false},
@@ -571,7 +571,9 @@ endpoint=$(printf '%s\n' "$@" | sed -n 's/^otel.exporter={otlp-http={endpoint="\
 curl -sS -o /dev/null -X POST -H 'Content-Type: application/json' --data-binary '{"resourceLogs":[{"scopeLogs":[{"logRecords":[{"attributes":[{"key":"event.name","value":{"stringValue":"codex.conversation_starts"}},{"key":"conversation.id","value":{"stringValue":"t-1"}},{"key":"model","value":{"stringValue":"gpt-5.4"}},{"key":"reasoning_effort","value":{"stringValue":"low"}}]}]}]}]}' "$endpoint"
 if [ "$prompt" = "spawn-helper" ]; then
   echo '{"type":"thread.started","thread_id":"t-1"}'
-  (while true; do echo tick >> helper.log; sleep 0.05; done) &
+  ps -o pgid= -p "$$" > harness-group
+  (trap 'sleep 0.2; echo done > graceful-stop; exit 0' TERM; while true; do echo tick >> helper.log; sleep 0.05; done) &
+  trap 'exit 0' TERM
   sleep 15
   exit 0
 fi
@@ -599,8 +601,10 @@ echo '{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":3}}'
 		{"duplicate key", `{"contract":1,"contract":1,"batch":"b-1","case":"geo:1","trial":1,"attempt":1,"prompt":"hi","model":"gpt-5.4","tools":[],"workspace":` + strconv.Quote(workDir) + `,"home":` + strconv.Quote(homeDir) + `,"harnessOutput":` + strconv.Quote(outPath) + `}`},
 		{"null effort", base + `,"effort":null}`},
 		{"unsupported contract", strings.Replace(base+`}`, `"contract":1`, `"contract":2`, 1)},
-		{"invalid utf8", base + `,"prompt":"` + "\xff" + `"}`},
+		{"invalid utf8", strings.Replace(base+`}`, `"prompt":"hi"`, `"prompt":"`+"\xff"+`"`, 1)},
 		{"bad env key", base + `,"env":{"BAD_KEY":"1"}}`},
+		{"missing launch observer", base + `,"builtIn":{"observeLaunch":true}}`},
+		{"conflicting descriptors", base + `,"builtIn":{"inheritOutput":true,"observeLaunch":true}}`},
 		{"relative workspace", strings.Replace(base+`}`, strconv.Quote(workDir), `"rel/work"`, 1)},
 	} {
 		t.Run("reject-"+tc.name, func(t *testing.T) {
@@ -721,10 +725,68 @@ echo '{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":3}}'
 	if !strings.Contains(stdout.String(), `"status":"stopped"`) || !strings.Contains(stdout.String(), `"captured":false`) {
 		t.Fatalf("expected stopped end event after SIGTERM:\n%s\nstderr: %s", stdout.String(), stderr.String())
 	}
-	if runtime.GOOS == "darwin" || runtime.GOOS == "linux" {
-		if err := syscall.Kill(-cmd.Process.Pid, 0); !errors.Is(err, syscall.ESRCH) {
-			t.Errorf("process group still has members after exit: %v", err)
-		}
+	if data, err := os.ReadFile(filepath.Join(workDir, "graceful-stop")); err != nil || string(data) != "done\n" {
+		t.Errorf("helper didn't finish graceful shutdown: %q, %v", data, err)
+	}
+	group, err := os.ReadFile(filepath.Join(workDir, "harness-group"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pgid, err := strconv.Atoi(strings.TrimSpace(string(group)))
+	if err != nil || pgid <= 1 || pgid == cmd.Process.Pid {
+		t.Fatalf("expected a separate harness process group, got %q", group)
+	}
+	if err := syscall.Kill(-pgid, 0); !errors.Is(err, syscall.ESRCH) {
+		t.Errorf("harness process group still has members after exit: %v", err)
+	}
+}
+
+func TestAdapterExecReportsProbeCleanupFailure(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can remove read-only directories")
+	}
+	for _, lock := range []bool{false, true} {
+		t.Run("locked-"+strconv.FormatBool(lock), func(t *testing.T) {
+			s := newSandbox(t)
+			s.env["TMPDIR"] = neutralTemp(t)
+			s.env["PATH"] = filepath.Join(s.dir, "bin") + ":/usr/bin:/bin"
+			s.writeFile("bin/pi", `#!/bin/sh
+set -eu
+if [ "$1" = --version ]; then
+  echo "$HOME" > "${0%/*}/probe"
+  touch "$HOME/marker"
+  if `+strconv.FormatBool(lock)+`; then chmod 500 "$HOME"; fi
+  echo 1.10.0
+  exit 0
+fi
+cat >/dev/null
+echo '{"type":"agent_settled","aborted":false}'
+`, 0o700)
+			req := map[string]any{"contract": 1, "batch": "b", "case": "geo:1", "trial": 1, "attempt": 1, "prompt": "hello", "model": "openai/gpt-5.4", "tools": []string{}, "home": s.home(), "workspace": s.dir, "harnessOutput": filepath.Join(s.dir, "output")}
+			body, err := json.Marshal(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			out := s.runWithStdin(string(body), "adapter-exec", "pi", "run")
+			data, err := os.ReadFile(filepath.Join(s.dir, "bin/probe"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			probe := strings.TrimSpace(string(data))
+			if filepath.Dir(probe) != s.env["TMPDIR"] {
+				t.Fatalf("unexpected probe: %s", probe)
+			}
+			if lock {
+				if err := os.Chmod(probe, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if out.exit != 6 || out.stderr == "" {
+					t.Fatalf("cleanup error not reported: %+v", out)
+				}
+			} else if _, err := os.Stat(probe); !os.IsNotExist(err) || out.exit != 0 {
+				t.Fatalf("cleanup control: %v, %+v", err, out)
+			}
+		})
 	}
 }
 
@@ -940,6 +1002,129 @@ echo '{"type":"result","is_error":false,"result":"Port Amsel","terminal_reason":
 	}
 }
 
+func TestRunBuiltInInterruptedEvidence(t *testing.T) {
+	t.Parallel()
+	payload := startRecord("gpt-veloria-1", "low")
+	for _, interrupt := range []bool{false, true} {
+		t.Run("interrupt-"+strconv.FormatBool(interrupt), func(t *testing.T) {
+			stream := postTelemetry + "post '" + payload + "'\n" + codexStream(threadStarted)
+			if interrupt {
+				stream += `owner=$(ps -o ppid= -p "$PPID" | tr -d ' '); kill -INT "$owner"; exec sleep 15`
+			} else {
+				stream += codexStream(`{"type":"item.completed","item":{"type":"agent_message","text":"Port Amsel"}}`, turnCompleted)
+			}
+			w, plan := offlineCodex(t, codexSignedInStatus, stream)
+			res := w.runAnswering("y\n", "--json", "1", "run", plan)
+			if interrupt {
+				expectError(t, parseEnvelope(t, res.commandOutput), res.commandOutput, 6, "batch_interrupted")
+			} else if res.exit != 0 || decodeResult(t, res.stdout).onlyTrial(t).Status != "completed" {
+				t.Fatalf("control: %s%s", res.stdout, res.stderr)
+			}
+			attempts, err := filepath.Glob(filepath.Join(w.env["EVALSPAN_HOME"], "batches", "*", "attempts", "1"))
+			if err != nil || len(attempts) != 1 {
+				t.Fatalf("attempts: %v, %v", attempts, err)
+			}
+			for _, name := range []string{"adapter-stderr", "events.jsonl", "harness-output", "telemetry-0001.json"} {
+				data, err := os.ReadFile(filepath.Join(attempts[0], name))
+				if err != nil {
+					t.Error(err)
+					continue
+				}
+				switch name {
+				case "events.jsonl":
+					if bytes.Contains(data, []byte(`"status":"stopped"`)) != interrupt || bytes.Contains(data, []byte(`"status":"completed"`)) == interrupt {
+						t.Errorf("unexpected end: %s", data)
+					}
+				case "harness-output":
+					if !strings.HasPrefix(string(data), threadStarted+"\n") {
+						t.Errorf("missing stream: %q", data)
+					}
+				case "telemetry-0001.json":
+					if string(data) != payload {
+						t.Errorf("changed telemetry: %q", data)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestRunBuiltInSurvivorPausesBatch(t *testing.T) {
+	t.Parallel()
+	binary, err := os.ReadFile(evalspanBin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		code     string
+		launches int
+	}{{"process_group_live", 1}, {"adapter_error", 2}} {
+		t.Run(tc.code, func(t *testing.T) {
+			status := `if [ -d "$log/../evalspan-home/batches" ] && [ -f "$log/stand-in" ]; then
+  mv "$log/stand-in" "$log/owner" || exit 1
+fi
+` + codexSignedInStatus
+			w, plan := offlineCodex(t, status, "exit 2")
+			w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "runs": 2,`, 1))
+			owner := w.writeFile("bin/owner", string(binary), 0o700)
+			w.writeFile("bin/stand-in", `#!/bin/sh
+[ "$1 $2 $3" = 'adapter-exec codex-cli run' ] || exit 2
+cat >/dev/null
+echo run >> "${0%/*}/launches"
+echo '{"code":"`+tc.code+`","message":"fixture failure"}' >&2
+exit 1
+`, 0o700)
+			res := w.answerProgram("y\n", nil, owner, "--json", "1", "run", plan)
+			if tc.launches == 1 {
+				expectError(t, parseEnvelope(t, res.commandOutput), res.commandOutput, 3, "batch_paused")
+			} else if res.exit != 3 || !parseEnvelope(t, res.commandOutput).OK {
+				t.Fatalf("expected incomplete trials: %s%s", res.stdout, res.stderr)
+			}
+			data, err := os.ReadFile(filepath.Join(w.bin, "launches"))
+			if err != nil || string(data) != strings.Repeat("run\n", tc.launches) {
+				t.Fatalf("launches: %q, %v; want %d", data, err, tc.launches)
+			}
+		})
+	}
+}
+
+func TestRunBuiltInPinsOutputDuringVersionProbe(t *testing.T) {
+	t.Parallel()
+	stream := `if [ -f "$log/swapped" ]; then
+  dir=$(cat "$log/swapped")
+  mv "$dir" "$log/replacement"
+  mv "$dir.original" "$dir"
+fi
+` + codexStream(threadStarted, `{"type":"item.completed","item":{"type":"agent_message","text":"Port Amsel"}}`, turnCompleted)
+	w, plan := offlineCodex(t, codexSignedInStatus, stream)
+	program, err := os.ReadFile(filepath.Join(w.bin, "codex"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	probe := `for dir in "$log"/../evalspan-home/batches/*/attempts/1; do
+  if [ -f "$dir/harness-output" ]; then
+    mv "$dir" "$dir.original" && mkdir -m 700 "$dir" || exit 1
+    printf untouched > "$dir/harness-output"
+    printf '%s' "$dir" > "$log/swapped"
+  fi
+done
+`
+	w.writeFile("bin/codex", strings.Replace(string(program), "--version) ", "--version) "+probe, 1), 0o700)
+	res := w.runAnswering("y\n", "--json", "1", "run", plan)
+	r := decodeResult(t, res.stdout)
+	if res.exit != 0 || r.onlyTrial(t).Status != "completed" {
+		t.Fatalf("run: %s%s", res.stdout, res.stderr)
+	}
+	data, err := os.ReadFile(filepath.Join(w.bin, "replacement", "harness-output"))
+	if err != nil || string(data) != "untouched" {
+		t.Errorf("replacement: %q, %v", data, err)
+	}
+	data, err = os.ReadFile(filepath.Join(r.Folder, "attempts/1/harness-output"))
+	if err != nil || !strings.HasPrefix(string(data), threadStarted+"\n") {
+		t.Errorf("original: %q, %v", data, err)
+	}
+}
+
 func TestRunBuiltInSubprocessBoundaryAndSavedEvidence(t *testing.T) {
 	t.Parallel()
 	if _, err := os.Stat("/bin/zsh"); os.IsNotExist(err) {
@@ -1023,9 +1208,13 @@ func TestAdapterCheckBuiltInCodexTranslateAndStopControls(t *testing.T) {
 		name           string
 		detachHelper   bool
 		wantStopStatus string
+		alterExtras    string
+		wantReplay     string
 	}{
-		{"clean-stop-control", false, "passed"},
-		{"detached-helper-fails-stop", true, "failed"},
+		{"clean-stop-control", false, "passed", "", "passed"},
+		{"detached-helper-fails-stop", true, "failed", "", "passed"},
+		{"invalid-extra", false, "passed", `mkdir "$dir/telemetry-0002.json"`, "failed"},
+		{"different-replay", false, "passed", `printf '%s' '{"resourceLogs":[]}' > "$dir/telemetry-0001.json"`, "failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1060,6 +1249,11 @@ case "$prompt" in
   curl -sS -o /dev/null --cacert "$SSL_CERT_FILE" -x "$HTTPS_PROXY" -X POST https://chatgpt.com/backend-api/codex/responses \
     -H 'Content-Type: application/json' -H "Authorization: Bearer $tok" -d '{"model":"gpt-5.4","stream":true}'
   curl -sS -o /dev/null --noproxy '*' -X POST -H 'Content-Type: application/json' --data-binary '{"resourceLogs":[{"scopeLogs":[{"logRecords":[{"attributes":[{"key":"event.name","value":{"stringValue":"codex.conversation_starts"}},{"key":"conversation.id","value":{"stringValue":"t-tr"}},{"key":"model","value":{"stringValue":"gpt-5.4"}},{"key":"reasoning_effort","value":{"stringValue":"low"}}]}]}]}]}' "$endpoint"
+  for dir in "${SSL_CERT_FILE%/*}"/extras-*; do
+    [ -f "$dir/telemetry-0001.json" ] || continue
+    `+tc.alterExtras+`
+    echo checked > "${0%/*}/extras-observed"
+  done
   echo '{"type":"thread.started","thread_id":"t-tr"}'
   echo '{"type":"item.completed","item":{"type":"agent_message","text":"Port Amsel"}}'
   echo '{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":3}}'
@@ -1088,8 +1282,11 @@ esac
 			}
 			var report checkReport
 			decodeData(t, env, &report)
-			if st, reason, _ := report.scenario(t, "translate-matches-run"); st != "passed" {
-				t.Errorf("translate-matches-run = %q (%s), want passed", st, reason)
+			if _, err := os.Stat(filepath.Join(s.dir, "bin/extras-observed")); err != nil {
+				t.Fatal(err)
+			}
+			if st, reason, _ := report.scenario(t, "translate-matches-run"); st != tc.wantReplay {
+				t.Errorf("translate-matches-run = %q (%s), want %s", st, reason, tc.wantReplay)
 			}
 			if st, reason, _ := report.scenario(t, "stop-with-helper"); st != tc.wantStopStatus {
 				t.Errorf("stop-with-helper = %q (%s), want %s", st, reason, tc.wantStopStatus)
@@ -1245,7 +1442,8 @@ func TestRunBuiltInSetupExtrasConflictAndUntrustedExtras(t *testing.T) {
 			if tc.extraFile != "telemetry-0001.json" {
 				payload = "smuggled"
 			}
-			inject := `if [ ! -f "$log/ran-once" ]; then touch "$log/ran-once"; printf '%s' '` + payload + `' > "$(dirname "$HOME")/extras/` + tc.extraFile + `"; fi` + "\n" + goodStream
+			inject := postTelemetry + `post '{"resourceLogs":[]}'
+if [ ! -f "$log/ran-once" ]; then touch "$log/ran-once"; printf '%s' '` + payload + `' > "$(dirname "$HOME")/extras/` + tc.extraFile + `"; fi` + "\n" + goodStream
 			w, planPath := offlineCodex(t, codexSignedInStatus, inject)
 			w.writeSuite("evals/geo.json", twoCaseSuite(""))
 			res := w.runAnswering("y\n", "--json", "1", "run", planPath)
@@ -1258,6 +1456,12 @@ func TestRunBuiltInSetupExtrasConflictAndUntrustedExtras(t *testing.T) {
 				t.Fatalf("trials = [%s, %s], want [%s, completed]", trials[0].Status, trials[1].Status, tc.wantFirst)
 			}
 			attempt1 := filepath.Join(r.Folder, "attempts/1")
+			if tc.extraFile != "telemetry-0001.json" {
+				data, err := os.ReadFile(filepath.Join(attempt1, "telemetry-0001.json"))
+				if err != nil || string(data) != `{"resourceLogs":[]}` {
+					t.Errorf("lost valid telemetry alongside invalid entry: %q, %v", data, err)
+				}
+			}
 			if tc.extraFile == "notes.txt" {
 				if _, err := os.Lstat(filepath.Join(attempt1, "notes.txt")); !os.IsNotExist(err) {
 					t.Errorf("untrusted file notes.txt was copied into %s", attempt1)

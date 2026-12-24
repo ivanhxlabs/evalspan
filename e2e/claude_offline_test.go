@@ -241,7 +241,8 @@ kill -INT "$owner"; exec sleep 15`, "")
 
 func TestRawOutputStorageFailureStopsTheBatch(t *testing.T) {
 	t.Parallel()
-	w, plan := offlineClaude(t, signedIn, `dd if=/dev/zero bs=1024 count=512; `+goodResult, "")
+	w, plan := offlineClaude(t, signedIn, `dd if=/dev/zero bs=1024 count=512; `+goodResult, `"runs":2,`)
+	w.env["EVALSPAN_HOME"] += "\nprivate"
 	res := w.answerProgram("y\n", nil, "/bin/sh", "-c", `ulimit -f 128 && exec "$@"`, "limit", evalspanBin, "--json", "1", "run", plan)
 	expectError(t, parseEnvelope(t, res.commandOutput), res.commandOutput, 6, "batch_unwritable")
 	assertTrialRemoved(t, w)

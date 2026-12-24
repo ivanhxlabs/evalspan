@@ -546,6 +546,9 @@ func checkSignIn(ctx context.Context, h *harness.Harness, model string) (harness
 }
 
 func batchError(err error) *Error {
+	if errors.Is(err, batch.ErrProcessGroupLive) {
+		return &Error{Exit: 3, Code: "batch_paused", Message: fmt.Sprintf("batch paused: %v", err)}
+	}
 	if errors.Is(err, context.Canceled) {
 		return internal("batch_interrupted", "batch interrupted: %v", err)
 	}

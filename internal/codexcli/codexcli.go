@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/ivanhxlabs/evalspan/internal/harness"
@@ -42,7 +41,7 @@ var Spec = harness.Spec{
 	Args:                args,
 	NewStream:           newTranslator,
 	Prelaunch:           prelaunch,
-	TranslateExtras:     translateExtras,
+	ReadExtras:          readExtras,
 }
 
 func validateModel(model string) error {
@@ -130,29 +129,4 @@ func prelaunch(req harness.Request, stream harness.Stream) ([]string, func() err
 
 func ValidTelemetryName(name string) bool {
 	return strings.HasPrefix(name, "telemetry-") && strings.HasSuffix(name, ".json") && len(name) > len("telemetry-.json")
-}
-
-func translateExtras(stream harness.Stream, extras []harness.ExtraFile) error {
-	tr, ok := stream.(*translator)
-	if !ok {
-		return errors.New("unexpected Codex CLI stream")
-	}
-	ordered := slices.Clone(extras)
-	slices.SortFunc(ordered, func(a, b harness.ExtraFile) int {
-		return strings.Compare(a.Name, b.Name)
-	})
-	for _, extra := range ordered {
-		if !ValidTelemetryName(extra.Name) {
-			return fmt.Errorf("unexpected Codex CLI extra file %q", extra.Name)
-		}
-		starts, err := decodeBatch(extra.Data)
-		if err != nil {
-			if tr.telemetryErr == nil || errors.Is(err, errAttributeConflict) {
-				tr.telemetryErr = err
-			}
-			continue
-		}
-		tr.telemetry = append(tr.telemetry, starts...)
-	}
-	return nil
 }

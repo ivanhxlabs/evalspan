@@ -15,8 +15,6 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/sys/unix"
-
 	"github.com/ivanhxlabs/evalspan/internal/adapter"
 	"github.com/ivanhxlabs/evalspan/internal/capture"
 	"github.com/ivanhxlabs/evalspan/internal/check"
@@ -41,7 +39,7 @@ const maxEvents = 256 << 20
 
 const maxTraceBytes = 64 << 20
 
-const maxExtraFileBytes = 128 << 20
+const maxExtraFileBytes = codexcli.MaxExtraFileBytes
 
 type Launch struct {
 	Target       plan.Target
@@ -65,6 +63,8 @@ type PreparedBuiltIn struct {
 	ExtrasRoot  *os.Root
 	Close       func() error
 }
+
+var ErrProcessGroupLive = errors.New("processes remain after forced termination")
 
 type SetupFailure struct{ Message string }
 
@@ -154,7 +154,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	captured := &capture.Buffer{Limit: maxEvents}
 	stderr := &capture.Buffer{Limit: maxAdapterStderr}
 	var problems []string
-	var closeErr error
+	var runErr, closeErr error
 	var snapshot *trial.Snapshot
 	runWithSnapshot := func(launch func() error) error {
 		var err error
@@ -176,39 +176,20 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		if prepErr != nil {
 			return o.setupFailed(t, record, l, prepErr, notes)
 		}
-		closed := false
-		closeBuiltIn := func() error {
-			if closed {
-				return nil
-			}
-			closed = true
-			return prep.Close()
-		}
-		var launchProblems []string
-		runErr := runWithSnapshot(func() error {
+		runErr = runWithSnapshot(func() error {
 			output, _, err := o.startEvidence(attempt, l, folders, n)
 			if err != nil {
 				return err
 			}
-			if err := output.Close(); err != nil {
-				return err
-			}
 			ctx, cancel := context.WithTimeout(parent, attemptTimeout)
 			defer cancel()
-			launchProblems, err = o.runBuiltInSubprocess(ctx, parent, attempt, l, folders, prep, n, captured, stderr, &record)
-			return err
+			problems, err = o.runBuiltInSubprocess(ctx, attempt, output, l, folders, prep, n, captured, stderr, &record)
+			return errors.Join(err, output.Close())
 		})
-		closeErr = closeBuiltIn()
+		closeErr = prep.Close()
 		if _, failed := errors.AsType[*SetupFailure](runErr); failed && parent.Err() == nil {
 			return o.setupFailed(t, record, l, errors.Join(runErr, closeErr), notes)
 		}
-		if err := parent.Err(); err != nil {
-			return t, errors.Join(err, closeErr)
-		}
-		if runErr != nil {
-			return t, errors.Join(runErr, closeErr)
-		}
-		problems = append(problems, launchProblems...)
 		if closeErr != nil {
 			problems = append(problems, fmt.Sprintf("adapter %q failed: %v", l.Target.Adapter, closeErr))
 		}
@@ -235,14 +216,9 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		}
 		problems = append(problems, launchProblems...)
 	}
-	if err := attempt.WriteFile("events.jsonl", captured.Bytes()); err != nil {
-		return t, errors.Join(parent.Err(), closeErr, err)
-	}
-	if err := attempt.WriteFile("adapter-stderr", stderr.Bytes()); err != nil {
-		return t, errors.Join(parent.Err(), closeErr, err)
-	}
-	if err := parent.Err(); err != nil {
-		return t, errors.Join(err, closeErr)
+	saveErr := errors.Join(attempt.WriteFile("events.jsonl", captured.Bytes()), attempt.WriteFile("adapter-stderr", stderr.Bytes()))
+	if runErr != nil || saveErr != nil || parent.Err() != nil {
+		return t, errors.Join(runErr, saveErr, parent.Err(), closeErr)
 	}
 	if captured.Truncated {
 		problems = append(problems, fmt.Sprintf("adapter events truncated at %d bytes", maxEvents))
@@ -536,7 +512,7 @@ func readTrace(attempt *home.Folder) (*string, error) {
 	return &s, nil
 }
 
-func (o *Owner) runBuiltInSubprocess(ctx, parent context.Context, attempt *home.Folder, l Launch, folders *trial.Folders, prep *PreparedBuiltIn, n int, captured, stderr *capture.Buffer, record *launchRecord) ([]string, error) {
+func (o *Owner) runBuiltInSubprocess(ctx context.Context, attempt *home.Folder, output *os.File, l Launch, folders *trial.Folders, prep *PreparedBuiltIn, n int, captured, stderr *capture.Buffer, record *launchRecord) ([]string, error) {
 	contract := adapter.ContractVersion
 	caseRef := l.Case.Ref()
 	trialNum := l.Trial
@@ -561,10 +537,11 @@ func (o *Owner) runBuiltInSubprocess(ctx, parent context.Context, attempt *home.
 		HarnessOutput: &harnessOut,
 		Env:           l.Case.Env,
 		BuiltIn: &harness.BuiltInPlumbing{
-			RealHome:    prep.RealHome,
-			PrivateTemp: prep.PrivateTemp,
-			TrialRoot:   folders.Root,
-			ExtrasDir:   prep.ExtrasDir,
+			RealHome:      prep.RealHome,
+			PrivateTemp:   prep.PrivateTemp,
+			TrialRoot:     folders.Root,
+			ExtrasDir:     prep.ExtrasDir,
+			InheritOutput: true,
 		},
 	}
 	if l.Target.Effort != "" {
@@ -580,52 +557,49 @@ func (o *Owner) runBuiltInSubprocess(ctx, parent context.Context, attempt *home.
 		return nil, err
 	}
 	cmd, err := harness.RunCommand(ctx, prep.Spec, o.getenv, folders.Home, prep.TmpDir, append(stdinBytes, '\n'))
+	if err == nil {
+		cmd.ExtraFiles = []*os.File{output}
+		cmd.Stdout = captured
+		cmd.Stderr = stderr
+		err = cmd.Start()
+	}
 	if err != nil {
-		return nil, err
+		return []string{fmt.Sprintf("adapter %q couldn't start: %v", l.Target.Adapter, err)}, nil
 	}
-	cmd.Stdout = captured
-	cmd.Stderr = stderr
 	var problems []string
-	if err := cmd.Start(); err != nil {
-		problems = append(problems, fmt.Sprintf("adapter %q couldn't start: %v", l.Target.Adapter, err))
-		return problems, nil
-	}
 	waitErr := cmd.Wait()
-	live := harness.LiveMembers(cmd.Process.Pid)
-	killErr := unix.Kill(-cmd.Process.Pid, unix.SIGKILL)
-	if errors.Is(killErr, unix.ESRCH) {
-		killErr = nil
-	}
-	if live {
-		deadline := time.Now().Add(500 * time.Millisecond)
-		for harness.LiveMembers(cmd.Process.Pid) && time.Now().Before(deadline) {
-			time.Sleep(10 * time.Millisecond)
-		}
-	}
-	stillLive := harness.LiveMembers(cmd.Process.Pid)
-	if parent.Err() != nil {
-		return nil, parent.Err()
+	live, stillLive, killErr := harness.KillGroup(cmd.Process.Pid)
+	var fatal error
+	if stillLive {
+		fatal = fmt.Errorf("adapter %q: %w", l.Target.Adapter, ErrProcessGroupLive)
 	}
 	if killErr != nil {
 		problems = append(problems, fmt.Sprintf("terminate adapter %q process group: %v", l.Target.Adapter, killErr))
-	} else if live || stillLive {
+	} else if live {
 		problems = append(problems, fmt.Sprintf("adapter %q process group still had members after exit", l.Target.Adapter))
 	}
 	var exitErr *exec.ExitError
-	if errors.As(waitErr, &exitErr) && exitErr.ExitCode() == 6 {
-		if p, ok := harness.ParseProblem(stderr.Bytes()); ok && p.Code == harness.StorageErrorCode {
-			return nil, errors.New(p.Message)
+	if errors.As(waitErr, &exitErr) {
+		if p, ok := harness.ParseProblem(stderr.Bytes()); ok {
+			switch p.Code {
+			case harness.StorageErrorCode:
+				fatal = errors.Join(fatal, p)
+			case harness.LiveGroupErrorCode:
+				fatal = errors.Join(fatal, fmt.Errorf("%w: %s", ErrProcessGroupLive, p.Message))
+			}
 		}
 	}
 	if prep.ExtrasRoot != nil {
-		if err := copyExtras(prep.ExtrasDir, prep.ExtrasRoot, attempt); err != nil {
-			var invalidExtra *extraEvidenceError
-			if errors.As(err, &invalidExtra) {
-				problems = append(problems, fmt.Sprintf("adapter %q saved invalid extra evidence: %v", l.Target.Adapter, invalidExtra.err))
-			} else {
-				return nil, fmt.Errorf("saving harness output: %w", err)
-			}
+		invalid, saveErr := copyExtras(prep.ExtrasDir, prep.ExtrasRoot, attempt)
+		if invalid != nil {
+			problems = append(problems, fmt.Sprintf("adapter %q saved invalid extra evidence: %v", l.Target.Adapter, invalid))
 		}
+		if saveErr != nil {
+			fatal = errors.Join(fatal, fmt.Errorf("saving harness output: %w", saveErr))
+		}
+	}
+	if fatal != nil {
+		return nil, fatal
 	}
 	wp := waitProblems(l.Target.Adapter, ctx.Err(), waitErr, record)
 	if ctx.Err() == nil && errors.As(waitErr, &exitErr) {
@@ -661,35 +635,32 @@ type extraEvidenceError struct{ err error }
 
 func (e *extraEvidenceError) Error() string { return e.err.Error() }
 
-func copyExtras(extrasDir string, extrasRoot *os.Root, attempt *home.Folder) error {
+func copyExtras(extrasDir string, extrasRoot *os.Root, attempt *home.Folder) (invalid, saveErr error) {
 	if err := fileio.VerifyDirectory(extrasDir, extrasRoot); err != nil {
-		return &extraEvidenceError{err: err}
+		return err, nil
 	}
 	entries, err := fs.ReadDir(extrasRoot.FS(), ".")
 	if err != nil {
-		return &extraEvidenceError{err: err}
+		return err, nil
 	}
-	names := make([]string, 0, len(entries))
 	for _, entry := range entries {
 		name := entry.Name()
 		if !codexcli.ValidTelemetryName(name) {
-			return &extraEvidenceError{err: fmt.Errorf("unexpected extra file %q", name)}
+			if invalid == nil {
+				invalid = fmt.Errorf("unexpected extra file %q", name)
+			}
+			continue
 		}
-		if !entry.Type().IsRegular() {
-			return &extraEvidenceError{err: fmt.Errorf("extra evidence %q isn't a regular file", name)}
-		}
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	for _, name := range names {
 		if err := copyOneExtra(extrasRoot, name, attempt); err != nil {
-			return err
+			if _, ok := errors.AsType[*extraEvidenceError](err); !ok {
+				return invalid, err
+			}
+			if invalid == nil {
+				invalid = err
+			}
 		}
 	}
-	if err := fileio.VerifyDirectory(extrasDir, extrasRoot); err != nil {
-		return &extraEvidenceError{err: err}
-	}
-	return nil
+	return errors.Join(invalid, fileio.VerifyDirectory(extrasDir, extrasRoot)), nil
 }
 
 func copyOneExtra(extrasRoot *os.Root, name string, attempt *home.Folder) error {
@@ -715,7 +686,9 @@ func copyOneExtra(extrasRoot *os.Root, name string, attempt *home.Folder) error 
 		return err
 	}
 	if n > maxExtraFileBytes {
-		_ = attempt.RemoveFile(name)
+		if err := attempt.RemoveFile(name); err != nil {
+			return err
+		}
 		return &extraEvidenceError{err: fmt.Errorf("extra %q exceeds %d bytes", name, maxExtraFileBytes)}
 	}
 	return nil
@@ -745,7 +718,8 @@ func (o *Owner) runRegistered(ctx context.Context, l Launch, folders *trial.Fold
 	case startErr != nil:
 		problems = append(problems, fmt.Sprintf("adapter %q couldn't start: %v", l.Registration.Name, startErr))
 	default:
-		problems = append(problems, waitProblems(l.Registration.Name, ctx.Err(), cmd.Wait(), record)...)
+		waitErr := cmd.Wait()
+		problems = append(problems, waitProblems(l.Registration.Name, ctx.Err(), waitErr, record)...)
 	}
 	return problems, nil
 }

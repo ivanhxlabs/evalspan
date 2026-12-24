@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -332,17 +333,38 @@ func (r checkRunner) runBuiltInRefresh(parent context.Context, w *scenarioWorld,
 	ownErrCh := make(chan error, 1)
 	go func() { ownErrCh <- w.runOwnSession(ctx, r.scratch, r.model, peer.ProxyURL(), &peerStarted) }()
 
+	reader, writer, pipeErr := os.Pipe()
+	if pipeErr != nil {
+		cancel()
+		return ScenarioResult{}, errors.Join(pipeErr, <-ownErrCh)
+	}
+	cmd.ExtraFiles = append(cmd.ExtraFiles, writer)
 	captured := &capture.Buffer{Limit: maxCheckEvents}
 	cmd.Stdout = captured
 	if _, startErr := r.startCmd(cmd); startErr != nil {
-		out = attemptOutcome{runErr: errors.Join(fmt.Errorf("adapter %q couldn't start: %w", r.name, startErr), <-ownErrCh)}
+		out = attemptOutcome{runErr: errors.Join(fmt.Errorf("adapter %q couldn't start: %w", r.name, startErr), writer.Close(), reader.Close(), <-ownErrCh)}
 	} else {
-		started := time.Now()
+		closeErr := writer.Close()
 		waitErr := cmd.Wait()
 		_ = unix.Kill(-cmd.Process.Pid, unix.SIGKILL)
+		deadlineErr := reader.SetReadDeadline(time.Now().Add(time.Second))
+		var data []byte
+		var readErr error
+		if deadlineErr == nil {
+			data, readErr = io.ReadAll(io.LimitReader(reader, 129))
+		}
+		closeErr = errors.Join(closeErr, reader.Close())
+		var started time.Time
+		if readErr == nil && deadlineErr == nil {
+			if len(data) == 0 || len(data) > 128 || data[len(data)-1] != '\n' || strings.Count(string(data), "\n") != 1 {
+				readErr = errors.New("invalid harness launch observation")
+			} else {
+				started, readErr = time.Parse(time.RFC3339Nano, string(data[:len(data)-1]))
+			}
+		}
 		out = parseOutcome(captured, ctx.Err(), waitErr)
 		out.started = started
-		out.runErr = errors.Join(out.runErr, <-ownErrCh)
+		out.runErr = errors.Join(out.runErr, closeErr, deadlineErr, readErr, <-ownErrCh)
 	}
 
 	stats := ownLog.stats()

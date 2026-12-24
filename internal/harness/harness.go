@@ -47,7 +47,7 @@ type Spec struct {
 	BypassLoopbackProxy                 bool
 	StatusOnStderr                      bool
 	Prelaunch                           func(req Request, stream Stream) (args []string, stop func() error, err error)
-	TranslateExtras                     func(stream Stream, extras []ExtraFile) error
+	ReadExtras                          func(paths []string) (func(Stream) error, error)
 	LaunchCheck                         func(ctx context.Context, c CheckRun) error
 	AlsoDenied                          func() []string
 }
@@ -76,11 +76,6 @@ var allowedEnv = []string{
 	"HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR",
 }
 
-type ExtraFile struct {
-	Name string
-	Data []byte
-}
-
 type Request struct {
 	Prompt              string
 	Model               string
@@ -102,8 +97,8 @@ type Request struct {
 }
 
 type Problem struct {
-	Code    string
-	Message string
+	Code    string `json:"code"`
+	Message string `json:"message"`
 }
 
 func (p *Problem) Error() string { return p.Message }
@@ -345,7 +340,6 @@ type Prepared struct {
 	trialTmp      string
 	req           Request
 	SignIn        SignIn
-	StartedAt     time.Time
 	LiveAfterStop bool
 	removed       bool
 }
@@ -593,12 +587,25 @@ func (p *Prepared) Close() error {
 	return err
 }
 
-func (h *Harness) RunDirect(ctx context.Context, req Request, events io.Writer) (bool, error) {
-	_, liveAfter, err := h.runDirect(ctx, req, events)
-	return liveAfter, err
+func KillGroup(pgid int) (found, remaining bool, err error) {
+	found = LiveMembers(pgid)
+	deadline := time.Now().Add(500 * time.Millisecond)
+	for {
+		if err := unix.Kill(-pgid, unix.SIGKILL); err != nil && !errors.Is(err, unix.ESRCH) {
+			return found, LiveMembers(pgid), err
+		}
+		if !LiveMembers(pgid) {
+			return found, false, nil
+		}
+		found = true
+		if time.Now().After(deadline) {
+			return true, true, nil
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
-func (h *Harness) runDirect(ctx context.Context, req Request, events io.Writer) (started time.Time, liveAfter bool, err error) {
+func (h *Harness) RunDirect(ctx context.Context, req Request, events io.Writer) (started time.Time, liveAfter bool, err error) {
 	tr := h.NewStream(h.Version, req, events)
 	stop := func() error { return nil }
 	if h.Prelaunch != nil {
@@ -611,9 +618,19 @@ func (h *Harness) runDirect(ctx context.Context, req Request, events io.Writer) 
 	}
 	args, stdin := h.Args(req)
 	cmd := h.launchWith(ctx, req.Home, req.TmpDir, req.Workspace, req.PrivateTemp, req.Env, nil, h.BypassLoopbackProxy, args...)
-	killGroup, drainTimeout := cmd.Cancel, cmd.WaitDelay
+	drainTimeout := cmd.WaitDelay
+	var stopDeadline time.Time
 	if req.StopGrace > 0 {
-		cmd.Cancel = func() error { return unix.Kill(-cmd.Process.Pid, unix.SIGTERM) }
+		cmd.Cancel = func() error {
+			if !LiveMembers(cmd.Process.Pid) {
+				return os.ErrProcessDone
+			}
+			if err := unix.Kill(-cmd.Process.Pid, unix.SIGTERM); err != nil {
+				return err
+			}
+			stopDeadline = time.Now().Add(req.StopGrace)
+			return nil
+		}
 		cmd.WaitDelay = req.StopGrace
 	}
 	cmd.Stdin = strings.NewReader(stdin)
@@ -643,20 +660,19 @@ func (h *Harness) runDirect(ctx context.Context, req Request, events io.Writer) 
 		scanned <- err
 	}()
 	waitErr := cmd.Wait()
-	live := LiveMembers(cmd.Process.Pid)
-	var groupErr error
-	if err := killGroup(); err != nil && !errors.Is(err, unix.ESRCH) {
-		groupErr = fmt.Errorf("terminate %s process group: %w", h.Label, err)
-	} else if live {
-		groupErr = errors.New("the " + h.Label + " process group still had members after exit")
-	}
-	if live {
-		deadline := time.Now().Add(500 * time.Millisecond)
-		for LiveMembers(cmd.Process.Pid) && time.Now().Before(deadline) {
+	var stopped error
+	if !stopDeadline.IsZero() {
+		stopped = ctx.Err()
+		for time.Now().Before(stopDeadline) && LiveMembers(cmd.Process.Pid) {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
-	liveAfter = LiveMembers(cmd.Process.Pid)
+	live, liveAfter, groupErr := KillGroup(cmd.Process.Pid)
+	if groupErr != nil {
+		groupErr = fmt.Errorf("terminate %s process group: %w", h.Label, groupErr)
+	} else if live {
+		groupErr = errors.New("the " + h.Label + " process group still had members after exit")
+	}
 	deadlineErr := reader.SetReadDeadline(time.Now().Add(drainTimeout))
 	if deadlineErr != nil {
 		deadlineErr = errors.Join(deadlineErr, reader.Close())
@@ -666,13 +682,13 @@ func (h *Harness) runDirect(ctx context.Context, req Request, events io.Writer) 
 		scanErr = errors.Join(scanErr, reader.Close())
 	}
 	scanErr = errors.Join(scanErr, stop())
-	return started, liveAfter, tr.Finish(ctx.Err(), scanErr, waitErr)
+	return started, liveAfter, tr.Finish(stopped, scanErr, waitErr)
 }
 
-func (s Spec) Translate(version string, req Request, harnessOutput io.Reader, extras []ExtraFile, events io.Writer) error {
+func (s Spec) Translate(version string, req Request, harnessOutput io.Reader, applyExtras func(Stream) error, events io.Writer) error {
 	tr := s.NewStream(version, req, events)
-	if s.TranslateExtras != nil {
-		if err := s.TranslateExtras(tr, extras); err != nil {
+	if applyExtras != nil {
+		if err := applyExtras(tr); err != nil {
 			return err
 		}
 	}
