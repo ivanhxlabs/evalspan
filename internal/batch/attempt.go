@@ -163,7 +163,11 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	if l.BuiltIn != nil {
 		prep, prepErr := l.BuiltIn(parent, l.Case, folders)
 		if err := parent.Err(); err != nil {
-			return t, errors.Join(err, prepErr)
+			var prepCloseErr error
+			if prep != nil {
+				prepCloseErr = prep.Close()
+			}
+			return t, errors.Join(err, prepErr, prepCloseErr)
 		}
 		if prepErr != nil {
 			return o.setupFailed(t, record, l, prepErr, notes)
@@ -593,9 +597,25 @@ func (o *Owner) runBuiltInSubprocess(ctx, parent context.Context, attempt *home.
 		return problems, nil
 	}
 	waitErr := cmd.Wait()
-	_ = unix.Kill(-cmd.Process.Pid, unix.SIGKILL)
+	live := harness.LiveMembers(cmd.Process.Pid)
+	killErr := unix.Kill(-cmd.Process.Pid, unix.SIGKILL)
+	if errors.Is(killErr, unix.ESRCH) {
+		killErr = nil
+	}
+	if live {
+		deadline := time.Now().Add(500 * time.Millisecond)
+		for harness.LiveMembers(cmd.Process.Pid) && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	stillLive := harness.LiveMembers(cmd.Process.Pid)
 	if parent.Err() != nil {
 		return nil, parent.Err()
+	}
+	if killErr != nil {
+		problems = append(problems, fmt.Sprintf("terminate adapter %q process group: %v", l.Target.Adapter, killErr))
+	} else if live || stillLive {
+		problems = append(problems, fmt.Sprintf("adapter %q process group still had members after exit", l.Target.Adapter))
 	}
 	var exitErr *exec.ExitError
 	if errors.As(waitErr, &exitErr) && exitErr.ExitCode() == 6 && harness.IsStorageError(stderr.Bytes()) {
