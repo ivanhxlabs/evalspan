@@ -303,6 +303,7 @@ func TestAdapterExecTranslateStrictAndOffline(t *testing.T) {
 	codexTel1 := s.writeFile("raw/telemetry-0001.json", `{"resourceLogs":[]}`, 0o600)
 
 	unreadable := s.writeFile("raw/unreadable.jsonl", "{}", 0o000)
+	unreadableTel := s.writeFile("raw/telemetry-0009.json", "{}", 0o000)
 
 	for _, tc := range []struct {
 		name    string
@@ -322,6 +323,7 @@ func TestAdapterExecTranslateStrictAndOffline(t *testing.T) {
 		{"unreadable harnessOutput", "claude-code", `{"contract":1,"harnessVersion":"2.1.352","harnessOutput":` + strconv.Quote(unreadable) + `}`, true},
 		{"directory as harnessOutput", "claude-code", `{"contract":1,"harnessVersion":"2.1.352","harnessOutput":` + strconv.Quote(filepath.Dir(claudeRaw)) + `}`, false},
 		{"missing extra file", "codex-cli", `{"contract":1,"harnessVersion":"0.177.4","harnessOutput":` + strconv.Quote(codexRaw) + `,"extras":[` + strconv.Quote(filepath.Join(s.dir, "missing.json")) + `]}`, false},
+		{"unreadable extra file", "codex-cli", `{"contract":1,"harnessVersion":"0.177.4","harnessOutput":` + strconv.Quote(codexRaw) + `,"extras":[` + strconv.Quote(unreadableTel) + `]}`, true},
 		{"invalid codex extra basename", "codex-cli", `{"contract":1,"harnessVersion":"0.177.4","harnessOutput":` + strconv.Quote(codexRaw) + `,"extras":[` + strconv.Quote(codexRaw) + `]}`, false},
 	} {
 		t.Run("reject-"+tc.name, func(t *testing.T) {
@@ -379,6 +381,29 @@ func TestAdapterExecTranslateStrictAndOffline(t *testing.T) {
 		}
 		if !strings.Contains(out.stdout, `"model":"gpt-5.4"`) || !strings.Contains(out.stdout, `"effort":"medium"`) || !strings.Contains(out.stdout, `"text":"Port Amsel"`) {
 			t.Fatalf("unexpected codex-cli translate events:\n%s", out.stdout)
+		}
+
+		badFirst := s.writeFile("sort-a/telemetry-0001.json", "not json", 0o600)
+		badSecond := s.writeFile("sort-b/telemetry-0002.json", `{}`, 0o600)
+		orderReq := `{"contract":1,"harnessVersion":"0.177.4","harnessOutput":` + strconv.Quote(codexRaw) + `,"extras":[` + strconv.Quote(badSecond) + `,` + strconv.Quote(badFirst) + `]}`
+		orderOut := s.runWithStdin(orderReq, "adapter-exec", "codex-cli", "translate")
+		if orderOut.exit != 0 || !strings.Contains(orderOut.stdout, `"status":"failed"`) || !strings.Contains(orderOut.stdout, `isn't OTLP JSON`) {
+			t.Fatalf("expected telemetry-0001.json (not json) error first regardless of input order:\n%s\nstderr:%s", orderOut.stdout, orderOut.stderr)
+		}
+
+		swappedFirst := s.writeFile("sort-c/telemetry-0001.json", `{}`, 0o600)
+		swappedSecond := s.writeFile("sort-d/telemetry-0002.json", "not json", 0o600)
+		swappedReq := `{"contract":1,"harnessVersion":"0.177.4","harnessOutput":` + strconv.Quote(codexRaw) + `,"extras":[` + strconv.Quote(swappedSecond) + `,` + strconv.Quote(swappedFirst) + `]}`
+		swappedOut := s.runWithStdin(swappedReq, "adapter-exec", "codex-cli", "translate")
+		if swappedOut.exit != 0 || !strings.Contains(swappedOut.stdout, `"status":"failed"`) || !strings.Contains(swappedOut.stdout, `no resourceLogs array`) {
+			t.Fatalf("swapped control should report telemetry-0001.json ({}) error first:\n%s\nstderr:%s", swappedOut.stdout, swappedOut.stderr)
+		}
+
+		conflictTel := s.writeFile("sort-e/telemetry-0001.json", `{"resourceLogs":[{"scopeLogs":[{"logRecords":[{"attributes":[{"key":"event.name","value":{"stringValue":"codex.conversation_starts"}},{"key":"conversation.id","value":{"stringValue":"t-1"}},{"key":"model","value":{"stringValue":"gpt-a"}},{"key":"model","value":{"stringValue":"gpt-b"}}]}]}]}]}`, 0o600)
+		conflictReq := `{"contract":1,"harnessVersion":"0.177.4","harnessOutput":` + strconv.Quote(codexRaw) + `,"extras":[` + strconv.Quote(conflictTel) + `]}`
+		conflictOut := s.runWithStdin(conflictReq, "adapter-exec", "codex-cli", "translate")
+		if conflictOut.exit == 0 || strings.TrimSpace(conflictOut.stderr) == "" {
+			t.Fatalf("conflicting telemetry attributes should fail non-zero: exit %d stderr=%q stdout=%q", conflictOut.exit, conflictOut.stderr, conflictOut.stdout)
 		}
 	})
 }
@@ -944,6 +969,10 @@ post '` + startRecord("gpt-veloria-1", "low") + `'
 	}
 	if !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
 		t.Errorf("telemetry-0001.json mode = %v, want regular 0600", info.Mode())
+	}
+	telData, err := os.ReadFile(telPath)
+	if err != nil || string(telData) != startRecord("gpt-veloria-1", "low") {
+		t.Errorf("telemetry-0001.json content = %q, %v; want %q", telData, err, startRecord("gpt-veloria-1", "low"))
 	}
 }
 
