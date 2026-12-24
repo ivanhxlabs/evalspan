@@ -33,12 +33,13 @@ Options:
 type Env struct {
 	Getenv    func(string) string
 	LookupEnv func(string) (string, bool)
+	Stdin     io.Reader
 	Stdout    io.Writer
 	Stderr    io.Writer
 }
 
 func OSEnv() Env {
-	return Env{Getenv: os.Getenv, LookupEnv: os.LookupEnv, Stdout: os.Stdout, Stderr: os.Stderr}
+	return Env{Getenv: os.Getenv, LookupEnv: os.LookupEnv, Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr}
 }
 
 type commandLine struct {
@@ -52,7 +53,14 @@ type commandLine struct {
 }
 
 func Main(args []string, env Env) (code int) {
+	if len(args) > 0 && args[0] == "adapter-exec" {
+		return adapterExecMain(args[1:], env)
+	}
 	req := parse(args)
+	if len(req.words) > 0 && req.words[0] == "adapter-exec" {
+		_, _ = fmt.Fprintln(env.Stderr, "evalspan: adapter-exec takes no flags")
+		return exitInvalid
+	}
 	out := output{json: req.json, stdout: env.Stdout, stderr: env.Stderr}
 	action := ""
 	defer func() {

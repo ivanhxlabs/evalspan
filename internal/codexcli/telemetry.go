@@ -76,7 +76,11 @@ func (r *receiver) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 func (r *receiver) ingest(src io.Reader) (int, error) {
 	r.batches++
 	body := &capture.Buffer{Limit: maxTelemetryBatch}
-	if err := r.save(fmt.Sprintf("telemetry-%04d.json", r.batches), io.TeeReader(src, body)); err != nil {
+	if r.save != nil {
+		if err := r.save(fmt.Sprintf("telemetry-%04d.json", r.batches), io.TeeReader(src, body)); err != nil {
+			return http.StatusInternalServerError, fmt.Errorf("receiving telemetry: %w", err)
+		}
+	} else if _, err := io.Copy(body, src); err != nil {
 		return http.StatusInternalServerError, fmt.Errorf("receiving telemetry: %w", err)
 	}
 	if body.Truncated {

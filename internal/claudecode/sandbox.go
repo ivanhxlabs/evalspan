@@ -38,14 +38,32 @@ func DeniedReads(req harness.Request) []string {
 }
 
 func settings(req harness.Request) string {
-	projects := "/.claude/projects/" + notAlphanumeric.ReplaceAllString(req.Folders.Workspace, "-")
-	allow := []string{"Bash", "Read(/" + req.Folders.Root + "/**)", "Edit(/" + req.Folders.Workspace + "/**)"}
+	home, workspace, root := req.Home, req.Workspace, req.TrialRoot
+	if req.Folders != nil {
+		home, workspace, root = req.Folders.Home, req.Folders.Workspace, req.Folders.Root
+	}
+	realHome := req.RealHome
+	if realHome == "" {
+		realHome = home
+	}
+	projects := "/.claude/projects/" + notAlphanumeric.ReplaceAllString(workspace, "-")
+	allow := []string{"Bash"}
+	if root != "" {
+		allow = append(allow, "Read(/"+root+"/**)")
+	} else {
+		allow = append(allow, "Read(/"+workspace+"/**)", "Read(/"+home+"/**)")
+	}
+	allow = append(allow, "Edit(/"+workspace+"/**)")
 	if req.PrivateTemp != "" {
 		allow = append(allow, "Read(/"+req.PrivateTemp+"/**)")
 	}
 	var deny []string
 	for _, d := range []string{"tasks", "teams", "agent-memory"} {
-		deny = append(deny, "Read(/"+req.RealHome+"/.claude/"+d+"/**)")
+		deny = append(deny, "Read(/"+realHome+"/.claude/"+d+"/**)")
+	}
+	allowRead := []string{realHome + projects}
+	if home != realHome {
+		allowRead = append(allowRead, home+projects)
 	}
 	s := map[string]any{
 		"sandbox": map[string]any{
@@ -53,7 +71,7 @@ func settings(req harness.Request) string {
 			"network": map[string]any{"strictAllowlist": true},
 			"filesystem": map[string]any{
 				"denyRead":  DeniedReads(req),
-				"allowRead": []string{req.RealHome + projects, req.Folders.Home + projects},
+				"allowRead": allowRead,
 			},
 		},
 		"permissions": map[string]any{"allow": allow, "deny": deny},

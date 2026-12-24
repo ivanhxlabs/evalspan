@@ -187,7 +187,27 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 			if e := checkBuiltInTarget(t, spec); e != nil {
 				return nil, e
 			}
-			installed, err := spec.Find(c.env.Getenv)
+			desc, ok := described[t.Adapter]
+			if !ok {
+				ctx, stop := trialContext()
+				desc, err = harness.DescribeSubprocess(ctx, spec, c.env.Getenv)
+				stop()
+				if err != nil {
+					var de *adapter.DescribeError
+					if errors.As(err, &de) {
+						return nil, describeError(err)
+					}
+					return nil, harnessError(t, spec, err)
+				}
+				described[t.Adapter] = desc
+			}
+			if e := checkShortName(t, *desc.ShortModelNames); e != nil {
+				return nil, e
+			}
+			if e := checkRegisteredEffort(t, *desc.Settings); e != nil {
+				return nil, e
+			}
+			installed, err := spec.Resolve(desc.Harness.Version, c.env.Getenv)
 			if err != nil {
 				return nil, harnessError(t, spec, err)
 			}
@@ -198,7 +218,7 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 				return nil, harnessError(t, spec, err)
 			}
 			prep.builtIn[t.Name] = prepareBuiltIn(installed, t, signIn, deniedPaths)
-			prep.capabilities[t.Name] = builtInCapabilities()
+			prep.capabilities[t.Name] = slices.Clone(*desc.Capabilities)
 			if saved, ok := compat.Find(checks, t.Adapter); ok {
 				prep.compatChecks[t.Name] = saved
 			}
@@ -210,7 +230,8 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 					}
 				}
 			}
-			target.Harness = &adapter.Version{Name: spec.Label, Version: installed.Version}
+			hVersion := desc.Harness
+			target.Harness = &hVersion
 			target.Program = installed.Program
 			target.shell = spec.Shell
 			target.Warning = spec.Warning
@@ -218,7 +239,7 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 				target.Warning = strings.TrimSpace(spec.Shell.Warning + " " + spec.Warning)
 			}
 			target.SignIn = &signIn
-			target.CompatibilityCheck = compatStatus(t.Adapter, adapter.Version{Name: spec.Name, Version: spec.AdapterVersion}, *target.Harness)
+			target.CompatibilityCheck = compatStatus(t.Adapter, desc.Adapter, desc.Harness)
 			preview.Targets = append(preview.Targets, target)
 			continue
 		}
@@ -468,9 +489,9 @@ func runCommand(c commandContext) int {
 }
 
 func prepareBuiltIn(h *harness.Harness, t plan.Target, confirmed harness.SignIn, deniedPaths []string) batch.BuiltIn {
-	return func(ctx context.Context, cs plan.Case, folders *trial.Folders, evidence batch.Evidence) (batch.Session, error) {
+	return func(ctx context.Context, cs plan.Case, folders *trial.Folders) (*batch.PreparedBuiltIn, error) {
 		session, err := h.Prepare(ctx, harness.Request{Prompt: cs.Prompt, Model: t.Model, Effort: t.Effort, Env: cs.Env,
-			Folders: folders, HarnessOutput: evidence.HarnessOutput, Save: evidence.Extra, Denied: deniedPaths})
+			Folders: folders, Denied: deniedPaths})
 		if err != nil {
 			if _, ok := errors.AsType[*harness.Problem](err); ok {
 				return nil, &batch.SetupFailure{Message: err.Error()}
@@ -488,7 +509,15 @@ func prepareBuiltIn(h *harness.Harness, t plan.Target, confirmed harness.SignIn,
 			}
 			return nil, errors.Join(blocked, session.Close())
 		}
-		return session, nil
+		return &batch.PreparedBuiltIn{
+			Spec:        h.Spec,
+			RealHome:    session.RealHome(),
+			PrivateTemp: session.PrivateTemp(),
+			TmpDir:      session.TmpDir(),
+			Denied:      slices.Clone(deniedPaths),
+			NeedsExtras: h.Prelaunch != nil,
+			Close:       session.Close,
+		}, nil
 	}
 }
 

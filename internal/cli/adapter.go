@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -43,36 +42,29 @@ func builtIn(name string) (harness.Spec, bool) {
 	return harness.Spec{}, false
 }
 
-func builtInCapabilities() []string {
-	return []string{"answer", "trace"}
-}
-
 func builtInEntry(spec harness.Spec, getenv func(string) string) adapterEntry {
 	entry := adapterEntry{Registration: adapter.Registration{Name: spec.Name, Args: []string{}}, BuiltIn: true}
-	installed, err := spec.Find(getenv)
+	desc, err := harness.DescribeSubprocess(context.Background(), spec, getenv)
 	if err != nil {
 		var p *harness.Problem
+		var de *adapter.DescribeError
 		e := internal("harness_unavailable", "%v", err)
-		if errors.As(err, &p) {
+		switch {
+		case errors.As(err, &p):
 			e = invalid(p.Code, "%s", p.Message)
+		case errors.As(err, &de):
+			e = describeError(err)
 		}
 		entry.Error = &errorBody{Code: e.Code, Message: e.Message}
 		return entry
 	}
-	entry.Program = installed.Program
-	versions := []int{adapter.ContractVersion}
-	capabilities := builtInCapabilities()
-	efforts := slices.Clone(spec.Efforts)
-	settings := []adapter.Setting{{Name: "effort", Values: &efforts}}
-	shortNames := slices.Clone(spec.ShortModelNames)
-	entry.Describe = &adapter.Description{
-		Adapter:          adapter.Version{Name: spec.Name, Version: spec.AdapterVersion},
-		Harness:          adapter.Version{Name: spec.Label, Version: installed.Version},
-		ContractVersions: &versions,
-		Capabilities:     &capabilities,
-		Settings:         &settings,
-		ShortModelNames:  &shortNames,
+	program, err := adapter.ResolveProgram(spec.Binary, getenv)
+	if err != nil {
+		entry.Error = &errorBody{Code: "harness_not_found", Message: spec.Label + " isn't installed: no " + spec.Binary + " on PATH"}
+		return entry
 	}
+	entry.Program = program
+	entry.Describe = &desc
 	return entry
 }
 
@@ -245,6 +237,10 @@ func adapterCheck(c commandContext) int {
 			var p *harness.Problem
 			if errors.As(err, &p) {
 				return c.fail(invalid(p.Code, "%s", p.Message))
+			}
+			var de *adapter.DescribeError
+			if errors.As(err, &de) {
+				return c.fail(describeError(err))
 			}
 			return c.fail(compatRunError(err))
 		}

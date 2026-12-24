@@ -48,7 +48,7 @@ type Spec struct {
 	BypassLoopbackProxy                 bool
 	StatusOnStderr                      bool
 	Prelaunch                           func(req Request, stream Stream) (args []string, stop func() error, err error)
-	TranslateExtras                     func(stream Stream, extras map[string][]byte) error
+	TranslateExtras                     func(stream Stream, extras []ExtraFile) error
 	LaunchCheck                         func(ctx context.Context, c CheckRun) error
 	AlsoDenied                          func() []string
 }
@@ -77,17 +77,27 @@ var allowedEnv = []string{
 	"HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR",
 }
 
+type ExtraFile struct {
+	Name string
+	Data []byte
+}
+
 type Request struct {
 	Prompt        string
 	Model         string
 	Effort        string
 	Env           map[string]string
 	Folders       *trial.Folders
+	Home          string
+	Workspace     string
+	TrialRoot     string
+	TmpDir        string
 	HarnessOutput io.Writer
 	StopGrace     time.Duration
 	Save          func(name string, src io.Reader) error
 	Extra         []string
 	Denied        []string
+	DeniedReads   []string
 	PrivateTemp   string
 	RealHome      string
 }
@@ -116,7 +126,7 @@ type Harness struct {
 
 var versionPattern = regexp.MustCompile(`^(\d+\.\d+\.\d+)`)
 
-func (s Spec) Find(getenv func(string) string) (*Harness, error) {
+func (s Spec) Resolve(version string, getenv func(string) string) (*Harness, error) {
 	program, err := adapter.ResolveProgram(s.Binary, getenv)
 	if err != nil {
 		return nil, &Problem{Code: "harness_not_found", Message: s.Label + " isn't installed: no " + s.Binary + " on PATH"}
@@ -131,10 +141,17 @@ func (s Spec) Find(getenv func(string) string) (*Harness, error) {
 	if zsh == "" {
 		return nil, &Problem{Code: "zsh_not_found", Message: "zsh isn't installed at /bin/zsh or /usr/bin/zsh, and a trial starts " + s.Label + " from the trial home's zsh environment"}
 	}
-	h := &Harness{Spec: s, Program: program, Getenv: getenv, Zsh: zsh}
+	return &Harness{Spec: s, Program: program, Version: version, Getenv: getenv, Zsh: zsh}, nil
+}
+
+func (s Spec) Find(getenv func(string) string) (*Harness, error) {
+	h, err := s.Resolve("", getenv)
+	if err != nil {
+		return nil, err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), statusTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, program, "--version") //nolint:gosec // G204: the harness was resolved on the maintainer's PATH.
+	cmd := exec.CommandContext(ctx, h.Program, "--version") //nolint:gosec // G204: the harness was resolved on the maintainer's PATH.
 	cmd.Env = h.baseEnv(getenv("HOME"))
 	cmd.Dir = "/"
 	cmd.WaitDelay = 2 * time.Second
@@ -385,13 +402,19 @@ func (h *Harness) CheckSignIn(ctx context.Context, folders *trial.Folders, model
 	return p.SignIn, p.Close()
 }
 
-func (p *Prepared) env() []string {
-	env := p.h.baseEnv(p.home.dir)
-	env = append(env, "TMPDIR="+p.tmpdir(), "SHELL="+p.h.Zsh)
-	if p.privateTmp != "" {
-		env = append(env, p.h.PrivateTempVar+"="+p.privateTmp)
+func (p *Prepared) PrivateTemp() string { return p.privateTmp }
+
+func (p *Prepared) TmpDir() string { return p.tmpdir() }
+
+func (p *Prepared) RealHome() string { return p.req.RealHome }
+
+func (h *Harness) requestEnv(home, tmpdir, privateTmp string, extra map[string]string) []string {
+	env := h.baseEnv(home)
+	env = append(env, "TMPDIR="+tmpdir, "SHELL="+h.Zsh)
+	if privateTmp != "" && h.PrivateTempVar != "" {
+		env = append(env, h.PrivateTempVar+"="+privateTmp)
 	}
-	for k, v := range p.req.Env {
+	for k, v := range extra {
 		env = append(env, k+"="+v)
 	}
 	return env
@@ -413,12 +436,16 @@ var exportName = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
 var providerSwitches = []string{"ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_OAUTH_TOKEN"}
 
 func (p *Prepared) launchWith(ctx context.Context, exports map[string]string, bypassProxy bool, args ...string) *exec.Cmd {
+	return p.h.launchWith(ctx, p.home.dir, p.tmpdir(), p.req.Folders.Workspace, p.privateTmp, p.req.Env, exports, bypassProxy, args...)
+}
+
+func (h *Harness) launchWith(ctx context.Context, home, tmpdir, workspace, privateTmp string, reqEnv, exports map[string]string, bypassProxy bool, args ...string) *exec.Cmd {
 	script := `unset PI_CODING_AGENT_DIR CLAUDE_CONFIG_DIR EVALSPAN_HOME && export HOME="$1" TMPDIR="$2"`
-	names := slices.Sorted(maps.Keys(p.h.HomeVars))
+	names := slices.Sorted(maps.Keys(h.HomeVars))
 	for _, name := range names {
-		script += " " + name + `="$1/` + p.h.HomeVars[name] + `"`
+		script += " " + name + `="$1/` + h.HomeVars[name] + `"`
 	}
-	positional := []string{p.home.dir, p.tmpdir()}
+	positional := []string{home, tmpdir}
 	if len(exports) > 0 {
 		script += " && unset " + strings.Join(providerSwitches, " ") + " && export"
 		for _, name := range slices.Sorted(maps.Keys(exports)) {
@@ -433,11 +460,11 @@ func (p *Prepared) launchWith(ctx context.Context, exports map[string]string, by
 		script += ` && export NO_PROXY="127.0.0.1${NO_PROXY:+,$NO_PROXY}${no_proxy:+,$no_proxy}" && export no_proxy="$NO_PROXY"`
 	}
 	script += fmt.Sprintf(` && shift %d && exec "$@"`, len(positional))
-	all := append(append([]string{"-c", script, "launch"}, positional...), p.h.Program)
+	all := append(append([]string{"-c", script, "launch"}, positional...), h.Program)
 	all = append(all, args...)
-	cmd := exec.CommandContext(ctx, p.h.Zsh, all...) //nolint:gosec // G204: the trial starts the selected harness from the trial's shell environment.
-	cmd.Dir = p.req.Folders.Workspace
-	cmd.Env = p.env()
+	cmd := exec.CommandContext(ctx, h.Zsh, all...) //nolint:gosec // G204: the trial starts the selected harness from the trial's shell environment.
+	cmd.Dir = workspace
+	cmd.Env = h.requestEnv(home, tmpdir, privateTmp, reqEnv)
 	cmd.SysProcAttr = &unix.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return unix.Kill(-cmd.Process.Pid, unix.SIGKILL) }
 	cmd.WaitDelay = 2 * time.Second
@@ -547,36 +574,54 @@ func (p *Prepared) Close() error {
 }
 
 func (p *Prepared) Run(ctx context.Context, events io.Writer) error {
-	tr := p.h.NewStream(p.h.Version, p.req, events)
+	req := p.req
+	req.Home = p.home.dir
+	req.Workspace = p.req.Folders.Workspace
+	req.TrialRoot = p.req.Folders.Root
+	req.TmpDir = p.tmpdir()
+	req.PrivateTemp = p.privateTmp
+	started, live, err := p.h.runDirect(ctx, req, events)
+	p.StartedAt, p.LiveAfterStop = started, live
+	return err
+}
+
+func (h *Harness) RunDirect(ctx context.Context, req Request, events io.Writer) error {
+	_, _, err := h.runDirect(ctx, req, events)
+	return err
+}
+
+func (h *Harness) runDirect(ctx context.Context, req Request, events io.Writer) (started time.Time, liveAfter bool, err error) {
+	tr := h.NewStream(h.Version, req, events)
 	stop := func() error { return nil }
-	if p.h.Prelaunch != nil {
-		extra, stopPrelaunch, err := p.h.Prelaunch(p.req, tr)
+	if h.Prelaunch != nil {
+		extra, stopPrelaunch, err := h.Prelaunch(req, tr)
 		if err != nil {
-			return err
+			return time.Time{}, false, err
 		}
-		p.req.Extra, stop = extra, stopPrelaunch
+		req.Extra = append(slices.Clone(req.Extra), extra...)
+		stop = stopPrelaunch
 	}
-	args, stdin := p.h.Args(p.req)
-	cmd := p.launch(ctx, args...)
+	args, stdin := h.Args(req)
+	cmd := h.launchWith(ctx, req.Home, req.TmpDir, req.Workspace, req.PrivateTemp, req.Env, nil, h.BypassLoopbackProxy, args...)
 	killGroup, drainTimeout := cmd.Cancel, cmd.WaitDelay
-	if p.req.StopGrace > 0 {
+	if req.StopGrace > 0 {
 		cmd.Cancel = func() error { return unix.Kill(-cmd.Process.Pid, unix.SIGTERM) }
-		cmd.WaitDelay = p.req.StopGrace
+		cmd.WaitDelay = req.StopGrace
 	}
 	cmd.Stdin = strings.NewReader(stdin)
 	reader, writer, err := os.Pipe()
 	if err != nil {
-		return errors.Join(err, stop())
+		return time.Time{}, false, errors.Join(err, stop())
 	}
 	cmd.Stdout = writer
 	if err := cmd.Start(); err != nil {
-		return errors.Join(err, writer.Close(), reader.Close(), stop())
+		return time.Time{}, false, errors.Join(err, writer.Close(), reader.Close(), stop())
 	}
-	p.StartedAt = time.Now()
+	started = time.Now()
 	closeErr := writer.Close()
 	scanned := make(chan error, 1)
 	go func() {
-		stream := io.TeeReader(reader, p.req.HarnessOutput)
+		stream := io.TeeReader(reader, req.HarnessOutput)
 		sc := bufio.NewScanner(stream)
 		sc.Buffer(make([]byte, 0, 64<<10), 64<<20)
 		for sc.Scan() {
@@ -593,9 +638,9 @@ func (p *Prepared) Run(ctx context.Context, events io.Writer) error {
 	live := LiveMembers(cmd.Process.Pid)
 	var groupErr error
 	if err := killGroup(); err != nil && !errors.Is(err, unix.ESRCH) {
-		groupErr = fmt.Errorf("terminate %s process group: %w", p.h.Label, err)
+		groupErr = fmt.Errorf("terminate %s process group: %w", h.Label, err)
 	} else if live {
-		groupErr = errors.New("the " + p.h.Label + " process group still had members after exit")
+		groupErr = errors.New("the " + h.Label + " process group still had members after exit")
 	}
 	if live {
 		deadline := time.Now().Add(500 * time.Millisecond)
@@ -603,7 +648,7 @@ func (p *Prepared) Run(ctx context.Context, events io.Writer) error {
 			time.Sleep(10 * time.Millisecond)
 		}
 	}
-	p.LiveAfterStop = LiveMembers(cmd.Process.Pid)
+	liveAfter = LiveMembers(cmd.Process.Pid)
 	deadlineErr := reader.SetReadDeadline(time.Now().Add(drainTimeout))
 	if deadlineErr != nil {
 		deadlineErr = errors.Join(deadlineErr, reader.Close())
@@ -613,20 +658,24 @@ func (p *Prepared) Run(ctx context.Context, events io.Writer) error {
 		scanErr = errors.Join(scanErr, reader.Close())
 	}
 	scanErr = errors.Join(scanErr, stop())
-	return tr.Finish(ctx.Err(), scanErr, waitErr)
+	return started, liveAfter, tr.Finish(ctx.Err(), scanErr, waitErr)
 }
 
-func (h *Harness) Translate(req Request, harnessOutput []byte, extras map[string][]byte, events io.Writer) error {
-	tr := h.NewStream(h.Version, req, events)
-	if h.TranslateExtras != nil {
-		if err := h.TranslateExtras(tr, extras); err != nil {
+func (s Spec) Translate(version string, req Request, harnessOutput io.Reader, extras []ExtraFile, events io.Writer) error {
+	tr := s.NewStream(version, req, events)
+	if s.TranslateExtras != nil {
+		if err := s.TranslateExtras(tr, extras); err != nil {
 			return err
 		}
 	}
-	sc := bufio.NewScanner(bytes.NewReader(harnessOutput))
+	sc := bufio.NewScanner(harnessOutput)
 	sc.Buffer(make([]byte, 0, 64<<10), 64<<20)
 	for sc.Scan() {
 		tr.Line(sc.Bytes())
 	}
 	return tr.Finish(nil, sc.Err(), nil)
+}
+
+func (h *Harness) Translate(req Request, harnessOutput []byte, extras []ExtraFile, events io.Writer) error {
+	return h.Spec.Translate(h.Version, req, bytes.NewReader(harnessOutput), extras, events)
 }

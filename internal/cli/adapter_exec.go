@@ -1,0 +1,405 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/ivanhxlabs/evalspan/internal/codexcli"
+	"github.com/ivanhxlabs/evalspan/internal/fileio"
+	"github.com/ivanhxlabs/evalspan/internal/harness"
+)
+
+const (
+	maxAdapterExecStdin = 16 << 20
+	maxExtraFileBytes   = 128 << 20
+	adapterStopGrace    = 3 * time.Second
+)
+
+func adapterExecMain(args []string, env Env) int {
+	fail := func(code int, format string, a ...any) int {
+		_, _ = fmt.Fprintf(env.Stderr, "evalspan: "+format+"\n", a...)
+		return code
+	}
+	for _, a := range args {
+		if a == "--" || strings.HasPrefix(a, "-") {
+			return fail(exitInvalid, "adapter-exec accepts no flags: %q", a)
+		}
+	}
+	if len(args) != 2 {
+		return fail(exitInvalid, "usage: evalspan adapter-exec <name> describe|run|translate")
+	}
+	spec, ok := builtIn(args[0])
+	if !ok {
+		return fail(exitInvalid, "unknown built-in adapter %q", args[0])
+	}
+	switch args[1] {
+	case "describe":
+		return adapterExecDescribe(spec, env)
+	case "run":
+		return adapterExecRun(spec, env)
+	case "translate":
+		return adapterExecTranslate(spec, env)
+	default:
+		return fail(exitInvalid, "unknown adapter-exec subcommand %q", args[1])
+	}
+}
+
+func adapterExecDescribe(spec harness.Spec, env Env) int {
+	installed, err := spec.Find(env.Getenv)
+	if err != nil {
+		var p *harness.Problem
+		if errors.As(err, &p) {
+			_, _ = io.WriteString(env.Stderr, harness.FormatProblem(p.Code, p.Message))
+			return exitInvalid
+		}
+		_, _ = fmt.Fprintf(env.Stderr, "evalspan: %v\n", err)
+		return exitInternal
+	}
+	desc := harness.BuildDescription(spec, installed.Version)
+	data, err := json.Marshal(desc)
+	if err != nil {
+		_, _ = fmt.Fprintf(env.Stderr, "evalspan: encode describe: %v\n", err)
+		return exitInternal
+	}
+	if _, err := env.Stdout.Write(append(data, '\n')); err != nil {
+		_, _ = fmt.Fprintf(env.Stderr, "evalspan: write describe: %v\n", err)
+		return exitInternal
+	}
+	return exitOK
+}
+
+func readBoundedStdin(r io.Reader) ([]byte, error) {
+	if r == nil {
+		return nil, errors.New("no stdin")
+	}
+	data, err := io.ReadAll(io.LimitReader(r, maxAdapterExecStdin+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxAdapterExecStdin {
+		return nil, fmt.Errorf("stdin exceeded %d bytes", maxAdapterExecStdin)
+	}
+	return data, nil
+}
+
+func openRegularFile(path string) (*os.File, error) {
+	dir, name := filepath.Dir(path), filepath.Base(path)
+	if name == "." || name == "/" || name == ".." {
+		return nil, fmt.Errorf("%s isn't a regular file", path)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	f, err := fileio.OpenRegular(root, name)
+	if closeErr := root.Close(); err == nil && closeErr != nil {
+		_ = f.Close()
+		return nil, closeErr
+	}
+	return f, err
+}
+
+func adapterExecTranslate(spec harness.Spec, env Env) int {
+	fail := func(code int, format string, a ...any) int {
+		_, _ = fmt.Fprintf(env.Stderr, "evalspan: "+format+"\n", a...)
+		return code
+	}
+	raw, err := readBoundedStdin(env.Stdin)
+	if err != nil {
+		return fail(exitInvalid, "read stdin: %v", err)
+	}
+	wire, err := harness.DecodeTranslateRequest(spec, raw)
+	if err != nil {
+		return fail(exitInvalid, "%v", err)
+	}
+	outFile, err := openRegularFile(*wire.HarnessOutput)
+	if err != nil {
+		return fail(exitInvalid, "open harnessOutput %s: %v", *wire.HarnessOutput, err)
+	}
+	defer func() { _ = outFile.Close() }()
+
+	var extras []harness.ExtraFile
+	if wire.Extras != nil {
+		seenNames := map[string]bool{}
+		for _, p := range *wire.Extras {
+			base := filepath.Base(p)
+			if seenNames[base] {
+				return fail(exitInvalid, "duplicate extra file name %q", base)
+			}
+			if spec.Name == codexcli.Name {
+				if !strings.HasPrefix(base, "telemetry-") || !strings.HasSuffix(base, ".json") || len(base) <= len("telemetry-.json") {
+					return fail(exitInvalid, "invalid Codex CLI extra file %q", base)
+				}
+			}
+			seenNames[base] = true
+			f, err := openRegularFile(p)
+			if err != nil {
+				return fail(exitInvalid, "open extra %s: %v", p, err)
+			}
+			data, readErr := io.ReadAll(io.LimitReader(f, maxExtraFileBytes+1))
+			closeErr := f.Close()
+			if err := errors.Join(readErr, closeErr); err != nil {
+				return fail(exitInvalid, "read extra %s: %v", p, err)
+			}
+			if len(data) > maxExtraFileBytes {
+				return fail(exitInvalid, "extra %s exceeds %d bytes", p, maxExtraFileBytes)
+			}
+			extras = append(extras, harness.ExtraFile{Name: base, Data: data})
+		}
+		slices.SortFunc(extras, func(a, b harness.ExtraFile) int {
+			return strings.Compare(a.Name, b.Name)
+		})
+	}
+
+	deniedReads := []string{}
+	if wire.DeniedReads != nil {
+		deniedReads = slices.Clone(*wire.DeniedReads)
+	}
+	effort := ""
+	if wire.Effort != nil {
+		effort = *wire.Effort
+	}
+	req := harness.Request{
+		Effort:      effort,
+		DeniedReads: deniedReads,
+	}
+	if err := spec.Translate(*wire.HarnessVersion, req, outFile, extras, env.Stdout); err != nil {
+		return fail(1, "%v", err)
+	}
+	return exitOK
+}
+
+func openHarnessOutputForWrite(path string) (*os.File, error) {
+	dir, name := filepath.Dir(path), filepath.Base(path)
+	if name == "." || name == "/" || name == ".." {
+		return nil, fmt.Errorf("%s isn't a regular file", path)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	closeErr := root.Close()
+	if err != nil {
+		return nil, err
+	}
+	if closeErr != nil {
+		_ = f.Close()
+		return nil, closeErr
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, fmt.Errorf("%s isn't a regular file", path)
+	}
+	return f, nil
+}
+
+type execStorageWriter struct {
+	mu     sync.Mutex
+	file   *os.File
+	cancel context.CancelFunc
+	err    error
+}
+
+func (w *execStorageWriter) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.err != nil {
+		return 0, w.err
+	}
+	n, err := w.file.Write(p)
+	if err != nil {
+		w.err = err
+		w.cancel()
+	}
+	return n, err
+}
+
+func (w *execStorageWriter) Err() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.err
+}
+
+func adapterExecRun(spec harness.Spec, env Env) int {
+	fail := func(code int, format string, a ...any) int {
+		_, _ = fmt.Fprintf(env.Stderr, "evalspan: "+format+"\n", a...)
+		return code
+	}
+	raw, err := readBoundedStdin(env.Stdin)
+	if err != nil {
+		return fail(exitInvalid, "read stdin: %v", err)
+	}
+	wire, err := harness.DecodeRunRequest(spec, raw)
+	if err != nil {
+		return fail(exitInvalid, "%v", err)
+	}
+	probeHome, err := os.MkdirTemp("", "eh-")
+	if err != nil {
+		return fail(exitInternal, "create probe home: %v", err)
+	}
+	installed, err := spec.Find(func(key string) string {
+		if key == "HOME" {
+			return probeHome
+		}
+		return env.Getenv(key)
+	})
+	_ = os.RemoveAll(probeHome)
+	if err != nil {
+		var p *harness.Problem
+		if errors.As(err, &p) {
+			_, _ = io.WriteString(env.Stderr, harness.FormatProblem(p.Code, p.Message))
+			return exitInvalid
+		}
+		return fail(exitInternal, "%v", err)
+	}
+	installed.Getenv = env.Getenv
+
+	outFile, err := openHarnessOutputForWrite(*wire.HarnessOutput)
+	if err != nil {
+		_, _ = io.WriteString(env.Stderr, harness.FormatProblem(harness.StorageErrorCode, fmt.Sprintf("open harnessOutput %s: %v", *wire.HarnessOutput, err)))
+		return exitInternal
+	}
+
+	ctx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stopSignals()
+	runCtx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+
+	rawWriter := &execStorageWriter{file: outFile, cancel: cancelRun}
+
+	var privateTmp string
+	var realHome string
+	var extrasDir string
+	var extraTools []string
+	if wire.BuiltIn != nil {
+		realHome = wire.BuiltIn.RealHome
+		privateTmp = wire.BuiltIn.PrivateTemp
+		extrasDir = wire.BuiltIn.ExtrasDir
+		extraTools = slices.Clone(wire.BuiltIn.ExtraTools)
+	}
+	if spec.PrivateTempVar != "" && privateTmp == "" {
+		privateTmp, err = os.MkdirTemp("/tmp", "cc-")
+		if err != nil {
+			_ = outFile.Close()
+			return fail(exitInternal, "create private temp: %v", err)
+		}
+		defer func() { _ = os.RemoveAll(privateTmp) }()
+	}
+
+	tmpdir := env.Getenv("TMPDIR")
+	if !filepath.IsAbs(tmpdir) {
+		tmpdir = "/tmp"
+	}
+	if spec.TrialTemp && strings.HasPrefix(*wire.Home, tmpdir+"/") {
+		ownTmp, err := os.MkdirTemp("", "et-")
+		if err != nil {
+			_ = outFile.Close()
+			return fail(exitInternal, "create temp dir: %v", err)
+		}
+		defer func() { _ = os.RemoveAll(ownTmp) }()
+		tmpdir = ownTmp
+	}
+
+	var saveExtra func(name string, src io.Reader) error
+	var extraRoot *os.Root
+	var extraMu sync.Mutex
+	var extraStorageErr error
+	if extrasDir != "" {
+		extraRoot, err = os.OpenRoot(extrasDir)
+		if err != nil {
+			_ = outFile.Close()
+			_, _ = io.WriteString(env.Stderr, harness.FormatProblem(harness.StorageErrorCode, fmt.Sprintf("open extrasDir %s: %v", extrasDir, err)))
+			return exitInternal
+		}
+		defer func() { _ = extraRoot.Close() }()
+		saveExtra = func(name string, src io.Reader) error {
+			extraMu.Lock()
+			prevErr := extraStorageErr
+			extraMu.Unlock()
+			if prevErr != nil {
+				return prevErr
+			}
+			f, err := extraRoot.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+			if err != nil {
+				extraMu.Lock()
+				extraStorageErr = err
+				extraMu.Unlock()
+				cancelRun()
+				return err
+			}
+			w := &execStorageWriter{file: f, cancel: cancelRun}
+			_, copyErr := io.Copy(w, src)
+			saveErr := errors.Join(w.Err(), f.Close())
+			if saveErr != nil {
+				extraMu.Lock()
+				extraStorageErr = errors.Join(extraStorageErr, saveErr)
+				extraMu.Unlock()
+				cancelRun()
+				return saveErr
+			}
+			return copyErr
+		}
+	}
+
+	trialRoot := ""
+	if filepath.Dir(*wire.Home) == filepath.Dir(*wire.Workspace) &&
+		filepath.Base(*wire.Home) == "home" &&
+		filepath.Base(*wire.Workspace) == "work" {
+		trialRoot = filepath.Dir(*wire.Home)
+	}
+	effort := ""
+	if wire.Effort != nil {
+		effort = *wire.Effort
+	}
+	var denied []string
+	if wire.Denied != nil {
+		denied = slices.Clone(*wire.Denied)
+	}
+	req := harness.Request{
+		Prompt:        *wire.Prompt,
+		Model:         *wire.Model,
+		Effort:        effort,
+		Env:           wire.Env,
+		Home:          *wire.Home,
+		Workspace:     *wire.Workspace,
+		TrialRoot:     trialRoot,
+		TmpDir:        tmpdir,
+		HarnessOutput: rawWriter,
+		StopGrace:     adapterStopGrace,
+		Save:          saveExtra,
+		Extra:         extraTools,
+		Denied:        denied,
+		PrivateTemp:   privateTmp,
+		RealHome:      realHome,
+	}
+	runErr := installed.RunDirect(runCtx, req, env.Stdout)
+	closeErr := outFile.Close()
+	extraMu.Lock()
+	exErr := extraStorageErr
+	extraMu.Unlock()
+	if storageErr := errors.Join(rawWriter.Err(), closeErr, exErr); storageErr != nil {
+		_, _ = io.WriteString(env.Stderr, harness.FormatProblem(harness.StorageErrorCode, fmt.Sprintf("saving harness output: %v", storageErr)))
+		return exitInternal
+	}
+	if runErr != nil {
+		return fail(1, "%v", runErr)
+	}
+	return exitOK
+}

@@ -113,8 +113,8 @@ func args(req harness.Request) ([]string, string) {
 
 func prelaunch(req harness.Request, stream harness.Stream) ([]string, func() error, error) {
 	tr, ok := stream.(*translator)
-	if !ok || req.Save == nil {
-		return nil, nil, errors.New("there is nowhere to save Codex CLI telemetry")
+	if !ok {
+		return nil, nil, errors.New("unexpected Codex CLI stream")
 	}
 	r, err := startReceiver(req.Save)
 	if err != nil {
@@ -128,20 +128,20 @@ func prelaunch(req harness.Request, stream harness.Stream) ([]string, func() err
 	return []string{`otel.exporter={otlp-http={endpoint="` + r.endpoint() + `",protocol="json"}}`}, stop, nil
 }
 
-func translateExtras(stream harness.Stream, extras map[string][]byte) error {
+func translateExtras(stream harness.Stream, extras []harness.ExtraFile) error {
 	tr, ok := stream.(*translator)
 	if !ok {
 		return errors.New("unexpected Codex CLI stream")
 	}
-	var names []string
-	for name := range extras {
-		if strings.HasPrefix(name, "telemetry-") && strings.HasSuffix(name, ".json") {
-			names = append(names, name)
+	ordered := slices.Clone(extras)
+	slices.SortFunc(ordered, func(a, b harness.ExtraFile) int {
+		return strings.Compare(a.Name, b.Name)
+	})
+	for _, extra := range ordered {
+		if !strings.HasPrefix(extra.Name, "telemetry-") || !strings.HasSuffix(extra.Name, ".json") || len(extra.Name) <= len("telemetry-.json") {
+			return fmt.Errorf("unexpected Codex CLI extra file %q", extra.Name)
 		}
-	}
-	slices.Sort(names)
-	for _, name := range names {
-		starts, err := decodeBatch(extras[name])
+		starts, err := decodeBatch(extra.Data)
 		if err != nil {
 			if tr.telemetryErr == nil || errors.Is(err, errAttributeConflict) {
 				tr.telemetryErr = err
