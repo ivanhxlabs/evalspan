@@ -34,7 +34,7 @@ const (
 	scenarioTimeout  = 45 * time.Second
 	maxCheckEvents   = 16 << 20
 	maxCheckStderr   = 1 << 20
-	stopGracePeriod  = 12 * time.Second
+	stopGracePeriod  = 17 * time.Second
 	helperWatchDelay = 200 * time.Millisecond
 )
 
@@ -353,7 +353,7 @@ func (r checkRunner) runTranslate(parent context.Context, w *scenarioWorld, spec
 		if err != nil {
 			return ScenarioResult{}, err
 		}
-		var paths []string
+		paths := []string{}
 		for _, e := range entries {
 			if e.Type().IsRegular() {
 				paths = append(paths, filepath.Join(extrasDir, e.Name()))
@@ -627,25 +627,33 @@ func (r checkRunner) runCutOffBuiltIn(parent context.Context, w *scenarioWorld, 
 	interrupted := false
 	var waitErr error
 	exited := false
+	stopGroup := func() error {
+		_ = unix.Kill(-pid, unix.SIGTERM)
+		select {
+		case err := <-waitDone:
+			return err
+		case <-time.After(stopGracePeriod):
+			_ = unix.Kill(-pid, unix.SIGKILL)
+			select {
+			case err := <-waitDone:
+				return err
+			case <-time.After(2 * time.Second):
+				return errors.New("adapter didn't exit after forced kill")
+			}
+		}
+	}
 	for !exited {
 		select {
 		case waitErr = <-waitDone:
 			exited = true
 		case <-ctx.Done():
-			_ = unix.Kill(-pid, unix.SIGKILL)
-			waitErr = <-waitDone
+			waitErr = stopGroup()
 			exited = true
 		case <-ticker.C:
 			raw, readErr := os.ReadFile(outPath) //nolint:gosec // G304: outPath is inside compat's scratch directory.
 			if readErr == nil && bytes.IndexByte(raw, '\n') >= 0 {
 				interrupted = true
-				_ = unix.Kill(-pid, unix.SIGTERM)
-				select {
-				case waitErr = <-waitDone:
-				case <-time.After(stopGracePeriod):
-					_ = unix.Kill(-pid, unix.SIGKILL)
-					waitErr = <-waitDone
-				}
+				waitErr = stopGroup()
 				exited = true
 			}
 		}
@@ -808,6 +816,11 @@ func (r checkRunner) runStop(parent context.Context, w *scenarioWorld, spec Scen
 		}
 	}
 	liveAfter := harness.LiveMembers(pid)
+	if stderrBuf, ok := cmd.Stderr.(*capture.Buffer); ok {
+		if p, ok := harness.ParseProblem(stderrBuf.Bytes()); ok && p.Code == harness.LiveGroupErrorCode {
+			liveAfter = true
+		}
+	}
 	deadlineErr := reader.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
 	if deadlineErr != nil {
 		deadlineErr = errors.Join(deadlineErr, reader.Close())

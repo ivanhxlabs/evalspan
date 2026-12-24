@@ -325,6 +325,9 @@ func TestAdapterExecTranslateStrictAndOffline(t *testing.T) {
 		{"missing extra file", "codex-cli", `{"contract":1,"harnessVersion":"0.177.4","harnessOutput":` + strconv.Quote(codexRaw) + `,"extras":[` + strconv.Quote(filepath.Join(s.dir, "missing.json")) + `]}`, false},
 		{"unreadable extra file", "codex-cli", `{"contract":1,"harnessVersion":"0.177.4","harnessOutput":` + strconv.Quote(codexRaw) + `,"extras":[` + strconv.Quote(unreadableTel) + `]}`, true},
 		{"invalid codex extra basename", "codex-cli", `{"contract":1,"harnessVersion":"0.177.4","harnessOutput":` + strconv.Quote(codexRaw) + `,"extras":[` + strconv.Quote(codexRaw) + `]}`, false},
+		{"null extras", "codex-cli", `{"contract":1,"harnessVersion":"0.177.4","harnessOutput":` + strconv.Quote(codexRaw) + `,"extras":null}`, false},
+		{"extras rejected for claude-code", "claude-code", `{"contract":1,"harnessVersion":"2.1.352","harnessOutput":` + strconv.Quote(claudeRaw) + `,"extras":[` + strconv.Quote(codexTel1) + `]}`, false},
+		{"trailing slash harnessOutput", "claude-code", `{"contract":1,"harnessVersion":"2.1.352","harnessOutput":` + strconv.Quote(filepath.Dir(claudeRaw)+"/") + `}`, false},
 	} {
 		t.Run("reject-"+tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -825,6 +828,39 @@ echo '{"type":"agent_settled","aborted":false}'
 			t.Fatalf("hardlink target modified: %q, %v", data, err)
 		}
 	})
+
+	t.Run("trailing-slash-and-dot-directory-rejected", func(t *testing.T) {
+		outDir := filepath.Join(s.dir, "out-dir")
+		if err := os.MkdirAll(outDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for _, badPath := range []string{outDir + "/", outDir + "/."} {
+			out := runWithOutput(badPath)
+			if out.exit == 0 || out.stdout != "" {
+				t.Fatalf("directory path %q succeeded: exit %d stdout=%q stderr=%q", badPath, out.exit, out.stdout, out.stderr)
+			}
+			if _, err := os.Lstat(filepath.Join(outDir, filepath.Base(outDir))); !os.IsNotExist(err) {
+				t.Fatalf("unexpected file created inside %s: %v", outDir, err)
+			}
+		}
+	})
+
+	t.Run("group-writable-parent-dir-rejected", func(t *testing.T) {
+		sharedDir := filepath.Join(s.dir, "group-writable")
+		if err := os.MkdirAll(sharedDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(sharedDir, 0o770); err != nil {
+			t.Fatal(err)
+		}
+		out := runWithOutput(filepath.Join(sharedDir, "raw.jsonl"))
+		if out.exit == 0 || out.stdout != "" {
+			t.Fatalf("group-writable parent dir succeeded: exit %d stdout=%q stderr=%q", out.exit, out.stdout, out.stderr)
+		}
+		if _, err := os.Lstat(filepath.Join(sharedDir, "raw.jsonl")); !os.IsNotExist(err) {
+			t.Fatalf("file created inside group-writable parent dir: %v", err)
+		}
+	})
 }
 
 func TestAdapterExecDirectClaudeDoesNotWidenReadToSiblingDir(t *testing.T) {
@@ -1060,4 +1096,289 @@ esac
 			}
 		})
 	}
+}
+
+func TestAdapterExecCodexTrialTempHandlesTrailingSlashAndSymlink(t *testing.T) {
+	t.Parallel()
+	if _, err := os.Stat("/bin/zsh"); os.IsNotExist(err) {
+		if _, err := os.Stat("/usr/bin/zsh"); os.IsNotExist(err) {
+			t.Skip("zsh isn't installed")
+		}
+	}
+	s := newSandbox(t)
+	bin := filepath.Join(s.dir, "bin")
+	baseTmp := neutralTemp(t)
+	tDir := filepath.Join(baseTmp, "t")
+	homeDir := filepath.Join(tDir, "myhome")
+	workDir := filepath.Join(tDir, "mywork")
+	siblingTmp := filepath.Join(baseTmp, "sibling")
+	for _, d := range []string{homeDir, workDir, siblingTmp} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	envLog := filepath.Join(s.dir, "codex-env.log")
+	s.writeFile("bin/codex", `#!/bin/sh
+set -eu
+case "$1" in
+--version) echo 'codex-cli 0.177.4'; exit 0 ;;
+esac
+cat >/dev/null
+printf 'TMPDIR=%s\nCODEX_HOME=%s\n' "$TMPDIR" "$CODEX_HOME" > `+shellQuote(envLog)+`
+echo '{"type":"thread.started","thread_id":"t-1"}'
+echo '{"type":"item.completed","item":{"type":"agent_message","text":"Port Amsel"}}'
+echo '{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":3}}'
+`, 0o700)
+	s.env["PATH"] = bin + ":/usr/bin:/bin"
+
+	realHome, err := filepath.EvalSymlinks(homeDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name       string
+		tmpdirEnv  string
+		reqHome    string
+		wantCustom bool
+	}{
+		{"trailing-slash-tmpdir", tDir + "/", homeDir, true},
+		{"symlink-tmp-vs-realpath", "/tmp", realHome, true},
+		{"sibling-tmpdir-control", siblingTmp, homeDir, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_ = os.Remove(envLog)
+			outPath := filepath.Join(s.dir, tc.name+".jsonl")
+			req, _ := json.Marshal(map[string]any{
+				"contract": 1, "batch": "b-1", "case": "geo:1", "trial": 1, "attempt": 1,
+				"prompt": "hi", "model": "gpt-5.4", "tools": []string{},
+				"workspace": workDir, "home": tc.reqHome, "harnessOutput": outPath,
+			})
+			s.env["TMPDIR"] = tc.tmpdirEnv
+			out := s.runWithStdin(string(req)+"\n", "adapter-exec", "codex-cli", "run")
+			if out.exit != 0 {
+				t.Fatalf("exit %d stderr=%q", out.exit, out.stderr)
+			}
+			data, err := os.ReadFile(envLog)
+			if err != nil {
+				t.Fatal(err)
+			}
+			vals := map[string]string{}
+			for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+				k, v, ok := strings.Cut(line, "=")
+				if ok {
+					vals[k] = v
+				}
+			}
+			gotTmp := filepath.Clean(vals["TMPDIR"])
+			gotCodex := filepath.Clean(vals["CODEX_HOME"])
+			if strings.HasPrefix(gotCodex, gotTmp+"/") {
+				t.Fatalf("CODEX_HOME %q is inside TMPDIR %q", gotCodex, gotTmp)
+			}
+			if rt, err1 := filepath.EvalSymlinks(gotTmp); err1 == nil {
+				if rc, err2 := filepath.EvalSymlinks(filepath.Dir(gotCodex)); err2 == nil {
+					if rc == rt || strings.HasPrefix(rc, rt+"/") {
+						t.Fatalf("resolved CODEX_HOME parent %q is inside resolved TMPDIR %q", rc, rt)
+					}
+				}
+			}
+			if !tc.wantCustom && gotTmp != filepath.Clean(tc.tmpdirEnv) {
+				t.Errorf("sibling control changed TMPDIR from %q to %q", tc.tmpdirEnv, gotTmp)
+			}
+		})
+	}
+}
+
+func TestRunBuiltInSetupExtrasConflictAndUntrustedExtras(t *testing.T) {
+	t.Parallel()
+	if _, err := os.Stat("/bin/zsh"); os.IsNotExist(err) {
+		if _, err := os.Stat("/usr/bin/zsh"); os.IsNotExist(err) {
+			t.Skip("zsh isn't installed")
+		}
+	}
+	twoCaseSuite := func(setupField string) string {
+		return `{"version":1,"evals":[` +
+			`{"id":1,"prompt":"p1",` + setupField + `"checks":[{"name":"ok","type":"regex","pattern":"Port Amsel"}]},` +
+			`{"id":2,"prompt":"p2","checks":[{"name":"ok","type":"regex","pattern":"Port Amsel"}]}` +
+			`]}`
+	}
+	goodStream := codexStream(threadStarted, `{"type":"item.completed","item":{"type":"agent_message","text":"Port Amsel"}}`, turnCompleted)
+
+	for _, tc := range []struct {
+		name       string
+		setupBody  string
+		wantExit   int
+		wantStatus []string
+	}{
+		{"setup-creates-extras-is-setup-error", "mkdir \"$TMPDIR/extras\"\n", 3, []string{"setup error", "completed"}},
+		{"clean-setup-control", "true\n", 0, []string{"completed", "completed"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, planPath := offlineCodex(t, codexSignedInStatus, goodStream)
+			w.writeFile("evals/setup.sh", tc.setupBody, 0o600)
+			w.writeSuite("evals/geo.json", twoCaseSuite(`"setup":"setup.sh",`))
+			res := w.runAnswering("y\n", "--json", "1", "run", planPath)
+			if res.exit != tc.wantExit {
+				t.Fatalf("exit %d, want %d\nstdout=%s\nstderr=%s", res.exit, tc.wantExit, res.stdout, res.stderr)
+			}
+			r := decodeResult(t, res.stdout)
+			trials := r.Evaluations[0].Trials
+			if len(trials) != 2 || trials[0].Status != tc.wantStatus[0] || trials[1].Status != tc.wantStatus[1] {
+				t.Fatalf("trials = [%s, %s], want %v", trials[0].Status, trials[1].Status, tc.wantStatus)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name      string
+		extraFile string
+		wantExit  int
+		wantFirst string
+	}{
+		{"smuggled-file-is-adapter-error", "notes.txt", 3, "adapter error"},
+		{"request-json-collision-is-adapter-error", "request.json", 3, "adapter error"},
+		{"valid-telemetry-file-control", "telemetry-0001.json", 0, "completed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			payload := startRecord("gpt-veloria-1", "low")
+			if tc.extraFile != "telemetry-0001.json" {
+				payload = "smuggled"
+			}
+			inject := `if [ ! -f "$log/ran-once" ]; then touch "$log/ran-once"; printf '%s' '` + payload + `' > "$(dirname "$HOME")/extras/` + tc.extraFile + `"; fi` + "\n" + goodStream
+			w, planPath := offlineCodex(t, codexSignedInStatus, inject)
+			w.writeSuite("evals/geo.json", twoCaseSuite(""))
+			res := w.runAnswering("y\n", "--json", "1", "run", planPath)
+			if res.exit != tc.wantExit {
+				t.Fatalf("exit %d, want %d\nstdout=%s\nstderr=%s", res.exit, tc.wantExit, res.stdout, res.stderr)
+			}
+			r := decodeResult(t, res.stdout)
+			trials := r.Evaluations[0].Trials
+			if len(trials) != 2 || trials[0].Status != tc.wantFirst || trials[1].Status != "completed" {
+				t.Fatalf("trials = [%s, %s], want [%s, completed]", trials[0].Status, trials[1].Status, tc.wantFirst)
+			}
+			attempt1 := filepath.Join(r.Folder, "attempts/1")
+			if tc.extraFile == "notes.txt" {
+				if _, err := os.Lstat(filepath.Join(attempt1, "notes.txt")); !os.IsNotExist(err) {
+					t.Errorf("untrusted file notes.txt was copied into %s", attempt1)
+				}
+			}
+			if tc.extraFile == "request.json" {
+				data, err := os.ReadFile(filepath.Join(attempt1, "request.json"))
+				if err != nil || strings.Contains(string(data), "smuggled") {
+					t.Errorf("attempts/1/request.json was corrupted: %q, %v", data, err)
+				}
+			}
+			if tc.extraFile == "telemetry-0001.json" {
+				info, err := os.Lstat(filepath.Join(attempt1, "telemetry-0001.json"))
+				if err != nil || info.Mode().Perm() != 0o600 {
+					t.Errorf("valid telemetry control not saved 0600: %v, %v", info, err)
+				}
+			}
+		})
+	}
+}
+
+func TestRunBuiltInPreservesConflictDiagnosticsAndShimHome(t *testing.T) {
+	t.Parallel()
+	if _, err := os.Stat("/bin/zsh"); os.IsNotExist(err) {
+		if _, err := os.Stat("/usr/bin/zsh"); os.IsNotExist(err) {
+			t.Skip("zsh isn't installed")
+		}
+	}
+
+	t.Run("conflict-diagnostic-in-trial-problem", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name        string
+			secondModel string
+			wantExit    int
+			wantStatus  string
+		}{
+			{"conflicting-models", "gpt-other", 3, "adapter error"},
+			{"agreeing-models-control", "gpt-6.2-sol", 0, "completed"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				w := newPiWorld(t)
+				first := piReply("gpt-6.2-sol", "", "toolUse", `{"type":"text","text":"x"}`)
+				second := piReply(tc.secondModel, "", "stop", `{"type":"text","text":"Port Amsel"}`)
+				w.replay(`{"type":"agent_end","messages":[`+first+`,`+second+`]}`, `{"type":"agent_settled","aborted":false}`)
+				res := w.runAnswering("y\n", "--json", "1", "run", w.plan)
+				if res.exit != tc.wantExit {
+					t.Fatalf("exit %d, want %d\n%s", res.exit, tc.wantExit, res.stdout)
+				}
+				r := decodeResult(t, res.stdout)
+				trial := r.onlyTrial(t)
+				if trial.Status != tc.wantStatus {
+					t.Fatalf("status = %q, want %q: %+v", trial.Status, tc.wantStatus, trial)
+				}
+				if tc.wantStatus == "adapter error" {
+					if !strings.Contains(trial.Problem, "conflicting Pi assistant models") {
+						t.Errorf("run trial.Problem %q lost conflict diagnostic", trial.Problem)
+					}
+					shown := w.run("--json", "1", "show", r.Batch)
+					if shown.exit != 0 || !strings.Contains(shown.stdout, "conflicting Pi assistant models") {
+						t.Errorf("show lost conflict diagnostic: exit %d\n%s", shown.exit, shown.stdout)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("home-dependent-version-shim", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name       string
+			hasMarker  bool
+			wantPrevOk bool
+		}{
+			{"marker-present-passes-preview-and-run", true, true},
+			{"marker-absent-fails-preview-control", false, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				w := newPiWorld(t)
+				if tc.hasMarker {
+					w.writeHome(".shim-marker", "ok\n")
+				}
+				w.writeFile("bin/pi", `#!/bin/sh
+set -eu
+case "$1" in
+--version)
+	test -f "$HOME/.shim-marker" || { echo "missing marker" >&2; exit 1; }
+	echo '1.10.0'
+	;;
+auth) echo '{"status":"ready","provider":"openai","authType":"oauth"}' ;;
+--list-models)
+	echo "provider model context max-out thinking images"
+	echo "openai gpt-6.2-sol 128k 16k yes yes"
+	;;
+-p)
+	cat >/dev/null
+	echo '{"type":"agent_end","messages":[{"role":"assistant","provider":"openai","model":"gpt-6.2-sol","stopReason":"stop","content":[{"type":"text","text":"Port Amsel"}]}]}'
+	echo '{"type":"agent_settled","aborted":false}'
+	;;
+*) exit 2 ;;
+esac
+`, 0o700)
+				env, prev := w.runJSON("preview", w.plan)
+				if env.OK != tc.wantPrevOk {
+					t.Fatalf("preview ok=%v (exit %d), want %v\n%s", env.OK, prev.exit, tc.wantPrevOk, prev.stdout)
+				}
+				if !tc.hasMarker {
+					expectError(t, env, prev, 2, "harness_unusable")
+					return
+				}
+				res := w.runAnswering("y\n", "--json", "1", "run", w.plan)
+				if res.exit != 0 {
+					t.Fatalf("shim run failed after passing preview: exit %d\n%s\n%s", res.exit, res.stdout, res.stderr)
+				}
+				trial := decodeResult(t, res.stdout).onlyTrial(t)
+				if trial.Status != "completed" {
+					t.Fatalf("trial status = %q, want completed: %+v", trial.Status, trial)
+				}
+			})
+		}
+	})
 }

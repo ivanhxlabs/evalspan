@@ -21,6 +21,7 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/capture"
 	"github.com/ivanhxlabs/evalspan/internal/check"
 	"github.com/ivanhxlabs/evalspan/internal/claudecode"
+	"github.com/ivanhxlabs/evalspan/internal/codexcli"
 	"github.com/ivanhxlabs/evalspan/internal/compat"
 	"github.com/ivanhxlabs/evalspan/internal/events"
 	"github.com/ivanhxlabs/evalspan/internal/fileio"
@@ -40,6 +41,8 @@ const maxEvents = 256 << 20
 
 const maxTraceBytes = 64 << 20
 
+const maxExtraFileBytes = 128 << 20
+
 type Launch struct {
 	Target       plan.Target
 	Registration adapter.Registration
@@ -58,7 +61,8 @@ type PreparedBuiltIn struct {
 	PrivateTemp string
 	TmpDir      string
 	Denied      []string
-	NeedsExtras bool
+	ExtrasDir   string
+	ExtrasRoot  *os.Root
 	Close       func() error
 }
 
@@ -533,16 +537,6 @@ func readTrace(attempt *home.Folder) (*string, error) {
 }
 
 func (o *Owner) runBuiltInSubprocess(ctx, parent context.Context, attempt *home.Folder, l Launch, folders *trial.Folders, prep *PreparedBuiltIn, n int, captured, stderr *capture.Buffer, record *launchRecord) ([]string, error) {
-	var extrasDir string
-	var extrasRoot *os.Root
-	if prep.NeedsExtras {
-		var err error
-		extrasDir, extrasRoot, err = folders.MakeExtras()
-		if err != nil {
-			return nil, fmt.Errorf("create extras directory: %w", err)
-		}
-		defer func() { _ = extrasRoot.Close() }()
-	}
 	contract := adapter.ContractVersion
 	caseRef := l.Case.Ref()
 	trialNum := l.Trial
@@ -570,7 +564,7 @@ func (o *Owner) runBuiltInSubprocess(ctx, parent context.Context, attempt *home.
 			RealHome:    prep.RealHome,
 			PrivateTemp: prep.PrivateTemp,
 			TrialRoot:   folders.Root,
-			ExtrasDir:   extrasDir,
+			ExtrasDir:   prep.ExtrasDir,
 		},
 	}
 	if l.Target.Effort != "" {
@@ -623,12 +617,23 @@ func (o *Owner) runBuiltInSubprocess(ctx, parent context.Context, attempt *home.
 			return nil, errors.New(p.Message)
 		}
 	}
-	if extrasRoot != nil {
-		if err := copyExtras(extrasDir, extrasRoot, attempt); err != nil {
-			return nil, fmt.Errorf("saving harness output: %w", err)
+	if prep.ExtrasRoot != nil {
+		if err := copyExtras(prep.ExtrasDir, prep.ExtrasRoot, attempt); err != nil {
+			var invalidExtra *extraEvidenceError
+			if errors.As(err, &invalidExtra) {
+				problems = append(problems, fmt.Sprintf("adapter %q saved invalid extra evidence: %v", l.Target.Adapter, invalidExtra.err))
+			} else {
+				return nil, fmt.Errorf("saving harness output: %w", err)
+			}
 		}
 	}
-	problems = append(problems, waitProblems(l.Target.Adapter, ctx.Err(), waitErr, record)...)
+	wp := waitProblems(l.Target.Adapter, ctx.Err(), waitErr, record)
+	if ctx.Err() == nil && errors.As(waitErr, &exitErr) {
+		if diag, ok := harness.ParseDiagnostic(stderr.Bytes()); ok && len(wp) > 0 {
+			wp[0] = fmt.Sprintf("%s: %s", wp[0], diag)
+		}
+	}
+	problems = append(problems, wp...)
 	return problems, nil
 }
 
@@ -652,20 +657,28 @@ func waitProblems(name string, ctxErr, waitErr error, record *launchRecord) []st
 	}
 }
 
+type extraEvidenceError struct{ err error }
+
+func (e *extraEvidenceError) Error() string { return e.err.Error() }
+
 func copyExtras(extrasDir string, extrasRoot *os.Root, attempt *home.Folder) error {
 	if err := fileio.VerifyDirectory(extrasDir, extrasRoot); err != nil {
-		return err
+		return &extraEvidenceError{err: err}
 	}
 	entries, err := fs.ReadDir(extrasRoot.FS(), ".")
 	if err != nil {
-		return err
+		return &extraEvidenceError{err: err}
 	}
 	names := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		if !entry.Type().IsRegular() {
-			return fmt.Errorf("extra evidence %q isn't a regular file", entry.Name())
+		name := entry.Name()
+		if !codexcli.ValidTelemetryName(name) {
+			return &extraEvidenceError{err: fmt.Errorf("unexpected extra file %q", name)}
 		}
-		names = append(names, entry.Name())
+		if !entry.Type().IsRegular() {
+			return &extraEvidenceError{err: fmt.Errorf("extra evidence %q isn't a regular file", name)}
+		}
+		names = append(names, name)
 	}
 	slices.Sort(names)
 	for _, name := range names {
@@ -673,22 +686,39 @@ func copyExtras(extrasDir string, extrasRoot *os.Root, attempt *home.Folder) err
 			return err
 		}
 	}
-	return fileio.VerifyDirectory(extrasDir, extrasRoot)
+	if err := fileio.VerifyDirectory(extrasDir, extrasRoot); err != nil {
+		return &extraEvidenceError{err: err}
+	}
+	return nil
 }
 
 func copyOneExtra(extrasRoot *os.Root, name string, attempt *home.Folder) error {
 	src, err := fileio.OpenRegular(extrasRoot, name)
 	if err != nil {
-		return err
+		return &extraEvidenceError{err: err}
 	}
 	defer func() { _ = src.Close() }()
+	info, err := src.Stat()
+	if err != nil {
+		return &extraEvidenceError{err: err}
+	}
+	if info.Size() > maxExtraFileBytes {
+		return &extraEvidenceError{err: fmt.Errorf("extra %q exceeds %d bytes", name, maxExtraFileBytes)}
+	}
 	dst, err := attempt.CreateFile(name)
 	if err != nil {
 		return err
 	}
-	_, copyErr := io.Copy(dst, src)
+	n, copyErr := io.Copy(dst, io.LimitReader(src, maxExtraFileBytes+1))
 	closeErr := dst.Close()
-	return errors.Join(copyErr, closeErr)
+	if err := errors.Join(copyErr, closeErr); err != nil {
+		return err
+	}
+	if n > maxExtraFileBytes {
+		_ = attempt.RemoveFile(name)
+		return &extraEvidenceError{err: fmt.Errorf("extra %q exceeds %d bytes", name, maxExtraFileBytes)}
+	}
+	return nil
 }
 
 func (o *Owner) runRegistered(ctx context.Context, l Launch, folders *trial.Folders, req []byte, captured, stderr *capture.Buffer, record *launchRecord) ([]string, error) {

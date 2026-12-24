@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -33,7 +34,13 @@ func adapterExecFail(stderr io.Writer, code int, format string, a ...any) int {
 	return code
 }
 
-func adapterExecMain(args []string, env Env) int {
+func adapterExecMain(args []string, env Env) (code int) {
+	defer func() {
+		if r := recover(); r != nil {
+			_, _ = fmt.Fprintf(env.Stderr, "evalspan: internal error: %v\n%s", r, debug.Stack())
+			code = exitInternal
+		}
+	}()
 	for _, a := range args {
 		if a == "--" || strings.HasPrefix(a, "-") {
 			return adapterExecFail(env.Stderr, exitInvalid, "adapter-exec accepts no flags: %q", a)
@@ -97,8 +104,18 @@ func readBoundedStdin(r io.Reader) ([]byte, error) {
 }
 
 func splitRegularPath(path string) (string, string, error) {
-	dir, name := filepath.Dir(path), filepath.Base(path)
-	if name == "." || name == "/" || name == ".." {
+	if path == "" || strings.HasSuffix(path, "/") {
+		return "", "", fmt.Errorf("%s isn't a regular file", path)
+	}
+	idx := strings.LastIndexByte(path, '/')
+	dir, name := ".", path
+	if idx >= 0 {
+		dir, name = path[:idx], path[idx+1:]
+		if dir == "" {
+			dir = "/"
+		}
+	}
+	if name == "" || name == "." || name == ".." {
 		return "", "", fmt.Errorf("%s isn't a regular file", path)
 	}
 	return dir, name, nil
@@ -138,6 +155,9 @@ func adapterExecTranslate(spec harness.Spec, env Env) int {
 
 	var extras []harness.ExtraFile
 	if wire.Extras != nil {
+		if len(*wire.Extras) > 0 && spec.TranslateExtras == nil {
+			return adapterExecFail(env.Stderr, exitInvalid, "%s doesn't accept extras", spec.Label)
+		}
 		seenNames := map[string]bool{}
 		for _, p := range *wire.Extras {
 			base := filepath.Base(p)
@@ -195,6 +215,17 @@ func openHarnessOutputForWrite(path string) (*os.File, error) {
 		return nil, &os.PathError{Op: "open", Path: dir, Err: err}
 	}
 	defer func() { _ = unix.Close(dirfd) }()
+	var dirSt unix.Stat_t
+	if err := unix.Fstat(dirfd, &dirSt); err != nil {
+		return nil, &os.PathError{Op: "stat", Path: dir, Err: err}
+	}
+	sticky := dirSt.Mode&unix.S_ISVTX != 0
+	if int(dirSt.Uid) != os.Geteuid() && !sticky {
+		return nil, fmt.Errorf("%s is owned by user %d, not you", dir, dirSt.Uid)
+	}
+	if dirSt.Mode&0o022 != 0 && !sticky {
+		return nil, fmt.Errorf("%s is writable by the group or others", dir)
+	}
 	fd, err := unix.Openat(dirfd, name, unix.O_WRONLY|unix.O_CREAT|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0o600)
 	if err != nil {
 		return nil, &os.PathError{Op: "open", Path: path, Err: err}
@@ -259,7 +290,66 @@ func (w *execStorageWriter) Err() error {
 	return w.err
 }
 
+func openPrivateDirRoot(path string) (*os.Root, error) {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	f := os.NewFile(uintptr(fd), path)
+	defer func() { _ = f.Close() }()
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return nil, &os.PathError{Op: "stat", Path: path, Err: err}
+	}
+	if int(st.Uid) != os.Geteuid() {
+		return nil, fmt.Errorf("%s is owned by user %d, not you", path, st.Uid)
+	}
+	if st.Mode&0o022 != 0 {
+		return nil, fmt.Errorf("%s is writable by the group or others", path)
+	}
+	pinnedInfo, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(path)
+	if err != nil {
+		return nil, err
+	}
+	rootInfo, err := root.Stat(".")
+	if err != nil || !os.SameFile(pinnedInfo, rootInfo) {
+		_ = root.Close()
+		if err != nil {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%s changed while opening it", path)
+	}
+	return root, nil
+}
+
+func pathWithin(child, parent string) bool {
+	check := func(c, p string) bool {
+		c = filepath.Clean(c)
+		p = filepath.Clean(p)
+		if p == "/" {
+			return strings.HasPrefix(c, "/")
+		}
+		return c == p || strings.HasPrefix(c, p+"/")
+	}
+	if check(child, parent) {
+		return true
+	}
+	rc, errC := filepath.EvalSymlinks(child)
+	rp, errP := filepath.EvalSymlinks(parent)
+	if errC == nil && errP == nil && check(rc, rp) {
+		return true
+	}
+	return false
+}
+
 func adapterExecRun(spec harness.Spec, env Env) int {
+	ctx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer stopSignals()
+
 	raw, err := readBoundedStdin(env.Stdin)
 	if err != nil {
 		return adapterExecFail(env.Stderr, exitInvalid, "read stdin: %v", err)
@@ -268,17 +358,33 @@ func adapterExecRun(spec harness.Spec, env Env) int {
 	if err != nil {
 		return adapterExecFail(env.Stderr, exitInvalid, "%v", err)
 	}
-	probeHome, err := os.MkdirTemp("", "eh-")
-	if err != nil {
-		return adapterExecFail(env.Stderr, exitInternal, "create probe home: %v", err)
+	var privateTmp string
+	var realHome string
+	var trialRoot string
+	var extrasDir string
+	var extraTools []string
+	if wire.BuiltIn != nil {
+		realHome = wire.BuiltIn.RealHome
+		privateTmp = wire.BuiltIn.PrivateTemp
+		trialRoot = wire.BuiltIn.TrialRoot
+		extrasDir = wire.BuiltIn.ExtrasDir
+		extraTools = slices.Clone(wire.BuiltIn.ExtraTools)
 	}
-	installed, err := spec.Find(func(key string) string {
+	findHome := realHome
+	if findHome == "" {
+		probeHome, err := os.MkdirTemp("", "eh-")
+		if err != nil {
+			return adapterExecFail(env.Stderr, exitInternal, "create probe home: %v", err)
+		}
+		defer func() { _ = os.RemoveAll(probeHome) }()
+		findHome = probeHome
+	}
+	installed, err := spec.FindContext(ctx, func(key string) string {
 		if key == "HOME" {
-			return probeHome
+			return findHome
 		}
 		return env.Getenv(key)
 	})
-	_ = os.RemoveAll(probeHome)
 	if err != nil {
 		var p *harness.Problem
 		if errors.As(err, &p) {
@@ -295,25 +401,11 @@ func adapterExecRun(spec harness.Spec, env Env) int {
 		return exitInternal
 	}
 
-	ctx, stopSignals := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
-	defer stopSignals()
 	runCtx, cancelRun := context.WithCancel(ctx)
 	defer cancelRun()
 
 	rawWriter := &execStorageWriter{file: outFile, cancel: cancelRun}
 
-	var privateTmp string
-	var realHome string
-	var trialRoot string
-	var extrasDir string
-	var extraTools []string
-	if wire.BuiltIn != nil {
-		realHome = wire.BuiltIn.RealHome
-		privateTmp = wire.BuiltIn.PrivateTemp
-		trialRoot = wire.BuiltIn.TrialRoot
-		extrasDir = wire.BuiltIn.ExtrasDir
-		extraTools = slices.Clone(wire.BuiltIn.ExtraTools)
-	}
 	if spec.PrivateTempVar != "" && privateTmp == "" {
 		privateTmp, err = os.MkdirTemp("/tmp", "cc-")
 		if err != nil {
@@ -327,7 +419,7 @@ func adapterExecRun(spec harness.Spec, env Env) int {
 	if !filepath.IsAbs(tmpdir) {
 		tmpdir = "/tmp"
 	}
-	if spec.TrialTemp && strings.HasPrefix(*wire.Home, tmpdir+"/") {
+	if spec.TrialTemp && pathWithin(*wire.Home, tmpdir) {
 		ownTmp, err := os.MkdirTemp("", "et-")
 		if err != nil {
 			_ = outFile.Close()
@@ -342,7 +434,7 @@ func adapterExecRun(spec harness.Spec, env Env) int {
 	var extraMu sync.Mutex
 	var extraStorageErr error
 	if extrasDir != "" {
-		extraRoot, err = os.OpenRoot(extrasDir)
+		extraRoot, err = openPrivateDirRoot(extrasDir)
 		if err != nil {
 			_ = outFile.Close()
 			_, _ = io.WriteString(env.Stderr, harness.FormatProblem(harness.StorageErrorCode, fmt.Sprintf("open extrasDir %s: %v", extrasDir, err)))
@@ -403,7 +495,7 @@ func adapterExecRun(spec harness.Spec, env Env) int {
 		PrivateTemp:   privateTmp,
 		RealHome:      realHome,
 	}
-	runErr := installed.RunDirect(runCtx, req, env.Stdout)
+	liveAfter, runErr := installed.RunDirect(runCtx, req, env.Stdout)
 	closeErr := outFile.Close()
 	extraMu.Lock()
 	exErr := extraStorageErr
@@ -411,6 +503,10 @@ func adapterExecRun(spec harness.Spec, env Env) int {
 	if storageErr := errors.Join(rawWriter.Err(), closeErr, exErr); storageErr != nil {
 		_, _ = io.WriteString(env.Stderr, harness.FormatProblem(harness.StorageErrorCode, fmt.Sprintf("saving harness output: %v", storageErr)))
 		return exitInternal
+	}
+	if liveAfter {
+		_, _ = io.WriteString(env.Stderr, harness.FormatProblem(harness.LiveGroupErrorCode, "the "+spec.Label+" process group still had live members after forced stop"))
+		return 1
 	}
 	if runErr != nil {
 		return adapterExecFail(env.Stderr, 1, "%v", runErr)

@@ -23,6 +23,7 @@ import (
 
 const (
 	StorageErrorCode   = "evidence_unwritable"
+	LiveGroupErrorCode = "process_group_live"
 	maxDescribeBytes   = 1 << 20
 	maxSubprocessErr   = 64 << 10
 	maxTranslateOutput = 64 << 20
@@ -123,10 +124,22 @@ func ParseProblem(stderr []byte) (*Problem, bool) {
 		return nil, false
 	}
 	code, msg, ok := strings.Cut(rest, ": ")
-	if !ok || code == "" || msg == "" || strings.ContainsAny(code, " \t\r\n") {
+	if !ok || code == "" || msg == "" || strings.ContainsAny(code, " \t\r\n") || strings.ContainsAny(msg, "\r\n") {
 		return nil, false
 	}
 	return &Problem{Code: code, Message: msg}, true
+}
+
+func ParseDiagnostic(stderr []byte) (string, bool) {
+	if p, ok := ParseProblem(stderr); ok {
+		return p.Message, true
+	}
+	line := strings.TrimSpace(string(stderr))
+	rest, ok := strings.CutPrefix(line, "evalspan: ")
+	if !ok || rest == "" || strings.ContainsAny(rest, "\r\n") {
+		return "", false
+	}
+	return rest, true
 }
 
 func DescribeSubprocess(parent context.Context, spec Spec, getenv func(string) string) (adapter.Description, error) {
@@ -134,11 +147,13 @@ func DescribeSubprocess(parent context.Context, spec Spec, getenv func(string) s
 	if err != nil {
 		return adapter.Description{}, err
 	}
-	ctx, cancel := context.WithTimeout(parent, statusTimeout)
+	ctx, cancel := context.WithTimeout(parent, statusTimeout+5*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, exe, "adapter-exec", spec.Name, "describe") //nolint:gosec // G204: invokes this evalspan executable for a built-in adapter.
 	cmd.Dir = "/"
 	cmd.Env = BuiltInEnv(spec, getenv, getenv("HOME"), getenv("TMPDIR"))
+	cmd.SysProcAttr = &unix.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return unix.Kill(-cmd.Process.Pid, unix.SIGKILL) }
 	cmd.WaitDelay = 2 * time.Second
 	stdout := &capture.Buffer{Limit: maxDescribeBytes, OnTruncate: cancel}
 	stderr := &capture.Buffer{Limit: maxSubprocessErr}
@@ -177,7 +192,7 @@ func RunCommand(ctx context.Context, spec Spec, getenv func(string) string, home
 	cmd.Stdin = bytes.NewReader(stdin)
 	cmd.SysProcAttr = &unix.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return unix.Kill(-cmd.Process.Pid, unix.SIGTERM) }
-	cmd.WaitDelay = 12 * time.Second
+	cmd.WaitDelay = 17 * time.Second
 	return cmd, nil
 }
 
@@ -215,7 +230,7 @@ func TranslateSubprocess(parent context.Context, spec Spec, req TranslateWireReq
 		if p, ok := ParseProblem(stderr.Bytes()); ok {
 			return nil, p
 		}
-		if line, ok := strings.CutPrefix(strings.TrimSpace(string(stderr.Bytes())), "evalspan: "); ok && !strings.ContainsAny(line, "\r\n") && line != "" {
+		if line, ok := ParseDiagnostic(stderr.Bytes()); ok {
 			return nil, errors.New(line)
 		}
 		var exitErr *exec.ExitError

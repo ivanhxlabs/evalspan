@@ -509,14 +509,29 @@ func prepareBuiltIn(h *harness.Harness, t plan.Target, confirmed harness.SignIn,
 			}
 			return nil, errors.Join(blocked, session.Close())
 		}
+		var extrasDir string
+		var extrasRoot *os.Root
+		if h.Prelaunch != nil {
+			extrasDir, extrasRoot, err = folders.MakeExtras()
+			if err != nil {
+				return nil, errors.Join(&batch.SetupFailure{Message: fmt.Sprintf("the trial home couldn't be prepared: create extras directory: %v", err)}, session.Close())
+			}
+		}
+		closeFn := session.Close
+		if extrasRoot != nil {
+			closeFn = func() error {
+				return errors.Join(extrasRoot.Close(), session.Close())
+			}
+		}
 		return &batch.PreparedBuiltIn{
 			Spec:        h.Spec,
 			RealHome:    session.RealHome(),
 			PrivateTemp: session.PrivateTemp(),
 			TmpDir:      session.TmpDir(),
 			Denied:      slices.Clone(deniedPaths),
-			NeedsExtras: h.Prelaunch != nil,
-			Close:       session.Close,
+			ExtrasDir:   extrasDir,
+			ExtrasRoot:  extrasRoot,
+			Close:       closeFn,
 		}, nil
 	}
 }

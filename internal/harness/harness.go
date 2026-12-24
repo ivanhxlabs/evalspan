@@ -144,11 +144,15 @@ func (s Spec) Resolve(version string, getenv func(string) string) (*Harness, err
 }
 
 func (s Spec) Find(getenv func(string) string) (*Harness, error) {
+	return s.FindContext(context.Background(), getenv)
+}
+
+func (s Spec) FindContext(parent context.Context, getenv func(string) string) (*Harness, error) {
 	h, err := s.Resolve("", getenv)
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), statusTimeout)
+	ctx, cancel := context.WithTimeout(parent, statusTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, h.Program, "--version") //nolint:gosec // G204: the harness was resolved on the maintainer's PATH.
 	cmd.Env = h.baseEnv(getenv("HOME"))
@@ -157,6 +161,9 @@ func (s Spec) Find(getenv func(string) string) (*Harness, error) {
 	version := &capture.Buffer{Limit: maxCommandOutput, OnTruncate: cancel}
 	cmd.Stdout = version
 	err = cmd.Run()
+	if parent.Err() != nil {
+		return nil, parent.Err()
+	}
 	switch {
 	case version.Truncated:
 		return nil, &Problem{Code: "harness_unusable", Message: fmt.Sprintf("%s --version printed more than %d bytes", s.Binary, maxCommandOutput)}
@@ -586,9 +593,9 @@ func (p *Prepared) Close() error {
 	return err
 }
 
-func (h *Harness) RunDirect(ctx context.Context, req Request, events io.Writer) error {
-	_, _, err := h.runDirect(ctx, req, events)
-	return err
+func (h *Harness) RunDirect(ctx context.Context, req Request, events io.Writer) (bool, error) {
+	_, liveAfter, err := h.runDirect(ctx, req, events)
+	return liveAfter, err
 }
 
 func (h *Harness) runDirect(ctx context.Context, req Request, events io.Writer) (started time.Time, liveAfter bool, err error) {
