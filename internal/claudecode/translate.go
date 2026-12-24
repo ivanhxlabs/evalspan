@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/ivanhxlabs/evalspan/internal/harness"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
@@ -24,6 +25,7 @@ type translator struct {
 	modelConflict  error
 	answerConflict error
 	answer         *string
+	pending        *string
 	streamErr      error
 	result         *streamResult
 }
@@ -91,6 +93,61 @@ func (t *translator) start() {
 	})
 }
 
+func (t *translator) emitMessage(text string, final bool) {
+	t.emit(map[string]any{"type": "message", "agent": "caller", "text": text, "final": final})
+}
+
+func (t *translator) flushPending() {
+	if t.pending == nil {
+		return
+	}
+	text := *t.pending
+	t.pending = nil
+	t.emitMessage(text, false)
+}
+
+func parseAssistantContent(raw json.RawMessage) (string, bool, error) {
+	if len(raw) == 0 {
+		return "", false, nil
+	}
+	var blocks []json.RawMessage
+	if err := json.Unmarshal(raw, &blocks); err != nil || blocks == nil {
+		return "", false, errors.New("a Claude Code assistant message.content must be a JSON array")
+	}
+	var buf strings.Builder
+	hasToolUse := false
+	for _, blockRaw := range blocks {
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(blockRaw, &obj); err != nil || obj == nil {
+			return "", false, errors.New("each Claude Code assistant message.content block must be a JSON object")
+		}
+		var blockType *string
+		if rawType, ok := obj["type"]; ok {
+			if err := json.Unmarshal(rawType, &blockType); err != nil || blockType == nil {
+				return "", false, errors.New("a Claude Code assistant content block has a non-string type")
+			}
+		}
+		if blockType == nil {
+			continue
+		}
+		switch *blockType {
+		case "text":
+			rawText, ok := obj["text"]
+			if !ok {
+				return "", false, errors.New("a Claude Code assistant text block is missing its text field")
+			}
+			var s *string
+			if err := json.Unmarshal(rawText, &s); err != nil || s == nil {
+				return "", false, errors.New("a Claude Code assistant text block has a non-string text field")
+			}
+			buf.WriteString(*s)
+		case "tool_use", "server_tool_use":
+			hasToolUse = true
+		}
+	}
+	return buf.String(), hasToolUse, nil
+}
+
 func (t *translator) Line(raw []byte) {
 	if t.streamErr != nil {
 		return
@@ -99,7 +156,8 @@ func (t *translator) Line(raw []byte) {
 		Type    string `json:"type"`
 		Subtype string `json:"subtype"`
 		Message *struct {
-			Model string `json:"model"`
+			Model   string          `json:"model"`
+			Content json.RawMessage `json:"content"`
 		} `json:"message"`
 		ParentToolUseID *string `json:"parent_tool_use_id"`
 	}
@@ -117,15 +175,35 @@ func (t *translator) Line(raw []byte) {
 			return
 		}
 		t.init = init
+	case head.Type == "user" && head.ParentToolUseID == nil:
+		t.flushPending()
 	case head.Type == "assistant" && head.Message != nil && head.ParentToolUseID == nil:
 		m := head.Message.Model
-		if m == "" || m == "<synthetic>" {
+		if m == "<synthetic>" {
 			break
 		}
-		if t.model != "" && t.model != m {
-			t.modelConflict = fmt.Errorf("conflicting Claude Code replies from both %s and %s", t.model, m)
+		text, hasToolUse, err := parseAssistantContent(head.Message.Content)
+		if err != nil {
+			t.streamErr = err
+			return
 		}
-		t.model = m
+		if m != "" {
+			if t.model != "" && t.model != m {
+				t.modelConflict = fmt.Errorf("conflicting Claude Code replies from both %s and %s", t.model, m)
+			}
+			t.model = m
+		}
+		hasText := strings.TrimSpace(text) != ""
+		if hasText || hasToolUse {
+			t.flushPending()
+		}
+		if hasText {
+			if hasToolUse {
+				t.emitMessage(text, false)
+			} else {
+				t.pending = &text
+			}
+		}
 	case head.Type == "result":
 		t.result = nil
 		var r streamResult
@@ -185,13 +263,22 @@ func (t *translator) finish(ctxErr, scanErr, waitErr error) {
 	t.sendSettings()
 	conflict := errors.Join(t.modelConflict, t.answerConflict)
 	if r := t.result; r != nil && t.streamErr == nil && scanErr == nil {
-		if ctxErr == nil && conflict == nil && !*r.IsError && r.Result != nil {
-			t.emit(map[string]any{"type": "message", "agent": "caller", "text": *r.Result, "final": true})
-		}
 		in, err := usage.InputTokens(r.Usage.InputTokens, r.Usage.CacheReadTokens, r.Usage.CacheCreationTokens)
 		if err != nil {
+			t.flushPending()
 			t.err = errors.Join(t.err, err)
 			return
+		}
+		if ctxErr == nil && conflict == nil && !*r.IsError && r.Result != nil {
+			if t.pending != nil && *t.pending != *r.Result {
+				conflict = errors.Join(conflict, errors.New("conflicting final answers from the Claude Code caller"))
+				t.flushPending()
+			} else {
+				t.pending = nil
+				t.emitMessage(*r.Result, true)
+			}
+		} else {
+			t.flushPending()
 		}
 		u := usage.Event{InputTokens: in, OutputTokens: r.Usage.OutputTokens, Cost: r.TotalCost}
 		if r.TotalCost != nil {
@@ -200,6 +287,8 @@ func (t *translator) finish(ctxErr, scanErr, waitErr error) {
 			u.Details = map[string]any{"costSource": "Claude Code's total_cost_usd, its own estimate from list prices", "costBasis": r.costBasis()}
 		}
 		t.emit(u.Encode())
+	} else {
+		t.flushPending()
 	}
 	if conflict != nil {
 		t.err = errors.Join(t.err, conflict, scanErr, t.streamErr)
