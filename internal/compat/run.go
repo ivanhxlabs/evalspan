@@ -477,6 +477,7 @@ func (r checkRunner) prepareCmd(ctx context.Context, w *scenarioWorld, folders *
 			BuiltIn: &harness.BuiltInPlumbing{
 				RealHome:    w.fakeHome,
 				PrivateTemp: prep.PrivateTemp(),
+				TrialRoot:   folders.Root,
 				ExtrasDir:   extrasDir,
 				ExtraTools:  builtInExtraTools(r.spec.Name, spec),
 			},

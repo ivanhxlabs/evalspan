@@ -565,6 +565,7 @@ func (o *Owner) runBuiltInSubprocess(ctx, parent context.Context, attempt *home.
 		BuiltIn: &harness.BuiltInPlumbing{
 			RealHome:    prep.RealHome,
 			PrivateTemp: prep.PrivateTemp,
+			TrialRoot:   folders.Root,
 			ExtrasDir:   extrasDir,
 		},
 	}

@@ -58,6 +58,7 @@ type RunWireRequest struct {
 type BuiltInPlumbing struct {
 	RealHome    string   `json:"realHome,omitempty"`
 	PrivateTemp string   `json:"privateTemp,omitempty"`
+	TrialRoot   string   `json:"trialRoot,omitempty"`
 	ExtrasDir   string   `json:"extrasDir,omitempty"`
 	ExtraTools  []string `json:"extraTools,omitempty"`
 }
@@ -317,6 +318,7 @@ func DecodeRunRequest(spec Spec, data []byte) (RunWireRequest, error) {
 		}{
 			{"builtIn.realHome", req.BuiltIn.RealHome},
 			{"builtIn.privateTemp", req.BuiltIn.PrivateTemp},
+			{"builtIn.trialRoot", req.BuiltIn.TrialRoot},
 			{"builtIn.extrasDir", req.BuiltIn.ExtrasDir},
 		} {
 			if p.val != "" && !filepath.IsAbs(p.val) {

@@ -305,11 +305,13 @@ func adapterExecRun(spec harness.Spec, env Env) int {
 
 	var privateTmp string
 	var realHome string
+	var trialRoot string
 	var extrasDir string
 	var extraTools []string
 	if wire.BuiltIn != nil {
 		realHome = wire.BuiltIn.RealHome
 		privateTmp = wire.BuiltIn.PrivateTemp
+		trialRoot = wire.BuiltIn.TrialRoot
 		extrasDir = wire.BuiltIn.ExtrasDir
 		extraTools = slices.Clone(wire.BuiltIn.ExtraTools)
 	}
@@ -377,12 +379,6 @@ func adapterExecRun(spec harness.Spec, env Env) int {
 		}
 	}
 
-	trialRoot := ""
-	if filepath.Dir(*wire.Home) == filepath.Dir(*wire.Workspace) &&
-		filepath.Base(*wire.Home) == "home" &&
-		filepath.Base(*wire.Workspace) == "work" {
-		trialRoot = filepath.Dir(*wire.Home)
-	}
 	effort := ""
 	if wire.Effort != nil {
 		effort = *wire.Effort

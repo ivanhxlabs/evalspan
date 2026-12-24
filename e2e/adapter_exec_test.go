@@ -802,6 +802,83 @@ echo '{"type":"agent_settled","aborted":false}'
 	})
 }
 
+func TestAdapterExecDirectClaudeDoesNotWidenReadToSiblingDir(t *testing.T) {
+	t.Parallel()
+	if _, err := os.Stat("/bin/zsh"); os.IsNotExist(err) {
+		if _, err := os.Stat("/usr/bin/zsh"); os.IsNotExist(err) {
+			t.Skip("zsh isn't installed")
+		}
+	}
+	s := newSandbox(t)
+	bin := filepath.Join(s.dir, "bin")
+	s.env["PATH"] = bin + ":/usr/bin:/bin"
+	s.env["TMPDIR"] = neutralTemp(t)
+	settingsLog := filepath.Join(s.dir, "settings.json")
+	s.writeFile("bin/claude", `#!/bin/sh
+set -eu
+case "$1" in
+--version) echo '2.1.352 (Claude Code)'; exit 0 ;;
+esac
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "--settings" ]; then printf '%s' "$a" > '`+settingsLog+`'; fi
+  prev="$a"
+done
+cat >/dev/null
+echo '{"type":"system","subtype":"init","tools":["Bash"],"skills":[],"permissionMode":"dontAsk","invokedSkills":[]}'
+echo '{"type":"assistant","message":{"model":"claude-veloria-1"}}'
+echo '{"type":"result","is_error":false,"result":"Port Amsel","terminal_reason":"completed"}'
+`, 0o700)
+
+	parent := filepath.Join(s.dir, "shared-parent")
+	homeDir := filepath.Join(parent, "home")
+	workDir := filepath.Join(parent, "work")
+	for _, d := range []string{homeDir, workDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	outPath := filepath.Join(s.dir, "out.jsonl")
+
+	directReq, _ := json.Marshal(map[string]any{
+		"contract": 1, "batch": "b-1", "case": "geo:1", "trial": 1, "attempt": 1,
+		"prompt": "hi", "model": "claude-veloria-1", "tools": []string{},
+		"workspace": workDir, "home": homeDir, "harnessOutput": outPath,
+	})
+	out := s.runWithStdin(string(directReq)+"\n", "adapter-exec", "claude-code", "run")
+	if out.exit != 0 {
+		t.Fatalf("direct claude-code run: exit %d stderr=%q", out.exit, out.stderr)
+	}
+	directSettings, err := os.ReadFile(settingsLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(directSettings), "Read(/"+parent+"/**)") {
+		t.Fatalf("direct run without builtIn widened Read to parent directory:\n%s", directSettings)
+	}
+	if !strings.Contains(string(directSettings), "Read(/"+workDir+"/**)") || !strings.Contains(string(directSettings), "Read(/"+homeDir+"/**)") {
+		t.Fatalf("direct run missing explicit workspace/home Read rules:\n%s", directSettings)
+	}
+
+	builtInReq, _ := json.Marshal(map[string]any{
+		"contract": 1, "batch": "b-1", "case": "geo:1", "trial": 1, "attempt": 1,
+		"prompt": "hi", "model": "claude-veloria-1", "tools": []string{},
+		"workspace": workDir, "home": homeDir, "harnessOutput": outPath,
+		"builtIn": map[string]any{"trialRoot": parent},
+	})
+	out = s.runWithStdin(string(builtInReq)+"\n", "adapter-exec", "claude-code", "run")
+	if out.exit != 0 {
+		t.Fatalf("builtIn control run: exit %d stderr=%q", out.exit, out.stderr)
+	}
+	builtInSettings, err := os.ReadFile(settingsLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(builtInSettings), "Read(/"+parent+"/**)") {
+		t.Fatalf("builtIn control with explicit trialRoot did not allow Read of trialRoot:\n%s", builtInSettings)
+	}
+}
+
 func TestRunBuiltInSubprocessBoundaryAndSavedEvidence(t *testing.T) {
 	t.Parallel()
 	if _, err := os.Stat("/bin/zsh"); os.IsNotExist(err) {
