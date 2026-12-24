@@ -25,7 +25,7 @@ type translator struct {
 	modelConflict  error
 	answerConflict error
 	answer         *string
-	pending        *string
+	pendingMessage *string
 	streamErr      error
 	result         *streamResult
 }
@@ -97,12 +97,12 @@ func (t *translator) emitMessage(text string, final bool) {
 	t.emit(map[string]any{"type": "message", "agent": "caller", "text": text, "final": final})
 }
 
-func (t *translator) flushPending() {
-	if t.pending == nil {
+func (t *translator) flushPendingMessage() {
+	if t.pendingMessage == nil {
 		return
 	}
-	text := *t.pending
-	t.pending = nil
+	text := *t.pendingMessage
+	t.pendingMessage = nil
 	t.emitMessage(text, false)
 }
 
@@ -175,7 +175,7 @@ func (t *translator) Line(raw []byte) {
 		}
 		t.init = init
 	case head.Type == "user" && head.ParentToolUseID == nil:
-		t.flushPending()
+		t.flushPendingMessage()
 	case head.Type == "assistant" && head.Message != nil && head.ParentToolUseID == nil:
 		m := head.Message.Model
 		if m == "<synthetic>" {
@@ -194,13 +194,13 @@ func (t *translator) Line(raw []byte) {
 		}
 		hasText := strings.TrimSpace(text) != ""
 		if hasText || hasToolUse {
-			t.flushPending()
+			t.flushPendingMessage()
 		}
 		if hasText {
 			if hasToolUse {
 				t.emitMessage(text, false)
 			} else {
-				t.pending = &text
+				t.pendingMessage = &text
 			}
 		}
 	case head.Type == "result":
@@ -264,20 +264,20 @@ func (t *translator) finish(ctxErr, scanErr, waitErr error) {
 	if r := t.result; r != nil && t.streamErr == nil && scanErr == nil {
 		in, err := usage.InputTokens(r.Usage.InputTokens, r.Usage.CacheReadTokens, r.Usage.CacheCreationTokens)
 		if err != nil {
-			t.flushPending()
+			t.flushPendingMessage()
 			t.err = errors.Join(t.err, err)
 			return
 		}
 		if ctxErr == nil && conflict == nil && !*r.IsError && r.Result != nil {
-			if t.pending != nil && *t.pending != *r.Result {
+			if t.pendingMessage != nil && *t.pendingMessage != *r.Result {
 				conflict = errors.Join(conflict, errors.New("conflicting final answers from the Claude Code caller"))
-				t.flushPending()
+				t.flushPendingMessage()
 			} else {
-				t.pending = nil
+				t.pendingMessage = nil
 				t.emitMessage(*r.Result, true)
 			}
 		} else {
-			t.flushPending()
+			t.flushPendingMessage()
 		}
 		u := usage.Event{InputTokens: in, OutputTokens: r.Usage.OutputTokens, Cost: r.TotalCost}
 		if r.TotalCost != nil {
@@ -287,7 +287,7 @@ func (t *translator) finish(ctxErr, scanErr, waitErr error) {
 		}
 		t.emit(u.Encode())
 	} else {
-		t.flushPending()
+		t.flushPendingMessage()
 	}
 	if conflict != nil {
 		t.err = errors.Join(t.err, conflict, scanErr, t.streamErr)
