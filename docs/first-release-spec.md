@@ -168,7 +168,7 @@ Modules to build, named by responsibility:
 | Preview | Launch counts, tools, verification commands, sign-in and what each check can decide |
 | Trial builder | Trial home, workspace, git sanitization, staged skill/context files, fakes and denied folders |
 | Launch check | The five-part check through the harness's own tools |
-| Batch owner | Lock, launch log, limits, stopping and resuming |
+| Batch owner | Lock, setup log, launch log, limits, stopping and resuming |
 | Adapters | One program per harness: describe, run and translate |
 | Evidence store | One folder of plain files per batch |
 | Grading | Checks (including post-trial `command` checks), coverage, votes, grades and findings |
