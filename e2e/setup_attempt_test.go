@@ -35,12 +35,15 @@ type launchLogRecord struct {
 }
 
 type gradeLogRecord struct {
-	Attempt *int   `json:"attempt"`
-	Target  string `json:"target"`
-	Case    string `json:"case"`
-	Trial   int    `json:"trial"`
-	Check   string `json:"check"`
-	Outcome string `json:"outcome"`
+	Attempt  *int   `json:"attempt"`
+	Target   string `json:"target"`
+	Case     string `json:"case"`
+	Trial    int    `json:"trial"`
+	Check    string `json:"check"`
+	Assessor string `json:"assessor"`
+	Outcome  string `json:"outcome"`
+	Reason   string `json:"reason"`
+	Time     string `json:"time"`
 }
 
 func readJSONLines[T any](t *testing.T, path string) []T {
@@ -51,13 +54,16 @@ func readJSONLines[T any](t *testing.T, path string) []T {
 	}
 	var out []T
 	sc := bufio.NewScanner(strings.NewReader(string(data)))
+	sc.Buffer(make([]byte, 0, 64<<10), 2<<20)
 	for sc.Scan() {
 		line := sc.Bytes()
 		if len(line) == 0 {
 			continue
 		}
 		var item T
-		if err := json.Unmarshal(line, &item); err != nil {
+		dec := json.NewDecoder(strings.NewReader(string(line)))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&item); err != nil {
 			t.Fatalf("parse %s line %q: %v", path, string(line), err)
 		}
 		out = append(out, item)
@@ -855,4 +861,208 @@ func TestShowValidatesSetupAndNullableAttemptInResult(t *testing.T) {
 			t.Fatalf("plain show all-setup-errors: %s", plain2.stdout)
 		}
 	})
+}
+
+func TestMultiTargetSetupAndAttemptSequencingAndValidation(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		firstScript  string
+		wantExit     int
+		wantAttempts []*int
+		wantLaunches int
+	}{
+		{"case 1 fails setup across two targets", "echo fail-one\nexit 4\n", 3, []*int{nil, new(1), nil, new(2)}, 2},
+		{"all trials succeed across two targets (control)", "echo ok-one\n", 0, []*int{new(1), new(2), new(3), new(4)}, 4},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSandbox(t)
+			replayA := s.newReplayAdapter("replay-a", answerEventsFor("replay-model-a", "low", "Port Amsel"), "", 0)
+			replayA.register("replay-a")
+			replayB := s.newReplayAdapter("replay-b", answerEventsFor("replay-model-b", "low", "Port Amsel"), "", 0)
+			replayB.register("replay-b")
+			s.writeFile("evals/first.sh", tc.firstScript, 0o600)
+			s.writeSuite("evals/geo.json", `{"version": 1, "evals": [
+  {"id": 7, "prompt": "Say Port Amsel.", "setup": "first.sh", "checks": [{"name": "c", "type": "regex", "pattern": "Port Amsel"}]},
+  {"id": 8, "prompt": "Say Port Amsel.", "checks": [{"name": "c", "type": "regex", "pattern": "Port Amsel"}]}
+]}`)
+			planPath := s.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {"geo": {"file": "evals/geo.json", "format": "evalspan"}},
+  "targets": {
+    "a": {"adapter": "replay-a", "model": "replay-model-a"},
+    "b": {"adapter": "replay-b", "model": "replay-model-b"}
+  }
+}`)
+
+			r, res := runConfirmed(t, s, planPath)
+			if res.exit != tc.wantExit || replayA.runs()+replayB.runs() != tc.wantLaunches {
+				t.Fatalf("exit %d, runs %d+%d\n%s", res.exit, replayA.runs(), replayB.runs(), res.stdout)
+			}
+			if len(r.Evaluations) != 2 || len(r.Evaluations[0].Trials) != 2 || len(r.Evaluations[1].Trials) != 2 {
+				t.Fatalf("evaluations = %+v", r.Evaluations)
+			}
+			allTrials := append(append([]resultTrial{}, r.Evaluations[0].Trials...), r.Evaluations[1].Trials...)
+			for i, tr := range allTrials {
+				if tr.Setup != i+1 {
+					t.Errorf("trial[%d].Setup = %d, want %d", i, tr.Setup, i+1)
+				}
+				assertAttemptPtr(t, "trial.Attempt", tr.Attempt, tc.wantAttempts[i])
+			}
+
+			setups := readJSONLines[setupLogRecord](t, filepath.Join(r.Folder, "setups.jsonl"))
+			if len(setups) != 8 {
+				t.Fatalf("setups.jsonl = %+v", setups)
+			}
+			launches := readJSONLines[launchLogRecord](t, filepath.Join(r.Folder, "launches.jsonl"))
+			if len(launches) != 2*tc.wantLaunches {
+				t.Fatalf("launches.jsonl = %+v", launches)
+			}
+			grades := readJSONLines[gradeLogRecord](t, filepath.Join(r.Folder, "grades.jsonl"))
+			if len(grades) != 4 {
+				t.Fatalf("grades.jsonl = %+v", grades)
+			}
+			for i, want := range tc.wantAttempts {
+				assertAttemptPtr(t, "grades.Attempt", grades[i].Attempt, want)
+			}
+			if tc.wantLaunches == 2 {
+				if launches[0].Setup != 2 || launches[0].Attempt != 1 || launches[2].Setup != 4 || launches[2].Attempt != 2 {
+					t.Errorf("launches.jsonl = %+v", launches)
+				}
+				if _, err := os.Lstat(filepath.Join(r.Folder, "attempts/3")); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("unexpected attempts/3: %v", err)
+				}
+			}
+			for _, present := range []string{"setups/1/setup-output", "setups/3/setup-output"} {
+				if _, err := os.Stat(filepath.Join(r.Folder, present)); err != nil {
+					t.Errorf("%s missing: %v", present, err)
+				}
+			}
+			for _, absent := range []string{"setups/2", "setups/4"} {
+				if _, err := os.Lstat(filepath.Join(r.Folder, absent)); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("unexpected %s: %v", absent, err)
+				}
+			}
+
+			env, shown := s.runJSON("show", r.Batch)
+			if shown.exit != 0 || !env.OK {
+				t.Fatalf("show multi-target: exit %d\n%s", shown.exit, shown.stdout)
+			}
+			if plain := s.run("show", r.Batch); plain.exit != 0 {
+				t.Fatalf("plain show multi-target: exit %d\n%s", plain.exit, plain.stdout)
+			}
+			assertPrivateTree(t, s.env["EVALSPAN_HOME"])
+
+			if tc.wantLaunches != 2 {
+				return
+			}
+			writeDoc := savedResultWriter(t, r.Folder)
+			evalTrials := func(doc map[string]any, idx int) []any {
+				return doc["evaluations"].([]any)[idx].(map[string]any)["trials"].([]any)
+			}
+			for _, mut := range []struct {
+				name   string
+				mutate func(map[string]any)
+			}{
+				{"second evaluation setup resets to 1", func(doc map[string]any) {
+					evalTrials(doc, 1)[0].(map[string]any)["setup"] = 1
+					evalTrials(doc, 1)[1].(map[string]any)["setup"] = 2
+				}},
+				{"second evaluation attempt resets to 1", func(doc map[string]any) {
+					evalTrials(doc, 1)[1].(map[string]any)["attempt"] = 1
+				}},
+				{"setup error with zero attempt", func(doc map[string]any) {
+					evalTrials(doc, 0)[0].(map[string]any)["attempt"] = 0
+				}},
+				{"setup error with adapterFailed true", func(doc map[string]any) {
+					evalTrials(doc, 0)[0].(map[string]any)["adapterFailed"] = true
+				}},
+			} {
+				t.Run(mut.name, func(t *testing.T) {
+					writeDoc(mut.mutate)
+					env, shown := s.runJSON("show", r.Batch)
+					expectError(t, env, shown, 6, "batch_unreadable")
+				})
+			}
+			writeDoc(func(map[string]any) {})
+			if env, shown := s.runJSON("show", r.Batch); shown.exit != 0 || !env.OK {
+				t.Fatalf("restored multi-target batch rejected: %s", shown.stdout)
+			}
+		})
+	}
+}
+
+func TestSetupStorageTamperingStopsTheBatch(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		script     func(batches, decoy string) string
+		wantExit   int
+		wantSubstr string
+		wantRuns   int
+	}{
+		{
+			name: "hard-linked setups.jsonl",
+			script: func(batches, decoy string) string {
+				return "set -e\nb=$(echo " + shellQuote(batches) + "/b-*)\nrm \"$b/setups.jsonl\"\nln " + shellQuote(decoy) + " \"$b/setups.jsonl\"\n"
+			},
+			wantExit:   6,
+			wantSubstr: "hard link",
+			wantRuns:   0,
+		},
+		{
+			name: "obstructed setups directory",
+			script: func(batches, _ string) string {
+				return "set -e\nb=$(echo " + shellQuote(batches) + "/b-*)\ntouch \"$b/setups\"\n"
+			},
+			wantExit:   6,
+			wantSubstr: "setups",
+			wantRuns:   0,
+		},
+		{
+			name: "pre-created attempts/1 directory",
+			script: func(batches, _ string) string {
+				return "set -e\nb=$(echo " + shellQuote(batches) + "/b-*)\nmkdir -p \"$b/attempts/1\"\n"
+			},
+			wantExit:   6,
+			wantSubstr: "attempts/1",
+			wantRuns:   0,
+		},
+		{
+			name: "untampered batch folder (control)",
+			script: func(_, _ string) string {
+				return "true\n"
+			},
+			wantExit: 0,
+			wantRuns: 1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s, replay, planPath := workspaceSetup(t)
+			decoy := s.writeFile("decoy.txt", "decoy\n", 0o600)
+			batches := filepath.Join(s.env["EVALSPAN_HOME"], "batches")
+			s.writeFile("evals/setup.sh", tc.script(batches, decoy), 0o600)
+			s.writeSuite("evals/geo.json", suiteWith(`"setup": "setup.sh",`, ""))
+			s.writePlan("plan.json", planFor("evals/geo.json", "replay"))
+
+			res := s.runAnswering("y\n", "--json", "1", "run", planPath)
+			env := parseEnvelope(t, res.commandOutput)
+			if replay.runs() != tc.wantRuns {
+				t.Errorf("replay runs = %d, want %d", replay.runs(), tc.wantRuns)
+			}
+			if tc.wantExit == 6 {
+				expectError(t, env, res.commandOutput, 6, "batch_unwritable")
+				if !strings.Contains(env.Error.Message, tc.wantSubstr) {
+					t.Errorf("error %q missing %q", env.Error.Message, tc.wantSubstr)
+				}
+				return
+			}
+			if res.exit != 0 || !env.OK {
+				t.Fatalf("control: exit %d\n%s", res.exit, res.stdout)
+			}
+			assertPrivateTree(t, s.env["EVALSPAN_HOME"])
+		})
+	}
 }

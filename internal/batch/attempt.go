@@ -66,10 +66,6 @@ type PreparedBuiltIn struct {
 
 var ErrProcessGroupLive = errors.New("processes remain after forced termination")
 
-type SetupFailure struct{ Message string }
-
-func (e *SetupFailure) Error() string { return e.Message }
-
 type request struct {
 	Contract      int      `json:"contract"`
 	Batch         string   `json:"batch"`
@@ -204,6 +200,9 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	}
 	setupRec.Phase = "finished"
 	if err := o.logSetup(setupRec); err != nil {
+		return t, errors.Join(err, closePrep())
+	}
+	if err := parent.Err(); err != nil {
 		return t, errors.Join(err, closePrep())
 	}
 
