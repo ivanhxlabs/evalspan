@@ -116,22 +116,22 @@ func (o *Owner) Close() {
 	_ = o.folder.Close()
 }
 
-func (o *Owner) logSetup(r setupRecord) error {
-	r.Time = time.Now().UTC().Format(time.RFC3339Nano)
-	line, err := json.Marshal(r)
+func (o *Owner) appendJSONL(name string, record any) error {
+	line, err := json.Marshal(record)
 	if err != nil {
 		return err
 	}
-	return o.folder.AppendFile("setups.jsonl", append(line, '\n'))
+	return o.folder.AppendFile(name, append(line, '\n'))
 }
 
-func (o *Owner) log(r launchRecord) error {
+func (o *Owner) logSetup(r setupRecord) error {
 	r.Time = time.Now().UTC().Format(time.RFC3339Nano)
-	line, err := json.Marshal(r)
-	if err != nil {
-		return err
-	}
-	return o.folder.AppendFile("launches.jsonl", append(line, '\n'))
+	return o.appendJSONL("setups.jsonl", r)
+}
+
+func (o *Owner) logLaunch(r launchRecord) error {
+	r.Time = time.Now().UTC().Format(time.RFC3339Nano)
+	return o.appendJSONL("launches.jsonl", r)
 }
 
 func (o *Owner) Finish(evals []Evaluation, evalPlanned [][]SuitePlan) (Result, error) {

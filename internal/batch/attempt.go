@@ -211,7 +211,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	n := o.nextAttempt
 	t.Attempt = &n
 	record := launchRecord{Setup: k, Attempt: n, Phase: "starting", Target: l.Target.Name, Adapter: l.Target.Adapter, Case: l.Case.Ref(), Trial: l.Trial}
-	if err := o.log(record); err != nil {
+	if err := o.logLaunch(record); err != nil {
 		return t, errors.Join(err, closePrep())
 	}
 	dir, err := o.folder.Sub("attempts", home.CreateOrOpen)
@@ -401,7 +401,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	t.Problem = strings.Join(append(problems, notes...), "; ")
 	record.Phase = "finished"
 	record.Problem = t.Problem
-	if err := o.log(record); err != nil {
+	if err := o.logLaunch(record); err != nil {
 		return t, err
 	}
 	return o.decideAll(t, l, func(c check.Check) check.Decision {
