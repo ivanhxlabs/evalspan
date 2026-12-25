@@ -351,8 +351,8 @@ func TestASetupScriptThatRunsPastTwoMinutesIsASetupError(t *testing.T) {
 	if took < 119*time.Second || took > 124*time.Second {
 		t.Errorf("slow setup took %s, want about 120s", took)
 	}
-	savedSlow := readSavedResult(t, r.Folder).onlyTrial(t)
-	if trial.Setup != 1 || trial.Attempt != nil || savedSlow.Setup != 1 || savedSlow.Attempt != nil {
+	savedSlow := s.showResult(r.Batch).onlyTrial(t)
+	if trial.Setup != 1 || string(trial.Attempt) != "null" || savedSlow.Setup != 1 || string(savedSlow.Attempt) != "null" {
 		t.Errorf("slow setup ids: json=(%d,%v) saved=(%d,%v)", trial.Setup, trial.Attempt, savedSlow.Setup, savedSlow.Attempt)
 	}
 	if setups := readJSONLines[setupLogRecord](t, filepath.Join(r.Folder, "setups.jsonl")); len(setups) != 2 || setups[0].Phase != "starting" || setups[1].Phase != "finished" || setups[1].Problem == "" {
@@ -364,7 +364,7 @@ func TestASetupScriptThatRunsPastTwoMinutesIsASetupError(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(r.Folder, "attempts")); !os.IsNotExist(err) {
 		t.Errorf("slow setup created attempts: %v", err)
 	}
-	if grades := readJSONLines[gradeLogRecord](t, filepath.Join(r.Folder, "grades.jsonl")); len(grades) != 1 || grades[0].Attempt != nil {
+	if grades := readJSONLines[gradeLogRecord](t, filepath.Join(r.Folder, "grades.jsonl")); len(grades) != 1 || string(grades[0].Attempt) != "null" {
 		t.Errorf("slow setup grades.jsonl = %+v", grades)
 	}
 	if _, err := os.Stat(filepath.Join(r.Folder, "setups/1/setup-output")); err != nil {
@@ -374,13 +374,13 @@ func TestASetupScriptThatRunsPastTwoMinutesIsASetupError(t *testing.T) {
 	s.writeFile("evals/setup.sh", "sleep 1\n", 0o600)
 	r, res = runConfirmed(t, s, planPath)
 	quick := r.onlyTrial(t)
-	if res.exit != 0 || quick.Status != "completed" || quick.Setup != 1 || quick.Attempt == nil || *quick.Attempt != 1 {
+	if res.exit != 0 || quick.Status != "completed" || quick.Setup != 1 || string(quick.Attempt) != "1" {
 		t.Errorf("quick setup: exit %d, trial %+v", res.exit, quick)
 	}
 	if launches := readJSONLines[launchLogRecord](t, filepath.Join(r.Folder, "launches.jsonl")); len(launches) != 2 || launches[0].Setup != 1 || launches[0].Attempt != 1 {
 		t.Errorf("quick setup launches.jsonl = %+v", launches)
 	}
-	if grades := readJSONLines[gradeLogRecord](t, filepath.Join(r.Folder, "grades.jsonl")); len(grades) != 1 || grades[0].Attempt == nil || *grades[0].Attempt != 1 {
+	if grades := readJSONLines[gradeLogRecord](t, filepath.Join(r.Folder, "grades.jsonl")); len(grades) != 1 || string(grades[0].Attempt) != "1" {
 		t.Errorf("quick setup grades.jsonl = %+v", grades)
 	}
 }

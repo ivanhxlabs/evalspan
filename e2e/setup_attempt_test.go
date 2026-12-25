@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -35,15 +36,15 @@ type launchLogRecord struct {
 }
 
 type gradeLogRecord struct {
-	Attempt  *int   `json:"attempt"`
-	Target   string `json:"target"`
-	Case     string `json:"case"`
-	Trial    int    `json:"trial"`
-	Check    string `json:"check"`
-	Assessor string `json:"assessor"`
-	Outcome  string `json:"outcome"`
-	Reason   string `json:"reason"`
-	Time     string `json:"time"`
+	Attempt  json.RawMessage `json:"attempt"`
+	Target   string          `json:"target"`
+	Case     string          `json:"case"`
+	Trial    int             `json:"trial"`
+	Check    string          `json:"check"`
+	Assessor string          `json:"assessor"`
+	Outcome  string          `json:"outcome"`
+	Reason   string          `json:"reason"`
+	Time     string          `json:"time"`
 }
 
 func readJSONLines[T any](t *testing.T, path string) []T {
@@ -96,23 +97,16 @@ func assertPrivateTree(t *testing.T, root string) {
 	}
 }
 
-func readSavedResult(t *testing.T, folder string) runResult {
+func assertAttempt(t *testing.T, label string, got json.RawMessage, want *int) {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join(folder, "result.json"))
-	if err != nil {
-		t.Fatalf("read result.json: %v", err)
+	expected := "null"
+	if want != nil {
+		expected = strconv.Itoa(*want)
 	}
-	var r runResult
-	if err := json.Unmarshal(data, &r); err != nil {
-		t.Fatalf("decode result.json: %v\n%s", err, data)
-	}
-	return r
-}
-
-func assertAttemptPtr(t *testing.T, label string, got, want *int) {
-	t.Helper()
-	if (got == nil) != (want == nil) || (got != nil && *got != *want) {
-		t.Errorf("%s = %v, want %v", label, got, want)
+	if len(got) == 0 {
+		t.Errorf("%s missing, want %s", label, expected)
+	} else if string(got) != expected {
+		t.Errorf("%s = %s, want %s", label, got, expected)
 	}
 }
 
@@ -128,24 +122,6 @@ func registerWrappedReplay(t *testing.T, s *sandbox, name string, replay *replay
 		t.Fatalf("register wrapper: %s%s", res.stdout, res.stderr)
 	}
 	return wrapper
-}
-
-func assertPromptCount(t *testing.T, path string, want int) {
-	t.Helper()
-	data, err := os.ReadFile(path)
-	if want == 0 {
-		if !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("expected no prompt launches at %s, got %q (%v)", path, data, err)
-		}
-		return
-	}
-	if err != nil {
-		t.Fatalf("read prompt log %s: %v", path, err)
-	}
-	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-	if len(lines) != want {
-		t.Errorf("prompt launches = %d, want %d (%q)", len(lines), want, data)
-	}
 }
 
 func TestSetupFailureDoesNotConsumeAnAttempt(t *testing.T) {
@@ -177,12 +153,12 @@ func TestSetupFailureDoesNotConsumeAnAttempt(t *testing.T) {
 			if res.exit != tc.wantExit || trial.Status != tc.wantStatus || replay.runs() != tc.wantRuns {
 				t.Fatalf("exit %d, runs %d, trial %+v", res.exit, replay.runs(), trial)
 			}
-			saved := readSavedResult(t, r.Folder).onlyTrial(t)
+			saved := s.showResult(r.Batch).onlyTrial(t)
 			for _, tr := range []resultTrial{trial, saved} {
 				if tr.Setup != 1 {
 					t.Errorf("trial.Setup = %d, want 1", tr.Setup)
 				}
-				assertAttemptPtr(t, "trial.Attempt", tr.Attempt, tc.wantAttempt)
+				assertAttempt(t, "trial.Attempt", tr.Attempt, tc.wantAttempt)
 			}
 
 			setups := readJSONLines[setupLogRecord](t, filepath.Join(r.Folder, "setups.jsonl"))
@@ -204,15 +180,13 @@ func TestSetupFailureDoesNotConsumeAnAttempt(t *testing.T) {
 			if len(grades) != 1 {
 				t.Fatalf("grades.jsonl = %+v", grades)
 			}
+			assertAttempt(t, "grades[0].Attempt", grades[0].Attempt, tc.wantAttempt)
 			if tc.wantAttempt == nil {
 				if len(launches) != 0 {
 					t.Errorf("launches.jsonl has %d records on setup failure: %+v", len(launches), launches)
 				}
 				if _, err := os.Lstat(filepath.Join(r.Folder, "attempts")); !errors.Is(err, os.ErrNotExist) {
 					t.Errorf("attempts directory exists after setup failure: %v", err)
-				}
-				if grades[0].Attempt != nil {
-					t.Errorf("grades.jsonl attempt = %v, want nil", *grades[0].Attempt)
 				}
 			} else {
 				if len(launches) != 2 || launches[0].Phase != "starting" || launches[1].Phase != "finished" || launches[0].Setup != 1 || launches[0].Attempt != 1 || launches[1].Setup != 1 || launches[1].Attempt != 1 {
@@ -221,7 +195,6 @@ func TestSetupFailureDoesNotConsumeAnAttempt(t *testing.T) {
 				if _, err := os.Stat(filepath.Join(r.Folder, "attempts/1")); err != nil {
 					t.Errorf("attempts/1 missing: %v", err)
 				}
-				assertAttemptPtr(t, "grades[0].Attempt", grades[0].Attempt, tc.wantAttempt)
 			}
 
 			setupOut, err := os.ReadFile(filepath.Join(r.Folder, "setups/1/setup-output"))
@@ -239,6 +212,55 @@ func TestSetupFailureDoesNotConsumeAnAttempt(t *testing.T) {
 	}
 }
 
+func checkBuiltInSetup(t *testing.T, s *sandbox, planPath, wantStatus string, hasScript bool) resultTrial {
+	t.Helper()
+	r, res := runConfirmed(t, s, planPath)
+	tr := r.onlyTrial(t)
+	saved := s.showResult(r.Batch).onlyTrial(t)
+	wantExit, wantPrompts := 3, 0
+	var wantAttempt *int
+	if wantStatus == "completed" {
+		wantExit, wantPrompts, wantAttempt = 0, 1, new(1)
+	}
+	if res.exit != wantExit || tr.Status != wantStatus || saved.Status != wantStatus || tr.Setup != 1 || saved.Setup != 1 {
+		t.Fatalf("exit %d, trial = %+v, saved = %+v", res.exit, tr, saved)
+	}
+	assertAttempt(t, "trial.Attempt", tr.Attempt, wantAttempt)
+	assertAttempt(t, "saved.Attempt", saved.Attempt, wantAttempt)
+	prompts := filepath.Join(s.dir, "bin/prompts")
+	if got := countLaunches(t, prompts); got != wantPrompts {
+		t.Errorf("prompt launches = %d, want %d", got, wantPrompts)
+	}
+	setups := readJSONLines[setupLogRecord](t, filepath.Join(r.Folder, "setups.jsonl"))
+	launches := readJSONLines[launchLogRecord](t, filepath.Join(r.Folder, "launches.jsonl"))
+	grades := readJSONLines[gradeLogRecord](t, filepath.Join(r.Folder, "grades.jsonl"))
+	if len(setups) != 2 || setups[0].Phase != "starting" || setups[1].Phase != "finished" || len(grades) != 1 {
+		t.Fatalf("setups=%+v grades=%+v", setups, grades)
+	}
+	assertAttempt(t, "grades[0].Attempt", grades[0].Attempt, wantAttempt)
+	if wantAttempt == nil {
+		if tr.Problem == "" || setups[1].Problem == "" || len(launches) != 0 {
+			t.Errorf("problem=%q setups=%+v launches=%+v", tr.Problem, setups, launches)
+		}
+		for _, path := range []string{prompts, filepath.Join(r.Folder, "attempts")} {
+			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("expected no %s: %v", path, err)
+			}
+		}
+	} else if setups[1].Problem != "" || len(launches) != 2 || launches[0].Setup != 1 || launches[0].Attempt != 1 {
+		t.Errorf("setups=%+v launches=%+v", setups, launches)
+	}
+	if hasScript {
+		if _, err := os.Stat(filepath.Join(r.Folder, "setups/1/setup-output")); err != nil {
+			t.Errorf("setups/1/setup-output missing: %v", err)
+		}
+	} else if _, err := os.Lstat(filepath.Join(r.Folder, "setups")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("setups/ dir exists without setup script: %v", err)
+	}
+	assertPrivateTree(t, s.env["EVALSPAN_HOME"])
+	return tr
+}
+
 func TestBuiltInSetupFailuresDoNotConsumeAnAttempt(t *testing.T) {
 	t.Parallel()
 	goodStream := codexStream(threadStarted, `{"type":"item.completed","item":{"type":"agent_message","text":"Port Amsel"}}`, turnCompleted)
@@ -248,59 +270,21 @@ func TestBuiltInSetupFailuresDoNotConsumeAnAttempt(t *testing.T) {
 		for _, tc := range []struct {
 			name        string
 			script      string
-			wantExit    int
 			wantStatus  string
 			wantProblem string
-			wantAttempt *int
-			wantPrompts int
 		}{
-			{"sign-in link conflict", "mkdir -p \"$HOME/.codex\"\n", 3, "setup error", ".codex", nil, 0},
-			{"clean setup (control)", "echo ok\n", 0, "completed", "", new(1), 1},
+			{"sign-in link conflict", "mkdir -p \"$HOME/.codex\"\n", "setup error", ".codex"},
+			{"clean setup (control)", "echo ok\n", "completed", ""},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				w, planPath := offlineCodex(t, codexSignedInStatus, goodStream)
 				w.writeFile("evals/setup.sh", tc.script, 0o600)
 				w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "setup": "setup.sh",`, 1))
-				res := w.runAnswering("y\n", "--json", "1", "run", planPath)
-				if res.exit != tc.wantExit {
-					t.Fatalf("exit %d, want %d\n%s%s", res.exit, tc.wantExit, res.stdout, res.stderr)
-				}
-				r := decodeResult(t, res.stdout)
-				tr := r.onlyTrial(t)
-				saved := readSavedResult(t, r.Folder).onlyTrial(t)
-				if tr.Status != tc.wantStatus || tr.Setup != 1 || saved.Setup != 1 {
-					t.Fatalf("trial = %+v, saved = %+v", tr, saved)
-				}
+				tr := checkBuiltInSetup(t, w.sandbox, planPath, tc.wantStatus, true)
 				if tc.wantProblem != "" && !strings.Contains(tr.Problem, tc.wantProblem) {
 					t.Errorf("problem %q missing %q", tr.Problem, tc.wantProblem)
 				}
-				assertAttemptPtr(t, "trial.Attempt", tr.Attempt, tc.wantAttempt)
-				assertAttemptPtr(t, "saved.Attempt", saved.Attempt, tc.wantAttempt)
-				assertPromptCount(t, filepath.Join(w.bin, "prompts"), tc.wantPrompts)
-				setups := readJSONLines[setupLogRecord](t, filepath.Join(r.Folder, "setups.jsonl"))
-				launches := readJSONLines[launchLogRecord](t, filepath.Join(r.Folder, "launches.jsonl"))
-				grades := readJSONLines[gradeLogRecord](t, filepath.Join(r.Folder, "grades.jsonl"))
-				if len(setups) != 2 || setups[0].Phase != "starting" || setups[1].Phase != "finished" {
-					t.Fatalf("setups = %+v", setups)
-				}
-				if tc.wantAttempt == nil {
-					if setups[1].Problem == "" || len(launches) != 0 || grades[0].Attempt != nil {
-						t.Errorf("setups=%+v launches=%+v grades=%+v", setups, launches, grades)
-					}
-					if _, err := os.Lstat(filepath.Join(r.Folder, "attempts")); !errors.Is(err, os.ErrNotExist) {
-						t.Errorf("attempts exists: %v", err)
-					}
-				} else {
-					if setups[1].Problem != "" || len(launches) != 2 || launches[0].Setup != 1 || launches[0].Attempt != 1 {
-						t.Errorf("setups=%+v launches=%+v", setups, launches)
-					}
-					assertAttemptPtr(t, "grades[0].Attempt", grades[0].Attempt, tc.wantAttempt)
-				}
-				if _, err := os.Stat(filepath.Join(r.Folder, "setups/1/setup-output")); err != nil {
-					t.Errorf("setups/1/setup-output missing: %v", err)
-				}
-				assertPrivateTree(t, w.env["EVALSPAN_HOME"])
 			})
 		}
 	})
@@ -308,55 +292,17 @@ func TestBuiltInSetupFailuresDoNotConsumeAnAttempt(t *testing.T) {
 	t.Run("codex sign-in check after preview", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
-			name        string
-			status      string
-			wantExit    int
-			wantStatus  string
-			wantAttempt *int
-			wantPrompts int
+			name       string
+			status     string
+			wantStatus string
 		}{
-			{"sign-in fails after preview", `if [ -f "$log/previewed" ]; then echo "Not logged in" >&2; exit 1; else touch "$log/previewed"; ` + codexSignedInStatus + `; fi`, 3, "setup error", nil, 0},
-			{"sign-in stays valid (control)", codexSignedInStatus, 0, "completed", new(1), 1},
+			{"sign-in fails after preview", `if [ -f "$log/previewed" ]; then echo "Not logged in" >&2; exit 1; else touch "$log/previewed"; ` + codexSignedInStatus + `; fi`, "setup error"},
+			{"sign-in stays valid (control)", codexSignedInStatus, "completed"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				w, planPath := offlineCodex(t, tc.status, goodStream)
-				res := w.runAnswering("y\n", "--json", "1", "run", planPath)
-				if res.exit != tc.wantExit {
-					t.Fatalf("exit %d, want %d\n%s%s", res.exit, tc.wantExit, res.stdout, res.stderr)
-				}
-				r := decodeResult(t, res.stdout)
-				tr := r.onlyTrial(t)
-				saved := readSavedResult(t, r.Folder).onlyTrial(t)
-				if tr.Status != tc.wantStatus || tr.Setup != 1 || saved.Setup != 1 {
-					t.Fatalf("trial = %+v, saved = %+v", tr, saved)
-				}
-				assertAttemptPtr(t, "trial.Attempt", tr.Attempt, tc.wantAttempt)
-				assertAttemptPtr(t, "saved.Attempt", saved.Attempt, tc.wantAttempt)
-				assertPromptCount(t, filepath.Join(w.bin, "prompts"), tc.wantPrompts)
-				setups := readJSONLines[setupLogRecord](t, filepath.Join(r.Folder, "setups.jsonl"))
-				launches := readJSONLines[launchLogRecord](t, filepath.Join(r.Folder, "launches.jsonl"))
-				grades := readJSONLines[gradeLogRecord](t, filepath.Join(r.Folder, "grades.jsonl"))
-				if len(setups) != 2 || setups[0].Phase != "starting" || setups[1].Phase != "finished" {
-					t.Fatalf("setups = %+v", setups)
-				}
-				if tc.wantAttempt == nil {
-					if tr.Problem == "" || setups[1].Problem == "" || len(launches) != 0 || grades[0].Attempt != nil {
-						t.Errorf("problem=%q setups=%+v launches=%+v grades=%+v", tr.Problem, setups, launches, grades)
-					}
-					if _, err := os.Lstat(filepath.Join(r.Folder, "attempts")); !errors.Is(err, os.ErrNotExist) {
-						t.Errorf("attempts exists: %v", err)
-					}
-				} else {
-					if setups[1].Problem != "" || len(launches) != 2 || launches[0].Setup != 1 || launches[0].Attempt != 1 {
-						t.Errorf("setups=%+v launches=%+v", setups, launches)
-					}
-					assertAttemptPtr(t, "grades[0].Attempt", grades[0].Attempt, tc.wantAttempt)
-				}
-				if _, err := os.Lstat(filepath.Join(r.Folder, "setups")); !errors.Is(err, os.ErrNotExist) {
-					t.Errorf("setups/ dir exists without setup script: %v", err)
-				}
-				assertPrivateTree(t, w.env["EVALSPAN_HOME"])
+				checkBuiltInSetup(t, w.sandbox, planPath, tc.wantStatus, false)
 			})
 		}
 	})
@@ -364,15 +310,12 @@ func TestBuiltInSetupFailuresDoNotConsumeAnAttempt(t *testing.T) {
 	t.Run("claude launch check", func(t *testing.T) {
 		t.Parallel()
 		for _, tc := range []struct {
-			name        string
-			breakCheck  bool
-			wantExit    int
-			wantStatus  string
-			wantAttempt *int
-			wantPrompts int
+			name       string
+			breakCheck bool
+			wantStatus string
 		}{
-			{"launch check fails", true, 3, "setup error", nil, 0},
-			{"launch check passes (control)", false, 0, "completed", new(1), 1},
+			{"launch check fails", true, "setup error"},
+			{"launch check passes (control)", false, "completed"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -392,42 +335,10 @@ auth) `+signedIn+` ;;
 esac
 `, 0o700)
 				}
-				res := w.runAnswering("y\n", "--json", "1", "run", planPath)
-				if res.exit != tc.wantExit {
-					t.Fatalf("exit %d, want %d\n%s%s", res.exit, tc.wantExit, res.stdout, res.stderr)
+				tr := checkBuiltInSetup(t, w.sandbox, planPath, tc.wantStatus, false)
+				if tc.breakCheck && !strings.Contains(tr.Problem, "launch check") {
+					t.Errorf("expected a launch check problem, got %q", tr.Problem)
 				}
-				r := decodeResult(t, res.stdout)
-				tr := r.onlyTrial(t)
-				saved := readSavedResult(t, r.Folder).onlyTrial(t)
-				if tr.Status != tc.wantStatus || tr.Setup != 1 || saved.Setup != 1 {
-					t.Fatalf("trial = %+v, saved = %+v", tr, saved)
-				}
-				assertAttemptPtr(t, "trial.Attempt", tr.Attempt, tc.wantAttempt)
-				assertAttemptPtr(t, "saved.Attempt", saved.Attempt, tc.wantAttempt)
-				assertPromptCount(t, filepath.Join(w.bin, "prompts"), tc.wantPrompts)
-				setups := readJSONLines[setupLogRecord](t, filepath.Join(r.Folder, "setups.jsonl"))
-				launches := readJSONLines[launchLogRecord](t, filepath.Join(r.Folder, "launches.jsonl"))
-				grades := readJSONLines[gradeLogRecord](t, filepath.Join(r.Folder, "grades.jsonl"))
-				if len(setups) != 2 || setups[0].Phase != "starting" || setups[1].Phase != "finished" {
-					t.Fatalf("setups = %+v", setups)
-				}
-				if tc.wantAttempt == nil {
-					if !strings.Contains(tr.Problem, "launch check") || setups[1].Problem == "" || len(launches) != 0 || grades[0].Attempt != nil {
-						t.Errorf("problem=%q setups=%+v launches=%+v grades=%+v", tr.Problem, setups, launches, grades)
-					}
-					if _, err := os.Lstat(filepath.Join(r.Folder, "attempts")); !errors.Is(err, os.ErrNotExist) {
-						t.Errorf("attempts exists: %v", err)
-					}
-				} else {
-					if setups[1].Problem != "" || len(launches) != 2 || launches[0].Setup != 1 || launches[0].Attempt != 1 {
-						t.Errorf("setups=%+v launches=%+v", setups, launches)
-					}
-					assertAttemptPtr(t, "grades[0].Attempt", grades[0].Attempt, tc.wantAttempt)
-				}
-				if _, err := os.Lstat(filepath.Join(r.Folder, "setups")); !errors.Is(err, os.ErrNotExist) {
-					t.Errorf("setups/ dir exists without setup script: %v", err)
-				}
-				assertPrivateTree(t, w.env["EVALSPAN_HOME"])
 			})
 		}
 	})
@@ -468,11 +379,11 @@ func TestMultiTrialSetupFailureDoesNotShiftAttemptNumbers(t *testing.T) {
 			if trials[0].Setup != 1 || trials[0].Status != tc.wantFirstSt {
 				t.Errorf("trial 1 = %+v", trials[0])
 			}
-			assertAttemptPtr(t, "trial[0].Attempt", trials[0].Attempt, tc.wantFirstAtt)
+			assertAttempt(t, "trial[0].Attempt", trials[0].Attempt, tc.wantFirstAtt)
 			if trials[1].Setup != 2 || trials[1].Status != "completed" {
 				t.Errorf("trial 2 = %+v", trials[1])
 			}
-			assertAttemptPtr(t, "trial[1].Attempt", trials[1].Attempt, new(tc.wantSecAtt))
+			assertAttempt(t, "trial[1].Attempt", trials[1].Attempt, new(tc.wantSecAtt))
 
 			setups := readJSONLines[setupLogRecord](t, filepath.Join(r.Folder, "setups.jsonl"))
 			if len(setups) != 4 || setups[0].Setup != 1 || setups[1].Setup != 1 || setups[2].Setup != 2 || setups[3].Setup != 2 {
@@ -507,8 +418,8 @@ func TestMultiTrialSetupFailureDoesNotShiftAttemptNumbers(t *testing.T) {
 			if len(grades) != 2 {
 				t.Fatalf("grades = %+v", grades)
 			}
-			assertAttemptPtr(t, "grades[0].Attempt", grades[0].Attempt, tc.wantFirstAtt)
-			assertAttemptPtr(t, "grades[1].Attempt", grades[1].Attempt, new(tc.wantSecAtt))
+			assertAttempt(t, "grades[0].Attempt", grades[0].Attempt, tc.wantFirstAtt)
+			assertAttempt(t, "grades[1].Attempt", grades[1].Attempt, new(tc.wantSecAtt))
 
 			if _, err := os.Stat(filepath.Join(r.Folder, "setups/1/setup-output")); err != nil {
 				t.Errorf("setups/1/setup-output missing: %v", err)
@@ -624,25 +535,25 @@ func TestSetupOutputSavedUnderSetupsFolderWithPrivatePermissions(t *testing.T) {
 					t.Fatalf("exit %d, launches %d\n%s", res.exit, replay.runs(), res.stdout)
 				}
 				trials := r.Evaluations[0].Trials
-				savedTrials := readSavedResult(t, r.Folder).Evaluations[0].Trials
+				savedTrials := s.showResult(r.Batch).Evaluations[0].Trials
 				if len(trials) != 2 || len(savedTrials) != 2 {
 					t.Fatalf("trials = %+v", trials)
 				}
-				if trials[0].Setup != 1 || trials[0].Attempt != nil || trials[1].Setup != 2 || trials[1].Status != tc.wantStatus || savedTrials[1].Setup != 2 {
+				if trials[0].Setup != 1 || string(trials[0].Attempt) != "null" || trials[1].Setup != 2 || trials[1].Status != tc.wantStatus || savedTrials[1].Setup != 2 {
 					t.Fatalf("trials = %+v, saved = %+v", trials, savedTrials)
 				}
-				assertAttemptPtr(t, "trials[1].Attempt", trials[1].Attempt, tc.wantAttempt)
-				assertAttemptPtr(t, "savedTrials[1].Attempt", savedTrials[1].Attempt, tc.wantAttempt)
+				assertAttempt(t, "trials[1].Attempt", trials[1].Attempt, tc.wantAttempt)
+				assertAttempt(t, "savedTrials[1].Attempt", savedTrials[1].Attempt, tc.wantAttempt)
 				setups := readJSONLines[setupLogRecord](t, filepath.Join(r.Folder, "setups.jsonl"))
 				if len(setups) != 4 || setups[2].Setup != 2 || setups[2].Phase != "starting" || setups[3].Setup != 2 || setups[3].Phase != "finished" {
 					t.Fatalf("setups.jsonl = %+v", setups)
 				}
 				launches := readJSONLines[launchLogRecord](t, filepath.Join(r.Folder, "launches.jsonl"))
 				grades := readJSONLines[gradeLogRecord](t, filepath.Join(r.Folder, "grades.jsonl"))
-				if len(grades) != 2 || grades[0].Attempt != nil {
+				if len(grades) != 2 || string(grades[0].Attempt) != "null" {
 					t.Fatalf("grades.jsonl = %+v", grades)
 				}
-				assertAttemptPtr(t, "grades[1].Attempt", grades[1].Attempt, tc.wantAttempt)
+				assertAttempt(t, "grades[1].Attempt", grades[1].Attempt, tc.wantAttempt)
 				if tc.removeInput {
 					if !strings.Contains(trials[1].Problem, "fixtures/notes.txt") || !strings.Contains(setups[3].Problem, "fixtures/notes.txt") {
 						t.Errorf("problem missing fixtures/notes.txt: trial=%q setup=%q", trials[1].Problem, setups[3].Problem)
@@ -715,15 +626,15 @@ func TestAdapterStartOrRegistrationFailureStillCountsAsAttempt(t *testing.T) {
 
 			r, res := runConfirmed(t, s, planPath)
 			tr := r.onlyTrial(t)
-			saved := readSavedResult(t, r.Folder).onlyTrial(t)
+			saved := s.showResult(r.Batch).onlyTrial(t)
 			if res.exit != 3 || tr.Status != tc.wantStatus || tr.Setup != 1 || saved.Setup != 1 {
 				t.Fatalf("exit %d, trial %+v, saved %+v", res.exit, tr, saved)
 			}
 			if !strings.Contains(tr.Problem, tc.wantProblem) {
 				t.Errorf("problem %q missing %q", tr.Problem, tc.wantProblem)
 			}
-			assertAttemptPtr(t, "trial.Attempt", tr.Attempt, tc.wantAttempt)
-			assertAttemptPtr(t, "saved.Attempt", saved.Attempt, tc.wantAttempt)
+			assertAttempt(t, "trial.Attempt", tr.Attempt, tc.wantAttempt)
+			assertAttempt(t, "saved.Attempt", saved.Attempt, tc.wantAttempt)
 			if replay.runs() != 0 {
 				t.Errorf("replay ran %d times, want 0", replay.runs())
 			}
@@ -734,6 +645,10 @@ func TestAdapterStartOrRegistrationFailureStillCountsAsAttempt(t *testing.T) {
 			if len(setups) != 2 || setups[0].Phase != "starting" || setups[1].Phase != "finished" {
 				t.Fatalf("setups = %+v", setups)
 			}
+			if len(grades) != 1 {
+				t.Fatalf("grades = %+v", grades)
+			}
+			assertAttempt(t, "grades[0].Attempt", grades[0].Attempt, tc.wantAttempt)
 			if tc.wantAttempt != nil {
 				if setups[1].Problem != "" {
 					t.Errorf("setup succeeded yet finished record has problem %q", setups[1].Problem)
@@ -744,9 +659,8 @@ func TestAdapterStartOrRegistrationFailureStillCountsAsAttempt(t *testing.T) {
 				if _, err := os.Stat(filepath.Join(r.Folder, "attempts/1")); err != nil {
 					t.Errorf("attempts/1 missing: %v", err)
 				}
-				assertAttemptPtr(t, "grades[0].Attempt", grades[0].Attempt, tc.wantAttempt)
 			} else {
-				if setups[1].Problem == "" || len(launches) != 0 || grades[0].Attempt != nil {
+				if setups[1].Problem == "" || len(launches) != 0 {
 					t.Errorf("control setups=%+v launches=%+v grades=%+v", setups, launches, grades)
 				}
 				if _, err := os.Lstat(filepath.Join(r.Folder, "attempts")); !errors.Is(err, os.ErrNotExist) {
@@ -777,8 +691,8 @@ func TestShowValidatesSetupAndNullableAttemptInResult(t *testing.T) {
 		t.Fatalf("show valid mixed batch: exit %d\n%s", shown.exit, shown.stdout)
 	}
 	shownRes := decodeResult(t, shown.stdout)
-	if shownRes.Evaluations[0].Trials[0].Setup != 1 || shownRes.Evaluations[0].Trials[0].Attempt != nil ||
-		shownRes.Evaluations[0].Trials[1].Setup != 2 || shownRes.Evaluations[0].Trials[1].Attempt == nil || *shownRes.Evaluations[0].Trials[1].Attempt != 1 {
+	if shownRes.Evaluations[0].Trials[0].Setup != 1 || string(shownRes.Evaluations[0].Trials[0].Attempt) != "null" ||
+		shownRes.Evaluations[0].Trials[1].Setup != 2 || string(shownRes.Evaluations[0].Trials[1].Attempt) != "1" {
 		t.Fatalf("shown trials = %+v", shownRes.Evaluations[0].Trials)
 	}
 	if plain := s.run("show", r.Batch); plain.exit != 0 || !strings.Contains(plain.stdout, "trial: setup error") || !strings.Contains(plain.stdout, "trial: completed") {
@@ -908,7 +822,7 @@ func TestMultiTargetSetupAndAttemptSequencingAndValidation(t *testing.T) {
 				if tr.Setup != i+1 {
 					t.Errorf("trial[%d].Setup = %d, want %d", i, tr.Setup, i+1)
 				}
-				assertAttemptPtr(t, "trial.Attempt", tr.Attempt, tc.wantAttempts[i])
+				assertAttempt(t, "trial.Attempt", tr.Attempt, tc.wantAttempts[i])
 			}
 
 			setups := readJSONLines[setupLogRecord](t, filepath.Join(r.Folder, "setups.jsonl"))
@@ -924,7 +838,7 @@ func TestMultiTargetSetupAndAttemptSequencingAndValidation(t *testing.T) {
 				t.Fatalf("grades.jsonl = %+v", grades)
 			}
 			for i, want := range tc.wantAttempts {
-				assertAttemptPtr(t, "grades.Attempt", grades[i].Attempt, want)
+				assertAttempt(t, "grades.Attempt", grades[i].Attempt, want)
 			}
 			if tc.wantLaunches == 2 {
 				if launches[0].Setup != 2 || launches[0].Attempt != 1 || launches[2].Setup != 4 || launches[2].Attempt != 2 {

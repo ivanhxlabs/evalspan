@@ -658,8 +658,11 @@ func (r *Result) validate(id string, folder *home.Folder) error {
 			if !ok {
 				return fmt.Errorf("invalid case %q at trial %d", t.Case, recorded)
 			}
-			if t.Asked == "" || t.Trial != trials[t.Case] || t.Setup != recorded || len(t.Findings) == 0 {
+			if t.Asked == "" || t.Trial != trials[t.Case] || len(t.Findings) == 0 {
 				return fmt.Errorf("invalid trial at trial %d", recorded)
+			}
+			if t.Setup != recorded {
+				return fmt.Errorf("invalid setup %d at trial %d (expected %d)", t.Setup, recorded, recorded)
 			}
 			if t.Status == SetupError {
 				if t.Attempt != nil {

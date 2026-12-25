@@ -131,23 +131,23 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		return t, err
 	}
 
-	folders, err := trial.Build(l.Case, o.getenv)
-	if err != nil {
-		return o.setupFailed(t, setupRec, l, err, nil)
-	}
-	defer func() {
-		if cleanupErr := folders.Remove(); cleanupErr != nil {
-			if result.Problem != "" {
-				cleanupErr = fmt.Errorf("%s; %w", result.Problem, cleanupErr)
+	var setupOutput trial.SetupOutput
+	folders, setupErr := trial.Build(l.Case, o.getenv)
+	if setupErr == nil {
+		defer func() {
+			if cleanupErr := folders.Remove(); cleanupErr != nil {
+				if result.Problem != "" {
+					cleanupErr = fmt.Errorf("%s; %w", result.Problem, cleanupErr)
+				}
+				err = errors.Join(err, cleanupErr)
 			}
-			err = errors.Join(err, cleanupErr)
-		}
-	}()
-	setupOutput, setupErr := folders.RunSetup(parent, l.Case.Setup, o.getenv)
+		}()
+		setupOutput, setupErr = folders.RunSetup(parent, l.Case.Setup, o.getenv)
+	}
 	var notes []string
 	if l.Case.Setup != nil {
 		if err := o.writeSetupOutput(k, setupOutput.Bytes); err != nil {
-			return t, err
+			return t, errors.Join(err, setupErr)
 		}
 	}
 	if setupOutput.Truncated {
@@ -164,13 +164,13 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	}
 
 	var prep *PreparedBuiltIn
-	var prepClosed bool
 	closePrep := func() error {
-		if prep == nil || prepClosed {
+		if prep == nil {
 			return nil
 		}
-		prepClosed = true
-		return prep.Close()
+		p := prep
+		prep = nil
+		return p.Close()
 	}
 	defer func() {
 		if cerr := closePrep(); cerr != nil {
@@ -181,7 +181,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		var prepErr error
 		prep, prepErr = l.BuiltIn(parent, l.Case, folders)
 		if err := parent.Err(); err != nil {
-			return t, errors.Join(err, prepErr, closePrep())
+			return t, errors.Join(err, prepErr)
 		}
 		if prepErr != nil {
 			return o.setupFailed(t, setupRec, l, prepErr, notes)
@@ -196,14 +196,14 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		return o.setupFailed(t, setupRec, l, errors.Join(snapErr, cerr), notes)
 	}
 	if err := parent.Err(); err != nil {
-		return t, errors.Join(err, closePrep())
+		return t, err
 	}
 	setupRec.Phase = "finished"
 	if err := o.logSetup(setupRec); err != nil {
-		return t, errors.Join(err, closePrep())
+		return t, err
 	}
 	if err := parent.Err(); err != nil {
-		return t, errors.Join(err, closePrep())
+		return t, err
 	}
 
 	o.nextAttempt++
@@ -211,16 +211,16 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	t.Attempt = &n
 	record := launchRecord{Setup: k, Attempt: n, Phase: "starting", Target: l.Target.Name, Adapter: l.Target.Adapter, Case: l.Case.Ref(), Trial: l.Trial}
 	if err := o.logLaunch(record); err != nil {
-		return t, errors.Join(err, closePrep())
+		return t, err
 	}
 	dir, err := o.folder.Sub("attempts", home.CreateOrOpen)
 	if err != nil {
-		return t, errors.Join(err, closePrep())
+		return t, err
 	}
 	attempt, err := dir.Sub(strconv.Itoa(n), home.CreateNew)
 	_ = dir.Close()
 	if err != nil {
-		return t, errors.Join(err, closePrep())
+		return t, err
 	}
 	defer func() { _ = attempt.Close() }()
 

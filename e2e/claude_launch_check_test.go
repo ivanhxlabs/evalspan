@@ -114,12 +114,12 @@ func runBrokenSettings(t *testing.T, cases []brokenSetting) {
 			res, trial := w.runBuiltIn(w.plan)
 			calls := len(w.service.modelCalls())
 			if tc.problem == "" || strings.HasSuffix(tc.name, "(control)") {
-				if res.exit != 0 || trial.Status != "completed" || calls != 1 || trial.Setup != 1 || trial.Attempt == nil || *trial.Attempt != 1 {
+				if res.exit != 0 || trial.Status != "completed" || calls != 1 || trial.Setup != 1 || string(trial.Attempt) != "1" {
 					t.Fatalf("control: exit %d, %d model calls, trial %+v", res.exit, calls, trial)
 				}
 				return
 			}
-			if res.exit != 3 || trial.Status != "setup error" || trial.Setup != 1 || trial.Attempt != nil || !strings.Contains(trial.Problem, "launch check failed") || !strings.Contains(trial.Problem, tc.problem) {
+			if res.exit != 3 || trial.Status != "setup error" || trial.Setup != 1 || string(trial.Attempt) != "null" || !strings.Contains(trial.Problem, "launch check failed") || !strings.Contains(trial.Problem, tc.problem) {
 				t.Fatalf("exit %d, trial %+v", res.exit, trial)
 			}
 			if calls != 0 {

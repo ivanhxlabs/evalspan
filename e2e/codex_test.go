@@ -320,7 +320,7 @@ func TestASimultaneousCodexRefreshLeavesTheMaintainerSignedIn(t *testing.T) {
 	planPath := w.writePlan("plan.json", codexPlan(w.writeSuite("evals/geo.json", claudeSuite), ""))
 	var ownOK bool
 	var released, ownStarted, ownEnded time.Time
-	res := w.answerProgram("y\n", func(ctx context.Context) error {
+	res := w.answerProgram("y\n", func(ctx context.Context, _ *os.Process) error {
 		for {
 			if _, err := os.Stat(spy + ".ready"); err == nil {
 				break
