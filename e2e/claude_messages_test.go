@@ -101,16 +101,8 @@ cat >/dev/null
 
 func newFakeClaudeStreamSandbox(t *testing.T, lines ...string) *sandbox {
 	t.Helper()
-	s := newFakeClaudeSandbox(t, "")
-	streamPath := s.writeFile("stream.jsonl", strings.Join(lines, "\n")+"\n", 0o600)
-	s.writeFile("bin/claude", `#!/bin/sh
-set -eu
-case "$1" in
---version) echo '2.1.352 (Claude Code)'; exit 0 ;;
-esac
-cat >/dev/null
-cat '`+streamPath+`'
-`, 0o700)
+	s := newFakeClaudeSandbox(t, `cat "${0%/*}/stream.jsonl"`)
+	s.writeFile("bin/stream.jsonl", strings.Join(lines, "\n")+"\n", 0o600)
 	return s
 }
 
@@ -547,6 +539,84 @@ func TestClaudeCodeCallerMessagesReconciliation(t *testing.T) {
 	})
 }
 
+func TestClaudeCodeCallerMessagesAfterResult(t *testing.T) {
+	t.Parallel()
+	const reply = `{"type":"assistant","message":{"content":[{"type":"text","text":"Port Amsel"}]}}`
+	const result = `{"type":"result","is_error":false,"result":"Port Amsel"}`
+	const user = `{"type":"user","message":{"content":"Continue"}}`
+	const delegated = `{"type":"user","parent_tool_use_id":"agent","message":{"content":"Continue"}}`
+	for _, next := range []string{user, `{"type":"assistant","message":{"content":[{"type":"tool_use"}]}}`} {
+		tr := translateClaudeStream(t, reply, result, next)
+		if tr.out.exit != 0 || tr.end == nil || tr.end.Status != "failed" || tr.end.Captured ||
+			!reflect.DeepEqual(tr.messages, []wireMessage{{Agent: "caller", Text: "Port Amsel"}}) {
+			t.Errorf("after %s: exit %d end=%+v messages=%+v", next, tr.out.exit, tr.end, tr.messages)
+		}
+	}
+	run, _, trial := runAndShowClaudeStream(t, reply, result, user)
+	if run.exit != 3 || trial.Status != "incomplete" || trial.Answer != nil || trial.Events["message"] != 1 || trial.Findings[0].Outcome != "inconclusive" {
+		t.Fatalf("unfinished caller turn: exit %d trial=%+v", run.exit, trial)
+	}
+	run, _, trial = runAndShowClaudeStream(t, reply, result, delegated)
+	if run.exit != 0 || trial.Status != "completed" || trial.Answer == nil || *trial.Answer != "Port Amsel" || trial.Events["message"] != 1 || trial.Findings[0].Outcome != "passed" {
+		t.Fatalf("delegated control: exit %d trial=%+v", run.exit, trial)
+	}
+}
+
+func TestClaudeCodeCallerMessagesInlineTool(t *testing.T) {
+	t.Parallel()
+	const first = `{"type":"text","text":"Checking "}`
+	const last = `{"type":"text","text":"file."}`
+	const tool = `{"type":"tool_use"}`
+	const result = `{"type":"result","is_error":false,"result":"Port Amsel"}`
+	reply := func(blocks ...string) string {
+		return `{"type":"assistant","message":{"id":"shared","content":[` + strings.Join(blocks, ",") + `]}}`
+	}
+	want := []wireMessage{{Agent: "caller", Text: "Checking file."}, {Agent: "caller", Text: "Port Amsel", Final: true}}
+	for _, stream := range [][]string{
+		{reply(first, last, tool), result},
+		{reply(first), reply(last, tool), result},
+		{reply(first), reply(last), reply(tool), result},
+	} {
+		tr := translateClaudeStream(t, stream...)
+		if tr.out.exit != 0 || tr.end == nil || tr.end.Status != "completed" || !reflect.DeepEqual(tr.messages, want) {
+			t.Errorf("%v: exit %d end=%+v messages=%+v", stream, tr.out.exit, tr.end, tr.messages)
+		}
+	}
+	separate := translateClaudeStream(t, reply(first), reply(tool, last, tool), result)
+	wantSeparate := []wireMessage{{Agent: "caller", Text: "Checking "}, {Agent: "caller", Text: "file."}, want[1]}
+	if separate.out.exit != 0 || !reflect.DeepEqual(separate.messages, wantSeparate) {
+		t.Fatalf("intervening tool: exit %d messages=%+v", separate.out.exit, separate.messages)
+	}
+}
+
+func TestClaudeCodeCallerMessagesTurnValidation(t *testing.T) {
+	t.Parallel()
+	const draft = `{"type":"assistant","message":{"content":[{"type":"text","text":"Draft"}]}}`
+	const result = `{"type":"result","is_error":false,"result":"Port Amsel"}`
+	for _, tc := range []struct{ record, field string }{
+		{`{"type":"user","message":42}`, "message"},
+		{`{"type":"user","message":null}`, "message"},
+		{`{"type":"user","message":{"model":42}}`, "message.model"},
+		{`{"type":"user","message":{},"subtype":42}`, "subtype"},
+		{`{"type":"system","parent_tool_use_id":42}`, "parent_tool_use_id"},
+		{`{"type":"assistant","parent_tool_use_id":"delegated","message":42}`, "message"},
+	} {
+		tr := translateClaudeStream(t, draft, tc.record, result)
+		if tr.out.exit != 0 || tr.end == nil || tr.end.Status != "failed" || tr.end.Captured || !strings.Contains(tr.end.Reason, tc.field) ||
+			!reflect.DeepEqual(tr.messages, []wireMessage{{Agent: "caller", Text: "Draft"}}) {
+			t.Errorf("%s: exit %d end=%+v messages=%+v", tc.record, tr.out.exit, tr.end, tr.messages)
+		}
+	}
+	run, _, trial := runAndShowClaudeStream(t, draft, `{"type":"user","message":42}`, result)
+	if run.exit != 3 || trial.Status != "incomplete" || trial.Answer != nil || trial.Events["message"] != 1 || trial.Findings[0].Outcome != "inconclusive" {
+		t.Fatalf("malformed turn: exit %d trial=%+v", run.exit, trial)
+	}
+	run, _, trial = runAndShowClaudeStream(t, draft, `{"type":"user","message":{"content":"Continue"}}`, result)
+	if run.exit != 0 || trial.Status != "completed" || trial.Answer == nil || *trial.Answer != "Port Amsel" || trial.Events["message"] != 2 || trial.Findings[0].Outcome != "passed" {
+		t.Fatalf("valid turn: exit %d trial=%+v", run.exit, trial)
+	}
+}
+
 func TestClaudeCodeCallerMessagesStrictContentDecoding(t *testing.T) {
 	t.Parallel()
 
@@ -682,21 +752,13 @@ func TestClaudeCodeCallerMessagesFailureStopAndCutOff(t *testing.T) {
 
 	t.Run("stop-sigterm-emits-seen-text-non-final", func(t *testing.T) {
 		t.Parallel()
-		s := newFakeClaudeSandbox(t, "")
-		readyFile := filepath.Join(s.dir, "emitted")
-		s.writeFile("bin/claude", `#!/bin/sh
-set -eu
-case "$1" in
---version) echo '2.1.352 (Claude Code)'; exit 0 ;;
-esac
-cat >/dev/null
-echo '{"type":"assistant","parent_tool_use_id":null,"message":{"model":"claude-veloria-1","content":[{"type":"text","text":"Working before stop."}]}}'
-touch '`+readyFile+`'
+		s := newFakeClaudeSandbox(t, `echo '{"type":"assistant","parent_tool_use_id":null,"message":{"model":"claude-veloria-1","content":[{"type":"text","text":"Working before stop."}]}}'
+touch "${0%/*}/emitted"
 trap 'kill "$pid" 2>/dev/null || true; exit 0' TERM
 sleep 15 &
 pid=$!
-wait
-`, 0o700)
+wait`)
+		readyFile := filepath.Join(s.dir, "bin", "emitted")
 		workDir := filepath.Join(s.dir, "work")
 		homeDir := filepath.Join(s.dir, "home")
 		for _, d := range []string{workDir, homeDir} {
@@ -786,6 +848,92 @@ wait`)
 			t.Fatalf("completing control: exit %d end=%+v msgs=%+v", tr.out.exit, tr.end, tr.messages)
 		}
 	})
+}
+
+func TestClaudeCodeCallerMessagesFieldErrors(t *testing.T) {
+	t.Parallel()
+	const start = `{"type":"result","is_error":false,`
+	for _, tc := range []struct{ line, path string }{
+		{`{"type":"assistant","message":{"id":42}}`, "message.id"},
+		{start + `"result":42}`, "result.result"},
+		{start + `"terminal_reason":42}`, "terminal_reason"},
+		{start + `"modelUsage":{"model":{"costBasis":42}}}`, "modelUsage.model.costBasis"},
+		{start + `"usage":{"input_tokens":"xyz"}}`, "usage.input_tokens"},
+		{start + `"usage":{"output_tokens":"xyz"}}`, "usage.output_tokens"},
+		{start + `"usage":{"cache_creation_input_tokens":"xyz"}}`, "usage.cache_creation_input_tokens"},
+		{start + `"usage":{"cache_read_input_tokens":"xyz"}}`, "usage.cache_read_input_tokens"},
+	} {
+		tr := translateClaudeStream(t, tc.line)
+		if tr.out.exit != 0 || tr.end == nil || tr.end.Status != "failed" || tr.end.Captured || !strings.Contains(tr.end.Reason, tc.path) || len(tr.messages) != 0 {
+			t.Errorf("want failure naming %s: exit %d end=%+v messages=%+v", tc.path, tr.out.exit, tr.end, tr.messages)
+		}
+	}
+	tr := translateClaudeStream(t, start+`"result":"Port Amsel","terminal_reason":"completed","modelUsage":{"model":{"costBasis":"estimate"}},"usage":{"input_tokens":1,"output_tokens":2,"cache_creation_input_tokens":3,"cache_read_input_tokens":4}}`)
+	if tr.out.exit != 0 || tr.end == nil || tr.end.Status != "completed" || !reflect.DeepEqual(tr.messages, []wireMessage{{Agent: "caller", Text: "Port Amsel", Final: true}}) {
+		t.Fatalf("valid fields: exit %d end=%+v messages=%+v", tr.out.exit, tr.end, tr.messages)
+	}
+}
+
+func TestClaudeCodeCallerMessagesSizeLimit(t *testing.T) {
+	const lineLimit = 64 << 20
+	const overhead = len(`{"agent":"caller","final":false,"text":"","type":"message"}`) + 1
+	const budget = lineLimit - overhead
+	fragment := func(text string) string {
+		return `{"type":"assistant","message":{"id":"shared","content":[{"type":"text","text":"` + text + `"}]}}`
+	}
+	const result = `{"type":"result","is_error":false,"result":"Port Amsel"}`
+	const tool = `{"type":"assistant","message":{"id":"shared","content":[{"type":"tool_use"}]}}`
+	const half = budget / 12
+	first := fragment(strings.Repeat("<", half))
+	last := strings.Repeat("&", half) + strings.Repeat("x", budget%12)
+	for _, extra := range []string{"", "x"} {
+		tr := translateClaudeStream(t, first, fragment(last+extra), tool, result)
+		if tr.out.exit != 0 || tr.end == nil {
+			t.Fatalf("translate: exit %d stderr=%q", tr.out.exit, tr.out.stderr)
+		}
+		if extra == "" {
+			if tr.end.Status != "completed" || len(tr.messages) != 2 || tr.messages[0].Final || len(tr.messages[0].Text) != half*2+budget%12 ||
+				!tr.messages[1].Final || tr.messages[1].Text != "Port Amsel" {
+				t.Fatalf("at limit: end=%+v message count=%d", tr.end, len(tr.messages))
+			}
+		} else if tr.end.Status != "failed" || tr.end.Captured || !strings.Contains(tr.end.Reason, "message") || len(tr.messages) != 1 ||
+			tr.messages[0].Final || len(tr.messages[0].Text) != half {
+			t.Fatalf("over limit: end=%+v message count=%d", tr.end, len(tr.messages))
+		}
+	}
+}
+
+func TestClaudeCodeCallerMessagesModelEvidence(t *testing.T) {
+	t.Parallel()
+	const first = `{"type":"assistant","message":{"model":"claude-veloria-1","content":[{"type":"text","text":"Port Amsel"}]}}`
+	const result = `{"type":"result","is_error":false,"result":"Port Amsel"}`
+	const badID = `{"type":"assistant","message":{"model":"claude-other-2","id":42}}`
+	const badText = `{"type":"assistant","message":{"model":"claude-other-2","content":[{"type":"text","text":42}]}}`
+	for _, tc := range []struct {
+		name, status, model string
+		lines               []string
+	}{
+		{"conflict-before-invalid-id", "adapter error", "", []string{first, badID, result}},
+		{"same-model-invalid-id", "incomplete", "claude-veloria-1", []string{first, strings.Replace(badID, "claude-other-2", "claude-veloria-1", 1), result}},
+		{"synthetic-invalid-id", "completed", "claude-veloria-1", []string{first, strings.Replace(badID, "claude-other-2", "<synthetic>", 1), result}},
+		{"wrong-model-invalid-text", "set aside", "claude-other-2", []string{badText, result}},
+		{"planned-model-invalid-text", "incomplete", "claude-veloria-1", []string{strings.Replace(badText, "claude-other-2", "claude-veloria-1", 1), result}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			run, _, trial := runAndShowClaudeStream(t, tc.lines...)
+			if trial.Status != tc.status || (tc.model == "") != (trial.ReportedModel == nil) || trial.ReportedModel != nil && *trial.ReportedModel != tc.model {
+				t.Fatalf("want %s with model %q, got %+v", tc.status, tc.model, trial)
+			}
+			if tc.status == "completed" {
+				if run.exit != 0 || trial.Answer == nil || *trial.Answer != "Port Amsel" || trial.Events["message"] != 1 {
+					t.Fatalf("synthetic control: exit %d trial=%+v", run.exit, trial)
+				}
+			} else if run.exit != 3 || trial.Answer != nil {
+				t.Fatalf("malformed reply: exit %d trial=%+v", run.exit, trial)
+			}
+		})
+	}
 }
 
 func TestClaudeCodeCallerMessagesHardening(t *testing.T) {

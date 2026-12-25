@@ -16,7 +16,7 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
 
-const maxLine = 64 << 20
+const MaxLineBytes = 64 << 20
 
 const Caller = "caller"
 
@@ -168,7 +168,7 @@ func (e *Error) Error() string {
 func Read(r io.Reader) (Summary, error) {
 	summary := Summary{Counts: map[string]int{}}
 	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 0, 64<<10), maxLine)
+	sc.Buffer(make([]byte, 0, 64<<10), MaxLineBytes)
 	requests := map[string]bool{}
 	answerUnknown := false
 	line := 0
@@ -370,7 +370,7 @@ func Read(r io.Reader) (Summary, error) {
 	}
 	if err := sc.Err(); err != nil {
 		if errors.Is(err, bufio.ErrTooLong) {
-			return summary, &Error{Line: line + 1, Message: fmt.Sprintf("is longer than %d bytes", maxLine)}
+			return summary, &Error{Line: line + 1, Message: fmt.Sprintf("is longer than %d bytes", MaxLineBytes)}
 		}
 		return summary, &Error{Message: fmt.Sprintf("events couldn't be read: %v", err)}
 	}

@@ -1,7 +1,6 @@
 package claudecode
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,6 +9,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/ivanhxlabs/evalspan/internal/events"
 	"github.com/ivanhxlabs/evalspan/internal/harness"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 	"github.com/ivanhxlabs/evalspan/internal/usage"
@@ -32,30 +32,79 @@ type translator struct {
 	result         *streamResult
 }
 
+const (
+	maxMessageText  = events.MaxLineBytes - len(`{"agent":"caller","final":false,"text":"","type":"message"}`) - 1
+	maxMessageParts = 1 << 20
+)
+
+var errMessageTooLarge = fmt.Errorf("a Claude Code caller message exceeds the %d-byte event limit", events.MaxLineBytes)
+
+func escapedTextBytes(s string) int {
+	n := len(s)
+	for _, r := range s {
+		switch r {
+		case '"', '\\', '\b', '\f', '\n', '\r', '\t':
+			n++
+		case '<', '>', '&':
+			n += 5
+		case '\u2028', '\u2029':
+			n += 3
+		default:
+			if r < 0x20 {
+				n += 5
+			}
+		}
+	}
+	return n
+}
+
 type pendingPart struct {
-	text      string
-	separated bool
+	text     string
+	newlines int
 }
 
 type pendingMessage struct {
-	id        string
-	parts     []pendingPart
-	separated bool
+	id           string
+	parts        []pendingPart
+	separated    bool
+	escapedBytes int
+	textBytes    int
+}
+
+func (p *pendingMessage) appendText(text string) error {
+	if len(p.parts) >= maxMessageParts {
+		return fmt.Errorf("a Claude Code caller message exceeds %d fragments", maxMessageParts)
+	}
+	newlines := 0
+	if p.separated {
+		prev := p.parts[len(p.parts)-1].text
+		switch {
+		case strings.HasSuffix(prev, "\n\n") || strings.HasPrefix(text, "\n\n"):
+		case strings.HasSuffix(prev, "\n") || strings.HasPrefix(text, "\n"):
+			newlines = 1
+		default:
+			newlines = 2
+		}
+	}
+	size := escapedTextBytes(text) + 2*newlines
+	if size > maxMessageText-p.escapedBytes {
+		return errMessageTooLarge
+	}
+	p.parts = append(p.parts, pendingPart{text: text, newlines: newlines})
+	p.separated = false
+	p.escapedBytes += size
+	p.textBytes += len(text) + newlines
+	return nil
 }
 
 func (p *pendingMessage) text() string {
+	if len(p.parts) == 1 {
+		return p.parts[0].text
+	}
 	var b strings.Builder
-	for i, part := range p.parts {
-		if i > 0 && part.separated {
-			cur := b.String()
-			switch {
-			case strings.HasSuffix(cur, "\n\n") || strings.HasPrefix(part.text, "\n\n"):
-			case strings.HasSuffix(cur, "\n") || strings.HasPrefix(part.text, "\n"):
-				b.WriteByte('\n')
-			default:
-				b.WriteString("\n\n")
-			}
-		}
+	b.Grow(p.textBytes)
+	for _, part := range p.parts {
+		b.WriteString("\n\n"[:part.newlines])
 		b.WriteString(part.text)
 	}
 	return b.String()
@@ -139,12 +188,7 @@ func (t *translator) emit(v map[string]any) {
 	if t.err != nil {
 		return
 	}
-	data, err := json.Marshal(v)
-	if err != nil {
-		t.err = err
-		return
-	}
-	_, t.err = t.out.Write(append(data, '\n'))
+	t.err = json.NewEncoder(t.out).Encode(v)
 }
 
 func (t *translator) start() {
@@ -159,6 +203,19 @@ func (t *translator) emitMessage(text string, final bool) {
 	t.emit(map[string]any{"type": "message", "agent": "caller", "text": text, "final": final})
 }
 
+func (t *translator) addText(id, text string) error {
+	if id == "" || t.pendingMessage == nil || t.pendingMessage.id != id {
+		t.flushPendingMessage()
+		p := &pendingMessage{id: id}
+		if err := p.appendText(text); err != nil {
+			return err
+		}
+		t.pendingMessage = p
+		return nil
+	}
+	return t.pendingMessage.appendText(text)
+}
+
 func (t *translator) flushPendingMessage() {
 	if t.pendingMessage == nil {
 		return
@@ -171,109 +228,62 @@ func (t *translator) flushPendingMessage() {
 type assistantContent struct {
 	preTool       []string
 	trailing      string
-	hasToolUse    bool
 	hasOtherBlock bool
 }
 
-func isJSONNull(raw json.RawMessage) bool {
-	return len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
-}
-
-func decodeOptionalString(raw json.RawMessage) (*string, error) {
-	if isJSONNull(raw) {
-		return nil, nil
+func decodeField(raw json.RawMessage, path string, dst any) error {
+	if len(raw) == 0 {
+		return nil
 	}
-	var s string
-	if err := json.Unmarshal(raw, &s); err != nil {
-		return nil, err
+	if err := json.Unmarshal(raw, dst); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
 	}
-	return &s, nil
+	return nil
 }
 
 func decodeStreamResult(record map[string]json.RawMessage) (streamResult, error) {
 	var r streamResult
-	if raw, ok := record["is_error"]; ok && !isJSONNull(raw) {
-		var b bool
-		if err := json.Unmarshal(raw, &b); err != nil {
-			return r, fmt.Errorf("invalid Claude Code result: %w", err)
-		}
-		r.IsError = &b
+	if err := decodeField(record["is_error"], "is_error", &r.IsError); err != nil {
+		return r, err
 	}
 	if r.IsError == nil {
-		return r, errors.New("a Claude Code result needs a boolean is_error")
+		return r, errors.New("is_error must be a boolean")
 	}
-	if raw, ok := record["result"]; ok {
-		s, err := decodeOptionalString(raw)
-		if err != nil {
-			return r, fmt.Errorf("invalid Claude Code result: %w", err)
-		}
-		r.Result = s
-	}
-	if raw, ok := record["total_cost_usd"]; ok && !isJSONNull(raw) {
-		var cost float64
-		if err := json.Unmarshal(raw, &cost); err != nil {
-			return r, fmt.Errorf("invalid Claude Code result: %w", err)
-		}
-		r.TotalCost = &cost
-	}
-	if raw, ok := record["terminal_reason"]; ok {
-		s, err := decodeOptionalString(raw)
-		if err != nil {
-			return r, fmt.Errorf("invalid Claude Code result: %w", err)
-		}
-		if s != nil {
-			r.Terminal = *s
+	var models map[string]map[string]json.RawMessage
+	var tokens map[string]json.RawMessage
+	for _, field := range []struct {
+		key string
+		dst any
+	}{
+		{"result", &r.Result},
+		{"total_cost_usd", &r.TotalCost},
+		{"terminal_reason", &r.Terminal},
+		{"modelUsage", &models},
+		{"usage", &tokens},
+	} {
+		if err := decodeField(record[field.key], field.key, field.dst); err != nil {
+			return r, err
 		}
 	}
-	if raw, ok := record["modelUsage"]; ok && !isJSONNull(raw) {
-		var mu map[string]map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &mu); err != nil {
-			return r, fmt.Errorf("invalid Claude Code result: %w", err)
+	r.ModelUsage = make(map[string]modelUsage, len(models))
+	for model, entry := range models {
+		var usage modelUsage
+		if err := decodeField(entry["costBasis"], "modelUsage."+model+".costBasis", &usage.CostBasis); err != nil {
+			return r, err
 		}
-		r.ModelUsage = make(map[string]modelUsage, len(mu))
-		for k, entry := range mu {
-			var basis string
-			if cb, ok := entry["costBasis"]; ok {
-				s, err := decodeOptionalString(cb)
-				if err != nil {
-					return r, fmt.Errorf("invalid Claude Code result: %w", err)
-				}
-				if s != nil {
-					basis = *s
-				}
-			}
-			r.ModelUsage[k] = modelUsage{CostBasis: basis}
-		}
+		r.ModelUsage[model] = usage
 	}
-	if raw, ok := record["usage"]; ok && !isJSONNull(raw) {
-		var u map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &u); err != nil {
-			return r, fmt.Errorf("invalid Claude Code result: %w", err)
-		}
-		decodeInt := func(key string, dst **int64) error {
-			v, ok := u[key]
-			if !ok || isJSONNull(v) {
-				return nil
-			}
-			var n int64
-			if err := json.Unmarshal(v, &n); err != nil {
-				return fmt.Errorf("invalid Claude Code result: %w", err)
-			}
-			*dst = &n
-			return nil
-		}
-		for _, field := range []struct {
-			key string
-			dst **int64
-		}{
-			{"input_tokens", &r.Usage.InputTokens},
-			{"output_tokens", &r.Usage.OutputTokens},
-			{"cache_creation_input_tokens", &r.Usage.CacheCreationTokens},
-			{"cache_read_input_tokens", &r.Usage.CacheReadTokens},
-		} {
-			if err := decodeInt(field.key, field.dst); err != nil {
-				return r, err
-			}
+	for _, field := range []struct {
+		key string
+		dst **int64
+	}{
+		{"input_tokens", &r.Usage.InputTokens},
+		{"output_tokens", &r.Usage.OutputTokens},
+		{"cache_creation_input_tokens", &r.Usage.CacheCreationTokens},
+		{"cache_read_input_tokens", &r.Usage.CacheReadTokens},
+	} {
+		if err := decodeField(tokens[field.key], "usage."+field.key, field.dst); err != nil {
+			return r, err
 		}
 	}
 	return r, nil
@@ -284,14 +294,20 @@ func parseAssistantContent(raw json.RawMessage) (assistantContent, error) {
 		return assistantContent{}, nil
 	}
 	var blocks []json.RawMessage
-	if err := json.Unmarshal(raw, &blocks); err != nil || blocks == nil {
+	if err := json.Unmarshal(raw, &blocks); err != nil {
+		return assistantContent{}, fmt.Errorf("a Claude Code assistant message.content must be a JSON array: %w", err)
+	}
+	if blocks == nil {
 		return assistantContent{}, errors.New("a Claude Code assistant message.content must be a JSON array")
 	}
 	var out assistantContent
 	var buf strings.Builder
-	for _, blockRaw := range blocks {
+	for i, blockRaw := range blocks {
 		var obj map[string]json.RawMessage
-		if err := json.Unmarshal(blockRaw, &obj); err != nil || obj == nil {
+		if err := json.Unmarshal(blockRaw, &obj); err != nil {
+			return assistantContent{}, fmt.Errorf("the Claude Code message.content[%d] block must be a JSON object: %w", i, err)
+		}
+		if obj == nil {
 			return assistantContent{}, errors.New("each Claude Code assistant message.content block must be a JSON object")
 		}
 		rawType, ok := obj["type"]
@@ -299,7 +315,10 @@ func parseAssistantContent(raw json.RawMessage) (assistantContent, error) {
 			return assistantContent{}, errors.New("a Claude Code assistant content block is missing its type field")
 		}
 		var blockType *string
-		if err := json.Unmarshal(rawType, &blockType); err != nil || blockType == nil || *blockType == "" {
+		if err := json.Unmarshal(rawType, &blockType); err != nil {
+			return assistantContent{}, fmt.Errorf("the Claude Code message.content[%d] block has a non-string or empty type: %w", i, err)
+		}
+		if blockType == nil || *blockType == "" {
 			return assistantContent{}, errors.New("a Claude Code assistant content block has a non-string or empty type")
 		}
 		switch *blockType {
@@ -309,15 +328,15 @@ func parseAssistantContent(raw json.RawMessage) (assistantContent, error) {
 				return assistantContent{}, errors.New("a Claude Code assistant text block is missing its text field")
 			}
 			var s *string
-			if err := json.Unmarshal(rawText, &s); err != nil || s == nil {
+			if err := json.Unmarshal(rawText, &s); err != nil {
+				return assistantContent{}, fmt.Errorf("the Claude Code message.content[%d] block has a non-string text field: %w", i, err)
+			}
+			if s == nil {
 				return assistantContent{}, errors.New("a Claude Code assistant text block has a non-string text field")
 			}
 			buf.WriteString(*s)
 		case "tool_use", "server_tool_use", "mcp_tool_use":
-			out.hasToolUse = true
-			if seg := buf.String(); strings.TrimSpace(seg) != "" {
-				out.preTool = append(out.preTool, seg)
-			}
+			out.preTool = append(out.preTool, buf.String())
 			buf.Reset()
 		default:
 			out.hasOtherBlock = true
@@ -328,7 +347,7 @@ func parseAssistantContent(raw json.RawMessage) (assistantContent, error) {
 }
 
 func (t *translator) Line(raw []byte) {
-	if t.streamErr != nil {
+	if t.streamErr != nil || t.err != nil {
 		return
 	}
 	var record map[string]json.RawMessage
@@ -336,121 +355,93 @@ func (t *translator) Line(raw []byte) {
 		t.streamErr = fmt.Errorf("invalid Claude Code stream record: %w", err)
 		return
 	}
-	if record == nil {
-		t.streamErr = errors.New("a Claude Code stream record has no type")
-		return
+	var recordType, subtype, m string
+	var parent *string
+	var msg map[string]json.RawMessage
+	for _, field := range []struct {
+		key string
+		dst any
+	}{
+		{"type", &recordType},
+		{"subtype", &subtype},
+		{"parent_tool_use_id", &parent},
+		{"message", &msg},
+	} {
+		if err := decodeField(record[field.key], field.key, field.dst); err != nil {
+			t.streamErr = fmt.Errorf("invalid Claude Code stream record: %w", err)
+			return
+		}
 	}
-	rawType, ok := record["type"]
-	if !ok {
-		t.streamErr = errors.New("a Claude Code stream record has no type")
-		return
-	}
-	recordType, err := decodeOptionalString(rawType)
-	if err != nil {
+	if err := decodeField(msg["model"], "message.model", &m); err != nil {
 		t.streamErr = fmt.Errorf("invalid Claude Code stream record: %w", err)
 		return
 	}
-	if recordType == nil || *recordType == "" {
+	switch recordType {
+	case "":
 		t.streamErr = errors.New("a Claude Code stream record has no type")
-		return
-	}
-	switch *recordType {
 	case "system":
-		subtype, err := decodeOptionalString(record["subtype"])
-		if err != nil {
-			t.streamErr = fmt.Errorf("invalid Claude Code stream record: %w", err)
-			return
-		}
-		if subtype != nil && *subtype == "init" {
+		if subtype == "init" {
 			t.init = record
 		}
 	case "user":
-		parent, err := decodeOptionalString(record["parent_tool_use_id"])
-		if err != nil {
-			t.streamErr = fmt.Errorf("invalid Claude Code stream record: %w", err)
-			return
-		}
 		if parent == nil {
+			if msg == nil {
+				t.streamErr = errors.New("a Claude Code user turn needs a message object")
+				return
+			}
+			t.result = nil
 			t.flushPendingMessage()
 		}
 	case "assistant":
-		parent, err := decodeOptionalString(record["parent_tool_use_id"])
-		if err != nil {
-			t.streamErr = fmt.Errorf("invalid Claude Code stream record: %w", err)
-			return
-		}
-		if parent != nil {
+		if parent != nil || msg == nil || m == "<synthetic>" {
 			break
 		}
-		rawMsg, ok := record["message"]
-		if !ok || isJSONNull(rawMsg) {
-			break
+		if m != "" {
+			if t.model != "" && t.model != m {
+				t.modelConflict = fmt.Errorf("conflicting Claude Code replies from both %s and %s", t.model, m)
+			}
+			t.model = m
 		}
-		var msg map[string]json.RawMessage
-		if err := json.Unmarshal(rawMsg, &msg); err != nil || msg == nil {
+		var msgID string
+		if err := decodeField(msg["id"], "message.id", &msgID); err != nil {
 			t.streamErr = fmt.Errorf("invalid Claude Code stream record: %w", err)
 			return
-		}
-		msgIDPtr, err := decodeOptionalString(msg["id"])
-		if err != nil {
-			t.streamErr = fmt.Errorf("invalid Claude Code stream record: %w", err)
-			return
-		}
-		msgID := ""
-		if msgIDPtr != nil {
-			msgID = *msgIDPtr
-		}
-		modelPtr, err := decodeOptionalString(msg["model"])
-		if err != nil {
-			t.streamErr = fmt.Errorf("invalid Claude Code stream record: %w", err)
-			return
-		}
-		m := ""
-		if modelPtr != nil {
-			m = *modelPtr
-		}
-		if m == "<synthetic>" {
-			break
-		}
-		if m != "" && t.model != "" && t.model != m {
-			t.modelConflict = fmt.Errorf("conflicting Claude Code replies from both %s and %s", t.model, m)
 		}
 		content, err := parseAssistantContent(msg["content"])
 		if err != nil {
 			t.streamErr = err
 			return
 		}
-		if m != "" {
-			t.model = m
+		if t.result != nil {
+			t.result = nil
+			t.flushPendingMessage()
 		}
-		hasTrailing := strings.TrimSpace(content.trailing) != ""
-		samePending := msgID != "" && t.pendingMessage != nil && t.pendingMessage.id == msgID
-		switch {
-		case content.hasToolUse || len(content.preTool) > 0:
-			t.flushPendingMessage()
-			for _, seg := range content.preTool {
-				t.emitMessage(seg, false)
+		for _, seg := range content.preTool {
+			if strings.TrimSpace(seg) != "" {
+				if err := t.addText(msgID, seg); err != nil {
+					t.streamErr = err
+					return
+				}
 			}
-			if hasTrailing {
-				t.pendingMessage = &pendingMessage{id: msgID, parts: []pendingPart{{text: content.trailing}}}
-			}
-		case hasTrailing && samePending:
-			t.pendingMessage.parts = append(t.pendingMessage.parts, pendingPart{text: content.trailing, separated: t.pendingMessage.separated})
-			t.pendingMessage.separated = false
-		case hasTrailing:
 			t.flushPendingMessage()
-			t.pendingMessage = &pendingMessage{id: msgID, parts: []pendingPart{{text: content.trailing}}}
-		case samePending && content.hasOtherBlock:
+		}
+		if strings.TrimSpace(content.trailing) != "" {
+			t.streamErr = t.addText(msgID, content.trailing)
+		} else if content.hasOtherBlock && msgID != "" && t.pendingMessage != nil && t.pendingMessage.id == msgID {
 			t.pendingMessage.separated = true
 		}
 	case "result":
 		t.result = nil
 		r, err := decodeStreamResult(record)
 		if err != nil {
-			t.streamErr = err
+			t.streamErr = fmt.Errorf("invalid Claude Code result.%w", err)
 			return
 		}
 		if !*r.IsError && r.Result != nil {
+			if escapedTextBytes(*r.Result) > maxMessageText+1 {
+				t.streamErr = errMessageTooLarge
+				return
+			}
 			if t.answer != nil && *t.answer != *r.Result {
 				t.answerConflict = errors.New("conflicting final answers from the Claude Code caller")
 			}
@@ -508,13 +499,8 @@ func (t *translator) finish(ctxErr, scanErr, waitErr error) {
 			return
 		}
 		if ctxErr == nil && conflict == nil && !*r.IsError && r.Result != nil {
-			if t.pendingMessage != nil && !t.pendingMessage.matches(*r.Result) {
-				conflict = errors.Join(conflict, errors.New("conflicting final answers from the Claude Code caller"))
-				t.flushPendingMessage()
-			} else {
-				t.pendingMessage = nil
-				t.emitMessage(*r.Result, true)
-			}
+			t.pendingMessage = nil
+			t.emitMessage(*r.Result, true)
 		} else {
 			t.flushPendingMessage()
 		}
