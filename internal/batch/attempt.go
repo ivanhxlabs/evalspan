@@ -85,7 +85,19 @@ type request struct {
 	HarnessOutput string   `json:"harnessOutput"`
 }
 
+type setupRecord struct {
+	Setup   int    `json:"setup"`
+	Phase   string `json:"phase"`
+	Target  string `json:"target"`
+	Adapter string `json:"adapter"`
+	Case    string `json:"case"`
+	Trial   int    `json:"trial"`
+	Time    string `json:"time"`
+	Problem string `json:"problem,omitempty"`
+}
+
 type launchRecord struct {
+	Setup    int    `json:"setup"`
 	Attempt  int    `json:"attempt"`
 	Phase    string `json:"phase"`
 	Target   string `json:"target"`
@@ -97,31 +109,35 @@ type launchRecord struct {
 	Problem  string `json:"problem,omitempty"`
 }
 
+func (o *Owner) writeSetupOutput(setup int, data []byte) error {
+	dir, err := o.folder.Sub("setups", home.CreateOrOpen)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = dir.Close() }()
+	sub, err := dir.Sub(strconv.Itoa(setup), home.CreateNew)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = sub.Close() }()
+	return sub.WriteFile("setup-output", data)
+}
+
 func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) {
 	if err := parent.Err(); err != nil {
 		return Trial{}, err
 	}
-	o.next++
-	n := o.next
-	t := Trial{Case: l.Case.Ref(), CaseName: l.Case.Name, Trial: l.Trial, Attempt: n, Asked: l.Case.Prompt, Events: map[string]int{}}
-	record := launchRecord{Attempt: n, Phase: "starting", Target: l.Target.Name, Adapter: l.Target.Adapter, Case: l.Case.Ref(), Trial: l.Trial}
-	if err := o.log(record); err != nil {
+	o.nextSetup++
+	k := o.nextSetup
+	t := Trial{Case: l.Case.Ref(), CaseName: l.Case.Name, Trial: l.Trial, Setup: k, Asked: l.Case.Prompt, Events: map[string]int{}}
+	setupRec := setupRecord{Setup: k, Phase: "starting", Target: l.Target.Name, Adapter: l.Target.Adapter, Case: l.Case.Ref(), Trial: l.Trial}
+	if err := o.logSetup(setupRec); err != nil {
 		return t, err
 	}
-	dir, err := o.folder.Sub("attempts", home.CreateOrOpen)
-	if err != nil {
-		return t, err
-	}
-	defer func() { _ = dir.Close() }()
-	attempt, err := dir.Sub(strconv.Itoa(n), home.CreateNew)
-	if err != nil {
-		return t, err
-	}
-	defer func() { _ = attempt.Close() }()
 
 	folders, err := trial.Build(l.Case, o.getenv)
 	if err != nil {
-		return o.setupFailed(t, record, l, err, nil)
+		return o.setupFailed(t, setupRec, l, err, nil)
 	}
 	defer func() {
 		if cleanupErr := folders.Remove(); cleanupErr != nil {
@@ -134,7 +150,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	setupOutput, setupErr := folders.RunSetup(parent, l.Case.Setup, o.getenv)
 	var notes []string
 	if l.Case.Setup != nil {
-		if err := attempt.WriteFile("setup-output", setupOutput.Bytes); err != nil {
+		if err := o.writeSetupOutput(k, setupOutput.Bytes); err != nil {
 			return t, err
 		}
 	}
@@ -148,69 +164,96 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		return t, errors.Join(err, setupErr)
 	}
 	if setupErr != nil {
-		return o.setupFailed(t, record, l, setupErr, notes)
+		return o.setupFailed(t, setupRec, l, setupErr, notes)
 	}
+
+	var prep *PreparedBuiltIn
+	var prepClosed bool
+	closePrep := func() error {
+		if prep == nil || prepClosed {
+			return nil
+		}
+		prepClosed = true
+		return prep.Close()
+	}
+	defer func() {
+		if cerr := closePrep(); cerr != nil {
+			err = errors.Join(err, cerr)
+		}
+	}()
+	if l.BuiltIn != nil {
+		var prepErr error
+		prep, prepErr = l.BuiltIn(parent, l.Case, folders)
+		if err := parent.Err(); err != nil {
+			return t, errors.Join(err, prepErr, closePrep())
+		}
+		if prepErr != nil {
+			return o.setupFailed(t, setupRec, l, prepErr, notes)
+		}
+	}
+	snapshot, snapErr := folders.Snapshot()
+	if snapErr != nil {
+		cerr := closePrep()
+		if err := parent.Err(); err != nil {
+			return t, errors.Join(err, snapErr, cerr)
+		}
+		return o.setupFailed(t, setupRec, l, errors.Join(snapErr, cerr), notes)
+	}
+	if err := parent.Err(); err != nil {
+		return t, errors.Join(err, closePrep())
+	}
+	setupRec.Phase = "finished"
+	if err := o.logSetup(setupRec); err != nil {
+		return t, errors.Join(err, closePrep())
+	}
+
+	o.nextAttempt++
+	n := o.nextAttempt
+	t.Attempt = &n
+	record := launchRecord{Setup: k, Attempt: n, Phase: "starting", Target: l.Target.Name, Adapter: l.Target.Adapter, Case: l.Case.Ref(), Trial: l.Trial}
+	if err := o.log(record); err != nil {
+		return t, errors.Join(err, closePrep())
+	}
+	dir, err := o.folder.Sub("attempts", home.CreateOrOpen)
+	if err != nil {
+		return t, errors.Join(err, closePrep())
+	}
+	attempt, err := dir.Sub(strconv.Itoa(n), home.CreateNew)
+	_ = dir.Close()
+	if err != nil {
+		return t, errors.Join(err, closePrep())
+	}
+	defer func() { _ = attempt.Close() }()
 
 	captured := &capture.Buffer{Limit: maxEvents}
 	stderr := &capture.Buffer{Limit: maxAdapterStderr}
 	var problems []string
 	var runErr, closeErr error
-	var snapshot *trial.Snapshot
-	runWithSnapshot := func(launch func() error) error {
-		var err error
-		snapshot, err = folders.RunWithSnapshot(launch)
-		if snapshot == nil {
-			return &SetupFailure{Message: err.Error()}
-		}
-		return err
-	}
 	if l.BuiltIn != nil {
-		prep, prepErr := l.BuiltIn(parent, l.Case, folders)
-		if err := parent.Err(); err != nil {
-			var prepCloseErr error
-			if prep != nil {
-				prepCloseErr = prep.Close()
-			}
-			return t, errors.Join(err, prepErr, prepCloseErr)
-		}
-		if prepErr != nil {
-			return o.setupFailed(t, record, l, prepErr, notes)
-		}
-		runErr = runWithSnapshot(func() error {
-			output, _, err := o.startEvidence(attempt, l, folders, n)
-			if err != nil {
-				return err
-			}
+		output, _, startErr := o.startEvidence(attempt, l, folders, n)
+		if startErr != nil {
+			runErr = startErr
+		} else {
 			ctx, cancel := context.WithTimeout(parent, attemptTimeout)
 			defer cancel()
-			problems, err = o.runBuiltInSubprocess(ctx, attempt, output, l, folders, prep, n, captured, stderr, &record)
-			return errors.Join(err, output.Close())
-		})
-		closeErr = prep.Close()
-		if _, failed := errors.AsType[*SetupFailure](runErr); failed && parent.Err() == nil {
-			return o.setupFailed(t, record, l, errors.Join(runErr, closeErr), notes)
+			problems, runErr = o.runBuiltInSubprocess(ctx, attempt, output, l, folders, prep, n, captured, stderr, &record)
+			runErr = errors.Join(runErr, output.Close())
 		}
+		closeErr = closePrep()
 		if closeErr != nil {
 			problems = append(problems, fmt.Sprintf("adapter %q failed: %v", l.Target.Adapter, closeErr))
 		}
 	} else {
-		var launchProblems []string
-		err := runWithSnapshot(func() error {
-			output, req, err := o.startEvidence(attempt, l, folders, n)
-			if err != nil {
-				return err
-			}
-			ctx, cancel := context.WithTimeout(parent, attemptTimeout)
-			defer cancel()
-			if err := output.Close(); err != nil {
-				return err
-			}
-			launchProblems, err = o.runRegistered(ctx, l, folders, req, captured, stderr, &record)
-			return err
-		})
-		if _, failed := errors.AsType[*SetupFailure](err); failed {
-			return o.setupFailed(t, record, l, err, notes)
+		output, req, err := o.startEvidence(attempt, l, folders, n)
+		if err != nil {
+			return t, err
 		}
+		ctx, cancel := context.WithTimeout(parent, attemptTimeout)
+		defer cancel()
+		if err := output.Close(); err != nil {
+			return t, err
+		}
+		launchProblems, err := o.runRegistered(ctx, l, folders, req, captured, stderr, &record)
 		if err != nil {
 			return t, err
 		}
@@ -412,7 +455,7 @@ func (o *Owner) decideAll(t Trial, l Launch, decide func(check.Check) check.Deci
 	return t, nil
 }
 
-func (o *Owner) grade(attempt int, l Launch, f Finding) error {
+func (o *Owner) grade(attempt *int, l Launch, f Finding) error {
 	grade, _ := json.Marshal(map[string]any{
 		"attempt": attempt, "target": l.Target.Name, "case": l.Case.Ref(), "trial": l.Trial,
 		"check": f.Check, "assessor": "evalspan", "outcome": f.Outcome, "reason": f.Reason,
@@ -421,15 +464,15 @@ func (o *Owner) grade(attempt int, l Launch, f Finding) error {
 	return o.folder.AppendFile("grades.jsonl", append(grade, '\n'))
 }
 
-func (o *Owner) setupFailed(t Trial, record launchRecord, l Launch, cause error, notes []string) (Trial, error) {
+func (o *Owner) setupFailed(t Trial, setupRec setupRecord, l Launch, cause error, notes []string) (Trial, error) {
 	problem := strings.Join(append([]string{cause.Error()}, notes...), "; ")
 	t.Status = SetupError
 	t.Problem = problem
 	emptyRefusals := []Refusal{}
 	t.Refusals = &emptyRefusals
-	record.Phase = "finished"
-	record.Problem = problem
-	if err := o.log(record); err != nil {
+	setupRec.Phase = "finished"
+	setupRec.Problem = problem
+	if err := o.logSetup(setupRec); err != nil {
 		return t, err
 	}
 	return o.decideAll(t, l, func(check.Check) check.Decision {

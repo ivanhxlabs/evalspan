@@ -365,7 +365,7 @@ Each check on each harness gets one label: **can be decided**, **can pass, can't
 
 ### Batches, stopping and resuming
 
-- **One folder per batch** holds its lock, plan, launch log, grades, evidence and format version. The operating system releases the lock if the owner dies.
+- **One folder per batch** holds its lock, plan, setup log, launch log, grades, evidence and format version. The operating system releases the lock if the owner dies.
 - **Every launch is recorded before it starts.** One with an unknown outcome stays counted.
 - **`stop` writes a request into the folder** and the owner acts on it. It never signals a saved process number.
 - **Stopping a trial:** `SIGTERM`, a 10-second wait, then a forced kill of everything EvalSpan can find. Linux uses a subreaper, the process group and a marker. macOS uses the process group, a marker in the environment and the working folder.
@@ -376,7 +376,7 @@ What `resume` does:
 
 | State | Action |
 | --- | --- |
-| Trial finished, including a failure or one set aside | Keep it. Never replay it |
+| Trial finished, including a failure, a setup error or one set aside | Keep it. Never replay it. A setup error never launched the harness and does not consume a confirmed launch |
 | Finished, grade missing or errored | Grade from saved evidence |
 | Evidence can't decide a check | Leave it inconclusive. New evidence needs a new run |
 | Interrupted | Keep what was saved, then replace it with a new attempt in a fresh home |

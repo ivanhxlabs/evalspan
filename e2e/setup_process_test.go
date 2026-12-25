@@ -44,6 +44,21 @@ func TestSetupGroupStopsWhenBashExitsOrTheOwnerIsInterrupted(t *testing.T) {
 				if replay.runs() != 0 {
 					t.Fatal("adapter started after interruption")
 				}
+				batches, err := filepath.Glob(filepath.Join(s.env["EVALSPAN_HOME"], "batches", "b-*"))
+				if err != nil || len(batches) != 1 {
+					t.Fatalf("batches = %v, %v", batches, err)
+				}
+				setups := readJSONLines[setupLogRecord](t, filepath.Join(batches[0], "setups.jsonl"))
+				if len(setups) != 1 || setups[0].Setup != 1 || setups[0].Phase != "starting" {
+					t.Errorf("interrupted setups.jsonl = %+v, want single starting record", setups)
+				}
+				launches := readJSONLines[launchLogRecord](t, filepath.Join(batches[0], "launches.jsonl"))
+				if len(launches) != 0 {
+					t.Errorf("interrupted launches.jsonl = %+v, want empty", launches)
+				}
+				if _, err := os.Lstat(filepath.Join(batches[0], "attempts")); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("attempts folder created after mid-setup interruption: %v", err)
+				}
 			} else if res.exit != 0 || replay.runs() != 1 {
 				t.Fatalf("normal shell exit: %s", res.stdout)
 			}

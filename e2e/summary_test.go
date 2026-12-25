@@ -2093,6 +2093,7 @@ func TestShowRejectsTamperedSuiteSummaries(t *testing.T) {
 			ev0Corr["totalWeight"] = 1
 			ev1Trials := doc["evaluations"].([]any)[1].(map[string]any)["trials"].([]any)
 			for i, raw := range ev1Trials {
+				raw.(map[string]any)["setup"] = i + 3
 				raw.(map[string]any)["attempt"] = i + 3
 			}
 			doc["counts"].(map[string]any)["completedTrials"] = 5

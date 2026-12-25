@@ -34,12 +34,13 @@ func NewID(now time.Time) (string, error) {
 }
 
 type Owner struct {
-	ID     string
-	folder *home.Folder
-	unlock func()
-	reg    *home.Folder
-	getenv func(string) string
-	next   int
+	ID          string
+	folder      *home.Folder
+	unlock      func()
+	reg         *home.Folder
+	getenv      func(string) string
+	nextSetup   int
+	nextAttempt int
 }
 
 func Begin(h *home.Folder, p *plan.Plan, getenv func(string) string) (*Owner, error) {
@@ -96,6 +97,10 @@ func Begin(h *home.Folder, p *plan.Plan, getenv func(string) string) (*Owner, er
 			return nil, err
 		}
 	}
+	if err := folder.AppendFile("setups.jsonl", nil); err != nil {
+		o.Close()
+		return nil, err
+	}
 	if err := folder.AppendFile("launches.jsonl", nil); err != nil {
 		o.Close()
 		return nil, err
@@ -109,6 +114,15 @@ func (o *Owner) Close() {
 		o.unlock = nil
 	}
 	_ = o.folder.Close()
+}
+
+func (o *Owner) logSetup(r setupRecord) error {
+	r.Time = time.Now().UTC().Format(time.RFC3339Nano)
+	line, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	return o.folder.AppendFile("setups.jsonl", append(line, '\n'))
 }
 
 func (o *Owner) log(r launchRecord) error {

@@ -164,6 +164,9 @@ type runResult struct {
 
 type resultTrial struct {
 	Case          string          `json:"case"`
+	Trial         int             `json:"trial"`
+	Setup         int             `json:"setup"`
+	Attempt       *int            `json:"attempt"`
 	Status        string          `json:"status"`
 	Problem       string          `json:"problem"`
 	Asked         string          `json:"asked"`
