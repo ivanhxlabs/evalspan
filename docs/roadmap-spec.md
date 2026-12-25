@@ -1,6 +1,6 @@
-# EvalSpan roadmap: v0.2 and v1.0
+# EvalSpan roadmap: v0.2, v0.3 and v1.0
 
-This specification defines what follows [EvalSpan's first release (v0.1)](first-release-spec.md), in the words of [the glossary](../GLOSSARY.md). v0.1 ships the reshaped CLI evaluation and comparison loop (including `command` checks, statistical uncertainty and reliability, negative-control activation metrics and passive `contextFiles`). This file specifies **v0.2 (Capture, diagnose and calibrate)** and **v1.0 (Isolated scale, CI gating and open exports)**.
+This specification defines what follows [EvalSpan's first release (v0.1)](first-release-spec.md), in the words of [the glossary](../GLOSSARY.md). v0.1 ships the reshaped CLI evaluation and comparison loop (including `command` checks, statistical uncertainty and reliability, `--tag` filtering and per-tag breakdowns, negative-control activation metrics and passive `contextFiles`). This file specifies **v0.2 (Capture, diagnose and calibrate)**, **v0.3 (Local web workbench)** and **v1.0 (Isolated scale, CI gating and open exports)**.
 
 ## Non-negotiable invariants across all releases
 
@@ -14,17 +14,17 @@ This specification defines what follows [EvalSpan's first release (v0.1)](first-
 
 ## v0.2: Capture, diagnose and calibrate
 
-v0.2 turns EvalSpan from a CLI measurement and comparison tool into a fast local improvement loop with calibrated judges, structured error analysis, visual inspection and case conversion.
+v0.2 turns EvalSpan from a CLI measurement and comparison tool into a fast local CLI improvement loop with calibrated judges, structured error analysis and case conversion.
 
 ### Calibrating judges from saved human reviews
 
 `evalspan judge calibrate BATCH... --check NAME --to FILE` turns human grades saved through `review` into a measured, version-controlled calibration artifact.
 
-- **Holdout split:** EvalSpan splits saved human reviews for that check into **few-shot examples** (drawn only from reviews that carry a written `--reason`) and a **held-out validation set** (using all reviewed grades, with or without a reason). Judge accuracy is measured strictly on the holdout, never on the examples pasted into the prompt.
-- **Metrics reported:** true-positive rate (percentage of real failures the judge catches), true-negative rate (percentage of real passes the judge clears), false-positive/false-negative counts and Cohen's $\kappa$ — never raw agreement alone. When held-out labels exist on a batch, `show` and `compare` also report bias-corrected pass rates and intervals alongside raw judge counts.
-- **Explicit, Git-pinned calibration file:** `judge calibrate` writes a scrubbed JSON file containing the chosen few-shot examples, the measured holdout TPR/TNR/$\kappa$, the judge model/settings tested and a content fingerprint. The maintainer commits this file and pins it on a `judge` or check in the plan. EvalSpan never silently pulls unpinned reviews from `~/.evalspan` into future runs, so comparisons stay reproducible across machines.
+- **Three-way train / dev / test split:** EvalSpan partitions saved human reviews for that check into **few-shot `train` examples** (drawn only from reviews that carry a written `--reason`), a **`dev` set** for iterating on check criteria and inspecting disagreements, and a strictly untouched **held-out `test` set** (using reviewed grades with or without a reason) reserved for final accuracy measurement. Judge accuracy is measured strictly on the held-out `test` split, never on examples pasted into the prompt or iterated against in `dev`.
+- **Metrics, uncertainty and disagreements:** reports true-positive rate (percentage of real failures the judge catches), true-negative rate (percentage of real passes the judge clears), false-positive/false-negative counts and Cohen's $\kappa$ — never raw agreement alone — together with small-sample uncertainty intervals and a disagreement view pairing each false positive and false negative's human grade and `--reason` beside the judge's votes and rationales. When held-out `test` labels exist on a batch and are non-degenerate (`TPR + TNR > 1` with sufficient sample size), `show` and `compare` also report bias-corrected pass rates and intervals alongside raw judge counts (otherwise reporting `null` with a plain-language reason).
+- **Explicit, Git-pinned calibration file:** `judge calibrate` writes a scrubbed JSON file containing the chosen few-shot examples, the measured held-out `test` TPR/TNR/$\kappa$ and sample sizes, the judge model/settings tested and a content fingerprint. The maintainer commits this file and pins it on a `judge` or check in the plan. EvalSpan never silently pulls unpinned reviews from `~/.evalspan` into future runs, so comparisons stay reproducible across machines.
 - **Grade labels:** grades from a judge pinned to a matching calibration file carry `calibrated` with the measured holdout TPR/TNR and sample size; grades without a matching calibration file remain marked `uncalibrated`.
-- **Confirmation:** running the judge against the holdout set launches judge votes and therefore follows the same preview and terminal confirmation rules as `run` and `regrade`.
+- **Confirmation:** running the judge against the `dev` or `test` splits launches judge votes and therefore follows the same preview and terminal confirmation rules as `run` and `regrade`.
 
 ### Capturing real failures as draft regression cases
 
@@ -39,7 +39,7 @@ v0.2 turns EvalSpan from a CLI measurement and comparison tool into a fast local
 `evalspan annotate FINDING_ID --tag LABEL [--note TEXT]` and `evalspan annotate list BATCH` support rapid human open and axial coding over saved findings.
 
 - **Private storage boundary:** raw annotations live inside `~/.evalspan/batches/<id>/` beside `review` grades (`0600`, never inside Git), so un-scrubbed local notes and batch IDs never leak into a repository.
-- **Grouping and summaries:** maintainers can map open notes into axial failure categories, assign severity weights and print frequency $\times$ severity tables. Only scrubbed taxonomy summaries (never raw transcripts or un-scrubbed notes) leave the batch folder via export or handoff.
+- **Grouping, queues and summaries:** maintainers can map open notes into axial failure categories, assign severity weights, filter `show` for unlabeled or disputed findings to speed CLI error analysis, and print frequency $\times$ severity tables. Only scrubbed taxonomy summaries (never raw transcripts or un-scrubbed notes) leave the batch folder via export or handoff.
 
 ### Causal stage funnels and zero-cost trace-health warnings
 
@@ -67,14 +67,6 @@ Cases may set `"mode": "single-step"` for fast, low-cost activation, tool-select
 - **Execution:** where a harness adapter streams events live, EvalSpan stops the harness process as soon as the caller emits its first tool request or first text reply.
 - **Epistemic honesty in `preview`:** on any harness where the adapter cannot stop before tool execution, `preview` marks `single-step` unsupported rather than silently running full turns. Any check requiring post-execution results or workspace changes (`result: succeeded`, `file_exists`, `command`, `regex` on files) is marked unsupported on a `single-step` case.
 
-### Local read-only web dashboard
-
-Deferred from v0.1 (`#161`, `#164`) so it is built once with all v0.2 surfaces included.
-
-- Runs in the foreground until Ctrl-C, listens only on loopback, validates the `Host` header and requires a random token in its URL. Evidence renders as untrusted text with no external scripts, styles or fonts.
-- Four read-only pages — **History**, **Evaluation**, **Finding** and **Compare** — updated on reload, matching CLI results and showing the exact matching CLI command on every page.
-- Displays v0.1 statistics and reliability, v0.2 stage funnels, trace-health warnings, judge calibration badges and error-analysis tags. Nothing can be launched, graded or deleted from a page.
-
 ### Converting plugin-evals cases
 
 Deferred from v0.1 (`#136`). `evalspan convert SOURCE... --to FILE` writes one native JSON suite offline from `case.yaml`, `prompt.md` and `graders/*.md` without modifying originals:
@@ -83,6 +75,17 @@ Deferred from v0.1 (`#136`). `evalspan convert SOURCE... --to FILE` writes one n
 - Writes out effective merged values and `plugin-evals` defaults (`runs: 3`, `max_turns: 10`, `timeout_seconds: 300`).
 - Reads every written case back and compares it against the source before keeping it; names any case that cannot be converted with its reason while writing the rest (exit 3; exit 0 if all converted; exit 2 for invalid source).
 - Prints what belongs in the plan (selected plugins with skills/agents, pinned models) and maps each old case name to its new `SUITE:ID`, noting that results before and after conversion are not paired in comparisons.
+
+---
+
+## v0.3: Local web workbench
+
+Deferred from v0.1 (`#161`, `#164`) and sequenced after v0.2 so the web UI is built once against stabilized v0.2 CLI/JSON schemas (`annotate`, `judge calibrate`, stage funnels, trace-health warnings and per-tag statistics).
+
+- **Local-only security boundary:** `evalspan dashboard` runs in the foreground until Ctrl-C, listens only on loopback, validates the `Host` header, requires a random token in its URL, and enforces origin and token checks on write requests. Evidence renders as untrusted text with no external scripts, styles or fonts.
+- **Four pages matching the CLI:** **History**, **Evaluation**, **Finding** and **Compare** — updated on reload, matching CLI JSON and showing the exact matching CLI command on every page. Displays v0.1 statistics, reliability and per-tag breakdowns, and v0.2 stage funnels, trace-health warnings, judge calibration badges and error-analysis tags.
+- **Low-friction human review and annotation:** the Finding and Compare pages support fast keyboard-driven `review` (pass/fail with optional `--reason`), `annotate` (open notes and axial tags) and side-by-side judge-vs-human disagreement inspection, writing only to the maintainer's private batch files (`0600`) inside `~/.evalspan/batches/` through the exact same storage rules as the CLI.
+- **No quota-spending or destructive actions in the browser:** the dashboard can never launch trials, launch judges, regrade, calibrate or delete evaluations or batches. All work that spends quota or removes saved results remains strictly terminal-confirmed CLI commands.
 
 ---
 
@@ -116,4 +119,4 @@ Host-OS execution remains the zero-dependency default. Plans or CLI flags may se
 
 ## Testing and acceptance
 
-Every v0.2 and v1.0 feature follows the same testing discipline as [first-release-spec.md](first-release-spec.md#testing-decisions): one black-box seam (the built `evalspan` executable), invented offline fixtures, positive and negative controls, effect-based checks, and explicit maintainer approval before any live harness run.
+Every v0.2, v0.3 and v1.0 feature follows the same testing discipline as [first-release-spec.md](first-release-spec.md#testing-decisions): one black-box seam (the built `evalspan` executable), invented offline fixtures, positive and negative controls, effect-based checks, and explicit maintainer approval before any live harness run.

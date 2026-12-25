@@ -262,7 +262,7 @@ _Avoid_: Unknown, borderline
 Said of a judge's grade when that judge hasn't been tested against answers whose correct grade is known.
 
 **Calibration file**:
-A scrubbed, version-controlled JSON file of human review examples (v0.2) validated on a holdout split and pinned in a plan.
+A scrubbed, version-controlled JSON file of human review examples (v0.2) validated on a held-out test split and pinned in a plan.
 
 **Annotation**:
 A private human failure tag stored beside saved findings inside `~/.evalspan/batches/` (v0.2) for error analysis.
