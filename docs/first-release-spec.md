@@ -2,7 +2,7 @@
 
 <!-- markdownlint-disable-file MD029 -->
 
-**First release (v0.1), reshaped.** This is what to build for v0.1, in the words of [the glossary](../GLOSSARY.md). Where a statement rests on an experiment, it links to it. [What is unproven](#what-the-evidence-does-and-doesnt-show) is listed at the end. Capabilities deferred from v0.1 (the local web dashboard and the `plugin-evals` converter) and later milestones live in [the v0.2 and v1.0 roadmap spec](roadmap-spec.md).
+**First release (v0.1), reshaped.** This is what to build for v0.1, in the words of [the glossary](../GLOSSARY.md). Where a statement rests on an experiment, it links to it. [What is unproven](#what-the-evidence-does-and-doesnt-show) is listed at the end. Capabilities deferred from v0.1 (the local web dashboard and the `plugin-evals` converter) and later milestones live in [the v0.2, v0.3 and v1.0 roadmap spec](roadmap-spec.md).
 
 The reasons behind each choice are on [the map](https://github.com/ivanhxlabs/evalspan/issues/3). Where they differ from this file, this file wins. A requirement that isn't here isn't in the first release.
 
@@ -24,7 +24,7 @@ EvalSpan is a command-line tool that runs my cases through the harnesses I alrea
 2. `evalspan preview` shows, offline, what would run, what it could do, which checks can be decided on each harness and how many launches it needs.
 3. `evalspan run` shows the same preview and asks me to confirm. Each **trial** gets its own home and workspace, with my personal settings off.
 4. Each **check** gets its own finding: passed, failed, inconclusive, unsupported or grader error. Silence counts as "it didn't happen" only when EvalSpan can show it would have seen it.
-5. Everything is saved on my machine. I can query it as versioned JSON, compare two evaluations with honest statistical uncertainty and reliability metrics, grade it again with a corrected check or export a Markdown report, all without new trials. (The local read-only web dashboard moves to [v0.2](roadmap-spec.md).)
+5. Everything is saved on my machine. I can query it as versioned JSON, compare two evaluations with honest statistical uncertainty and reliability metrics, grade it again with a corrected check or export a Markdown report, all without new trials. (The local web dashboard moves to [v0.3](roadmap-spec.md#v03-local-web-workbench).)
 6. A **companion** skill teaches my coding agent to prepare plans and investigate saved results. It can never confirm a run or a deletion for me.
 
 EvalSpan has no account, login, telemetry or upload. It doesn't rank models or tell me what to adopt. It reports what passed, what changed and what the evidence supports.
@@ -45,7 +45,7 @@ EvalSpan has no account, login, telemetry or upload. It doesn't rank models or t
 10. As a maintainer, I want to list exactly which of a skill's files a trial receives, so that answers stored inside the skill stay out.
 11. As a maintainer, I want to mark files as private, so that a trial that needs one is blocked and not quietly given the answers.
 12. As a maintainer, I want to name a fake for each action with real consequences, so that a trial can't publish, pay or deploy for real through it.
-13. As a maintainer, I want to select cases, targets, skills and agents on the command line, so that I can run one part of a large plan.
+13. As a maintainer, I want to select cases, targets, skills, agents and tags on the command line, so that I can run or inspect one slice of a large plan.
 14. As a maintainer, I want to evaluate an uncommitted skill, so that I can test an edit before I ship it.
 15. As a maintainer, I want a case to continue an earlier conversation, so that I can test behavior that depends on previous turns.
 15a. As a maintainer, I want a check that runs a verification command (such as a test suite or linter) on a scratch copy of the post-trial workspace with optional hidden verifier files and tamper checks, so that coding outcomes are verified directly rather than by regexes or model judges.
@@ -152,7 +152,7 @@ Field names may be tidied when the schemas are published, but not what they mean
 
 ### Shape of the product
 
-- **One native Go executable** per system, for macOS and Linux on ARM64 and x86-64. It contains the CLI and the three built-in adapters. No Node, Python, Docker or database is needed. (The local read-only web dashboard moves to [v0.2](roadmap-spec.md).)
+- **One native Go executable** per system, for macOS and Linux on ARM64 and x86-64. It contains the CLI and the three built-in adapters. No Node, Python, Docker or database is needed. (The local web dashboard moves to [v0.3](roadmap-spec.md#v03-local-web-workbench).)
 - **The release bundle** holds the executable, the companion as a plain folder beside it, and the pinned Pi extension with its [MIT license](https://github.com/earendil-works/pi/blob/v1.10.0/LICENSE) notice. Nothing is downloaded at run time.
 - **EvalSpan owns its runner and grading.** Caliper, Coder Eval, DeepEval, Promptfoo and MLflow must not appear as dependencies, forks or copied code. CI compares all direct and transitive modules with an approved list.
 - **Libraries with evidence behind them:** `github.com/dlclark/regexp2/v2` v2.14.0 for patterns and `github.com/goccy/go-yaml` v1.19.2 for YAML ([tests][e-regex]).
@@ -181,7 +181,7 @@ Modules to build, named by responsibility:
 ### Cases
 
 - **Native suites are JSON** with integer `version: 1` and a nonempty `evals` list. Each case has a unique integer `id`, a nonblank `prompt`, optional `files`, an optional `setup` script and at least one entry in `checks`. `skill_name` is optional. A case never names a harness, model or billing choice.
-- **A native case can say what a plugin-evals case can,** through optional fields with the same names and meaning: `append_system_prompt`, `allowed_tools`, `disallowed_tools`, `env` (only `EVAL_*` names), `add_dirs`, `runs`, `max_turns` and `timeout_seconds`. `name`, `description`, `expected_outcome` and `tags` are for people and don't affect a trial. `history` names a [saved conversation](#continuing-a-conversation) to continue.
+- **A native case can say what a plugin-evals case can,** through optional fields with the same names and meaning: `append_system_prompt`, `allowed_tools`, `disallowed_tools`, `env` (only `EVAL_*` names), `add_dirs`, `runs`, `max_turns` and `timeout_seconds`. `name`, `description`, `expected_outcome` and `tags` don't affect how a trial runs; `tags` let the maintainer filter cases (`--tag`) and slice results by dimension in `show` and `compare`. `history` names a [saved conversation](#continuing-a-conversation) to continue.
 - **Without those limits,** a native case gets 1 trial, no turn limit and the plan's `attemptSeconds`.
 - **Existing plugin-evals cases are read directly:** `case.yaml`, `prompt.md`, or both with `graders/*.md`, at schema `1.1`. Merging follows [the documented rules](https://code.claude.com/docs/en/plugin-evals#case-yaml-fields): the Markdown body is the prompt, frontmatter wins over matching YAML fields, disallowed tools combine, and Markdown graders come after YAML ones.
 - **Setup scripts** work the same in native and plugin-evals cases. The script runs in the workspace before the harness starts, as the maintainer and outside the harness's sandbox. A failure or timeout is a setup error, not a failed check.
@@ -323,8 +323,9 @@ A plan is a JSON file. This invented example shows the main settings.
 | Share and remove | `export ID`, `delete ID` |
 | Adapters | `adapter list`, `adapter register`, `adapter remove`, `adapter check` |
 
-- **Filters:** `preview` and `run` accept `--case`, `--target`, `--skill` and `--agent`. Repeated values mean "or", different filters mean "and". An empty selection is an error.
-- **`show` opens any ID** and accepts `--case`, `--target`, `--model`, `--agent`, `--check`, `--outcome`, `--change` and `--status`. `--limit` is 50 by default, from 1 to 200, with `--cursor` for the next page. If results changed between pages, the next page is an error that asks to start again.
+- **Filters:** `preview` and `run` accept `--case`, `--target`, `--skill`, `--agent` and `--tag`. Repeated values mean "or", different filters mean "and". An empty selection is an error.
+- **`show` opens any ID** and accepts `--case`, `--target`, `--model`, `--agent`, `--tag`, `--check`, `--outcome`, `--change` and `--status`. `--limit` is 50 by default, from 1 to 200, with `--cursor` for the next page. If results changed between pages, the next page is an error that asks to start again.
+- **`compare` accepts `--tag`** (repeatable, "or") to slice a comparison to matching cases without changing the underlying saved evaluations.
 - **`run` prints the batch ID to stderr at the start,** so that a script can follow with `show`.
 - **After a run with `comparisons`,** the summary counts regressions, gains and excluded pairs for each one, then lists both evaluation IDs and the `compare` command.
 - **`compare` saves nothing.** `compare`, `show`, `history` and `preview` never send a prompt, launch a trial or call a judge. `preview` may run a harness's own version and sign-in status commands. On Linux, Claude Code's status command can refresh an expired sign-in.
@@ -555,6 +556,7 @@ Computed purely from saved trials with no extra launches and no effect on defaul
   - Per-case paired delta (`candidate - baseline`) alongside a **baseline stability label**: `stable` when the baseline passed all or failed all trials, `flaky` when the baseline already mixed passes and failures.
   - Suite-level **consistency score** (one-way random-effects intraclass correlation, ICC(1,1)) across multi-trial cases, plus usage and cost deltas (input/output tokens, wall time, reported cost).
 - **Activation metrics (`show` and `compare`):** when a suite contains `activation`-category `tool_used: Skill` checks, report true positives, false negatives, true negatives, false positives, **precision, recall, F1 and false-trigger rate**, with inconclusive checks counted separately.
+- **Per-tag breakdowns (`show` and `compare`):** when cases carry `tags`, report per-tag pass rates, intervals, trial counts and comparison deltas alongside suite totals, so maintainers can see which dimensions regressed or lack coverage.
 - **Single-trial honesty (`trials == 1`):** keep the `--json 1` schema shape constant; multi-trial-only fields (`consistency`, `baselineStability`, etc.) are explicit `null` with a plain-language reason (`"needs at least 2 trials per case"`), while the wide single-trial uncertainty interval is still computed. Terminal output prints one concise line noting single-trial limits.
 
 ### Comparisons
@@ -582,7 +584,7 @@ Computed purely from saved trials with no extra launches and no effect on defaul
 
 ### Dashboard
 
-Deferred to [v0.2](roadmap-spec.md#local-read-only-web-dashboard) so the first release ships the CLI, versioned JSON, Markdown reports and companion workflow first and the dashboard is built once around funnels, annotations and calibration status.
+Deferred to [v0.3](roadmap-spec.md#v03-local-web-workbench) so v0.1 ships the CLI, versioned JSON, Markdown reports and companion workflow first, v0.2 stabilizes the CLI capture, error-analysis and judge-calibration schemas, and the dashboard is built once as a local inspection, review and annotation workbench.
 
 ### Companion
 
@@ -639,7 +641,7 @@ In the documentation, and in the preview or report where they apply:
 | Plugins | A case that names a plugin is blocked until the plan lists a skill or agent from it, and the plugin itself never reaches the trial |
 | Conversations | The same conversation from a plugin-evals record and a native file reaches each harness in order, and a part that can't be held blocks the case |
 | Checks | Every row of the pass and fail table with and without each capability. Request order against success order. Patterns with lookaround, count boundaries and a runaway search. Activation precision, recall, F1 and false-trigger rate from positive and negative `tool_used: Skill` checks |
-| Statistics & comparisons | `passAll`, unbiased `passAny`, 95% Bayesian intervals, paired deltas, `stable`/`flaky` baseline labels, ICC consistency, `trials == 1` explicit `null` with reasons, `context-delivery` comparisons and `contextFiles` adapter mapping (`CLAUDE.md` vs `AGENTS.md`) |
+| Statistics & comparisons | `passAll`, unbiased `passAny`, 95% Bayesian intervals, paired deltas, `stable`/`flaky` baseline labels, ICC consistency, `trials == 1` explicit `null` with reasons, `--tag` filtering and per-tag breakdowns, `context-delivery` comparisons and `contextFiles` adapter mapping (`CLAUDE.md` vs `AGENTS.md`) |
 | Actors | The caller's request isn't the verifier's. A refused verifier request fails. Removing one result or link changes only the findings that need it |
 | Judges | Every row of the vote table, unreadable replies, a tool call in a reply, no judge configured, `review` with and without `--reason`, and `regrade` with changed criteria |
 | Fakes | One limited to some cases leaves the others free to launch. Two providers of one command are an error |
@@ -668,9 +670,10 @@ Passing the automated tests isn't enough to release. These also need real harnes
 
 ## Out of Scope (for v0.1)
 
-Deferred to [v0.2 and v1.0](roadmap-spec.md):
+Deferred to [v0.2, v0.3 and v1.0](roadmap-spec.md):
 
-- **v0.2:** local read-only web dashboard (`dashboard`), `plugin-evals` converter (`convert`), judge calibration from saved human reviews (`judge calibrate`), session-to-case capture (`capture`), private error-analysis annotations (`annotate`), causal stage funnels, zero-cost trace-health warnings, companion diagnosis handoff (`handoff`) and `single-step` decision probes.
+- **v0.2:** `plugin-evals` converter (`convert`), judge calibration from saved human reviews (`judge calibrate`), session-to-case capture (`capture`), private error-analysis annotations (`annotate`), causal stage funnels, zero-cost trace-health warnings, companion diagnosis handoff (`handoff`) and `single-step` decision probes.
+- **v0.3:** local web workbench (`dashboard`) with read views plus local-only human `review`, `annotate` and judge-disagreement inspection.
 - **v1.0:** opt-in container/microVM isolation backend (`--sandbox container` with host-side allowlist egress proxy), opt-in unattended budget-capped CI mode (`--non-interactive` and `--fail-on-regression`) and OpenTelemetry GenAI trace export (`export --format otel`).
 
 Out of scope across all planned releases:
@@ -681,7 +684,7 @@ Out of scope across all planned releases:
 - Standing approval for unattended runs on personal subscription accounts.
 - The Skill Creator and Agent Skills importers, adding trials to a finished batch, and reusing an older batch's trials in a new one.
 - An ACP client, an MCP server, and Pi delegation extensions other than the pinned one.
-- Launching, grading or deleting from the dashboard, live progress views and a visual test editor.
+- Launching trials or judges, regrading or deleting from the dashboard, live progress views and a visual test editor.
 - Deleting anything smaller than an evaluation, and automatic cleanup.
 - Hosted features, EvalSpan accounts, telemetry, native Windows support and harnesses beyond the three built in.
 - Packaging channels, release operations and recruiting outside maintainers to try it.
