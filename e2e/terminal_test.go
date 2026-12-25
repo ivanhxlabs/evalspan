@@ -159,12 +159,12 @@ func (s *sandbox) runAnsweringWithin(limit time.Duration, answer string, args ..
 	return s.answerProgramWithin(limit, answer, nil, evalspanBin, args...)
 }
 
-func (s *sandbox) answerProgram(answer string, afterAnswer func(context.Context) error, program string, args ...string) confirmedOutput {
+func (s *sandbox) answerProgram(answer string, afterAnswer func(context.Context, *os.Process) error, program string, args ...string) confirmedOutput {
 	s.t.Helper()
 	return s.answerProgramWithin(60*time.Second, answer, afterAnswer, program, args...)
 }
 
-func (s *sandbox) answerProgramWithin(limit time.Duration, answer string, afterAnswer func(context.Context) error, program string, args ...string) confirmedOutput {
+func (s *sandbox) answerProgramWithin(limit time.Duration, answer string, afterAnswer func(context.Context, *os.Process) error, program string, args ...string) confirmedOutput {
 	s.t.Helper()
 	ctx, cancel := context.WithTimeout(s.t.Context(), limit)
 	defer cancel()
@@ -193,7 +193,7 @@ func (s *sandbox) answerProgramWithin(limit time.Duration, answer string, afterA
 	}()
 	var actionErr error
 	if afterAnswer != nil {
-		actionErr = afterAnswer(ctx)
+		actionErr = afterAnswer(ctx, cmd.Process)
 		if actionErr != nil {
 			cancel()
 		}

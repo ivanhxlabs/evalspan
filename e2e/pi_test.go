@@ -207,7 +207,7 @@ func TestPiSimultaneousRefresh(t *testing.T) {
 	}
 	var started, ended time.Time
 	var during commandOutput
-	res := w.answerProgram("y\n", func(ctx context.Context) error {
+	res := w.answerProgram("y\n", func(ctx context.Context, _ *os.Process) error {
 		for {
 			if _, err := os.Stat(w.spy + ".started"); err == nil {
 				break

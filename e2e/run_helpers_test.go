@@ -164,6 +164,9 @@ type runResult struct {
 
 type resultTrial struct {
 	Case          string          `json:"case"`
+	Trial         int             `json:"trial"`
+	Setup         int             `json:"setup"`
+	Attempt       json.RawMessage `json:"attempt"`
 	Status        string          `json:"status"`
 	Problem       string          `json:"problem"`
 	Asked         string          `json:"asked"`
@@ -236,6 +239,15 @@ func decodeResult(t *testing.T, stdout string) runResult {
 	decodeData(t, env, &r)
 	r.rawData = env.Data
 	return r
+}
+
+func (s *sandbox) showResult(batch string) runResult {
+	s.t.Helper()
+	env, res := s.runJSON("show", batch)
+	if res.exit != 0 || !env.OK {
+		s.t.Fatalf("show %s: exit %d\n%s%s", batch, res.exit, res.stdout, res.stderr)
+	}
+	return decodeResult(s.t, res.stdout)
 }
 
 func (r runResult) onlyTrial(t *testing.T) resultTrial {

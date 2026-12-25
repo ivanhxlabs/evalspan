@@ -494,18 +494,18 @@ func prepareBuiltIn(h *harness.Harness, t plan.Target, confirmed harness.SignIn,
 			Folders: folders, Denied: deniedPaths})
 		if err != nil {
 			if _, ok := errors.AsType[*harness.Problem](err); ok {
-				return nil, &batch.SetupFailure{Message: err.Error()}
+				return nil, errors.New(err.Error())
 			}
-			return nil, &batch.SetupFailure{Message: fmt.Sprintf("the trial home couldn't be prepared: %v", err)}
+			return nil, fmt.Errorf("the trial home couldn't be prepared: %w", err)
 		}
 		if session.SignIn != confirmed {
-			changed := &batch.SetupFailure{Message: h.Label + "'s sign-in method, billing type or provider changed after confirmation. Preview again before launching"}
+			changed := errors.New(h.Label + "'s sign-in method, billing type or provider changed after confirmation. Preview again before launching")
 			return nil, errors.Join(changed, session.Close())
 		}
 		if err := session.LaunchCheck(ctx); err != nil {
-			blocked := &batch.SetupFailure{Message: err.Error()}
+			blocked := errors.New(err.Error())
 			if _, ok := errors.AsType[*harness.Problem](err); !ok {
-				blocked.Message = fmt.Sprintf("the launch check couldn't run, so %s wasn't started: %v", h.Label, err)
+				blocked = fmt.Errorf("the launch check couldn't run, so %s wasn't started: %w", h.Label, err)
 			}
 			return nil, errors.Join(blocked, session.Close())
 		}
@@ -514,7 +514,7 @@ func prepareBuiltIn(h *harness.Harness, t plan.Target, confirmed harness.SignIn,
 		if h.Prelaunch != nil {
 			extrasDir, extrasRoot, err = folders.MakeExtras()
 			if err != nil {
-				return nil, errors.Join(&batch.SetupFailure{Message: fmt.Sprintf("the trial home couldn't be prepared: create extras directory: %v", err)}, session.Close())
+				return nil, errors.Join(fmt.Errorf("the trial home couldn't be prepared: create extras directory: %w", err), session.Close())
 			}
 		}
 		closeFn := session.Close

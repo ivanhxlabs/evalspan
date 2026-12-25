@@ -485,17 +485,16 @@ func TestClaudeWorkspaceUncomparableAfterLaunchIsAGraderError(t *testing.T) {
 func TestClaudeChangedFileStorageFailureStopsTheBatch(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, setup string
-		exit        int
+		name, tamper string
+		exit         int
 	}{
-		{"destination taken", "cd \"$BATCHES\"/*/attempts/1 && touch changed-files\n", 6},
-		{"destination free (control)", "true\n", 0},
+		{"destination taken", `(cd "$log/../evalspan-home/batches"/*/attempts/1 && touch changed-files); `, 6},
+		{"destination free (control)", "", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			w, plan := offlineClaude(t, signedIn, `touch prompted; `+goodResult, "")
-			w.writeSuite("evals/geo.json", suiteWith(`"setup":"setup.sh",`, `{"name":"prompt","type":"file_exists","path":"prompted"}`))
-			w.writeFile("evals/setup.sh", "BATCHES="+shellQuote(filepath.Join(w.env["EVALSPAN_HOME"], "batches"))+"\n"+tc.setup, 0o600)
+			w, plan := offlineClaude(t, signedIn, tc.tamper+`touch prompted; `+goodResult, "")
+			w.writeSuite("evals/geo.json", suiteWith("", `{"name":"prompt","type":"file_exists","path":"prompted"}`))
 			res := w.runAnswering("y\n", "--json", "1", "run", plan)
 			env := parseEnvelope(t, res.commandOutput)
 			if tc.exit == 6 {

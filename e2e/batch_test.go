@@ -1,7 +1,6 @@
 package e2e
 
 import (
-	"bufio"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -69,14 +68,23 @@ func TestTheBatchFolderKeepsEverythingPrivately(t *testing.T) {
 	if !strings.Contains(read("attempts/1/request.json"), "Veloria") {
 		t.Errorf("request not saved")
 	}
-	var phases []string
-	sc := bufio.NewScanner(strings.NewReader(read("launches.jsonl")))
-	for sc.Scan() {
-		var l struct {
-			Phase string `json:"phase"`
+	var setupPhases []string
+	for _, sr := range readJSONLines[setupLogRecord](t, filepath.Join(r.Folder, "setups.jsonl")) {
+		if sr.Setup != 1 || sr.Problem != "" {
+			t.Errorf("unexpected setup record %+v", sr)
 		}
-		if err := json.Unmarshal(sc.Bytes(), &l); err != nil {
-			t.Fatalf("launch log line %q: %v", sc.Text(), err)
+		setupPhases = append(setupPhases, sr.Phase)
+	}
+	if strings.Join(setupPhases, ",") != "starting,finished" {
+		t.Errorf("setup log phases = %v", setupPhases)
+	}
+	if _, err := os.Lstat(filepath.Join(r.Folder, "setups")); !os.IsNotExist(err) {
+		t.Errorf("expected no setups/ directory without a setup script: %v", err)
+	}
+	var phases []string
+	for _, l := range readJSONLines[launchLogRecord](t, filepath.Join(r.Folder, "launches.jsonl")) {
+		if l.Setup != 1 || l.Attempt != 1 {
+			t.Errorf("unexpected launch record %+v", l)
 		}
 		phases = append(phases, l.Phase)
 	}
@@ -87,24 +95,7 @@ func TestTheBatchFolderKeepsEverythingPrivately(t *testing.T) {
 		t.Errorf("grades = %q", read("grades.jsonl"))
 	}
 
-	err := filepath.Walk(s.env["EVALSPAN_HOME"], func(p string, info os.FileInfo, err error) error {
-		if err != nil {
-			return err
-		}
-		mode := info.Mode()
-		switch {
-		case mode&os.ModeSymlink != 0:
-			t.Errorf("%s is a link", p)
-		case info.IsDir() && mode.Perm() != 0o700:
-			t.Errorf("folder %s has mode %o", p, mode.Perm())
-		case !info.IsDir() && mode.Perm() != 0o600:
-			t.Errorf("file %s has mode %o", p, mode.Perm())
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	assertPrivateTree(t, s.env["EVALSPAN_HOME"])
 }
 
 func TestEveryExitCodeOfRun(t *testing.T) {
@@ -336,12 +327,15 @@ func TestChangedFilesSurviveWorkspaceRemoval(t *testing.T) {
 
 func TestChangedFileStorageFailureStopsTheBatch(t *testing.T) {
 	t.Parallel()
-	s, replay, plan := workspaceSetup(t)
+	s := newSandbox(t)
+	replay := s.newReplayAdapter("replay", answerEvents("Port Amsel"), "", 0)
 	replay.recordWorkspace(answerEvents("Port Amsel"), map[string]string{"report.txt": "done"})
-	s.writeSuite("evals/geo.json", suiteWith(`"setup":"setup.sh",`, `{"name":"made","type":"file_exists","path":"report.txt"}`))
-	s.writePlan("plan.json", planFor("evals/geo.json", "replay"))
 	batches := filepath.Join(s.env["EVALSPAN_HOME"], "batches")
-	s.writeFile("evals/setup.sh", "cd "+shellQuote(batches)+"/*/attempts/1 && touch changed-files\n", 0o600)
+	trigger := s.writeFile("obstruct", "1\n", 0o600)
+	registerWrappedReplay(t, s, "replay", replay, "if [ \"$1\" = run ] && [ -f "+shellQuote(trigger)+" ]; then\n  cd "+shellQuote(batches)+"/*/attempts/1 && touch changed-files\nfi\n")
+	s.writeFile("evals/fixtures/notes.txt", "north\n", 0o600)
+	s.writeSuite("evals/geo.json", suiteWith("", `{"name":"made","type":"file_exists","path":"report.txt"}`))
+	plan := s.writePlan("plan.json", planFor("evals/geo.json", "replay"))
 
 	res := s.runAnswering("y\n", "--json", "1", "run", plan)
 	env := parseEnvelope(t, res.commandOutput)
@@ -350,7 +344,9 @@ func TestChangedFileStorageFailureStopsTheBatch(t *testing.T) {
 		t.Fatalf("expected one launch and no trial result, got %d launches: %s", replay.runs(), res.stdout)
 	}
 
-	s.writeFile("evals/setup.sh", "true\n", 0o600)
+	if err := os.Remove(trigger); err != nil {
+		t.Fatal(err)
+	}
 	r, res := runConfirmed(t, s, plan)
 	if res.exit != 0 || r.Counts["passed"] != 1 {
 		t.Fatalf("unobstructed destination: exit %d, %s", res.exit, res.stdout)

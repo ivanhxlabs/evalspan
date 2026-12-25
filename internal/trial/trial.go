@@ -51,7 +51,7 @@ type Snapshot struct {
 	before map[string][sha256.Size]byte
 }
 
-func (f *Folders) RunWithSnapshot(harness func() error) (*Snapshot, error) {
+func (f *Folders) Snapshot() (*Snapshot, error) {
 	files, err := f.list()
 	if err != nil {
 		return nil, &WorkspaceError{Before: true, Err: err}
@@ -62,7 +62,7 @@ func (f *Folders) RunWithSnapshot(harness func() error) (*Snapshot, error) {
 			return nil, &WorkspaceError{Before: true, Err: err}
 		}
 	}
-	return o, harness()
+	return o, nil
 }
 
 func (f *Folders) digest(path string) ([sha256.Size]byte, error) {

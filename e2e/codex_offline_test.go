@@ -255,7 +255,7 @@ printf '%s' "$endpoint" > "$log/endpoint"
 while [ ! -e "$log/sent" ]; do sleep 0.02; done
 ` + codexStream(threadStarted, turnCompleted)
 	w, plan := offlineCodex(t, codexSignedInStatus, stream)
-	res := w.answerProgramWithin(9*time.Second, "y\n", func(ctx context.Context) error {
+	res := w.answerProgramWithin(9*time.Second, "y\n", func(ctx context.Context, _ *os.Process) error {
 		var endpoint []byte
 		for len(endpoint) == 0 {
 			var err error

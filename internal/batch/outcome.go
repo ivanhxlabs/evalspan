@@ -296,7 +296,8 @@ type Trial struct {
 	Case          string         `json:"case"`
 	CaseName      string         `json:"caseName,omitempty"`
 	Trial         int            `json:"trial"`
-	Attempt       int            `json:"attempt"`
+	Setup         int            `json:"setup"`
+	Attempt       *int           `json:"attempt"`
 	Status        TrialStatus    `json:"status"`
 	AdapterFailed bool           `json:"adapterFailed,omitempty"`
 	Problem       string         `json:"problem,omitempty"`
@@ -640,6 +641,7 @@ func (r *Result) validate(id string, folder *home.Folder) error {
 	}
 	evalRecordedBySuite := make([]map[string]int, len(r.Evaluations))
 	targets := map[string]bool{}
+	recorded := 0
 	attempt := 0
 	for evalIdx, e := range r.Evaluations {
 		if e.Target == "" || targets[e.Target] || e.Adapter == "" || e.Model == "" || len(e.Trials) == 0 {
@@ -650,61 +652,77 @@ func (r *Result) validate(id string, folder *home.Folder) error {
 		trials := map[string]int{}
 		for i := range e.Trials {
 			t := &e.Trials[i]
-			attempt++
+			recorded++
 			trials[t.Case]++
 			suite, ok := trialSuite(t.Case)
 			if !ok {
-				return fmt.Errorf("invalid case %q at attempt %d", t.Case, attempt)
+				return fmt.Errorf("invalid case %q at trial %d", t.Case, recorded)
 			}
-			if t.Asked == "" || t.Trial != trials[t.Case] || t.Attempt != attempt || len(t.Findings) == 0 {
-				return fmt.Errorf("invalid trial at attempt %d", attempt)
+			if t.Asked == "" || t.Trial != trials[t.Case] || len(t.Findings) == 0 {
+				return fmt.Errorf("invalid trial at trial %d", recorded)
+			}
+			if t.Setup != recorded {
+				return fmt.Errorf("invalid setup %d at trial %d (expected %d)", t.Setup, recorded, recorded)
+			}
+			if t.Status == SetupError {
+				if t.Attempt != nil {
+					return fmt.Errorf("setup error trial at trial %d must have null attempt, got %d", recorded, *t.Attempt)
+				}
+			} else {
+				if t.Attempt == nil {
+					return fmt.Errorf("launched trial at trial %d is missing an attempt number", recorded)
+				}
+				attempt++
+				if *t.Attempt != attempt {
+					return fmt.Errorf("invalid attempt %d at trial %d (expected %d)", *t.Attempt, recorded, attempt)
+				}
 			}
 			recordedBySuite[suite]++
 			for kind, count := range t.Events {
 				if kind == "" || count < 1 {
-					return fmt.Errorf("invalid event count at attempt %d", attempt)
+					return fmt.Errorf("invalid event count at trial %d", recorded)
 				}
 			}
 			if t.EffortSource != nil && t.Effort == nil || t.Answer != nil && t.Events["message"] == 0 || (t.ReportedModel != nil || t.Effort != nil) && t.Events["settings"] == 0 || t.Usage != nil && t.Events["usage"] == 0 {
-				return fmt.Errorf("missing evidence at attempt %d", attempt)
+				return fmt.Errorf("missing evidence at trial %d", recorded)
 			}
 			if err := usage.Check(t.Usage, t.CostUnknown); err != nil {
-				return fmt.Errorf("invalid usage at attempt %d: %w", attempt, err)
+				return fmt.Errorf("invalid usage at trial %d: %w", recorded, err)
 			}
 			switch t.Status {
 			case Completed, Incomplete:
 				if t.Events["start"] != 1 || t.Events["end"] != 1 {
-					return fmt.Errorf("missing start or end at attempt %d", attempt)
+					return fmt.Errorf("missing start or end at trial %d", recorded)
 				}
 			case CutOff:
 				if t.Events["end"] != 0 {
-					return fmt.Errorf("unexpected end at attempt %d", attempt)
+					return fmt.Errorf("unexpected end at trial %d", recorded)
 				}
 			case SetupError:
 				if t.Created != nil || t.Deleted != nil || t.NotSaved != nil || len(t.Events) != 0 {
-					return fmt.Errorf("unexpected trial evidence after setup failure at attempt %d", attempt)
+					return fmt.Errorf("unexpected trial evidence after setup failure at trial %d", recorded)
 				}
 			case AdapterError, SetAside:
 			default:
-				return fmt.Errorf("invalid status at attempt %d", attempt)
+				return fmt.Errorf("invalid status at trial %d", recorded)
 			}
 			if !hasSummary && t.Status == AdapterError {
 				t.AdapterFailed = true
 			}
 			if t.Status != SetAside && t.AdapterFailed != (t.Status == AdapterError) {
-				return fmt.Errorf("inconsistent adapter failure at attempt %d", attempt)
+				return fmt.Errorf("inconsistent adapter failure at trial %d", recorded)
 			}
 			wrongModel := t.ReportedModel != nil && *t.ReportedModel != e.Model
 			if wrongModel != (t.Status == SetAside) || (t.Status != Completed && t.Problem == "") {
-				return fmt.Errorf("inconsistent status at attempt %d", attempt)
+				return fmt.Errorf("inconsistent status at trial %d", recorded)
 			}
 			wantModelStatus := modelStatusFor(t.Status, t.ReportedModel, e.Model)
 			if hasSummary && !equalPtr(t.ModelStatus, wantModelStatus) {
-				return fmt.Errorf("inconsistent modelStatus at attempt %d", attempt)
+				return fmt.Errorf("inconsistent modelStatus at trial %d", recorded)
 			}
 			t.ModelStatus = wantModelStatus
 			if (t.Created == nil) != (t.Deleted == nil) || (t.Created == nil) != (t.NotSaved == nil) {
-				return fmt.Errorf("created, deleted and notSaved must all be lists or all be null at attempt %d", attempt)
+				return fmt.Errorf("created, deleted and notSaved must all be lists or all be null at trial %d", recorded)
 			}
 			for _, list := range []struct {
 				field string
@@ -715,19 +733,19 @@ func (r *Result) validate(id string, folder *home.Folder) error {
 				{"notSaved", t.NotSaved},
 			} {
 				if list.paths != nil && !validPathList(*list.paths) {
-					return fmt.Errorf("invalid %s at attempt %d", list.field, attempt)
+					return fmt.Errorf("invalid %s at trial %d", list.field, recorded)
 				}
 			}
 			if t.InvokedSkills != nil && (t.Events["settings"] == 0 || t.AdapterFailed || t.Status == SetupError) {
-				return fmt.Errorf("missing prompt invocation evidence at attempt %d", attempt)
+				return fmt.Errorf("missing prompt invocation evidence at trial %d", recorded)
 			}
 			if t.Refusals != nil {
 				if len(*t.Refusals) > 0 && (t.Events["refusal"] == 0 || t.AdapterFailed || t.Status == SetupError) {
-					return fmt.Errorf("missing refusal evidence at attempt %d", attempt)
+					return fmt.Errorf("missing refusal evidence at trial %d", recorded)
 				}
 				for _, ref := range *t.Refusals {
 					if strings.TrimSpace(ref.Enforcement) == "" {
-						return fmt.Errorf("invalid refusal at attempt %d", attempt)
+						return fmt.Errorf("invalid refusal at trial %d", recorded)
 					}
 				}
 			}
@@ -738,17 +756,17 @@ func (r *Result) validate(id string, folder *home.Folder) error {
 				validReads := f.Reads == check.Answer || f.Reads == check.Files || f.Reads == check.Trace || f.Reads == check.Requests
 				if f.Check == "" || checks[f.Check] || f.Expected == "" || f.Seen == "" || f.Reason == "" ||
 					!validType || !check.ValidCategory(f.Category) || !validReads || f.Matches != nil && *f.Matches < 0 {
-					return fmt.Errorf("invalid finding at attempt %d", attempt)
+					return fmt.Errorf("invalid finding at trial %d", recorded)
 				}
 				if f.Weight != nil && !check.ValidWeight(*f.Weight) {
-					return fmt.Errorf("invalid check weight at attempt %d", attempt)
+					return fmt.Errorf("invalid check weight at trial %d", recorded)
 				}
 				if f.Activation != nil && (f.Type != "tool_used" || f.Category != "activation") {
-					return fmt.Errorf("invalid activation polarity at attempt %d", attempt)
+					return fmt.Errorf("invalid activation polarity at trial %d", recorded)
 				}
 				checks[f.Check] = true
 				if !t.supports(*f) || !hasSummary && f.Outcome == check.Ungraded {
-					return fmt.Errorf("unsupported finding at attempt %d", attempt)
+					return fmt.Errorf("unsupported finding at trial %d", recorded)
 				}
 				if f.Type != "tool_used" || f.Category != "activation" || r.ActivationUnknown != "" {
 					continue
@@ -762,13 +780,13 @@ func (r *Result) validate(id string, folder *home.Folder) error {
 					return err
 				}
 				if err := f.validateActivation(sp.checks[t.Case][f.Check], t.Events["request"], hasSummary); err != nil {
-					return fmt.Errorf("check %q at attempt %d: %w", f.Check, attempt, err)
+					return fmt.Errorf("check %q at trial %d: %w", f.Check, recorded, err)
 				}
 			}
 		}
 		evalRecordedBySuite[evalIdx] = recordedBySuite
 	}
-	if r.Counts.PlannedTrials < attempt {
+	if r.Counts.PlannedTrials < recorded {
 		return errors.New("planned trials cannot be fewer than recorded trials")
 	}
 	evalPlanned := make([]int, len(r.Evaluations))
@@ -788,7 +806,7 @@ func (r *Result) validate(id string, folder *home.Folder) error {
 			return fmt.Errorf(`evaluation "plannedTrials" sum (%d) does not match batch "plannedTrials" (%d)`, sumPlanned, r.Counts.PlannedTrials)
 		}
 	} else {
-		if len(r.Evaluations) > 1 && r.Counts.PlannedTrials != attempt {
+		if len(r.Evaluations) > 1 && r.Counts.PlannedTrials != recorded {
 			return errors.New(`multi-target batch with missing trials requires per-evaluation "counts"`)
 		}
 		for i, e := range r.Evaluations {
