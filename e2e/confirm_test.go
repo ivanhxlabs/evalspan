@@ -106,33 +106,34 @@ func TestTerminalControlsAreEscapedOnlyForDisplay(t *testing.T) {
 	if res.exit != 0 || trial.Answer == nil || *trial.Answer != answer || !strings.Contains(trial.Asked, "\x1b[2J") {
 		t.Fatalf("exit %d, trial %+v", res.exit, trial)
 	}
-	show := s.run("show", r.Batch)
-	for _, text := range []string{preview.stdout, res.terminal, show.stdout} {
+	assertEscaped := func(label, text string, expectCaseName bool) {
+		t.Helper()
 		if strings.ContainsAny(text, "\x1b\r\u009b\u202e") || !strings.Contains(text, `Veloria\x1b[2J`) || !strings.Contains(text, `Port Amsel\x1b`) {
-			t.Errorf("unexpected display: %q", text)
+			t.Errorf("%s unexpected display: %q", label, text)
+		}
+		if expectCaseName && !strings.Contains(text, `name\r\n`) {
+			t.Errorf("%s case name not escaped: %q", label, text)
 		}
 	}
-	for _, text := range []string{preview.stdout, res.terminal} {
-		if !strings.Contains(text, `name\r\n`) {
-			t.Errorf("case name not escaped: %q", text)
-		}
-	}
+	show := s.run("show", r.Batch)
+	assertEscaped("preview", preview.stdout, true)
+	assertEscaped("terminal", res.terminal, true)
+	assertEscaped("show", show.stdout, false)
 	if !strings.Contains(show.stdout, `\x1b[2J\r\u009b\u202e`) {
 		t.Errorf("answer not escaped: %q", show.stdout)
 	}
 
-	baseExpanded := len(preview.stdout) + strings.Count(preview.stdout, "\n")
-	target := ((baseExpanded+len("yes\r\n"))/1024+1)*1024 - 1
-	for _, pad := range []int{target - baseExpanded, target - baseExpanded - len("yes\r\n")} {
+	onlcrPreviewLen := len(preview.stdout) + strings.Count(preview.stdout, "\n")
+	echoedYesLen := len("yes\r\n")
+	ptyOutqBoundary := ((onlcrPreviewLen+echoedYesLen)/1024+1)*1024 - 1
+	for _, pad := range []int{ptyOutqBoundary - onlcrPreviewLen, ptyOutqBoundary - onlcrPreviewLen - echoedYesLen} {
 		paddedSuite := strings.Replace(suite, `Veloria\u001b[2J`, `Veloria\u001b[2J`+strings.Repeat("x", pad), 1)
 		s.writeSuite("geo.json", paddedSuite)
 		padded := s.runAnswering("yes\n", "--json", "1", "run", path)
 		if padded.exit != 0 {
 			t.Fatalf("boundary pad=%d: exit %d\n%s%s", pad, padded.exit, padded.stdout, padded.stderr)
 		}
-		if strings.ContainsAny(padded.terminal, "\x1b\r\u009b\u202e") || !strings.Contains(padded.terminal, `name\r\n`) || !strings.Contains(padded.terminal, `Veloria\x1b[2J`) || !strings.Contains(padded.terminal, `Port Amsel\x1b`) {
-			t.Errorf("boundary pad=%d unexpected terminal display: %q", pad, padded.terminal)
-		}
+		assertEscaped("boundary terminal", padded.terminal, true)
 	}
 }
 
