@@ -1,30 +1,56 @@
 package e2e
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
-func requireZsh(t *testing.T) {
+func requireZsh(t *testing.T) string {
 	t.Helper()
-	if _, err := os.Stat("/bin/zsh"); os.IsNotExist(err) {
-		if _, err := os.Stat("/usr/bin/zsh"); os.IsNotExist(err) {
-			t.Skip("zsh isn't installed")
+	for _, path := range []string{"/bin/zsh", "/usr/bin/zsh"} {
+		if unix.Access(path, unix.X_OK) == nil {
+			return path
 		}
 	}
+	t.Skip("zsh isn't installed")
+	return ""
 }
 
-const fdProbeLines = `fd3=closed
-if (exec >&3) 2>/dev/null; then fd3=open; fi
-fd1=closed
-if (exec >&1) 2>/dev/null; then fd1=open; fi
-fd2=closed
-if (exec >&2) 2>/dev/null; then fd2=open; fi
+const fd3Probe = `fd3=closed
+if (exec 4>&3) 2>/dev/null; then fd3=open; fi
 `
+
+const fdProbeLines = fd3Probe + `fd1=closed
+if (exec 4>&1) 2>/dev/null; then fd1=open; fi
+fd2=closed
+if (exec 4>&2); then fd2=open; fi
+`
+
+func TestHarnessDescriptorProbes(t *testing.T) {
+	t.Parallel()
+	s, bin, plan := offlinePi(t, `probe() {
+`+fdProbeLines+`echo "$fd1 $fd2 $fd3" >> "$log/descriptors"
+}
+probe
+(probe 1>&- 3>&2)
+(probe 2>&- 3>&1)
+`+piOfflineAuth, piOfflineModels, piOfflineStream)
+	env, res := s.runJSON("preview", plan)
+	if res.exit != 0 || !env.OK {
+		t.Fatalf("preview: exit %d, %s", res.exit, res.stdout)
+	}
+	if got := readTrimmed(t, filepath.Join(bin, "descriptors")); got != "open open closed\nclosed open open\nopen closed open" {
+		t.Fatalf("unexpected fd 1, 2 and 3 probe results: %q", got)
+	}
+}
 
 func assertCleanHarnessOutput(t *testing.T, folder, prefix string, forbidden ...string) {
 	t.Helper()
@@ -36,7 +62,7 @@ func assertCleanHarnessOutput(t *testing.T, folder, prefix string, forbidden ...
 		t.Errorf("harness-output didn't start with %q: %q", prefix, raw)
 	}
 	adapterErr, err := os.ReadFile(filepath.Join(folder, "attempts/1/adapter-stderr"))
-	if err != nil && !os.IsNotExist(err) {
+	if err != nil {
 		t.Fatal(err)
 	}
 	for _, bad := range forbidden {
@@ -49,14 +75,13 @@ func assertCleanHarnessOutput(t *testing.T, folder, prefix string, forbidden ...
 	}
 }
 
-func offlineClaudeStatus(t *testing.T, auth string) (*sandbox, string) {
+func offlineClaudeStatus(t *testing.T, auth string) (*claudeWorld, []string) {
 	t.Helper()
 	s := newSandbox(t)
 	bin := filepath.Join(s.dir, "bin")
 	s.env["TMPDIR"] = neutralTemp(t)
 	s.env["PATH"] = bin + ":/usr/bin:/bin"
-	s.writeHome(".claude/.credentials.json", "maintainer\n")
-	s.writeHome("Library/Keychains/login.keychain-db", "maintainer\n")
+	w := &claudeWorld{sandbox: s, bin: bin}
 	s.writeFile("bin/claude", `#!/bin/sh
 set -eu
 log=${0%/*}
@@ -64,11 +89,68 @@ log=${0%/*}
 --version) echo 2.1.352 ;;
 auth) printf 'auth env=%s cfg=%s fd3=%s fd1=%s fd2=%s\n' "${EVAL_FROM_ZSHENV:-}" "${CLAUDE_CONFIG_DIR:-}" "$fd3" "$fd1" "$fd2" >> "$log/calls"
     `+auth+` ;;
--p) exit 0 ;;
+-p) echo "$HOME" >> "$log/prompts" ;;
 *) exit 2 ;;
 esac
 `, 0o700)
-	return s, bin
+	return w, keepSignIn(w)
+}
+
+func TestClaudeSignedOutReportsCleanupFailureOffline(t *testing.T) {
+	t.Parallel()
+	requireZsh(t)
+	var signedOut string
+	for _, replace := range []bool{false, true} {
+		change := ""
+		if replace {
+			change = `rm "$HOME/.claude"; mkdir "$HOME/.claude"; `
+		}
+		s, kept := offlineClaudeStatus(t, `if [ -e "$log/previewed" ]; then
+  echo "$HOME" > "$log/home"
+  `+change+`echo '{"loggedIn":false}'
+else
+  touch "$log/previewed"
+  `+signedIn+`
+fi`)
+		plan := s.writePlan("plan.json", claudePlan(s.writeSuite("evals/geo.json", claudeSuite), ""))
+		res, trial := s.runBuiltIn(plan)
+		if res.exit != 3 || trial.Status != "setup error" || trial.Problem == "" || trial.Findings[0].Outcome != "inconclusive" {
+			t.Fatalf("exit %d, trial %+v", res.exit, trial)
+		}
+		if !replace {
+			signedOut = trial.Problem
+		}
+		if !strings.Contains(trial.Problem, signedOut) {
+			t.Errorf("problem %q lost the sign-in failure %q", trial.Problem, signedOut)
+		}
+		assertPromptsAndCleanup(t, s, kept, 0, replace, trial.Problem)
+	}
+}
+
+func backgroundSetup(s *sandbox, path string, launches int, stderr string) (started, survived string) {
+	s.t.Helper()
+	started = filepath.Join(s.dir, "bg-started")
+	survived = filepath.Join(s.dir, "bg-survived")
+	s.writeFile(path, fmt.Sprintf(`cat <<'EOF' > "$HOME/.zshenv"
+started=%s
+: >> "$started"
+count=$(wc -l < "$started")
+if (( count < %d )); then
+  (
+    %s
+    echo "fd3=$fd3" >> "$started"
+    sleep 0.4
+    touch %s
+    sleep 25
+  ) &
+  while (( $(wc -l < "$started") == count )); do sleep 0.01; done
+fi
+echo MARK-zshenv-stdout
+echo %s >&2
+export EVAL_FROM_ZSHENV=loaded
+EOF
+`, shellQuote(started), launches, fd3Probe, shellQuote(survived), shellQuote(stderr)), 0o600)
+	return started, survived
 }
 
 func assertZshenvBackgroundKilled(t *testing.T, label string, took time.Duration, started, survived string, wantFD3 int) {
@@ -77,7 +159,7 @@ func assertZshenvBackgroundKilled(t *testing.T, label string, took time.Duration
 		t.Errorf("%s hung waiting on background process holding fd 3: took %s", label, took)
 	}
 	data, err := os.ReadFile(started)
-	if err != nil || strings.Count(string(data), "fd3=open\n") != wantFD3 {
+	if err != nil || string(data) != strings.Repeat("fd3=open\n", wantFD3) {
 		t.Fatalf("%s: background helper didn't start %d time(s) with fd3 open: %q, %v", label, wantFD3, data, err)
 	}
 	time.Sleep(600 * time.Millisecond)
@@ -115,9 +197,10 @@ esac
 }
 
 const (
-	piOfflineAuth   = `echo '{"status":"ready","provider":"openai","authType":"oauth"}'`
-	piOfflineModels = `printf 'provider model context max-out thinking images\nopenai gpt-6.2-sol 128000 16384 yes yes\n'`
-	piOfflineStream = `echo '{"type":"agent_end","messages":[{"role":"assistant","provider":"openai","model":"gpt-6.2-sol","thinkingLevel":"low","stopReason":"stop","content":[{"type":"text","text":"Port Amsel"}],"usage":{"input":3,"output":2,"cacheRead":1,"cacheWrite":0,"cost":{"total":0.5,"totalFromProvider":false}}}]}'
+	silentTrialStatus = `if [ "${EVAL_FROM_ZSHENV:-}" = spoof ]; then echo silent > "$log/status"; exit 0; fi; `
+	piOfflineAuth     = `echo '{"status":"ready","provider":"openai","authType":"oauth"}'`
+	piOfflineModels   = `printf 'provider model context max-out thinking images\nopenai gpt-6.2-sol 128000 16384 yes yes\n'`
+	piOfflineStream   = `echo '{"type":"agent_end","messages":[{"role":"assistant","provider":"openai","model":"gpt-6.2-sol","thinkingLevel":"low","stopReason":"stop","content":[{"type":"text","text":"Port Amsel"}],"usage":{"input":3,"output":2,"cacheRead":1,"cacheWrite":0,"cost":{"total":0.5,"totalFromProvider":false}}}]}'
 echo '{"type":"agent_settled","aborted":false}'`
 )
 
@@ -176,8 +259,8 @@ func TestNoisyZshenvStaysOutOfPiOutput(t *testing.T) {
 
 	t.Run("zshenv cannot spoof sign-in (control)", func(t *testing.T) {
 		t.Parallel()
-		s, bin, planPath := offlinePi(t, `if [ -e "$log/previewed" ]; then echo '{"status":"missing","provider":"openai"}'; exit 1; fi; touch "$log/previewed"; `+piOfflineAuth, piOfflineModels, piOfflineStream)
-		s.writeFile("setup.sh", "cat <<'EOF' > \"$HOME/.zshenv\"\necho '{\"status\":\"ready\",\"provider\":\"openai\",\"authType\":\"oauth\"}'\nEOF\n", 0o600)
+		s, bin, planPath := offlinePi(t, silentTrialStatus+piOfflineAuth, piOfflineModels, piOfflineStream)
+		s.writeFile("setup.sh", "cat <<'EOF' > \"$HOME/.zshenv\"\n"+piOfflineAuth+"\nexport EVAL_FROM_ZSHENV=spoof\nEOF\n", 0o600)
 		s.writeSuite("geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "setup": "setup.sh",`, 1))
 
 		res := s.runAnswering("y\n", "--json", "1", "run", planPath)
@@ -189,8 +272,8 @@ func TestNoisyZshenvStaysOutOfPiOutput(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if strings.Contains(string(calls), "prompt ") {
-			t.Errorf("pi -p ran despite signed-out status:\n%s", calls)
+		if readTrimmed(t, filepath.Join(bin, "status")) != "silent" || strings.Count(string(calls), "list env=") != 1 || strings.Contains(string(calls), "prompt ") {
+			t.Errorf("expected only the preview model check and no prompt:\n%s", calls)
 		}
 	})
 
@@ -280,14 +363,17 @@ func TestNoisyZshenvStaysOutOfCodexOutput(t *testing.T) {
 
 	t.Run("zshenv cannot spoof sign-in (control)", func(t *testing.T) {
 		t.Parallel()
-		w, planPath := offlineCodex(t, `if [ -e "$log/previewed" ]; then echo "Not logged in" >&2; exit 1; fi; touch "$log/previewed"; `+codexSignedInStatus, goodCodex)
-		w.writeFile("evals/setup.sh", "printf 'echo \"Logged in using ChatGPT\" >&2\\n' > \"$HOME/.zshenv\"\n", 0o600)
+		w, planPath := offlineCodex(t, silentTrialStatus+codexSignedInStatus, goodCodex)
+		w.writeFile("evals/setup.sh", "cat <<'EOF' > \"$HOME/.zshenv\"\n"+codexSignedInStatus+"\nexport EVAL_FROM_ZSHENV=spoof\nEOF\n", 0o600)
 		w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "setup": "setup.sh",`, 1))
 
 		res := w.runAnswering("y\n", "--json", "1", "run", planPath)
 		trial := decodeResult(t, res.stdout).onlyTrial(t)
 		if res.exit != 3 || trial.Status != "setup error" || trial.Findings[0].Outcome != "inconclusive" {
 			t.Fatalf("spoofed sign-in accepted: exit %d, trial %+v", res.exit, trial)
+		}
+		if readTrimmed(t, filepath.Join(w.bin, "status")) != "silent" {
+			t.Fatal("fake login did not take the silent exit-zero path")
 		}
 		if _, err := os.Stat(filepath.Join(w.bin, "prompts")); !os.IsNotExist(err) {
 			t.Errorf("codex exec ran despite signed-out status")
@@ -432,7 +518,7 @@ echo '{"type":"result","is_error":false,"result":"Port Amsel","terminal_reason":
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				s, bin := offlineClaudeStatus(t, tc.auth)
+				s, _ := offlineClaudeStatus(t, tc.auth)
 				s.writeFile("evals/setup.sh", "cat <<'EOF' > \"$HOME/.zshenv\"\n"+tc.zshenv+"EOF\n", 0o600)
 				suite := strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "setup": "setup.sh",`, 1)
 				planPath := s.writePlan("plan.json", claudePlan(s.writeSuite("evals/geo.json", suite), ""))
@@ -442,7 +528,7 @@ echo '{"type":"result","is_error":false,"result":"Port Amsel","terminal_reason":
 				if res.exit != 3 || trial.Status != "setup error" || !strings.Contains(trial.Problem, tc.wantProblem) {
 					t.Fatalf("exit %d, trial %+v, want problem containing %q", res.exit, trial, tc.wantProblem)
 				}
-				calls, err := os.ReadFile(filepath.Join(bin, "calls"))
+				calls, err := os.ReadFile(filepath.Join(s.bin, "calls"))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -457,30 +543,12 @@ echo '{"type":"result","is_error":false,"result":"Port Amsel","terminal_reason":
 
 func TestZshenvBackgroundProcessHoldingFD3DoesNotHangChecks(t *testing.T) {
 	t.Parallel()
-	requireZsh(t)
+	zsh := requireZsh(t)
 
 	t.Run("pi auth check and model check", func(t *testing.T) {
 		t.Parallel()
 		s, _, planPath := offlinePi(t, piOfflineAuth, piOfflineModels, piOfflineStream)
-		started := filepath.Join(s.dir, "bg-started")
-		survived := filepath.Join(s.dir, "bg-survived")
-		setup := `cat <<'EOF' > "$HOME/.zshenv"
-count=0
-if [ -f "$HOME/.zsh-count" ]; then
-  count=$(cat "$HOME/.zsh-count")
-fi
-count=$((count + 1))
-echo "$count" > "$HOME/.zsh-count"
-if [ "$count" -le 2 ]; then
-  (fd3=closed; if (exec >&3) 2>/dev/null; then fd3=open; fi; echo "$count fd3=$fd3" >> ` + shellQuote(started) + `; sleep 0.4; touch ` + shellQuote(survived) + `; sleep 25) &
-  while [ "$(wc -l < ` + shellQuote(started) + ` 2>/dev/null | tr -d ' ')" -lt "$count" ]; do sleep 0.01; done
-fi
-echo MARK-zshenv-stdout
-echo MARK-zshenv-stderr >&2
-export EVAL_FROM_ZSHENV=loaded
-EOF
-`
-		s.writeFile("setup.sh", setup, 0o600)
+		started, survived := backgroundSetup(s, "setup.sh", 2, "MARK-zshenv-stderr")
 		s.writeSuite("geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "setup": "setup.sh",`, 1))
 
 		begin := time.Now()
@@ -497,20 +565,7 @@ EOF
 		t.Parallel()
 		goodCodex := codexStream(threadStarted, `{"type":"item.completed","item":{"type":"agent_message","text":"Port Amsel"}}`, turnCompleted)
 		w, planPath := offlineCodex(t, codexSignedInStatus, goodCodex)
-		started := filepath.Join(w.dir, "bg-started")
-		survived := filepath.Join(w.dir, "bg-survived")
-		setup := `cat <<'EOF' > "$HOME/.zshenv"
-if [ ! -f "$HOME/.zsh-spawned" ]; then
-  : > "$HOME/.zsh-spawned"
-  (fd3=closed; if (exec >&3) 2>/dev/null; then fd3=open; fi; echo "fd3=$fd3" >> ` + shellQuote(started) + `; sleep 0.4; touch ` + shellQuote(survived) + `; sleep 25) &
-  while [ ! -s ` + shellQuote(started) + ` ]; do sleep 0.01; done
-fi
-echo MARK-zshenv-stdout
-echo "Not logged in" >&2
-export EVAL_FROM_ZSHENV=loaded
-EOF
-`
-		w.writeFile("evals/setup.sh", setup, 0o600)
+		started, survived := backgroundSetup(w.sandbox, "evals/setup.sh", 1, "Not logged in")
 		w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "setup": "setup.sh",`, 1))
 
 		begin := time.Now()
@@ -526,19 +581,7 @@ EOF
 	t.Run("claude auth status", func(t *testing.T) {
 		t.Parallel()
 		s, _ := offlineClaudeStatus(t, signedIn)
-		started := filepath.Join(s.dir, "bg-started")
-		survived := filepath.Join(s.dir, "bg-survived")
-		setup := `cat <<'EOF' > "$HOME/.zshenv"
-if [ ! -f "$HOME/.zsh-spawned" ]; then
-  : > "$HOME/.zsh-spawned"
-  (fd3=closed; if (exec >&3) 2>/dev/null; then fd3=open; fi; echo "fd3=$fd3" >> ` + shellQuote(started) + `; sleep 0.4; touch ` + shellQuote(survived) + `; sleep 25) &
-  while [ ! -s ` + shellQuote(started) + ` ]; do sleep 0.01; done
-fi
-echo MARK-zshenv-stdout
-echo MARK-zshenv-stderr >&2
-EOF
-`
-		s.writeFile("evals/setup.sh", setup, 0o600)
+		started, survived := backgroundSetup(s.sandbox, "evals/setup.sh", 1, "MARK-zshenv-stderr")
 		suite := strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "setup": "setup.sh",`, 1)
 		planPath := s.writePlan("plan.json", claudePlan(s.writeSuite("evals/geo.json", suite), ""))
 
@@ -557,8 +600,8 @@ EOF
 		s := newSandbox(t)
 		started := filepath.Join(s.dir, "bg-started")
 		survived := filepath.Join(s.dir, "bg-survived")
-		s.writeHome(".zshenv", `(fd3=closed; if (exec >&3) 2>/dev/null; then fd3=open; fi; echo "fd3=$fd3" > `+shellQuote(started)+`; sleep 0.4; touch `+shellQuote(survived)+`) &`+"\n")
-		res := s.runProgram("/bin/sh", "-c", `exec 3>/dev/null; /bin/zsh -c 'exec "$@" 1>&3 3>&-' launch /usr/bin/true`)
+		s.writeHome(".zshenv", `(`+fd3Probe+`echo "fd3=$fd3" > `+shellQuote(started)+`; sleep 0.4; touch `+shellQuote(survived)+`) &`+"\n")
+		res := s.runProgram("/bin/sh", "-c", `exec 3>/dev/null; "$1" -c 'exec "$@" 1>&3 3>&-' launch /usr/bin/true`, "control", zsh)
 		if res.exit != 0 {
 			t.Fatalf("control zsh exit %d: %s", res.exit, res.stderr)
 		}
@@ -571,6 +614,74 @@ EOF
 			t.Fatalf("control sleeper didn't create sentinel without teardown, so its absence under EvalSpan proves nothing: %v", err)
 		}
 	})
+}
+
+func TestCapturedCheckDetachedFD3Offline(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []string{"interrupt", "drain timeout", "close normally"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			s, bin, plan := offlinePi(t, piOfflineAuth, piOfflineModels, piOfflineStream)
+			helper := s.writeFile("hold.py", `import os, signal, sys, time
+signal.alarm(10)
+os.setsid()
+os.fstat(3)
+parent = os.getppid()
+open(sys.argv[1] + '/started', 'x').close()
+while os.getppid() == parent:
+    time.sleep(0.005)
+open(sys.argv[1] + '/draining', 'x').close()
+while sys.argv[2] != 'close normally' and os.path.isdir(os.environ['HOME']):
+    time.sleep(0.01)
+`, 0o600)
+			s.writeFile("setup.sh", `cat <<'EOF' > "$HOME/.zshenv"
+if [ ! -e `+shellQuote(bin+"/started")+` ]; then
+  python3 `+shellQuote(helper)+` `+shellQuote(bin)+` `+shellQuote(mode)+` &
+  while [ ! -e `+shellQuote(bin+"/started")+` ]; do sleep 0.01; done
+fi
+EOF
+`, 0o600)
+			s.writeSuite("geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "setup": "setup.sh",`, 1))
+			var interrupted time.Time
+			res := s.answerProgram("y\n", func(ctx context.Context, owner *os.Process) error {
+				if mode != "interrupt" {
+					return nil
+				}
+				for ctx.Err() == nil {
+					if _, err := os.Stat(filepath.Join(bin, "draining")); err == nil {
+						interrupted = time.Now()
+						return owner.Signal(os.Interrupt)
+					} else if !os.IsNotExist(err) {
+						return err
+					}
+					time.Sleep(5 * time.Millisecond)
+				}
+				return ctx.Err()
+			}, evalspanBin, "--json", "1", "run", plan)
+			if _, err := os.Stat(filepath.Join(bin, "draining")); err != nil {
+				t.Fatal(err)
+			}
+			switch mode {
+			case "interrupt":
+				expectError(t, parseEnvelope(t, res.commandOutput), res.commandOutput, 6, "batch_interrupted")
+				if elapsed := time.Since(interrupted); elapsed > 1500*time.Millisecond {
+					t.Errorf("fd 3 held the interrupted check open for %s", elapsed)
+				}
+			case "drain timeout":
+				if trial := decodeResult(t, res.stdout).onlyTrial(t); res.exit != 3 || trial.Status != "setup error" {
+					t.Fatalf("unclosed capture: exit %d, trial %+v", res.exit, trial)
+				}
+			case "close normally":
+				if trial := decodeResult(t, res.stdout).onlyTrial(t); res.exit != 0 || trial.Status != "completed" {
+					t.Fatalf("closed capture: exit %d, trial %+v", res.exit, trial)
+				}
+			}
+			calls := readTrimmed(t, filepath.Join(bin, "calls"))
+			if strings.Contains(calls, "prompt env=") != (mode == "close normally") {
+				t.Fatalf("unexpected Pi launches: %s", calls)
+			}
+		})
+	}
 }
 
 func TestCapturedCheckEndlessOutputIsCappedOffline(t *testing.T) {

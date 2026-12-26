@@ -90,8 +90,8 @@ func assertPromptsAndCleanup(t *testing.T, w *claudeWorld, kept []string, wantPr
 		t.Fatalf("%d prompt launches, want %d", n, wantPrompts)
 	}
 	trialHome := readTrimmed(t, filepath.Join(w.bin, "home"))
-	if cleanupFails && !strings.Contains(problem, trialHome+"/.claude") {
-		t.Errorf("problem %q doesn't report the cleanup failure", problem)
+	if strings.Contains(problem, trialHome+"/.claude") != cleanupFails {
+		t.Errorf("problem %q, want sign-in link cleanup failure: %t", problem, cleanupFails)
 	}
 	for _, path := range kept {
 		if data, err := os.ReadFile(path); err != nil || string(data) != "maintainer\n" {

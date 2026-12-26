@@ -526,14 +526,15 @@ func (p *Prepared) capture(parent context.Context, stream captureStream, args ..
 	if groupErr != nil {
 		groupErr = fmt.Errorf("terminate %s process group: %w", name, groupErr)
 	}
-	deadlineErr := reader.SetReadDeadline(time.Now().Add(drainTimeout))
-	if deadlineErr != nil {
-		deadlineErr = errors.Join(deadlineErr, reader.Close())
-	}
-	copyErr := <-copied
-	if deadlineErr == nil {
+	drain, stopDrain := context.WithTimeout(ctx, drainTimeout)
+	var copyErr error
+	select {
+	case copyErr = <-copied:
 		copyErr = errors.Join(copyErr, reader.Close())
+	case <-drain.Done():
+		copyErr = errors.Join(drain.Err(), reader.Close(), <-copied)
 	}
+	stopDrain()
 	if remaining {
 		return nil, &Problem{Code: LiveGroupErrorCode, Message: fmt.Sprintf("the %s process group still had live members after forced stop", name)}
 	}
@@ -546,7 +547,7 @@ func (p *Prepared) capture(parent context.Context, stream captureStream, args ..
 	if ctx.Err() != nil {
 		return nil, &Problem{Code: "harness_status_failed", Message: name + " didn't answer within " + statusTimeout.String()}
 	}
-	if ioErr := errors.Join(closeErr, groupErr, deadlineErr, copyErr); ioErr != nil {
+	if ioErr := errors.Join(closeErr, groupErr, copyErr); ioErr != nil {
 		return nil, &Problem{Code: "harness_status_failed", Message: fmt.Sprintf("%s couldn't finish cleanly: %v", name, ioErr)}
 	}
 	return out.Bytes(), waitErr

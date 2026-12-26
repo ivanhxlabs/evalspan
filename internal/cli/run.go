@@ -495,9 +495,9 @@ func prepareBuiltIn(h *harness.Harness, t plan.Target, confirmed harness.SignIn,
 		if err != nil {
 			if p, ok := errors.AsType[*harness.Problem](err); ok {
 				if p.Code == harness.LiveGroupErrorCode {
-					return nil, fmt.Errorf("%w: %s", batch.ErrProcessGroupLive, p.Message)
+					return nil, fmt.Errorf("%w: %w", batch.ErrProcessGroupLive, err)
 				}
-				return nil, errors.New(p.Error())
+				return nil, err
 			}
 			return nil, fmt.Errorf("the trial home couldn't be prepared: %w", err)
 		}
