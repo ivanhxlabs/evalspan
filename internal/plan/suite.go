@@ -298,12 +298,6 @@ func readCheck(rc rawCheck, at string, allowResult bool) (check.Check, error) {
 		return fail(`needs a "type"`)
 	}
 	typ := *rc.Type
-	if typ == "llm" && rc.Focus != nil {
-		var focusName string
-		if err := strictjson.Decode(rc.Focus, &focusName); err == nil && focusName == "mock_calls" {
-			return fail(`target "mock_calls" isn't supported by EvalSpan`)
-		}
-	}
 	switch {
 	case typ == "regex", typ == "file_exists", typ == "tool_used", typ == "tool_order":
 	case slices.Contains(checkTypes, typ):
@@ -415,9 +409,6 @@ func readCheck(rc rawCheck, at string, allowResult bool) (check.Check, error) {
 		case string(rc.Target) == "null":
 			return fail(`"target" must be a string or an object, not null`)
 		case nameErr == nil:
-			if name == "mock_calls" {
-				return fail(`target "mock_calls" isn't supported by EvalSpan`)
-			}
 			if name == "files" {
 				return notBuilt("target", "target %q isn't built in this EvalSpan yet", name)
 			}
@@ -429,9 +420,6 @@ func readCheck(rc rawCheck, at string, allowResult bool) (check.Check, error) {
 				return fail(`unknown target %q; use "last_message", "trace" or {"source": "file", "path": PATH}`, name)
 			}
 		case objectErr == nil:
-			if object.Source != nil && *object.Source == "mock_calls" {
-				return fail(`target "mock_calls" isn't supported by EvalSpan`)
-			}
 			if object.Source == nil || *object.Source != "file" {
 				return fail(`a target object needs "source": "file"`)
 			}

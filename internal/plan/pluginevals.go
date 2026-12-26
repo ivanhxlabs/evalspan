@@ -145,7 +145,11 @@ func readPluginEvalsSuite(alias, relFile, suitePath string) ([]Case, []SuiteSour
 	if err := rejectMocksDir(suitePath, relFile); err != nil {
 		return nil, nil, nil, err
 	}
-	if hasCaseFile(suitePath) {
+	isCase, err := hasCaseFile(suitePath, relFile)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if isCase {
 		if err := rejectSharedMocks(filepath.Dir(suitePath), relFile); err != nil {
 			return nil, nil, nil, err
 		}
@@ -185,13 +189,17 @@ func readPluginEvalsSuite(alias, relFile, suitePath string) ([]Case, []SuiteSour
 	return cases, allSources, allProtected, nil
 }
 
-func hasCaseFile(dir string) bool {
+func hasCaseFile(dir, where string) (bool, error) {
 	for _, name := range []string{"case.yaml", "prompt.md"} {
-		if _, err := os.Lstat(filepath.Join(dir, name)); err == nil {
-			return true
+		_, err := os.Lstat(filepath.Join(dir, name))
+		if err == nil {
+			return true, nil
+		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return false, &Error{Code: "case_unreadable", Message: fmt.Sprintf("%s: can't inspect %s: %v", where, name, err)}
 		}
 	}
-	return false
+	return false, nil
 }
 
 func discoverPluginEvalsCases(root, where string) ([]string, error) {
@@ -199,6 +207,7 @@ func discoverPluginEvalsCases(root, where string) ([]string, error) {
 	if err != nil {
 		return nil, &Error{Code: "case_unreadable", Message: fmt.Sprintf("%s: %v", where, err)}
 	}
+	visited := map[string]bool{realRoot: true}
 	var dirs []string
 	var walk func(dir, rel string) error
 	walk = func(dir, rel string) error {
@@ -220,8 +229,9 @@ func discoverPluginEvalsCases(root, where string) ([]string, error) {
 			if err != nil {
 				return &Error{Code: "case_unreadable", Message: fmt.Sprintf("%s: %v", where, err)}
 			}
+			realChild := childPath
 			if info.Mode()&os.ModeSymlink != 0 {
-				realChild, err := filepath.EvalSymlinks(childPath)
+				realChild, err = filepath.EvalSymlinks(childPath)
 				if err != nil {
 					return &Error{Code: "case_unreadable", Message: fmt.Sprintf("%s: %q can't be read: %v", where, childRel, err)}
 				}
@@ -233,11 +243,24 @@ func discoverPluginEvalsCases(root, where string) ([]string, error) {
 				if err != nil {
 					return &Error{Code: "case_unreadable", Message: fmt.Sprintf("%s: %v", where, err)}
 				}
+			} else {
+				realChild, err = filepath.EvalSymlinks(childPath)
+				if err != nil {
+					return &Error{Code: "case_unreadable", Message: fmt.Sprintf("%s: %v", where, err)}
+				}
 			}
 			if !info.IsDir() {
 				continue
 			}
-			if hasCaseFile(childPath) {
+			if visited[realChild] {
+				return &Error{Code: "case_invalid", Message: fmt.Sprintf("%s: %q creates a symlink cycle", where, childRel)}
+			}
+			visited[realChild] = true
+			isCase, err := hasCaseFile(childPath, where)
+			if err != nil {
+				return err
+			}
+			if isCase {
 				dirs = append(dirs, childRel)
 				continue
 			}
@@ -266,22 +289,20 @@ func rejectMocksDir(dir, where string) error {
 
 func rejectSharedMocks(parentDir, where string) error {
 	mocksDir := filepath.Join(parentDir, "mocks")
-	info, err := os.Stat(mocksDir)
-	if err != nil || !info.IsDir() {
+	info, err := os.Lstat(mocksDir)
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
-	found := false
-	_ = filepath.WalkDir(mocksDir, func(p string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil || d.IsDir() {
-			return nil
+	if err != nil {
+		return &Error{Code: "case_unreadable", Message: fmt.Sprintf("%s: can't inspect mocks folder: %v", where, err)}
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		info, err = os.Stat(mocksDir)
+		if err != nil {
+			return &Error{Code: "case_unreadable", Message: fmt.Sprintf("%s: can't inspect mocks folder: %v", where, err)}
 		}
-		if strings.HasSuffix(d.Name(), ".md") {
-			found = true
-			return fs.SkipAll
-		}
-		return nil
-	})
-	if found {
+	}
+	if info.IsDir() {
 		return &Error{Code: "case_invalid", Message: fmt.Sprintf(`%s: mock answers in a "mocks" folder aren't supported by EvalSpan`, where)}
 	}
 	return nil
@@ -299,8 +320,11 @@ func readPluginEvalsCase(alias, where, caseDir, sourcePrefix string) (Case, []Su
 	var protected []os.FileInfo
 	readCaseFile := func(rel string) ([]byte, bool, error) {
 		full := filepath.Join(caseDir, filepath.FromSlash(rel))
-		if _, err := os.Lstat(full); errors.Is(err, fs.ErrNotExist) {
-			return nil, false, nil
+		if _, err := os.Lstat(full); err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil, false, nil
+			}
+			return nil, false, &Error{Code: "case_unreadable", Message: fmt.Sprintf("%s: can't read %s: %v", where, rel, err)}
 		}
 		resolved, err := within(caseDir, rel)
 		if err != nil {
@@ -720,7 +744,7 @@ func readPluginYAMLGrader(raw json.RawMessage, at string) (check.Check, error) {
 	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 		return nil, &Error{Code: "case_invalid", Message: at + ": grader must be an object, not null"}
 	}
-	if err := rejectUnsupportedGraderType(raw, at); err != nil {
+	if err := rejectUnsupportedPluginCheck(raw, at); err != nil {
 		return nil, err
 	}
 	var g pluginYAMLGrader
@@ -764,7 +788,7 @@ func readPluginMDGrader(data []byte, stem, at string) (check.Check, error) {
 	if err != nil {
 		return nil, &Error{Code: "case_invalid", Message: at + ": " + err.Error()}
 	}
-	if err := rejectUnsupportedGraderType(rawJSON, at); err != nil {
+	if err := rejectUnsupportedPluginCheck(rawJSON, at); err != nil {
 		return nil, err
 	}
 	var g pluginMDGrader
@@ -794,7 +818,7 @@ func readPluginMDGrader(data []byte, stem, at string) (check.Check, error) {
 	}, at, false)
 }
 
-func rejectUnsupportedGraderType(raw json.RawMessage, at string) error {
+func rejectUnsupportedPluginCheck(raw json.RawMessage, at string) error {
 	var peek map[string]json.RawMessage
 	if err := strictjson.DecodeOpen(raw, &peek); err != nil {
 		return nil
@@ -802,10 +826,33 @@ func rejectUnsupportedGraderType(raw json.RawMessage, at string) error {
 	if rawType, ok := peek["type"]; ok {
 		var typ string
 		if err := strictjson.Decode(rawType, &typ); err == nil && typ == "baseline" {
-			return &Error{Code: "case_invalid", Message: at + `: grader type "baseline" isn't supported by EvalSpan`}
+			return &Error{Code: "case_invalid", Message: at + `: check type "baseline" isn't supported by EvalSpan`}
+		}
+	}
+	for _, key := range []string{"target", "focus"} {
+		rawTarget, ok := peek[key]
+		if !ok {
+			continue
+		}
+		if isMockCallsRef(rawTarget) {
+			return &Error{Code: "case_invalid", Message: at + `: target "mock_calls" isn't supported by EvalSpan`}
 		}
 	}
 	return nil
+}
+
+func isMockCallsRef(raw json.RawMessage) bool {
+	var name string
+	if err := strictjson.Decode(raw, &name); err == nil {
+		return name == "mock_calls"
+	}
+	var obj struct {
+		Source *string `json:"source"`
+	}
+	if err := strictjson.DecodeOpen(raw, &obj); err == nil && obj.Source != nil {
+		return *obj.Source == "mock_calls"
+	}
+	return false
 }
 
 func splitFrontmatter(src string) (fm string, hasFM bool, body string, err error) {
@@ -865,15 +912,11 @@ func validatePluginContext(ctx *pluginContext) error {
 }
 
 func validateRelativePathField(p, field string) error {
-	switch {
-	case strings.TrimSpace(p) == "":
+	if strings.TrimSpace(p) == "" {
 		return fmt.Errorf("%q can't contain a blank path", field)
-	case strings.HasPrefix(p, "/"):
-		return fmt.Errorf("%q path %q is absolute; it must be relative", field, p)
-	case strings.ContainsRune(p, '\\'):
-		return fmt.Errorf("%q path %q contains a backslash", field, p)
-	case strings.ContainsRune(p, 0):
-		return fmt.Errorf("%q path %q contains a NUL character", field, p)
+	}
+	if _, err := normalizePluginRelative(p); err != nil {
+		return fmt.Errorf("%q: %w", field, err)
 	}
 	return nil
 }

@@ -850,6 +850,94 @@ graders:
 			t.Errorf("shared mocks (%s) message %q doesn't name mocks", p, e.Error.Message)
 		}
 	}
+	s.writeFile("mock-focus-obj/case.yaml", `schema_version: "1.1"
+name: has-mock-focus-obj
+execution:
+  prompt: Capital?
+graders:
+  - name: judge-mocks
+    type: llm
+    focus:
+      source: mock_calls
+    criteria: Check calls
+`, 0o600)
+	env, res = s.runJSON("preview", s.writePlan("m3.json", pluginEvalsPlan("mock-focus-obj/case.yaml")))
+	expectError(t, env, res, 2, "case_invalid")
+	if !strings.Contains(env.Error.Message, "mock_calls") {
+		t.Errorf("mock_calls llm object focus message %q doesn't name mock_calls", env.Error.Message)
+	}
+
+	s.writeSuite("native-mock-target.json", `{"version":1,"evals":[{"id":1,"prompt":"hi","checks":[{"name":"c","type":"regex","target":"mock_calls","pattern":"x"}]}]}`)
+	nativeEnv, nativeRes := s.runJSON("preview", s.writePlan("native-mock.json", planFor("native-mock-target.json", "replay")))
+	expectError(t, nativeEnv, nativeRes, 2, "case_invalid")
+	if !strings.Contains(nativeEnv.Error.Message, "unknown target") {
+		t.Errorf("native suite target mock_calls message %q should keep unknown target error", nativeEnv.Error.Message)
+	}
+
+	s.writeFile("empty-shared-mocks/case-a/case.yaml", `schema_version: "1.1"
+name: case-a
+execution:
+  prompt: Capital?
+graders:
+  - name: names-capital
+    type: regex
+    pattern: Port Amsel
+`, 0o600)
+	if err := os.MkdirAll(filepath.Join(s.dir, "empty-shared-mocks/mocks"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	emEnv, emRes := s.runJSON("preview", s.writePlan("empty-shared.json", pluginEvalsPlan("empty-shared-mocks/case-a/case.yaml")))
+	expectError(t, emEnv, emRes, 2, "case_invalid")
+	if !strings.Contains(emEnv.Error.Message, "mocks") {
+		t.Errorf("empty shared mocks message %q doesn't name mocks", emEnv.Error.Message)
+	}
+
+	s.writeFile("unsafe-add-dirs/case.yaml", `schema_version: "1.1"
+name: bad-add-dirs
+execution:
+  prompt: Capital?
+context:
+  add_dirs: ["../../etc"]
+graders:
+  - name: c
+    type: regex
+    pattern: x
+`, 0o600)
+	udEnv, udRes := s.runJSON("preview", s.writePlan("unsafe-add.json", pluginEvalsPlan("unsafe-add-dirs/case.yaml")))
+	expectError(t, udEnv, udRes, 2, "case_invalid")
+	if !strings.Contains(udEnv.Error.Message, "add_dirs") {
+		t.Errorf("unsafe add_dirs message %q doesn't name add_dirs", udEnv.Error.Message)
+	}
+
+	s.writeFile("unsafe-history/case.yaml", `schema_version: "1.1"
+name: bad-history
+execution:
+  prompt: Capital?
+context:
+  history_file: "../secret.jsonl"
+graders:
+  - name: c
+    type: regex
+    pattern: x
+`, 0o600)
+	uhEnv, uhRes := s.runJSON("preview", s.writePlan("unsafe-hist.json", pluginEvalsPlan("unsafe-history/case.yaml")))
+	expectError(t, uhEnv, uhRes, 2, "case_invalid")
+	if !strings.Contains(uhEnv.Error.Message, "history_file") {
+		t.Errorf("unsafe history_file message %q doesn't name history_file", uhEnv.Error.Message)
+	}
+
+	if err := os.MkdirAll(filepath.Join(s.dir, "symlink-loop/sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(s.dir, "symlink-loop"), filepath.Join(s.dir, "symlink-loop/sub/again")); err != nil {
+		t.Fatal(err)
+	}
+	slEnv, slRes := s.runJSON("preview", s.writePlan("symlink-loop.json", pluginEvalsPlan("symlink-loop")))
+	expectError(t, slEnv, slRes, 2, "case_invalid")
+	if !strings.Contains(slEnv.Error.Message, "cycle") {
+		t.Errorf("symlink cycle message %q doesn't name cycle", slEnv.Error.Message)
+	}
+
 	if replay.runs() != 0 {
 		t.Errorf("rejected features launched adapter %d times", replay.runs())
 	}
