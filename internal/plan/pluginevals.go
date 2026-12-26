@@ -74,7 +74,7 @@ type pluginPromptFrontmatter struct {
 	Env                *map[string]string `json:"env"`
 }
 
-type pluginYAMLGrader struct {
+type pluginYAMLCheck struct {
 	Name       *string         `json:"name"`
 	Type       *string         `json:"type"`
 	Weight     *float64        `json:"weight"`
@@ -95,7 +95,7 @@ type pluginYAMLGrader struct {
 	Focus      json.RawMessage `json:"focus"`
 }
 
-type pluginMDGrader struct {
+type pluginMDCheck struct {
 	Type       *string         `json:"type"`
 	Weight     *float64        `json:"weight"`
 	Arm        *string         `json:"arm"`
@@ -113,6 +113,26 @@ type pluginMDGrader struct {
 	Exists     *bool           `json:"exists"`
 	Criteria   json.RawMessage `json:"criteria"`
 	Focus      json.RawMessage `json:"focus"`
+}
+
+func (g pluginMDCheck) withName(name string) pluginYAMLCheck {
+	return pluginYAMLCheck{
+		Name: &name, Type: g.Type, Weight: g.Weight, Arm: g.Arm,
+		Pattern: g.Pattern, Flags: g.Flags, Match: g.Match, Target: g.Target,
+		Tool: g.Tool, InputMatch: g.InputMatch, Min: g.Min, Max: g.Max,
+		Before: g.Before, After: g.After, Path: g.Path, Exists: g.Exists,
+		Criteria: g.Criteria, Focus: g.Focus,
+	}
+}
+
+func (g pluginYAMLCheck) toRawCheck() rawCheck {
+	return rawCheck{
+		Name: g.Name, Type: g.Type, Weight: g.Weight, Arm: g.Arm,
+		Pattern: g.Pattern, Flags: g.Flags, Match: g.Match, Target: g.Target,
+		Tool: g.Tool, InputMatch: g.InputMatch, Min: g.Min, Max: g.Max,
+		Before: g.Before, After: g.After, Path: g.Path, Exists: g.Exists,
+		Criteria: g.Criteria, Focus: g.Focus,
+	}
 }
 
 func readPluginEvalsSuite(alias, relFile, suitePath string) ([]Case, []SuiteSource, []os.FileInfo, error) {
@@ -229,22 +249,16 @@ func discoverPluginEvalsCases(root, where string) ([]string, error) {
 			if err != nil {
 				return &Error{Code: "case_unreadable", Message: fmt.Sprintf("%s: %v", where, err)}
 			}
-			realChild := childPath
+			realChild, err := filepath.EvalSymlinks(childPath)
+			if err != nil {
+				return &Error{Code: "case_unreadable", Message: fmt.Sprintf("%s: %q can't be read: %v", where, childRel, err)}
+			}
 			if info.Mode()&os.ModeSymlink != 0 {
-				realChild, err = filepath.EvalSymlinks(childPath)
-				if err != nil {
-					return &Error{Code: "case_unreadable", Message: fmt.Sprintf("%s: %q can't be read: %v", where, childRel, err)}
-				}
 				r, err := filepath.Rel(realRoot, realChild)
 				if err != nil || !filepath.IsLocal(r) {
 					return &Error{Code: "case_invalid", Message: fmt.Sprintf("%s: %q leaves the suite's folder through a link", where, childRel)}
 				}
 				info, err = os.Stat(realChild)
-				if err != nil {
-					return &Error{Code: "case_unreadable", Message: fmt.Sprintf("%s: %v", where, err)}
-				}
-			} else {
-				realChild, err = filepath.EvalSymlinks(childPath)
 				if err != nil {
 					return &Error{Code: "case_unreadable", Message: fmt.Sprintf("%s: %v", where, err)}
 				}
@@ -363,23 +377,11 @@ func readPluginEvalsCase(alias, where, caseDir, sourcePrefix string) (Case, []Su
 		if yc.SchemaVersion == nil {
 			return fail(`case.yaml: missing "schema_version"`)
 		}
-		if *yc.SchemaVersion != pluginEvalsSchemaVersion {
-			return fail("case.yaml: schema_version %q isn't supported; use %q", *yc.SchemaVersion, pluginEvalsSchemaVersion)
-		}
-		if yc.Name == nil || !validCaseName(*yc.Name) {
-			return fail(`case.yaml: needs a nonblank "name"`)
-		}
-		if yc.Runs != nil && *yc.Runs < 1 {
-			return fail(`case.yaml: "runs" must be at least 1`)
-		}
-		if err := checkNonBlankList(yc.Tags, "tags"); err != nil {
-			return fail("case.yaml: %v", err)
-		}
-		if err := checkNonBlankList(yc.Plugins, "plugins"); err != nil {
+		if err := validateCaseMetadata(yc.SchemaVersion, yc.Name, true, yc.Runs, yc.Tags, yc.Plugins); err != nil {
 			return fail("case.yaml: %v", err)
 		}
 		if yc.Execution != nil {
-			if err := validatePluginExecution(yc.Execution); err != nil {
+			if err := validateExecutionFields("execution.", yc.Execution.Model, yc.Execution.MaxTurns, yc.Execution.TimeoutSeconds, yc.Execution.AllowedTools, yc.Execution.DisallowedTools, yc.Execution.Env); err != nil {
 				return fail("case.yaml: %v", err)
 			}
 		}
@@ -406,171 +408,59 @@ func readPluginEvalsCase(alias, where, caseDir, sourcePrefix string) (Case, []Su
 				return fail("prompt.md: %v", err)
 			}
 		}
-		if fm.SchemaVersion != nil && *fm.SchemaVersion != pluginEvalsSchemaVersion {
-			return fail("prompt.md: schema_version %q isn't supported; use %q", *fm.SchemaVersion, pluginEvalsSchemaVersion)
-		}
-		if fm.Name != nil && !validCaseName(*fm.Name) {
-			return fail(`prompt.md: "name" must be nonblank`)
-		}
-		if fm.Runs != nil && *fm.Runs < 1 {
-			return fail(`prompt.md: "runs" must be at least 1`)
-		}
-		if err := checkNonBlankList(fm.Tags, "tags"); err != nil {
+		if err := validateCaseMetadata(fm.SchemaVersion, fm.Name, false, fm.Runs, fm.Tags, fm.Plugins); err != nil {
 			return fail("prompt.md: %v", err)
 		}
-		if err := checkNonBlankList(fm.Plugins, "plugins"); err != nil {
-			return fail("prompt.md: %v", err)
-		}
-		if fm.Model != nil && strings.TrimSpace(*fm.Model) == "" {
-			return fail(`prompt.md: "model" can't be blank`)
-		}
-		if fm.MaxTurns != nil && *fm.MaxTurns < 1 {
-			return fail(`prompt.md: "max_turns" must be at least 1`)
-		}
-		if fm.TimeoutSeconds != nil && *fm.TimeoutSeconds < 1 {
-			return fail(`prompt.md: "timeout_seconds" must be at least 1`)
-		}
-		if err := checkNonBlankList(fm.AllowedTools, "allowed_tools"); err != nil {
-			return fail("prompt.md: %v", err)
-		}
-		if err := checkNonBlankList(fm.DisallowedTools, "disallowed_tools"); err != nil {
-			return fail("prompt.md: %v", err)
-		}
-		if err := validateEnvMap(fm.Env); err != nil {
+		if err := validateExecutionFields("", fm.Model, fm.MaxTurns, fm.TimeoutSeconds, fm.AllowedTools, fm.DisallowedTools, fm.Env); err != nil {
 			return fail("prompt.md: %v", err)
 		}
 	}
 
-	effectiveName := ""
-	if hasYAML && yc.Name != nil {
-		effectiveName = *yc.Name
+	var ex pluginExecution
+	if hasYAML && yc.Execution != nil {
+		ex = *yc.Execution
 	}
-	if hasMD && fm.Name != nil {
-		effectiveName = *fm.Name
-	}
-	if effectiveName == "" {
-		effectiveName = filepath.Base(caseDir)
-	}
+
+	effectiveName, _ := mergeString(yc.Name, fm.Name, filepath.Base(caseDir))
 	if !validCaseName(effectiveName) {
 		return fail(`case needs a nonblank "name"`)
 	}
 	at := fmt.Sprintf("case %s:%s", alias, effectiveName)
 
-	prompt := ""
-	if hasYAML && yc.Execution != nil && yc.Execution.Prompt != nil {
-		prompt = *yc.Execution.Prompt
-	}
+	var mdPrompt *string
 	if hasMD && strings.TrimSpace(mdBody) != "" {
-		prompt = strings.TrimSpace(mdBody)
+		trimmed := strings.TrimSpace(mdBody)
+		mdPrompt = &trimmed
 	}
+	prompt, _ := mergeString(ex.Prompt, mdPrompt, "")
 	if strings.TrimSpace(prompt) == "" {
 		return fail(`%s needs a nonblank "prompt"`, at)
 	}
 
-	description := ""
-	if hasYAML && yc.Description != nil {
-		description = *yc.Description
-	}
-	if hasMD && fm.Description != nil {
-		description = *fm.Description
-	}
-
-	expectedOutcome := ""
-	if hasYAML && yc.ExpectedOutcome != nil {
-		expectedOutcome = *yc.ExpectedOutcome
-	}
-	if hasMD && fm.ExpectedOutcome != nil {
-		expectedOutcome = *fm.ExpectedOutcome
-	}
-
-	var tags []string
-	if hasYAML && yc.Tags != nil {
-		tags = slices.Clone(*yc.Tags)
-	}
-	if hasMD && fm.Tags != nil {
-		tags = slices.Clone(*fm.Tags)
-	}
-
-	var plugins []string
-	if hasYAML && yc.Plugins != nil {
-		plugins = slices.Clone(*yc.Plugins)
-	}
-	if hasMD && fm.Plugins != nil {
-		plugins = slices.Clone(*fm.Plugins)
-	}
-
-	runs := pluginEvalsDefaultRuns
-	runsSet := false
-	if hasYAML && yc.Runs != nil {
-		runs = *yc.Runs
-		runsSet = true
-	}
-	if hasMD && fm.Runs != nil {
-		runs = *fm.Runs
-		runsSet = true
-	}
-
-	pinnedModel := ""
-	if hasYAML && yc.Execution != nil && yc.Execution.Model != nil {
-		pinnedModel = *yc.Execution.Model
-	}
-	if hasMD && fm.Model != nil {
-		pinnedModel = *fm.Model
-	}
-
-	maxTurnsVal := pluginEvalsDefaultMaxTurns
-	maxTurnsSet := false
-	if hasYAML && yc.Execution != nil && yc.Execution.MaxTurns != nil {
-		maxTurnsVal = *yc.Execution.MaxTurns
-		maxTurnsSet = true
-	}
-	if hasMD && fm.MaxTurns != nil {
-		maxTurnsVal = *fm.MaxTurns
-		maxTurnsSet = true
-	}
-
-	timeoutVal := pluginEvalsDefaultTimeoutSeconds
-	timeoutSet := false
-	if hasYAML && yc.Execution != nil && yc.Execution.TimeoutSeconds != nil {
-		timeoutVal = *yc.Execution.TimeoutSeconds
-		timeoutSet = true
-	}
-	if hasMD && fm.TimeoutSeconds != nil {
-		timeoutVal = *fm.TimeoutSeconds
-		timeoutSet = true
-	}
-
-	var allowedTools *[]string
-	if hasYAML && yc.Execution != nil && yc.Execution.AllowedTools != nil {
-		cloned := slices.Clone(*yc.Execution.AllowedTools)
-		allowedTools = &cloned
-	}
-	if hasMD && fm.AllowedTools != nil {
-		cloned := slices.Clone(*fm.AllowedTools)
-		allowedTools = &cloned
-	}
+	description, _ := mergeString(yc.Description, fm.Description, "")
+	expectedOutcome, _ := mergeString(yc.ExpectedOutcome, fm.ExpectedOutcome, "")
+	tags := mergeStringSlice(yc.Tags, fm.Tags)
+	plugins := mergeStringSlice(yc.Plugins, fm.Plugins)
+	runs, runsSet := mergeInt(yc.Runs, fm.Runs, pluginEvalsDefaultRuns)
+	pinnedModel, _ := mergeString(ex.Model, fm.Model, "")
+	maxTurnsVal, maxTurnsSet := mergeInt(ex.MaxTurns, fm.MaxTurns, pluginEvalsDefaultMaxTurns)
+	timeoutVal, timeoutSet := mergeInt(ex.TimeoutSeconds, fm.TimeoutSeconds, pluginEvalsDefaultTimeoutSeconds)
+	allowedTools := mergeOptionalSlice(ex.AllowedTools, fm.AllowedTools)
+	appendSystem, _ := mergeString(ex.AppendSystemPrompt, fm.AppendSystemPrompt, "")
 
 	var disallowedTools []string
-	if hasYAML && yc.Execution != nil && yc.Execution.DisallowedTools != nil {
-		disallowedTools = appendUnique(disallowedTools, *yc.Execution.DisallowedTools)
+	if ex.DisallowedTools != nil {
+		disallowedTools = appendUnique(disallowedTools, *ex.DisallowedTools)
 	}
-	if hasMD && fm.DisallowedTools != nil {
+	if fm.DisallowedTools != nil {
 		disallowedTools = appendUnique(disallowedTools, *fm.DisallowedTools)
 	}
 
-	appendSystem := ""
-	if hasYAML && yc.Execution != nil && yc.Execution.AppendSystemPrompt != nil {
-		appendSystem = *yc.Execution.AppendSystemPrompt
-	}
-	if hasMD && fm.AppendSystemPrompt != nil {
-		appendSystem = *fm.AppendSystemPrompt
-	}
-
 	var env map[string]string
-	if hasYAML && yc.Execution != nil && yc.Execution.Env != nil {
-		env = maps.Clone(*yc.Execution.Env)
+	if ex.Env != nil {
+		env = maps.Clone(*ex.Env)
 	}
-	if hasMD && fm.Env != nil {
+	if fm.Env != nil {
 		env = maps.Clone(*fm.Env)
 	}
 
@@ -606,22 +496,29 @@ func readPluginEvalsCase(alias, where, caseDir, sourcePrefix string) (Case, []Su
 
 	var checks []check.Check
 	names := map[string]bool{}
+	appendCheck := func(chk check.Check, err error) error {
+		if err != nil {
+			var pe *Error
+			if errors.As(err, &pe) {
+				pe.Message = where + ": " + pe.Message
+				return pe
+			}
+			return &Error{Code: "case_invalid", Message: where + ": " + err.Error()}
+		}
+		if names[chk.Info().Name] {
+			return &Error{Code: "case_invalid", Message: fmt.Sprintf("%s: %s has two checks named %q", where, at, chk.Info().Name)}
+		}
+		names[chk.Info().Name] = true
+		checks = append(checks, chk)
+		return nil
+	}
+
 	if hasYAML && yc.Graders != nil {
 		for i, raw := range *yc.Graders {
-			chk, err := readPluginYAMLGrader(raw, fmt.Sprintf("%s, grader %d", at, i+1))
-			if err != nil {
-				var pe *Error
-				if errors.As(err, &pe) {
-					pe.Message = where + ": " + pe.Message
-					return Case{}, nil, nil, pe
-				}
-				return fail("%v", err)
+			chk, err := readPluginYAMLCheck(raw, fmt.Sprintf("%s, check %d", at, i+1))
+			if err := appendCheck(chk, err); err != nil {
+				return Case{}, nil, nil, err
 			}
-			if names[chk.Info().Name] {
-				return fail("%s has two checks named %q", at, chk.Info().Name)
-			}
-			names[chk.Info().Name] = true
-			checks = append(checks, chk)
 		}
 	}
 
@@ -656,22 +553,12 @@ func readPluginEvalsCase(alias, where, caseDir, sourcePrefix string) (Case, []Su
 			}
 			stem := strings.TrimSuffix(entry.Name(), ".md")
 			if strings.TrimSpace(stem) == "" {
-				return fail("%s: grader file %q has a blank name", at, rel)
+				return fail("%s: check file %q has a blank name", at, rel)
 			}
-			chk, err := readPluginMDGrader(data, stem, fmt.Sprintf("%s, %s", at, rel))
-			if err != nil {
-				var pe *Error
-				if errors.As(err, &pe) {
-					pe.Message = where + ": " + pe.Message
-					return Case{}, nil, nil, pe
-				}
-				return fail("%v", err)
+			chk, err := readPluginMDCheck(data, stem, fmt.Sprintf("%s, %s", at, rel))
+			if err := appendCheck(chk, err); err != nil {
+				return Case{}, nil, nil, err
 			}
-			if names[chk.Info().Name] {
-				return fail("%s has two checks named %q", at, chk.Info().Name)
-			}
-			names[chk.Info().Name] = true
-			checks = append(checks, chk)
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return Case{}, nil, nil, &Error{Code: "case_unreadable", Message: fmt.Sprintf("%s: can't read graders folder: %v", where, err)}
@@ -740,40 +627,21 @@ func collectCaseBlockers(c Case) []CaseBlocker {
 	return blockers
 }
 
-func readPluginYAMLGrader(raw json.RawMessage, at string) (check.Check, error) {
+func readPluginYAMLCheck(raw json.RawMessage, at string) (check.Check, error) {
 	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-		return nil, &Error{Code: "case_invalid", Message: at + ": grader must be an object, not null"}
+		return nil, &Error{Code: "case_invalid", Message: at + ": check must be an object, not null"}
 	}
 	if err := rejectUnsupportedPluginCheck(raw, at); err != nil {
 		return nil, err
 	}
-	var g pluginYAMLGrader
+	var g pluginYAMLCheck
 	if err := strictjson.Decode(raw, &g); err != nil {
 		return nil, &Error{Code: "case_invalid", Message: at + ": " + err.Error()}
 	}
-	return readCheck(rawCheck{
-		Name:       g.Name,
-		Type:       g.Type,
-		Weight:     g.Weight,
-		Arm:        g.Arm,
-		Pattern:    g.Pattern,
-		Flags:      g.Flags,
-		Match:      g.Match,
-		Target:     g.Target,
-		Tool:       g.Tool,
-		InputMatch: g.InputMatch,
-		Min:        g.Min,
-		Max:        g.Max,
-		Before:     g.Before,
-		After:      g.After,
-		Path:       g.Path,
-		Exists:     g.Exists,
-		Criteria:   g.Criteria,
-		Focus:      g.Focus,
-	}, at, false)
+	return readCheck(g.toRawCheck(), at, false)
 }
 
-func readPluginMDGrader(data []byte, stem, at string) (check.Check, error) {
+func readPluginMDCheck(data []byte, stem, at string) (check.Check, error) {
 	if !utf8.Valid(data) {
 		return nil, &Error{Code: "case_invalid", Message: at + ": not valid UTF-8"}
 	}
@@ -782,7 +650,7 @@ func readPluginMDGrader(data []byte, stem, at string) (check.Check, error) {
 		return nil, &Error{Code: "case_invalid", Message: at + ": " + err.Error()}
 	}
 	if !hasFM {
-		return nil, &Error{Code: "case_invalid", Message: at + `: grader file needs YAML frontmatter with a "type"`}
+		return nil, &Error{Code: "case_invalid", Message: at + `: check file needs YAML frontmatter with a "type"`}
 	}
 	rawJSON, err := strictyaml.ToJSON([]byte(rawFM), false)
 	if err != nil {
@@ -791,31 +659,11 @@ func readPluginMDGrader(data []byte, stem, at string) (check.Check, error) {
 	if err := rejectUnsupportedPluginCheck(rawJSON, at); err != nil {
 		return nil, err
 	}
-	var g pluginMDGrader
+	var g pluginMDCheck
 	if err := strictjson.Decode(rawJSON, &g); err != nil {
 		return nil, &Error{Code: "case_invalid", Message: at + ": " + err.Error()}
 	}
-	name := stem
-	return readCheck(rawCheck{
-		Name:       &name,
-		Type:       g.Type,
-		Weight:     g.Weight,
-		Arm:        g.Arm,
-		Pattern:    g.Pattern,
-		Flags:      g.Flags,
-		Match:      g.Match,
-		Target:     g.Target,
-		Tool:       g.Tool,
-		InputMatch: g.InputMatch,
-		Min:        g.Min,
-		Max:        g.Max,
-		Before:     g.Before,
-		After:      g.After,
-		Path:       g.Path,
-		Exists:     g.Exists,
-		Criteria:   g.Criteria,
-		Focus:      g.Focus,
-	}, at, false)
+	return readCheck(g.withName(stem).toRawCheck(), at, false)
 }
 
 func rejectUnsupportedPluginCheck(raw json.RawMessage, at string) error {
@@ -873,23 +721,42 @@ func splitFrontmatter(src string) (fm string, hasFM bool, body string, err error
 	return "", false, "", errors.New("unterminated YAML frontmatter")
 }
 
-func validatePluginExecution(ex *pluginExecution) error {
-	if ex.Model != nil && strings.TrimSpace(*ex.Model) == "" {
-		return errors.New(`"execution.model" can't be blank`)
+func validateCaseMetadata(schemaVersion, name *string, requireName bool, runs *int, tags, plugins *[]string) error {
+	if schemaVersion != nil && *schemaVersion != pluginEvalsSchemaVersion {
+		return fmt.Errorf("schema_version %q isn't supported; use %q", *schemaVersion, pluginEvalsSchemaVersion)
 	}
-	if ex.MaxTurns != nil && *ex.MaxTurns < 1 {
-		return errors.New(`"execution.max_turns" must be at least 1`)
+	if requireName && (name == nil || !validCaseName(*name)) {
+		return errors.New(`needs a nonblank "name"`)
 	}
-	if ex.TimeoutSeconds != nil && *ex.TimeoutSeconds < 1 {
-		return errors.New(`"execution.timeout_seconds" must be at least 1`)
+	if !requireName && name != nil && !validCaseName(*name) {
+		return errors.New(`"name" must be nonblank`)
 	}
-	if err := checkNonBlankList(ex.AllowedTools, "execution.allowed_tools"); err != nil {
+	if runs != nil && *runs < 1 {
+		return errors.New(`"runs" must be at least 1`)
+	}
+	if err := checkNonBlankList(tags, "tags"); err != nil {
 		return err
 	}
-	if err := checkNonBlankList(ex.DisallowedTools, "execution.disallowed_tools"); err != nil {
+	return checkNonBlankList(plugins, "plugins")
+}
+
+func validateExecutionFields(prefix string, model *string, maxTurns, timeoutSeconds *int, allowedTools, disallowedTools *[]string, env *map[string]string) error {
+	if model != nil && strings.TrimSpace(*model) == "" {
+		return fmt.Errorf(`"%smodel" can't be blank`, prefix)
+	}
+	if maxTurns != nil && *maxTurns < 1 {
+		return fmt.Errorf(`"%smax_turns" must be at least 1`, prefix)
+	}
+	if timeoutSeconds != nil && *timeoutSeconds < 1 {
+		return fmt.Errorf(`"%stimeout_seconds" must be at least 1`, prefix)
+	}
+	if err := checkNonBlankList(allowedTools, prefix+"allowed_tools"); err != nil {
 		return err
 	}
-	return validateEnvMap(ex.Env)
+	if err := checkNonBlankList(disallowedTools, prefix+"disallowed_tools"); err != nil {
+		return err
+	}
+	return validateEnvMap(env)
 }
 
 func validatePluginContext(ctx *pluginContext) error {
@@ -971,6 +838,48 @@ func validCaseName(name string) bool {
 		}
 	}
 	return true
+}
+
+func mergeString(base, override *string, fallback string) (string, bool) {
+	if override != nil {
+		return *override, true
+	}
+	if base != nil {
+		return *base, true
+	}
+	return fallback, false
+}
+
+func mergeInt(base, override *int, fallback int) (int, bool) {
+	if override != nil {
+		return *override, true
+	}
+	if base != nil {
+		return *base, true
+	}
+	return fallback, false
+}
+
+func mergeStringSlice(base, override *[]string) []string {
+	if override != nil {
+		return slices.Clone(*override)
+	}
+	if base != nil {
+		return slices.Clone(*base)
+	}
+	return nil
+}
+
+func mergeOptionalSlice(base, override *[]string) *[]string {
+	if override != nil {
+		cloned := slices.Clone(*override)
+		return &cloned
+	}
+	if base != nil {
+		cloned := slices.Clone(*base)
+		return &cloned
+	}
+	return nil
 }
 
 func appendUnique(dst, src []string) []string {

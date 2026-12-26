@@ -289,34 +289,10 @@ func Read(path string) (*Plan, error) {
 				return nil, err
 			}
 			if entry.Cases != nil {
-				if string(entry.Cases) == "null" {
-					return fail(`suite %q: "cases" must be a list, not null`, alias)
+				cases, err = selectSuiteCases(alias, entry.Cases, cases, func(c Case) int64 { return c.ID }, func(id int64) string { return fmt.Sprintf("with id %d", id) })
+				if err != nil {
+					return fail("%v", err)
 				}
-				var ids []int64
-				if err := strictjson.Decode(entry.Cases, &ids); err != nil {
-					return fail(`suite %q: "cases": %v`, alias, err)
-				}
-				if len(ids) == 0 {
-					return fail(`suite %q: "cases" lists no case`, alias)
-				}
-				byID := map[int64]Case{}
-				for _, c := range cases {
-					byID[c.ID] = c
-				}
-				var selected []Case
-				picked := map[int64]bool{}
-				for _, id := range ids {
-					c, ok := byID[id]
-					if !ok {
-						return fail("suite %q has no case with id %d", alias, id)
-					}
-					if picked[id] {
-						return fail("suite %q lists case %d twice in \"cases\"", alias, id)
-					}
-					picked[id] = true
-					selected = append(selected, c)
-				}
-				cases = selected
 			}
 			protected = append(protected, suiteInfo)
 			suite = Suite{Alias: alias, Format: *entry.Format, File: *entry.File, Path: suitePath, Source: source}
@@ -334,34 +310,10 @@ func Read(path string) (*Plan, error) {
 				return nil, err
 			}
 			if entry.Cases != nil {
-				if string(entry.Cases) == "null" {
-					return fail(`suite %q: "cases" must be a list, not null`, alias)
+				cases, err = selectSuiteCases(alias, entry.Cases, cases, func(c Case) string { return c.Key }, func(name string) string { return fmt.Sprintf("named %q", name) })
+				if err != nil {
+					return fail("%v", err)
 				}
-				var names []string
-				if err := strictjson.Decode(entry.Cases, &names); err != nil {
-					return fail(`suite %q: "cases": %v`, alias, err)
-				}
-				if len(names) == 0 {
-					return fail(`suite %q: "cases" lists no case`, alias)
-				}
-				byKey := map[string]Case{}
-				for _, c := range cases {
-					byKey[c.Key] = c
-				}
-				var selected []Case
-				picked := map[string]bool{}
-				for _, name := range names {
-					c, ok := byKey[name]
-					if !ok {
-						return fail("suite %q has no case named %q", alias, name)
-					}
-					if picked[name] {
-						return fail("suite %q lists case %q twice in \"cases\"", alias, name)
-					}
-					picked[name] = true
-					selected = append(selected, c)
-				}
-				cases = selected
 			}
 			protected = append(protected, suiteProtected...)
 			suite = Suite{Alias: alias, Format: *entry.Format, File: *entry.File, Path: suitePath, SourceFiles: sources}
@@ -422,6 +374,37 @@ func Read(path string) (*Plan, error) {
 		p.Targets = append(p.Targets, target)
 	}
 	return p, nil
+}
+
+func selectSuiteCases[K comparable](alias string, raw json.RawMessage, cases []Case, keyOf func(Case) K, missing func(K) string) ([]Case, error) {
+	if string(raw) == "null" {
+		return nil, fmt.Errorf(`suite %q: "cases" must be a list, not null`, alias)
+	}
+	var keys []K
+	if err := strictjson.Decode(raw, &keys); err != nil {
+		return nil, fmt.Errorf(`suite %q: "cases": %w`, alias, err)
+	}
+	if len(keys) == 0 {
+		return nil, fmt.Errorf(`suite %q: "cases" lists no case`, alias)
+	}
+	byKey := make(map[K]Case, len(cases))
+	for _, c := range cases {
+		byKey[keyOf(c)] = c
+	}
+	selected := make([]Case, 0, len(keys))
+	picked := make(map[K]bool, len(keys))
+	for _, k := range keys {
+		c, ok := byKey[k]
+		if !ok {
+			return nil, fmt.Errorf("suite %q has no case %s", alias, missing(k))
+		}
+		if picked[k] {
+			return nil, fmt.Errorf(`suite %q lists case %v twice in "cases"`, alias, k)
+		}
+		picked[k] = true
+		selected = append(selected, c)
+	}
+	return selected, nil
 }
 
 func resolveTarget(name string, entry targetEntry, defaults *defaultsEntry) (Target, error) {
