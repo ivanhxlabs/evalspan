@@ -620,13 +620,7 @@ func TestPiStartsFromNoisyZshenv(t *testing.T) {
 			if res.exit != 0 || trial.Status != "completed" || trial.Findings[0].Outcome != "passed" {
 				t.Fatalf("exit %d, trial %+v", res.exit, trial)
 			}
-			raw, err := os.ReadFile(filepath.Join(r.Folder, "attempts/1/harness-output"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if strings.Contains(string(raw), "from zshenv") || !strings.HasPrefix(string(raw), "{") {
-				t.Errorf("harness-output polluted: %q", raw)
-			}
+			assertCleanHarnessOutput(t, r.Folder, "{", "from zshenv")
 			launches := readSpy(t, w.spy)
 			if len(launches) != 1 || launches[0].env["EVAL_FROM_ZSHENV"] != tc.want {
 				t.Errorf("launches = %+v, want EVAL_FROM_ZSHENV=%q", launches, tc.want)

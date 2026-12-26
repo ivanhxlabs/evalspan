@@ -536,13 +536,7 @@ func TestCodexStartsFromNoisyZshenv(t *testing.T) {
 				t.Fatalf("exit %d, trial %+v", res.exit, trial)
 			}
 			r := decodeResult(t, res.stdout)
-			raw, err := os.ReadFile(filepath.Join(r.Folder, "attempts/1/harness-output"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if strings.Contains(string(raw), "from zshenv") || strings.Contains(string(raw), "Not logged in") || !strings.HasPrefix(string(raw), "{") {
-				t.Errorf("harness-output polluted: %q", raw)
-			}
+			assertCleanHarnessOutput(t, r.Folder, "{", "from zshenv", "Not logged in")
 			_, trials := readCodexSpy(t, spy)
 			if len(trials) != 1 || trials[0].env["EVAL_FROM_ZSHENV"] != tc.want {
 				t.Errorf("trials = %+v, want EVAL_FROM_ZSHENV=%q", trials, tc.want)

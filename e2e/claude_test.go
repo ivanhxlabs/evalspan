@@ -432,13 +432,7 @@ func TestClaudeCodeStartsFromTheTrialsZshEnvironment(t *testing.T) {
 				t.Fatalf("exit %d, %+v", res.exit, trial)
 			}
 			r := decodeResult(t, res.stdout)
-			raw, err := os.ReadFile(filepath.Join(r.Folder, "attempts/1/harness-output"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if strings.Contains(string(raw), "from zshenv") || !strings.HasPrefix(string(raw), "{") {
-				t.Errorf("harness-output polluted: %q", raw)
-			}
+			assertCleanHarnessOutput(t, r.Folder, "{", "from zshenv")
 			launches := readSpy(t, spy)
 			if len(launches) != 1 {
 				t.Fatalf("claude -p ran %d times", len(launches))

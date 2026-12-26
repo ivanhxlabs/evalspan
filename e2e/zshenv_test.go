@@ -26,6 +26,66 @@ fd2=closed
 if (exec >&2) 2>/dev/null; then fd2=open; fi
 `
 
+func assertCleanHarnessOutput(t *testing.T, folder, prefix string, forbidden ...string) {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(folder, "attempts/1/harness-output"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(raw), prefix) {
+		t.Errorf("harness-output didn't start with %q: %q", prefix, raw)
+	}
+	adapterErr, err := os.ReadFile(filepath.Join(folder, "attempts/1/adapter-stderr"))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	for _, bad := range forbidden {
+		if strings.Contains(string(raw), bad) {
+			t.Errorf("harness-output contained %q: %q", bad, raw)
+		}
+		if strings.Contains(string(adapterErr), bad) {
+			t.Errorf("adapter-stderr contained %q: %q", bad, adapterErr)
+		}
+	}
+}
+
+func offlineClaudeStatus(t *testing.T, auth string) (*sandbox, string) {
+	t.Helper()
+	s := newSandbox(t)
+	bin := filepath.Join(s.dir, "bin")
+	s.env["TMPDIR"] = neutralTemp(t)
+	s.env["PATH"] = bin + ":/usr/bin:/bin"
+	s.writeHome(".claude/.credentials.json", "maintainer\n")
+	s.writeHome("Library/Keychains/login.keychain-db", "maintainer\n")
+	s.writeFile("bin/claude", `#!/bin/sh
+set -eu
+log=${0%/*}
+`+fdProbeLines+`case "$1" in
+--version) echo 2.1.352 ;;
+auth) printf 'auth env=%s cfg=%s fd3=%s fd1=%s fd2=%s\n' "${EVAL_FROM_ZSHENV:-}" "${CLAUDE_CONFIG_DIR:-}" "$fd3" "$fd1" "$fd2" >> "$log/calls"
+    `+auth+` ;;
+-p) exit 0 ;;
+*) exit 2 ;;
+esac
+`, 0o700)
+	return s, bin
+}
+
+func assertZshenvBackgroundKilled(t *testing.T, label string, took time.Duration, started, survived string, wantFD3 int) {
+	t.Helper()
+	if took > 8*time.Second {
+		t.Errorf("%s hung waiting on background process holding fd 3: took %s", label, took)
+	}
+	data, err := os.ReadFile(started)
+	if err != nil || strings.Count(string(data), "fd3=open\n") != wantFD3 {
+		t.Fatalf("%s: background helper didn't start %d time(s) with fd3 open: %q, %v", label, wantFD3, data, err)
+	}
+	time.Sleep(600 * time.Millisecond)
+	if _, err := os.Stat(survived); !os.IsNotExist(err) {
+		t.Errorf("%s: background process from .zshenv survived process-group cleanup: %v", label, err)
+	}
+}
+
 func offlinePi(t *testing.T, auth, listModels, prompt string) (*sandbox, string, string) {
 	t.Helper()
 	requireZsh(t)
@@ -75,20 +135,7 @@ func TestNoisyZshenvStaysOutOfPiOutput(t *testing.T) {
 		if res.exit != 0 || trial.Status != "completed" || trial.Findings[0].Outcome != "passed" {
 			t.Fatalf("exit %d, trial %+v\nstderr: %s", res.exit, trial, res.stderr)
 		}
-		raw, err := os.ReadFile(filepath.Join(r.Folder, "attempts/1/harness-output"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(string(raw), "MARK-zshenv") || !strings.HasPrefix(string(raw), `{"type":"agent_end"`) {
-			t.Errorf("harness-output polluted: %q", raw)
-		}
-		adapterErr, err := os.ReadFile(filepath.Join(r.Folder, "attempts/1/adapter-stderr"))
-		if err != nil && !os.IsNotExist(err) {
-			t.Fatal(err)
-		}
-		if strings.Contains(string(adapterErr), "MARK-zshenv") {
-			t.Errorf("adapter-stderr received zshenv noise: %q", adapterErr)
-		}
+		assertCleanHarnessOutput(t, r.Folder, `{"type":"agent_end"`, "MARK-zshenv")
 		calls, err := os.ReadFile(filepath.Join(bin, "calls"))
 		if err != nil {
 			t.Fatal(err)
@@ -184,20 +231,7 @@ func TestNoisyZshenvStaysOutOfCodexOutput(t *testing.T) {
 		if res.exit != 0 || trial.Status != "completed" || trial.Findings[0].Outcome != "passed" {
 			t.Fatalf("exit %d, trial %+v\nstderr: %s", res.exit, trial, res.stderr)
 		}
-		raw, err := os.ReadFile(filepath.Join(r.Folder, "attempts/1/harness-output"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(string(raw), "MARK-zshenv") || strings.Contains(string(raw), "Not logged in") || !strings.HasPrefix(string(raw), threadStarted) {
-			t.Errorf("harness-output polluted: %q", raw)
-		}
-		adapterErr, err := os.ReadFile(filepath.Join(r.Folder, "attempts/1/adapter-stderr"))
-		if err != nil && !os.IsNotExist(err) {
-			t.Fatal(err)
-		}
-		if strings.Contains(string(adapterErr), "MARK-zshenv") || strings.Contains(string(adapterErr), "Not logged in") {
-			t.Errorf("adapter-stderr received zshenv noise: %q", adapterErr)
-		}
+		assertCleanHarnessOutput(t, r.Folder, threadStarted, "MARK-zshenv", "Not logged in")
 		calls, err := os.ReadFile(filepath.Join(w.bin, "calls"))
 		if err != nil {
 			t.Fatal(err)
@@ -398,23 +432,7 @@ echo '{"type":"result","is_error":false,"result":"Port Amsel","terminal_reason":
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				s := newSandbox(t)
-				bin := filepath.Join(s.dir, "bin")
-				s.env["TMPDIR"] = neutralTemp(t)
-				s.env["PATH"] = bin + ":/usr/bin:/bin"
-				s.writeHome(".claude/.credentials.json", "maintainer\n")
-				s.writeHome("Library/Keychains/login.keychain-db", "maintainer\n")
-				s.writeFile("bin/claude", `#!/bin/sh
-set -eu
-log=${0%/*}
-`+fdProbeLines+`case "$1" in
---version) echo 2.1.352 ;;
-auth) printf 'auth env=%s cfg=%s fd3=%s fd1=%s fd2=%s\n' "${EVAL_FROM_ZSHENV:-}" "${CLAUDE_CONFIG_DIR:-}" "$fd3" "$fd1" "$fd2" >> "$log/calls"
-    `+tc.auth+` ;;
--p) exit 0 ;;
-*) exit 2 ;;
-esac
-`, 0o700)
+				s, bin := offlineClaudeStatus(t, tc.auth)
 				s.writeFile("evals/setup.sh", "cat <<'EOF' > \"$HOME/.zshenv\"\n"+tc.zshenv+"EOF\n", 0o600)
 				suite := strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "setup": "setup.sh",`, 1)
 				planPath := s.writePlan("plan.json", claudePlan(s.writeSuite("evals/geo.json", suite), ""))
@@ -455,6 +473,7 @@ count=$((count + 1))
 echo "$count" > "$HOME/.zsh-count"
 if [ "$count" -le 2 ]; then
   (fd3=closed; if (exec >&3) 2>/dev/null; then fd3=open; fi; echo "$count fd3=$fd3" >> ` + shellQuote(started) + `; sleep 0.4; touch ` + shellQuote(survived) + `; sleep 25) &
+  while [ "$(wc -l < ` + shellQuote(started) + ` 2>/dev/null | tr -d ' ')" -lt "$count" ]; do sleep 0.01; done
 fi
 echo MARK-zshenv-stdout
 echo MARK-zshenv-stderr >&2
@@ -471,17 +490,7 @@ EOF
 		if res.exit != 0 || trial.Status != "completed" {
 			t.Fatalf("exit %d after %s, trial %+v", res.exit, took, trial)
 		}
-		if took > 8*time.Second {
-			t.Errorf("checks hung waiting on background process holding fd 3: took %s", took)
-		}
-		data, err := os.ReadFile(started)
-		if err != nil || strings.Count(string(data), "fd3=open\n") != 2 {
-			t.Fatalf("background helper didn't start with fd3 open on both auth and list-models: %q, %v", data, err)
-		}
-		time.Sleep(600 * time.Millisecond)
-		if _, err := os.Stat(survived); !os.IsNotExist(err) {
-			t.Errorf("background process from .zshenv survived process-group cleanup: %v", err)
-		}
+		assertZshenvBackgroundKilled(t, "pi auth and model checks", took, started, survived, 2)
 	})
 
 	t.Run("codex login status", func(t *testing.T) {
@@ -493,7 +502,8 @@ EOF
 		setup := `cat <<'EOF' > "$HOME/.zshenv"
 if [ ! -f "$HOME/.zsh-spawned" ]; then
   : > "$HOME/.zsh-spawned"
-  (fd3=closed; if (exec >&3) 2>/dev/null; then fd3=open; fi; echo "fd3=$fd3" > ` + shellQuote(started) + `; sleep 0.4; touch ` + shellQuote(survived) + `; sleep 25) &
+  (fd3=closed; if (exec >&3) 2>/dev/null; then fd3=open; fi; echo "fd3=$fd3" >> ` + shellQuote(started) + `; sleep 0.4; touch ` + shellQuote(survived) + `; sleep 25) &
+  while [ ! -s ` + shellQuote(started) + ` ]; do sleep 0.01; done
 fi
 echo MARK-zshenv-stdout
 echo "Not logged in" >&2
@@ -510,42 +520,19 @@ EOF
 		if res.exit != 0 || trial.Status != "completed" {
 			t.Fatalf("exit %d after %s, trial %+v", res.exit, took, trial)
 		}
-		if took > 8*time.Second {
-			t.Errorf("codex login status hung waiting on background process holding fd 3: took %s", took)
-		}
-		data, err := os.ReadFile(started)
-		if err != nil || strings.TrimSpace(string(data)) != "fd3=open" {
-			t.Fatalf("background helper didn't start with fd3 open: %q, %v", data, err)
-		}
-		time.Sleep(600 * time.Millisecond)
-		if _, err := os.Stat(survived); !os.IsNotExist(err) {
-			t.Errorf("background process from .zshenv survived process-group cleanup: %v", err)
-		}
+		assertZshenvBackgroundKilled(t, "codex login status", took, started, survived, 1)
 	})
 
 	t.Run("claude auth status", func(t *testing.T) {
 		t.Parallel()
-		s := newSandbox(t)
-		bin := filepath.Join(s.dir, "bin")
-		s.env["TMPDIR"] = neutralTemp(t)
-		s.env["PATH"] = bin + ":/usr/bin:/bin"
-		s.writeHome(".claude/.credentials.json", "maintainer\n")
-		s.writeHome("Library/Keychains/login.keychain-db", "maintainer\n")
-		s.writeFile("bin/claude", `#!/bin/sh
-set -eu
-case "$1" in
---version) echo 2.1.352 ;;
-auth) `+signedIn+` ;;
--p) exit 0 ;;
-*) exit 2 ;;
-esac
-`, 0o700)
+		s, _ := offlineClaudeStatus(t, signedIn)
 		started := filepath.Join(s.dir, "bg-started")
 		survived := filepath.Join(s.dir, "bg-survived")
 		setup := `cat <<'EOF' > "$HOME/.zshenv"
 if [ ! -f "$HOME/.zsh-spawned" ]; then
   : > "$HOME/.zsh-spawned"
-  (fd3=closed; if (exec >&3) 2>/dev/null; then fd3=open; fi; echo "fd3=$fd3" > ` + shellQuote(started) + `; sleep 0.4; touch ` + shellQuote(survived) + `; sleep 25) &
+  (fd3=closed; if (exec >&3) 2>/dev/null; then fd3=open; fi; echo "fd3=$fd3" >> ` + shellQuote(started) + `; sleep 0.4; touch ` + shellQuote(survived) + `; sleep 25) &
+  while [ ! -s ` + shellQuote(started) + ` ]; do sleep 0.01; done
 fi
 echo MARK-zshenv-stdout
 echo MARK-zshenv-stderr >&2
@@ -562,17 +549,7 @@ EOF
 		if res.exit != 3 || trial.Status != "setup error" || !strings.Contains(trial.Problem, "the launch check failed") {
 			t.Fatalf("exit %d after %s, trial %+v", res.exit, took, trial)
 		}
-		if took > 8*time.Second {
-			t.Errorf("claude auth status hung waiting on background process holding fd 3: took %s", took)
-		}
-		data, err := os.ReadFile(started)
-		if err != nil || strings.TrimSpace(string(data)) != "fd3=open" {
-			t.Fatalf("background helper didn't start with fd3 open: %q, %v", data, err)
-		}
-		time.Sleep(600 * time.Millisecond)
-		if _, err := os.Stat(survived); !os.IsNotExist(err) {
-			t.Errorf("background process from .zshenv survived process-group cleanup: %v", err)
-		}
+		assertZshenvBackgroundKilled(t, "claude auth status", took, started, survived, 1)
 	})
 
 	t.Run("sleeper creates sentinel without teardown (control)", func(t *testing.T) {

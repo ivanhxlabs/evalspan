@@ -601,13 +601,7 @@ func TestClaudeOfflineNoisyZshenv(t *testing.T) {
 				t.Fatalf("exit %d, trial %+v", res.exit, trial)
 			}
 			r := decodeResult(t, res.stdout)
-			raw, err := os.ReadFile(filepath.Join(r.Folder, "attempts/1/harness-output"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if strings.Contains(string(raw), "MARK-zshenv") || !strings.HasPrefix(string(raw), `{"type":"result"`) {
-				t.Errorf("harness-output polluted: %q", raw)
-			}
+			assertCleanHarnessOutput(t, r.Folder, `{"type":"result"`, "MARK-zshenv")
 			calls, err := os.ReadFile(filepath.Join(w.bin, "calls"))
 			if err != nil {
 				t.Fatal(err)
