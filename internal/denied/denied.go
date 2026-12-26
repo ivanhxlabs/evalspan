@@ -82,6 +82,11 @@ func Paths(p *plan.Plan, getenv func(string) string) ([]string, error) {
 			return nil, err
 		}
 	}
+	for _, s := range p.SkillPaths() {
+		if err := add(s); err != nil {
+			return nil, err
+		}
+	}
 	if err := add(filepath.Join(realHome, ".evalspan")); err != nil {
 		return nil, err
 	}

@@ -37,7 +37,9 @@ func validateModel(model string) error {
 	return nil
 }
 
-var isolated = []string{"--offline", "--no-session", "--no-approve", "--no-skills", "--no-extensions", "--no-context-files", "--no-mcp", "--no-prompt-templates", "--no-themes", "--no-tools"}
+var isolatedBase = []string{"--offline", "--no-session", "--no-approve", "--no-skills", "--no-extensions", "--no-context-files", "--no-mcp", "--no-prompt-templates", "--no-themes"}
+
+var isolated = append(slices.Clone(isolatedBase), "--no-tools")
 
 func checkModel(model string, probe func(...string) ([]byte, error)) error {
 	provider, id, _ := strings.Cut(model, "/")
@@ -66,7 +68,16 @@ func checkModel(model string, probe func(...string) ([]byte, error)) error {
 
 func args(req harness.Request) ([]string, string) {
 	provider, model, _ := strings.Cut(req.Model, "/")
-	args := append([]string{"-p", "--mode", "json", "--provider", provider, "--model", model}, isolated...)
+	args := []string{"-p", "--mode", "json", "--provider", provider, "--model", model}
+	if len(req.Skills) > 0 {
+		args = append(args, isolatedBase...)
+		args = append(args, "--tools", "read")
+		for _, s := range req.Skills {
+			args = append(args, "--skill", s.Dir)
+		}
+	} else {
+		args = append(args, isolated...)
+	}
 	if req.Effort != "" {
 		args = append(args, "--thinking", req.Effort)
 	}

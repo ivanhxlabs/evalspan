@@ -42,13 +42,13 @@ type file struct {
 }
 
 type defaultsEntry struct {
-	Adapter      *string         `json:"adapter"`
-	Model        *string         `json:"model"`
-	Effort       *string         `json:"effort"`
-	Skills       json.RawMessage `json:"skills" built:"no"`
-	Agents       json.RawMessage `json:"agents" built:"no"`
-	ContextFiles json.RawMessage `json:"contextFiles" built:"no"`
-	TurnLimit    json.RawMessage `json:"turnLimit"`
+	Adapter      *string                `json:"adapter"`
+	Model        *string                `json:"model"`
+	Effort       *string                `json:"effort"`
+	Skills       *map[string]skillEntry `json:"skills"`
+	Agents       json.RawMessage        `json:"agents" built:"no"`
+	ContextFiles json.RawMessage        `json:"contextFiles" built:"no"`
+	TurnLimit    json.RawMessage        `json:"turnLimit"`
 }
 
 type policyEntry struct {
@@ -65,13 +65,13 @@ type suiteEntry struct {
 }
 
 type targetEntry struct {
-	Adapter      *string         `json:"adapter"`
-	Model        *string         `json:"model"`
-	Effort       *string         `json:"effort"`
-	Skills       json.RawMessage `json:"skills" built:"no"`
-	Agents       json.RawMessage `json:"agents" built:"no"`
-	ContextFiles json.RawMessage `json:"contextFiles" built:"no"`
-	TurnLimit    *string         `json:"turnLimit"`
+	Adapter      *string                `json:"adapter"`
+	Model        *string                `json:"model"`
+	Effort       *string                `json:"effort"`
+	Skills       *map[string]skillEntry `json:"skills"`
+	Agents       json.RawMessage        `json:"agents" built:"no"`
+	ContextFiles json.RawMessage        `json:"contextFiles" built:"no"`
+	TurnLimit    *string                `json:"turnLimit"`
 }
 
 type Plan struct {
@@ -93,6 +93,18 @@ func (p *Plan) SuitePaths() []string {
 
 func (p *Plan) SuiteExtraPaths(suitePath string) []string {
 	return p.suiteExtraDenied[suitePath]
+}
+
+func (p *Plan) SkillPaths() []string {
+	var paths []string
+	for _, t := range p.Targets {
+		for _, s := range t.Skills {
+			if s.RealPath != "" && !slices.Contains(paths, s.RealPath) {
+				paths = append(paths, s.RealPath)
+			}
+		}
+	}
+	return paths
 }
 
 type SuiteSource struct {
@@ -125,6 +137,7 @@ type Target struct {
 	Model     string            `json:"model"`
 	Effort    string            `json:"effort"`
 	TurnLimit string            `json:"turnLimit,omitempty"`
+	Skills    []Skill           `json:"skills,omitempty"`
 	Sources   map[string]Source `json:"sources"`
 }
 
@@ -159,24 +172,15 @@ func (p *Plan) TimeoutSource(c Case) Source {
 	return SourceDefault
 }
 
-func (p *Plan) Select(cases, targets []string) error {
+func (p *Plan) Select(cases, targets, skills []string) error {
 	if len(cases) > 0 {
 		var selected []Case
-		usedSuites := map[string]bool{}
 		for _, c := range p.Cases {
 			if slices.Contains(cases, c.Ref()) {
 				selected = append(selected, c)
-				usedSuites[c.Suite] = true
 			}
 		}
 		p.Cases = selected
-		var suites []Suite
-		for _, s := range p.Suites {
-			if usedSuites[s.Alias] {
-				suites = append(suites, s)
-			}
-		}
-		p.Suites = suites
 	}
 	if len(targets) > 0 {
 		var selected []Target
@@ -187,15 +191,102 @@ func (p *Plan) Select(cases, targets []string) error {
 		}
 		p.Targets = selected
 	}
-	switch {
-	case len(p.Cases) == 0 && len(p.Targets) == 0:
-		return &Error{Code: "selection_empty", Message: fmt.Sprintf("plan %s: no case matched --case %s and no target matched --target %s", p.Path, strings.Join(cases, ", "), strings.Join(targets, ", "))}
-	case len(p.Cases) == 0:
-		return &Error{Code: "selection_empty", Message: fmt.Sprintf("plan %s: no case matched --case %s", p.Path, strings.Join(cases, ", "))}
-	case len(p.Targets) == 0:
-		return &Error{Code: "selection_empty", Message: fmt.Sprintf("plan %s: no target matched --target %s", p.Path, strings.Join(targets, ", "))}
+	if len(skills) > 0 {
+		hasTargetSkills := false
+		for _, t := range p.Targets {
+			if len(t.Skills) > 0 {
+				hasTargetSkills = true
+				break
+			}
+		}
+		hasCaseSkills := false
+		for _, c := range p.Cases {
+			if c.SkillName != "" || len(c.PluginInfos) > 0 {
+				hasCaseSkills = true
+				break
+			}
+		}
+		if !hasTargetSkills && !hasCaseSkills {
+			p.Cases = nil
+			p.Targets = nil
+		} else {
+			if hasTargetSkills {
+				var selected []Target
+				for _, t := range p.Targets {
+					if targetMatchesSkill(t, skills) {
+						selected = append(selected, t)
+					}
+				}
+				p.Targets = selected
+			}
+			if hasCaseSkills {
+				var selected []Case
+				for _, c := range p.Cases {
+					if caseMatchesSkill(c, p.Targets, skills) {
+						selected = append(selected, c)
+					}
+				}
+				p.Cases = selected
+			}
+		}
+	}
+	usedSuites := map[string]bool{}
+	for _, c := range p.Cases {
+		usedSuites[c.Suite] = true
+	}
+	var keptSuites []Suite
+	for _, s := range p.Suites {
+		if usedSuites[s.Alias] {
+			keptSuites = append(keptSuites, s)
+		}
+	}
+	p.Suites = keptSuites
+	if len(p.Cases) == 0 || len(p.Targets) == 0 {
+		var filters []string
+		if len(cases) > 0 {
+			filters = append(filters, "--case "+strings.Join(cases, ", "))
+		}
+		if len(targets) > 0 {
+			filters = append(filters, "--target "+strings.Join(targets, ", "))
+		}
+		if len(skills) > 0 {
+			filters = append(filters, "--skill "+strings.Join(skills, ", "))
+		}
+		return &Error{Code: "selection_empty", Message: fmt.Sprintf("plan %s: no case-target pairing matched %s", p.Path, strings.Join(filters, " and "))}
 	}
 	return nil
+}
+
+func targetMatchesSkill(t Target, wanted []string) bool {
+	for _, s := range t.Skills {
+		if slices.Contains(wanted, s.Name) || (s.FrontmatterName != "" && slices.Contains(wanted, s.FrontmatterName)) {
+			return true
+		}
+	}
+	return false
+}
+
+func caseMatchesSkill(c Case, targets []Target, wanted []string) bool {
+	if c.SkillName != "" && slices.Contains(wanted, c.SkillName) {
+		return true
+	}
+	for _, pl := range c.PluginInfos {
+		for _, ps := range pl.Skills {
+			if slices.Contains(wanted, ps.Name) {
+				return true
+			}
+		}
+		for _, t := range targets {
+			for _, s := range t.Skills {
+				if !pl.Missing && pl.RealPath != "" && isSameOrAncestor(pl.RealPath, s.RealPath) {
+					if slices.Contains(wanted, s.Name) || (s.FrontmatterName != "" && slices.Contains(wanted, s.FrontmatterName)) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
 }
 
 func Read(path string) (*Plan, error) {
@@ -352,6 +443,8 @@ func Read(path string) (*Plan, error) {
 		}
 	}
 
+	var defaultSkills []Skill
+	hasDefaultSkills := false
 	if f.Defaults != nil {
 		if f.Defaults.TurnLimit != nil {
 			return fail(`"turnLimit" isn't allowed in "defaults"; set it on each target instead`)
@@ -371,6 +464,14 @@ func Read(path string) (*Plan, error) {
 				return fail(`defaults: %q can't be blank`, check.name)
 			}
 		}
+		if f.Defaults.Skills != nil {
+			var err error
+			defaultSkills, err = resolveSkillsMap(path, dir, "defaults", f.Defaults.Skills, protected, p.PrivateFiles, privateFiles)
+			if err != nil {
+				return nil, err
+			}
+			hasDefaultSkills = true
+		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(*f.Targets)) {
 		entry := (*f.Targets)[name]
@@ -383,6 +484,17 @@ func Read(path string) (*Plan, error) {
 		target, err := resolveTarget(name, entry, f.Defaults)
 		if err != nil {
 			return fail("%v", err)
+		}
+		if entry.Skills != nil {
+			skills, err := resolveSkillsMap(path, dir, fmt.Sprintf("target %q", name), entry.Skills, protected, p.PrivateFiles, privateFiles)
+			if err != nil {
+				return nil, err
+			}
+			target.Skills = skills
+			target.Sources["skills"] = SourceTarget
+		} else if hasDefaultSkills {
+			target.Skills = slices.Clone(defaultSkills)
+			target.Sources["skills"] = SourceDefaults
 		}
 		p.Targets = append(p.Targets, target)
 	}

@@ -57,6 +57,7 @@ type runFixture struct {
 	ReplaceOutputWithHardLinkTo string            `json:"replaceOutputWithHardLinkTo"`
 	HardLinkLaunchLogTo         string            `json:"hardLinkLaunchLogTo"`
 	RecordWorkspaceTo           string            `json:"recordWorkspaceTo"`
+	RecordSkillsTo              string            `json:"recordSkillsTo"`
 	ReplaceWorkspaceWithLinkTo  string            `json:"replaceWorkspaceWithLinkTo"`
 	WriteFiles                  map[string]string `json:"writeFiles"`
 	FakeModel                   string            `json:"fakeModel"`
@@ -70,12 +71,21 @@ type helperFixture struct {
 }
 
 type runRequest struct {
-	Case          string `json:"case"`
-	Trial         int    `json:"trial"`
-	Model         string `json:"model"`
-	Effort        string `json:"effort"`
-	HarnessOutput string `json:"harnessOutput"`
-	Workspace     string `json:"workspace"`
+	Case          string         `json:"case"`
+	Trial         int            `json:"trial"`
+	Model         string         `json:"model"`
+	Effort        string         `json:"effort"`
+	Skills        []requestSkill `json:"skills"`
+	HarnessOutput string         `json:"harnessOutput"`
+	Workspace     string         `json:"workspace"`
+}
+
+type requestSkill struct {
+	Name   string   `json:"name"`
+	Path   string   `json:"path"`
+	Use    string   `json:"use"`
+	Files  []string `json:"files"`
+	SHA256 string   `json:"sha256"`
 }
 
 func main() {
@@ -243,6 +253,53 @@ func recordAndWriteWorkspace(run *runFixture, workspace string) error {
 	return nil
 }
 
+func recordSkills(run *runFixture, skills []requestSkill) error {
+	if run.RecordSkillsTo == "" {
+		return nil
+	}
+	type recordedSkill struct {
+		Name   string            `json:"name"`
+		Path   string            `json:"path"`
+		Use    string            `json:"use,omitempty"`
+		SHA256 string            `json:"sha256"`
+		Files  map[string]string `json:"files"`
+	}
+	out := make([]recordedSkill, 0, len(skills))
+	for _, s := range skills {
+		files := map[string]string{}
+		if s.Path != "" {
+			root, err := os.OpenRoot(s.Path)
+			if err != nil {
+				return err
+			}
+			err = fs.WalkDir(root.FS(), ".", func(path string, d fs.DirEntry, err error) error {
+				if err != nil || !d.Type().IsRegular() {
+					return err
+				}
+				f, err := fileio.OpenRegular(root, path)
+				if err != nil {
+					return err
+				}
+				data, err := io.ReadAll(f)
+				if err := errors.Join(err, f.Close()); err != nil {
+					return err
+				}
+				files[path] = string(data)
+				return nil
+			})
+			if closeErr := errors.Join(err, root.Close()); closeErr != nil {
+				return closeErr
+			}
+		}
+		out = append(out, recordedSkill{Name: s.Name, Path: s.Path, Use: s.Use, SHA256: s.SHA256, Files: files})
+	}
+	data, err := json.Marshal(out)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(run.RecordSkillsTo, data, 0o600)
+}
+
 func writeBytes(root *os.Root, target, size string) error {
 	n, err := strconv.ParseInt(size, 10, 64)
 	if err != nil {
@@ -312,6 +369,10 @@ func replay(fx fixture, requestsPath string, stdin io.Reader, stdout, stderr io.
 		return 1
 	}
 	if err := recordAndWriteWorkspace(run, req.Workspace); err != nil {
+		diagnosticln(stderr, err)
+		return 1
+	}
+	if err := recordSkills(run, req.Skills); err != nil {
 		diagnosticln(stderr, err)
 		return 1
 	}

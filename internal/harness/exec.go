@@ -18,7 +18,9 @@ import (
 
 	"github.com/ivanhxlabs/evalspan/internal/adapter"
 	"github.com/ivanhxlabs/evalspan/internal/capture"
+	"github.com/ivanhxlabs/evalspan/internal/plan"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
+	"github.com/ivanhxlabs/evalspan/internal/trial"
 )
 
 const (
@@ -39,21 +41,22 @@ var knownDescribeProblemCodes = []string{
 }
 
 type RunWireRequest struct {
-	Contract      *int              `json:"contract"`
-	Batch         *string           `json:"batch"`
-	Case          *string           `json:"case"`
-	Trial         *int              `json:"trial"`
-	Attempt       *int              `json:"attempt"`
-	Prompt        *string           `json:"prompt"`
-	Model         *string           `json:"model"`
-	Effort        *string           `json:"effort,omitempty"`
-	Tools         *[]string         `json:"tools"`
-	Workspace     *string           `json:"workspace"`
-	Home          *string           `json:"home"`
-	HarnessOutput *string           `json:"harnessOutput"`
-	Env           map[string]string `json:"env,omitempty"`
-	Denied        *[]string         `json:"denied,omitempty"`
-	BuiltIn       *BuiltInPlumbing  `json:"builtIn,omitempty"`
+	Contract      *int                 `json:"contract"`
+	Batch         *string              `json:"batch"`
+	Case          *string              `json:"case"`
+	Trial         *int                 `json:"trial"`
+	Attempt       *int                 `json:"attempt"`
+	Prompt        *string              `json:"prompt"`
+	Model         *string              `json:"model"`
+	Effort        *string              `json:"effort,omitempty"`
+	Tools         *[]string            `json:"tools"`
+	Workspace     *string              `json:"workspace"`
+	Home          *string              `json:"home"`
+	HarnessOutput *string              `json:"harnessOutput"`
+	Env           map[string]string    `json:"env,omitempty"`
+	Denied        *[]string            `json:"denied,omitempty"`
+	Skills        *[]trial.StagedSkill `json:"skills,omitempty"`
+	BuiltIn       *BuiltInPlumbing     `json:"builtIn,omitempty"`
 }
 
 type BuiltInPlumbing struct {
@@ -67,12 +70,14 @@ type BuiltInPlumbing struct {
 }
 
 type TranslateWireRequest struct {
-	Contract       *int      `json:"contract"`
-	HarnessVersion *string   `json:"harnessVersion"`
-	HarnessOutput  *string   `json:"harnessOutput"`
-	Effort         *string   `json:"effort,omitempty"`
-	DeniedReads    *[]string `json:"deniedReads,omitempty"`
-	Extras         *[]string `json:"extras,omitempty"`
+	Contract       *int                 `json:"contract"`
+	HarnessVersion *string              `json:"harnessVersion"`
+	HarnessOutput  *string              `json:"harnessOutput"`
+	Prompt         *string              `json:"prompt,omitempty"`
+	Effort         *string              `json:"effort,omitempty"`
+	DeniedReads    *[]string            `json:"deniedReads,omitempty"`
+	Skills         *[]trial.StagedSkill `json:"skills,omitempty"`
+	Extras         *[]string            `json:"extras,omitempty"`
 }
 
 func BuiltInCapabilities() []string {
@@ -315,6 +320,9 @@ func DecodeRunRequest(spec Spec, data []byte) (RunWireRequest, error) {
 			}
 		}
 	}
+	if err := validateWireSkills(req.Skills, "run"); err != nil {
+		return RunWireRequest{}, err
+	}
 	if req.BuiltIn != nil {
 		if req.BuiltIn.InheritOutput && req.BuiltIn.ObserveLaunch {
 			return RunWireRequest{}, errors.New("builtIn.inheritOutput and builtIn.observeLaunch require separate descriptors")
@@ -374,5 +382,29 @@ func DecodeTranslateRequest(spec Spec, data []byte) (TranslateWireRequest, error
 			}
 		}
 	}
+	if err := validateWireSkills(req.Skills, "translate"); err != nil {
+		return TranslateWireRequest{}, err
+	}
 	return req, nil
+}
+
+func validateWireSkills(skills *[]trial.StagedSkill, kind string) error {
+	if skills == nil {
+		return nil
+	}
+	for _, s := range *skills {
+		if !plan.ValidName(s.Name) {
+			return fmt.Errorf("%s request contains invalid skill name %q", kind, s.Name)
+		}
+		if !filepath.IsAbs(s.Dir) {
+			return fmt.Errorf("%s request skill %q path must be absolute", kind, s.Name)
+		}
+		if len(s.Files) == 0 {
+			return fmt.Errorf("%s request skill %q has no files", kind, s.Name)
+		}
+		if !plan.IsValidSHA256(s.SHA256) {
+			return fmt.Errorf("%s request skill %q has invalid sha256", kind, s.Name)
+		}
+	}
+	return nil
 }

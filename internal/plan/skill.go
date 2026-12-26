@@ -1,0 +1,631 @@
+package plan
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"github.com/ivanhxlabs/evalspan/internal/check"
+	"github.com/ivanhxlabs/evalspan/internal/fileio"
+	"github.com/ivanhxlabs/evalspan/internal/strictjson"
+	"github.com/ivanhxlabs/evalspan/internal/strictyaml"
+)
+
+const skillEntryPoint = "SKILL.md"
+
+type skillEntry struct {
+	Path   *string   `json:"path"`
+	Use    *string   `json:"use"`
+	Files  *[]string `json:"files"`
+	SHA256 *string   `json:"sha256"`
+}
+
+type SkillFile struct {
+	Rel      string      `json:"path"`
+	RealPath string      `json:"-"`
+	SHA256   string      `json:"sha256"`
+	Exec     bool        `json:"-"`
+	Size     int64       `json:"-"`
+	Mode     fs.FileMode `json:"-"`
+
+	info os.FileInfo
+	data []byte
+}
+
+type Skill struct {
+	Name            string   `json:"name"`
+	FrontmatterName string   `json:"frontmatterName,omitempty"`
+	Path            string   `json:"path"`
+	RealPath        string   `json:"realPath"`
+	Use             string   `json:"use,omitempty"`
+	FilesSet        bool     `json:"-"`
+	Included        []string `json:"included"`
+	LeftOut         []string `json:"leftOut"`
+	SHA256          string   `json:"sha256"`
+	PinnedSHA256    string   `json:"pinnedSha256,omitempty"`
+	BlockedReason   string   `json:"-"`
+
+	planDir string
+	files   []SkillFile
+}
+
+type Plugin struct {
+	Entry    string        `json:"entry"`
+	Name     string        `json:"name"`
+	Path     string        `json:"path,omitempty"`
+	RealPath string        `json:"-"`
+	Missing  bool          `json:"missing,omitempty"`
+	Skills   []PluginSkill `json:"skills"`
+	Agents   []string      `json:"agents"`
+}
+
+type PluginSkill struct {
+	Name     string `json:"name"`
+	RelPath  string `json:"path"`
+	RealPath string `json:"-"`
+}
+
+func ComputeSkillFingerprint(files []SkillFile) string {
+	ordered := slices.Clone(files)
+	slices.SortFunc(ordered, func(a, b SkillFile) int { return strings.Compare(a.Rel, b.Rel) })
+	h := sha256.New()
+	for _, f := range ordered {
+		execFlag := "-"
+		if f.Exec {
+			execFlag = "x"
+		}
+		_, _ = fmt.Fprintf(h, "%s\x00%s\x00%d\x00%s\n", f.Rel, execFlag, f.Size, f.SHA256)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func IsValidSHA256(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := range len(s) {
+		c := s[i]
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+func resolveSkillsMap(planPath, planDir, where string, raw *map[string]skillEntry, protected []os.FileInfo, privatePaths []string, privateFiles [][]privateFile) ([]Skill, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	fail := func(format string, args ...any) ([]Skill, error) {
+		return nil, &Error{Code: "plan_invalid", Message: fmt.Sprintf("plan %s: %s: ", planPath, where) + fmt.Sprintf(format, args...)}
+	}
+	folded := map[string]string{}
+	out := make([]Skill, 0, len(*raw))
+	for _, name := range slices.Sorted(maps.Keys(*raw)) {
+		if !ValidName(name) {
+			return fail("skill name %q must be letters, digits, hyphens and underscores", name)
+		}
+		low := strings.ToLower(name)
+		if other, ok := folded[low]; ok {
+			return fail("skill names %q and %q differ only in case", other, name)
+		}
+		folded[low] = name
+		skill, err := resolveSkill(planPath, planDir, where, name, (*raw)[name], protected, privatePaths, privateFiles)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, skill)
+	}
+	return out, nil
+}
+
+func resolveSkill(planPath, planDir, where, name string, entry skillEntry, protected []os.FileInfo, privatePaths []string, privateFiles [][]privateFile) (Skill, error) {
+	fail := func(format string, args ...any) (Skill, error) {
+		return Skill{}, &Error{Code: "plan_invalid", Message: fmt.Sprintf("plan %s: %s: skill %q: ", planPath, where, name) + fmt.Sprintf(format, args...)}
+	}
+	if entry.Path == nil || strings.TrimSpace(*entry.Path) == "" {
+		return fail(`needs a nonblank "path"`)
+	}
+	if strings.ContainsRune(*entry.Path, 0) {
+		return fail(`"path" contains a NUL character`)
+	}
+	if filepath.IsAbs(*entry.Path) {
+		return fail("path %q must be relative to the plan", *entry.Path)
+	}
+	use := ""
+	if entry.Use != nil {
+		switch *entry.Use {
+		case "discovery", "explicit":
+			use = *entry.Use
+		default:
+			return fail(`unknown "use" %q; use "discovery" or "explicit"`, *entry.Use)
+		}
+	}
+	pinned := ""
+	if entry.SHA256 != nil {
+		if !IsValidSHA256(*entry.SHA256) {
+			return fail(`"sha256" must be 64 lowercase hexadecimal characters, not %q`, *entry.SHA256)
+		}
+		pinned = *entry.SHA256
+	}
+	rawDir := filepath.Join(planDir, filepath.FromSlash(*entry.Path))
+	realDir, err := filepath.EvalSymlinks(rawDir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return fail("path %q doesn't exist", *entry.Path)
+		}
+		return fail("path %q can't be read: %v", *entry.Path, err)
+	}
+	dirInfo, err := os.Lstat(realDir)
+	if err != nil {
+		return fail("path %q can't be read: %v", *entry.Path, err)
+	}
+	if !dirInfo.IsDir() {
+		return fail("path %q must be a folder", *entry.Path)
+	}
+
+	root, err := os.OpenRoot(realDir)
+	if err != nil {
+		return fail("path %q can't be opened: %v", *entry.Path, err)
+	}
+	defer func() { _ = root.Close() }()
+
+	var listed []string
+	filesSet := entry.Files != nil
+	if filesSet {
+		seenFolded := map[string]string{strings.ToLower(skillEntryPoint): skillEntryPoint}
+		for _, item := range *entry.Files {
+			if strings.ContainsAny(item, "*?[]") {
+				return fail(`patterns aren't allowed in "files" (%q); list each file explicitly`, item)
+			}
+			if err := check.CheckRelative(item, false); err != nil {
+				return fail(`"files": %v`, err)
+			}
+			if item == skillEntryPoint {
+				return fail(`%q is always staged; list only other files in "files"`, skillEntryPoint)
+			}
+			low := strings.ToLower(item)
+			if other, ok := seenFolded[low]; ok {
+				return fail(`"files" lists %q and %q, which collide`, other, item)
+			}
+			seenFolded[low] = item
+			listed = append(listed, item)
+		}
+		slices.Sort(listed)
+	}
+
+	included := make([]string, 0, 1+len(listed))
+	included = append(included, skillEntryPoint)
+	included = append(included, listed...)
+
+	stagedFiles := make([]SkillFile, 0, len(included))
+	includedReal := map[string]string{}
+	for _, rel := range included {
+		realPath, err := withinFolder(realDir, rel, "skill")
+		if err != nil {
+			if rel == skillEntryPoint && errors.Is(err, os.ErrNotExist) {
+				return fail("missing %s", skillEntryPoint)
+			}
+			return fail("%v", err)
+		}
+		if prev, dup := includedReal[realPath]; dup {
+			return fail("files %q and %q resolve to the same file", prev, rel)
+		}
+		includedReal[realPath] = rel
+		linfo, err := os.Lstat(realPath)
+		if err != nil {
+			return fail("%q can't be read: %v", rel, err)
+		}
+		if linfo.IsDir() {
+			if rel == skillEntryPoint {
+				return fail("%s must be a file, not a folder", skillEntryPoint)
+			}
+			return fail(`folders aren't allowed in "files" (%q); list each file explicitly`, rel)
+		}
+		if !linfo.Mode().IsRegular() {
+			return fail("%q isn't a regular file", rel)
+		}
+		relToRoot, err := filepath.Rel(realDir, realPath)
+		if err != nil {
+			return fail("%q: %v", rel, err)
+		}
+		sf, err := readSkillFile(root, rel, relToRoot, realPath)
+		if err != nil {
+			return fail("%q: %v", rel, err)
+		}
+		for _, prot := range protected {
+			if os.SameFile(sf.info, prot) {
+				return fail("staged file %q holds %s, which a trial must never see", rel, prot.Name())
+			}
+		}
+		if priv := skillFileTouchesPrivate(realPath, sf.info, privatePaths, privateFiles); priv != "" {
+			return Skill{}, &Error{
+				Code:  "skill_needs_private_file",
+				Field: "privateFiles",
+				Message: fmt.Sprintf("plan %s: %s: skill %q stages %q, which holds or sits in %s, a file the plan marks private. A trial is never given a private file",
+					planPath, where, name, rel, priv),
+			}
+		}
+		stagedFiles = append(stagedFiles, sf)
+	}
+
+	leftOut, err := listLeftOutSkillFiles(realDir, included)
+	if err != nil {
+		return fail("can't inventory folder %q: %v", *entry.Path, err)
+	}
+	fingerprint := ComputeSkillFingerprint(stagedFiles)
+	if pinned != "" && pinned != fingerprint {
+		return Skill{}, &Error{
+			Code:  "skill_pin_mismatch",
+			Field: "sha256",
+			Message: fmt.Sprintf("plan %s: %s: skill %q fingerprint is %s, not pinned sha256 %s",
+				planPath, where, name, fingerprint, pinned),
+		}
+	}
+	blockedReason := ""
+	if !filesSet && len(leftOut) > 0 {
+		blockedReason = fmt.Sprintf(`skill %q has other files (%s) and "files" is missing; list the files to include or write "files": []`, name, strings.Join(leftOut, ", "))
+	}
+	fmName := extractSkillFrontmatterName(stagedFiles[0].data)
+	return Skill{
+		Name:            name,
+		FrontmatterName: fmName,
+		Path:            *entry.Path,
+		RealPath:        realDir,
+		Use:             use,
+		FilesSet:        filesSet,
+		Included:        included,
+		LeftOut:         leftOut,
+		SHA256:          fingerprint,
+		PinnedSHA256:    pinned,
+		BlockedReason:   blockedReason,
+		planDir:         planDir,
+		files:           stagedFiles,
+	}, nil
+}
+
+func readSkillFile(root *os.Root, rel, relToRoot, realPath string) (SkillFile, error) {
+	f, err := fileio.OpenRegular(root, filepath.ToSlash(relToRoot))
+	if err != nil {
+		return SkillFile{}, err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return SkillFile{}, err
+	}
+	data, err := io.ReadAll(io.LimitReader(f, fileio.MaxWorkspaceFileSize+1))
+	if err != nil {
+		return SkillFile{}, err
+	}
+	if len(data) > fileio.MaxWorkspaceFileSize {
+		return SkillFile{}, fmt.Errorf("exceeds %d bytes", fileio.MaxWorkspaceFileSize)
+	}
+	sum := sha256.Sum256(data)
+	return SkillFile{
+		Rel:      rel,
+		RealPath: realPath,
+		SHA256:   hex.EncodeToString(sum[:]),
+		Exec:     info.Mode()&0o111 != 0,
+		Size:     int64(len(data)),
+		Mode:     info.Mode(),
+		info:     info,
+		data:     data,
+	}, nil
+}
+
+func skillFileTouchesPrivate(realPath string, info os.FileInfo, privatePaths []string, privateFiles [][]privateFile) string {
+	for i, p := range privatePaths {
+		if overlaps(realPath, p) {
+			return p
+		}
+		for _, pf := range privateFiles[i] {
+			if os.SameFile(info, pf.info) {
+				return pf.path
+			}
+		}
+	}
+	return ""
+}
+
+func listLeftOutSkillFiles(realDir string, included []string) ([]string, error) {
+	incSet := make(map[string]bool, len(included))
+	for _, rel := range included {
+		incSet[rel] = true
+	}
+	leftOut := []string{}
+	err := filepath.WalkDir(realDir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if p == realDir || d.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(realDir, p)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		if !incSet[rel] {
+			leftOut = append(leftOut, rel)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	slices.Sort(leftOut)
+	return leftOut, nil
+}
+
+func withinFolder(dir, entry, kind string) (string, error) {
+	if err := check.CheckRelative(entry, false); err != nil {
+		return "", err
+	}
+	full := filepath.Join(dir, filepath.FromSlash(entry))
+	real, err := filepath.EvalSymlinks(full)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("%q: %w", entry, os.ErrNotExist)
+		}
+		return "", fmt.Errorf("%q can't be read: %w", entry, err)
+	}
+	realDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", err
+	}
+	if rel, err := filepath.Rel(realDir, real); err != nil || !filepath.IsLocal(rel) {
+		return "", fmt.Errorf("%q leaves the %s's folder through a link", entry, kind)
+	}
+	return real, nil
+}
+
+func (s Skill) Walk(visit func(rel string, file *os.File, mode fs.FileMode) error) error {
+	rawDir := filepath.Join(s.planDir, filepath.FromSlash(s.Path))
+	realDir, err := filepath.EvalSymlinks(rawDir)
+	if err != nil {
+		return fmt.Errorf("skill %q at %q can't be resolved: %w", s.Name, s.Path, err)
+	}
+	if realDir != s.RealPath {
+		return fmt.Errorf("skill %q at %q now resolves to %s, not %s as previewed", s.Name, s.Path, realDir, s.RealPath)
+	}
+	if !s.FilesSet {
+		extra, err := listLeftOutSkillFiles(realDir, s.Included)
+		if err != nil {
+			return fmt.Errorf("skill %q can't be re-inventoried: %w", s.Name, err)
+		}
+		if len(extra) > 0 {
+			return fmt.Errorf("skill %q gained unlisted file(s) after preview (%s)", s.Name, strings.Join(extra, ", "))
+		}
+	}
+	root, err := os.OpenRoot(realDir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	for _, sf := range s.files {
+		resolved, err := withinFolder(realDir, sf.Rel, "skill")
+		if err != nil {
+			return fmt.Errorf("skill %q file %q: %w", s.Name, sf.Rel, err)
+		}
+		if resolved != sf.RealPath {
+			return fmt.Errorf("skill %q file %q now resolves to %s, not %s as previewed", s.Name, sf.Rel, resolved, sf.RealPath)
+		}
+		relToRoot, err := filepath.Rel(realDir, resolved)
+		if err != nil {
+			return err
+		}
+		file, err := fileio.OpenRegular(root, filepath.ToSlash(relToRoot))
+		if err != nil {
+			return fmt.Errorf("skill %q file %q: %w", s.Name, sf.Rel, err)
+		}
+		info, statErr := file.Stat()
+		if statErr != nil {
+			return errors.Join(statErr, file.Close())
+		}
+		visitErr := visit(sf.Rel, file, info.Mode())
+		if closeErr := errors.Join(visitErr, file.Close()); closeErr != nil {
+			return closeErr
+		}
+	}
+	return nil
+}
+
+func (s Skill) ArchiveSources() []SuiteSource {
+	out := make([]SuiteSource, 0, len(s.files))
+	for _, f := range s.files {
+		out = append(out, SuiteSource{Path: f.Rel, Data: slices.Clone(f.data)})
+	}
+	return out
+}
+
+func extractSkillFrontmatterName(data []byte) string {
+	rawFM, hasFM, _, err := splitFrontmatter(string(data))
+	if err != nil || !hasFM {
+		return ""
+	}
+	rawJSON, err := strictyaml.ToJSON([]byte(rawFM), true)
+	if err != nil {
+		return ""
+	}
+	var fields map[string]json.RawMessage
+	if err := strictjson.DecodeOpen(rawJSON, &fields); err != nil {
+		return ""
+	}
+	rawName, ok := fields["name"]
+	if !ok {
+		return ""
+	}
+	var name string
+	if err := strictjson.Decode(rawName, &name); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(name)
+}
+
+func inspectPlugin(caseDir, entry string) Plugin {
+	base := filepath.Base(filepath.FromSlash(entry))
+	full := filepath.Join(caseDir, filepath.FromSlash(entry))
+	realDir, err := filepath.EvalSymlinks(full)
+	if err != nil {
+		return Plugin{Entry: entry, Name: base, Missing: true, Skills: []PluginSkill{}, Agents: []string{}}
+	}
+	info, err := os.Lstat(realDir)
+	if err != nil || !info.IsDir() {
+		return Plugin{Entry: entry, Name: base, Missing: true, Skills: []PluginSkill{}, Agents: []string{}}
+	}
+	name := pluginManifestName(realDir)
+	if name == "" {
+		name = filepath.Base(realDir)
+	}
+	skills := discoverPluginSkills(realDir)
+	agents := discoverPluginAgents(realDir)
+	return Plugin{
+		Entry:    entry,
+		Name:     name,
+		Path:     realDir,
+		RealPath: realDir,
+		Skills:   skills,
+		Agents:   agents,
+	}
+}
+
+func pluginManifestName(realDir string) string {
+	manifestPath, err := withinFolder(realDir, ".claude-plugin/plugin.json", "plugin")
+	if err != nil {
+		return ""
+	}
+	data, _, err := readRegular(manifestPath)
+	if err != nil {
+		return ""
+	}
+	var m struct {
+		Name string `json:"name"`
+	}
+	if err := strictjson.DecodeOpen(data, &m); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(m.Name)
+}
+
+func discoverPluginSkills(realDir string) []PluginSkill {
+	skillsDir, err := withinFolder(realDir, "skills", "plugin")
+	if err != nil {
+		return []PluginSkill{}
+	}
+	entries, err := os.ReadDir(skillsDir)
+	if err != nil {
+		return []PluginSkill{}
+	}
+	out := []PluginSkill{}
+	for _, entry := range entries {
+		rel := "skills/" + entry.Name()
+		realSkillDir, err := withinFolder(realDir, rel, "plugin")
+		if err != nil {
+			continue
+		}
+		info, err := os.Lstat(realSkillDir)
+		if err != nil || !info.IsDir() {
+			continue
+		}
+		skillMD, err := withinFolder(realSkillDir, skillEntryPoint, "skill")
+		if err != nil {
+			continue
+		}
+		data, _, err := readRegular(skillMD)
+		if err != nil {
+			continue
+		}
+		name := extractSkillFrontmatterName(data)
+		if name == "" {
+			name = entry.Name()
+		}
+		out = append(out, PluginSkill{Name: name, RelPath: rel, RealPath: realSkillDir})
+	}
+	slices.SortFunc(out, func(a, b PluginSkill) int {
+		if c := strings.Compare(a.Name, b.Name); c != 0 {
+			return c
+		}
+		return strings.Compare(a.RelPath, b.RelPath)
+	})
+	return out
+}
+
+func discoverPluginAgents(realDir string) []string {
+	agentsDir, err := withinFolder(realDir, "agents", "plugin")
+	if err != nil {
+		return []string{}
+	}
+	out := []string{}
+	seen := map[string]bool{}
+	_ = filepath.WalkDir(agentsDir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".md") {
+			return nil
+		}
+		rel, err := filepath.Rel(realDir, p)
+		if err != nil {
+			return nil
+		}
+		resolved, err := withinFolder(realDir, filepath.ToSlash(rel), "plugin")
+		if err != nil {
+			return nil
+		}
+		data, _, err := readRegular(resolved)
+		if err != nil {
+			return nil
+		}
+		name := extractSkillFrontmatterName(data)
+		if name == "" {
+			name = strings.TrimSuffix(d.Name(), ".md")
+		}
+		if name != "" && !seen[name] {
+			seen[name] = true
+			out = append(out, name)
+		}
+		return nil
+	})
+	slices.Sort(out)
+	return out
+}
+
+func (p Plugin) MatchTarget(skills []Skill) (included, leftOutSkills, leftOutAgents []string) {
+	included = []string{}
+	leftOutSkills = []string{}
+	leftOutAgents = slices.Clone(p.Agents)
+	if leftOutAgents == nil {
+		leftOutAgents = []string{}
+	}
+	if p.Missing || p.RealPath == "" {
+		return included, leftOutSkills, leftOutAgents
+	}
+	byReal := make(map[string]Skill, len(skills))
+	for _, s := range skills {
+		byReal[s.RealPath] = s
+	}
+	matchedReal := map[string]bool{}
+	for _, ps := range p.Skills {
+		if _, ok := byReal[ps.RealPath]; ok {
+			included = append(included, ps.Name)
+			matchedReal[ps.RealPath] = true
+		} else {
+			leftOutSkills = append(leftOutSkills, ps.Name)
+		}
+	}
+	for _, s := range skills {
+		if !matchedReal[s.RealPath] && isSameOrAncestor(p.RealPath, s.RealPath) {
+			included = append(included, s.Name)
+		}
+	}
+	slices.Sort(included)
+	slices.Sort(leftOutSkills)
+	return included, leftOutSkills, leftOutAgents
+}

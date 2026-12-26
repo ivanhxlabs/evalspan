@@ -6,20 +6,24 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"unicode"
 
 	"github.com/ivanhxlabs/evalspan/internal/events"
 	"github.com/ivanhxlabs/evalspan/internal/harness"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
+	"github.com/ivanhxlabs/evalspan/internal/trial"
 	"github.com/ivanhxlabs/evalspan/internal/usage"
 )
 
 type translator struct {
 	out            io.Writer
 	harnessVersion string
+	prompt         string
 	effort         string
 	deniedReads    []string
+	stagedSkills   []trial.StagedSkill
 	err            error
 
 	init           map[string]json.RawMessage
@@ -179,7 +183,14 @@ func newTranslator(harnessVersion string, req harness.Request, out io.Writer) ha
 	if denied == nil {
 		denied = DeniedReads(req)
 	}
-	t := &translator{out: out, harnessVersion: harnessVersion, effort: req.Effort, deniedReads: denied}
+	t := &translator{
+		out:            out,
+		harnessVersion: harnessVersion,
+		prompt:         req.Prompt,
+		effort:         req.Effort,
+		deniedReads:    denied,
+		stagedSkills:   slices.Clone(req.Skills),
+	}
 	t.start()
 	return t
 }
@@ -457,12 +468,19 @@ func (t *translator) Line(raw []byte) {
 func (t *translator) sendSettings() {
 	s := map[string]any{"type": "settings"}
 	var missing []string
-	for _, key := range []string{"tools", "skills", "permissionMode", "invokedSkills"} {
+	for _, key := range []string{"tools", "skills", "permissionMode"} {
 		if value := t.init[key]; value != nil && string(value) != "null" {
 			s[key] = value
 		} else {
 			missing = append(missing, key)
 		}
+	}
+	if value := t.init["invokedSkills"]; value != nil && string(value) != "null" {
+		s["invokedSkills"] = value
+	} else if t.init != nil && len(t.stagedSkills) > 0 {
+		s["invokedSkills"] = detectPromptInvokedSkills(t.prompt, t.init["skills"], t.stagedSkills)
+	} else {
+		missing = append(missing, "invokedSkills")
 	}
 	if t.model != "" && t.modelConflict == nil {
 		s["model"] = t.model
@@ -481,6 +499,51 @@ func (t *translator) sendSettings() {
 		s["missing"] = missing
 	}
 	t.emit(s)
+}
+
+func detectPromptInvokedSkills(prompt string, rawInitSkills json.RawMessage, staged []trial.StagedSkill) []string {
+	trimmed := strings.TrimLeftFunc(prompt, unicode.IsSpace)
+	if !strings.HasPrefix(trimmed, "/") {
+		return []string{}
+	}
+	fields := strings.Fields(trimmed)
+	if len(fields) == 0 {
+		return []string{}
+	}
+	cmd := strings.TrimPrefix(fields[0], "/")
+	if cmd == "" {
+		return []string{}
+	}
+	var initSkills []string
+	if len(rawInitSkills) > 0 {
+		_ = json.Unmarshal(rawInitSkills, &initSkills)
+	}
+	for _, sk := range staged {
+		names := []string{sk.Name}
+		if sk.FrontmatterName != "" && sk.FrontmatterName != sk.Name {
+			names = append(names, sk.FrontmatterName)
+		}
+		var offered []string
+		for _, entry := range initSkills {
+			for _, n := range names {
+				if entry == n || strings.HasSuffix(entry, ":"+n) {
+					offered = append(offered, entry)
+					break
+				}
+			}
+		}
+		if len(offered) == 0 {
+			continue
+		}
+		if slices.Contains(names, cmd) || slices.Contains(offered, cmd) {
+			canonical := sk.FrontmatterName
+			if canonical == "" {
+				canonical = sk.Name
+			}
+			return []string{canonical}
+		}
+	}
+	return []string{}
 }
 
 func (t *translator) Finish(ctxErr, scanErr, waitErr error) error {

@@ -92,6 +92,7 @@ type Request struct {
 	Extra               []string
 	Denied              []string
 	VerbatimDeniedReads []string
+	Skills              []trial.StagedSkill
 	PrivateTemp         string
 	RealHome            string
 }

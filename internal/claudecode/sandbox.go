@@ -48,10 +48,18 @@ func settings(req harness.Request) string {
 	}
 	projects := "/.claude/projects/" + notAlphanumeric.ReplaceAllString(workspace, "-")
 	allow := []string{"Bash"}
+	if len(req.Skills) > 0 {
+		allow = append(allow, "Skill")
+	}
 	if root != "" {
 		allow = append(allow, "Read(/"+root+"/**)")
 	} else {
 		allow = append(allow, "Read(/"+workspace+"/**)", "Read(/"+home+"/**)")
+		for _, s := range req.Skills {
+			if s.Dir != "" {
+				allow = append(allow, "Read(/"+s.Dir+"/**)")
+			}
+		}
 	}
 	allow = append(allow, "Edit(/"+workspace+"/**)")
 	if req.PrivateTemp != "" {

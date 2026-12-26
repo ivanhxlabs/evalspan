@@ -561,6 +561,10 @@ func readPluginEvalsCase(alias, where, caseDir, sourcePrefix string) (Case, []Su
 		return fail(`%s needs at least one check in "graders"`, at)
 	}
 
+	var pluginInfos []Plugin
+	for _, entry := range plugins {
+		pluginInfos = append(pluginInfos, inspectPlugin(caseDir, entry))
+	}
 	c := Case{
 		Suite:              alias,
 		Key:                effectiveName,
@@ -577,6 +581,7 @@ func readPluginEvalsCase(alias, where, caseDir, sourcePrefix string) (Case, []Su
 		TimeoutSeconds:     &timeoutVal,
 		TimeoutSet:         timeoutSet,
 		Plugins:            plugins,
+		PluginInfos:        pluginInfos,
 		AllowedTools:       allowedTools,
 		DisallowedTools:    disallowedTools,
 		AppendSystemPrompt: appendSystem,
@@ -598,9 +603,6 @@ func collectCaseBlockers(c Case) []CaseBlocker {
 	var blockers []CaseBlocker
 	add := func(field, reason string) {
 		blockers = append(blockers, CaseBlocker{Field: field, Reason: reason})
-	}
-	if len(c.Plugins) > 0 {
-		add("plugins", `case field "plugins" isn't applied in this EvalSpan yet`)
 	}
 	if c.AllowedTools != nil {
 		add("allowed_tools", `case field "allowed_tools" isn't applied in this EvalSpan yet`)
@@ -737,7 +739,17 @@ func validateCaseMetadata(schemaVersion, name *string, requireName bool, runs *i
 	if err := checkNonBlankList(tags, "tags"); err != nil {
 		return err
 	}
-	return checkNonBlankList(plugins, "plugins")
+	if err := checkNonBlankList(plugins, "plugins"); err != nil {
+		return err
+	}
+	if plugins != nil {
+		for _, p := range *plugins {
+			if filepath.IsAbs(p) {
+				return fmt.Errorf(`"plugins" path %q must be relative to the case`, p)
+			}
+		}
+	}
+	return nil
 }
 
 func validateExecutionFields(prefix string, model *string, maxTurns, timeoutSeconds *int, allowedTools, disallowedTools *[]string, env *map[string]string) error {

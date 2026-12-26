@@ -2,12 +2,14 @@ package claudecode
 
 import (
 	"errors"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
 
 	"github.com/ivanhxlabs/evalspan/internal/harness"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
+	"github.com/ivanhxlabs/evalspan/internal/trial"
 )
 
 const Name = "claude-code"
@@ -52,9 +54,34 @@ func parseStatus(_ string, data []byte) (harness.SignIn, error) {
 	return s, nil
 }
 
+func skillPluginDirs(skills []trial.StagedSkill) []string {
+	var dirs []string
+	for _, s := range skills {
+		if s.Dir == "" {
+			continue
+		}
+		parent := filepath.Dir(s.Dir)
+		pluginDir := parent
+		if filepath.Base(parent) == "skills" {
+			pluginDir = filepath.Dir(parent)
+		}
+		if !slices.Contains(dirs, pluginDir) {
+			dirs = append(dirs, pluginDir)
+		}
+	}
+	return dirs
+}
+
 func args(req harness.Request) ([]string, string) {
-	args := []string{"-p", "--output-format", "stream-json", "--verbose", "--model", req.Model, "--tools", strings.Join(slices.Concat(Tools, req.Extra), ","),
+	tools := slices.Concat(Tools, req.Extra)
+	if len(req.Skills) > 0 && !slices.Contains(tools, "Skill") {
+		tools = append(tools, "Skill")
+	}
+	args := []string{"-p", "--output-format", "stream-json", "--verbose", "--model", req.Model, "--tools", strings.Join(tools, ","),
 		"--setting-sources", "", "--strict-mcp-config", "--no-session-persistence", "--permission-mode", "dontAsk", "--settings", settings(req)}
+	for _, dir := range skillPluginDirs(req.Skills) {
+		args = append(args, "--plugin-dir", dir)
+	}
 	if req.Effort != "" {
 		args = append(args, "--effort", req.Effort)
 	}

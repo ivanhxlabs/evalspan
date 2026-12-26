@@ -20,6 +20,7 @@ import (
 
 	"github.com/ivanhxlabs/evalspan/internal/fileio"
 	"github.com/ivanhxlabs/evalspan/internal/harness"
+	"github.com/ivanhxlabs/evalspan/internal/trial"
 )
 
 const (
@@ -141,9 +142,19 @@ func adapterExecTranslate(spec harness.Spec, env Env) int {
 	if wire.Effort != nil {
 		effort = *wire.Effort
 	}
+	prompt := ""
+	if wire.Prompt != nil {
+		prompt = *wire.Prompt
+	}
+	var skills []trial.StagedSkill
+	if wire.Skills != nil {
+		skills = slices.Clone(*wire.Skills)
+	}
 	req := harness.Request{
+		Prompt:              prompt,
 		Effort:              effort,
 		VerbatimDeniedReads: deniedReads,
+		Skills:              skills,
 	}
 	if err := spec.Translate(*wire.HarnessVersion, req, outFile, applyExtras, env.Stdout); err != nil {
 		return adapterExecFail(env.Stderr, 1, "%v", err)
@@ -467,6 +478,10 @@ func runAdapter(ctx context.Context, spec harness.Spec, env Env, wire harness.Ru
 	if wire.Denied != nil {
 		denied = slices.Clone(*wire.Denied)
 	}
+	var skills []trial.StagedSkill
+	if wire.Skills != nil {
+		skills = slices.Clone(*wire.Skills)
+	}
 	req := harness.Request{
 		Prompt:        *wire.Prompt,
 		Model:         *wire.Model,
@@ -481,6 +496,7 @@ func runAdapter(ctx context.Context, spec harness.Spec, env Env, wire harness.Ru
 		Save:          saveExtra,
 		Extra:         extraTools,
 		Denied:        denied,
+		Skills:        skills,
 		PrivateTemp:   privateTmp,
 		RealHome:      realHome,
 	}

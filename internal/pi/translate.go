@@ -5,36 +5,46 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/ivanhxlabs/evalspan/internal/harness"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
+	"github.com/ivanhxlabs/evalspan/internal/trial"
 	"github.com/ivanhxlabs/evalspan/internal/usage"
 )
 
 type translator struct {
-	out       *json.Encoder
-	writeErr  error
-	streamErr error
-	pending   []message
-	last      *message
-	model     string
-	conflict  error
-	settled   bool
-	aborted   bool
+	out              *json.Encoder
+	writeErr         error
+	streamErr        error
+	stagedSkills     []trial.StagedSkill
+	availableSkills  []string
+	skillLocations   map[string]string
+	sawSkillsSection bool
+	invokedSkills    []string
+	sawUserMessage   bool
+	pending          []message
+	last             *message
+	model            string
+	conflict         error
+	settled          bool
+	aborted          bool
 }
 
 type message struct {
-	Role                  string          `json:"role"`
-	Provider              string          `json:"provider"`
-	Model                 string          `json:"model"`
-	ResponseModel         string          `json:"responseModel"`
-	ThinkingLevel         string          `json:"thinkingLevel"`
-	ProviderThinkingLevel string          `json:"providerThinkingLevel"`
-	StopReason            string          `json:"stopReason"`
-	Content               json.RawMessage `json:"content"`
-	Usage                 *messageUsage   `json:"usage"`
+	Role                  string            `json:"role"`
+	Provider              string            `json:"provider"`
+	Model                 string            `json:"model"`
+	ResponseModel         string            `json:"responseModel"`
+	ThinkingLevel         string            `json:"thinkingLevel"`
+	ProviderThinkingLevel string            `json:"providerThinkingLevel"`
+	StopReason            string            `json:"stopReason"`
+	Content               json.RawMessage   `json:"content"`
+	Sections              map[string]string `json:"sections"`
+	Usage                 *messageUsage     `json:"usage"`
 }
 
 func (m message) reportedModel() string {
@@ -59,8 +69,12 @@ type messageUsage struct {
 	} `json:"cost"`
 }
 
-func newTranslator(version string, _ harness.Request, out io.Writer) harness.Stream {
-	t := &translator{out: json.NewEncoder(out)}
+func newTranslator(version string, req harness.Request, out io.Writer) harness.Stream {
+	t := &translator{
+		out:            json.NewEncoder(out),
+		stagedSkills:   slices.Clone(req.Skills),
+		skillLocations: map[string]string{},
+	}
 	t.emit(map[string]any{"type": "start", "contract": 1, "adapter": map[string]string{"name": Name, "version": AdapterVersion}, "harness": map[string]string{"name": "Pi", "version": version}})
 	return t
 }
@@ -89,12 +103,18 @@ func (t *translator) Line(raw []byte) {
 		return
 	}
 	switch record.Type {
+	case "message_start":
+		var m message
+		if err := json.Unmarshal(record.Message, &m); err == nil {
+			t.observeSkillContext(m)
+		}
 	case "message_end":
 		var m message
 		if err := json.Unmarshal(record.Message, &m); err != nil || m.Role == "" {
 			t.streamErr = errors.New("invalid Pi message_end")
 			return
 		}
+		t.observeSkillContext(m)
 		if m.Role == "assistant" {
 			t.pending = append(t.pending, m)
 			t.settled = false
@@ -267,9 +287,154 @@ func textPhase(raw json.RawMessage) (string, error) {
 	return *parsed.Phase, nil
 }
 
+func (t *translator) observeSkillContext(m message) {
+	switch m.Role {
+	case "system":
+		if t.sawSkillsSection || m.Sections == nil {
+			return
+		}
+		sec, ok := m.Sections["skills"]
+		if !ok || !strings.Contains(sec, "<available_skills>") {
+			return
+		}
+		t.sawSkillsSection = true
+		names, locs := parsePiAvailableSkills(sec)
+		t.availableSkills = names
+		for name, loc := range locs {
+			t.skillLocations[name] = loc
+		}
+	case "user":
+		if t.sawUserMessage {
+			return
+		}
+		t.sawUserMessage = true
+		if name, loc, ok := parsePiPromptInvokedSkill(m.Content); ok {
+			if t.matchesKnownSkill(name, loc) && !slices.Contains(t.invokedSkills, name) {
+				t.invokedSkills = append(t.invokedSkills, name)
+			}
+		}
+	}
+}
+
+func (t *translator) matchesKnownSkill(name, location string) bool {
+	if len(t.stagedSkills) > 0 {
+		for _, s := range t.stagedSkills {
+			want := filepath.Join(s.Dir, "SKILL.md")
+			if sameSkillLocation(location, want) {
+				return true
+			}
+		}
+		return false
+	}
+	if loc, ok := t.skillLocations[name]; ok {
+		return sameSkillLocation(location, loc)
+	}
+	return strings.HasSuffix(location, "/SKILL.md")
+}
+
+func sameSkillLocation(a, b string) bool {
+	if a == b || filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+	ra, errA := filepath.EvalSymlinks(a)
+	rb, errB := filepath.EvalSymlinks(b)
+	return errA == nil && errB == nil && ra == rb
+}
+
+func parsePiAvailableSkills(section string) ([]string, map[string]string) {
+	var names []string
+	locs := map[string]string{}
+	rest := section
+	for {
+		_, after, ok := strings.Cut(rest, "<skill>")
+		if !ok {
+			break
+		}
+		block, tail, ok := strings.Cut(after, "</skill>")
+		if !ok {
+			break
+		}
+		rest = tail
+		name := xmlTagValue(block, "name")
+		loc := xmlTagValue(block, "location")
+		if name != "" {
+			if !slices.Contains(names, name) {
+				names = append(names, name)
+			}
+			if loc != "" {
+				locs[name] = loc
+			}
+		}
+	}
+	return names, locs
+}
+
+func xmlTagValue(block, tag string) string {
+	_, after, ok := strings.Cut(block, "<"+tag+">")
+	if !ok {
+		return ""
+	}
+	val, _, ok := strings.Cut(after, "</"+tag+">")
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(val)
+}
+
+func parsePiPromptInvokedSkill(content json.RawMessage) (name, location string, ok bool) {
+	var parts []struct {
+		Type string  `json:"type"`
+		Text *string `json:"text"`
+	}
+	if err := json.Unmarshal(content, &parts); err != nil {
+		return "", "", false
+	}
+	for _, p := range parts {
+		if p.Type != "text" || p.Text == nil {
+			continue
+		}
+		text := *p.Text
+		rest, found := strings.CutPrefix(text, `<skill name="`)
+		if !found {
+			return "", "", false
+		}
+		name, rest, found = strings.Cut(rest, `" location="`)
+		if !found || strings.TrimSpace(name) == "" {
+			return "", "", false
+		}
+		location, rest, found = strings.Cut(rest, "\">\nReferences are relative to ")
+		if !found || strings.TrimSpace(location) == "" {
+			return "", "", false
+		}
+		if !strings.Contains(rest, "\n</skill>") {
+			return "", "", false
+		}
+		return name, location, true
+	}
+	return "", "", false
+}
+
 func (t *translator) settings(last message, model string) {
 	settings := map[string]any{"type": "settings"}
-	missing := []string{"tools", "skills", "permissionMode", "invokedSkills"}
+	missing := []string{"tools", "permissionMode"}
+	if t.sawSkillsSection {
+		skills := t.availableSkills
+		if skills == nil {
+			skills = []string{}
+		}
+		settings["skills"] = skills
+	} else {
+		missing = append(missing, "skills")
+	}
+	if t.sawSkillsSection || len(t.invokedSkills) > 0 || len(t.stagedSkills) > 0 {
+		invoked := t.invokedSkills
+		if invoked == nil {
+			invoked = []string{}
+		}
+		settings["invokedSkills"] = invoked
+	} else {
+		missing = append(missing, "invokedSkills")
+	}
 	if model != "" {
 		settings["model"] = model
 	} else {

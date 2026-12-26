@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/ivanhxlabs/evalspan/internal/harness"
@@ -26,6 +27,7 @@ type translator struct {
 	failure      string
 	streamErr    error
 	telemetry    []startRecord
+	invocations  []skillInvocationRecord
 	telemetryErr error
 }
 
@@ -143,9 +145,30 @@ func (t *translator) startEvent() (startRecord, error) {
 	return started, nil
 }
 
+func (t *translator) invokedSkills() []string {
+	var invoked []string
+	for _, r := range t.invocations {
+		if t.threadID != "" && r.thread != "" && r.thread != t.threadID {
+			continue
+		}
+		if r.invocationType != "explicit" || r.name == "" {
+			continue
+		}
+		if !slices.Contains(invoked, r.name) {
+			invoked = append(invoked, r.name)
+		}
+	}
+	return invoked
+}
+
 func (t *translator) sendSettings(started startRecord) {
 	s := map[string]any{"type": "settings"}
-	missing := []string{"tools", "skills", "permissionMode", "invokedSkills"}
+	missing := []string{"tools", "skills", "permissionMode"}
+	if invoked := t.invokedSkills(); len(invoked) > 0 {
+		s["invokedSkills"] = invoked
+	} else {
+		missing = append(missing, "invokedSkills")
+	}
 	if m := started.model; m != "" {
 		s["model"] = m
 		s["details"] = map[string]any{"modelSource": "the model Codex CLI requested, from its telemetry start event"}

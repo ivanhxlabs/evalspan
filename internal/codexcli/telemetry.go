@@ -30,16 +30,21 @@ type receiver struct {
 	save     func(name string, src io.Reader) error
 	done     chan error
 
-	mu       sync.Mutex
-	stopped  bool
-	batches  int
-	starts   []startRecord
-	retained int
-	err      error
+	mu          sync.Mutex
+	stopped     bool
+	batches     int
+	starts      []startRecord
+	invocations []skillInvocationRecord
+	retained    int
+	err         error
 }
 
 type startRecord struct {
 	thread, model, effort string
+}
+
+type skillInvocationRecord struct {
+	thread, name, invocationType string
 }
 
 func startReceiver(save func(name string, src io.Reader) error) (*receiver, error) {
@@ -111,7 +116,7 @@ func readExtras(paths []string) (func(harness.Stream) error, error) {
 		if !ok {
 			return errors.New("unexpected Codex CLI stream")
 		}
-		tr.telemetry, tr.telemetryErr = r.starts, r.err
+		tr.telemetry, tr.invocations, tr.telemetryErr = r.starts, r.invocations, r.err
 		return nil
 	}, nil
 }
@@ -137,7 +142,7 @@ func (r *receiver) ingest(src io.Reader) (int, error) {
 	if body.Truncated {
 		return http.StatusRequestEntityTooLarge, fmt.Errorf("a telemetry batch was larger than %d bytes", maxTelemetryBatch)
 	}
-	starts, err := decodeBatch(body.Bytes())
+	starts, invocations, err := decodeBatch(body.Bytes())
 	if err != nil {
 		return http.StatusBadRequest, err
 	}
@@ -148,6 +153,14 @@ func (r *receiver) ingest(src io.Reader) (int, error) {
 		}
 		r.retained += size
 		r.starts = append(r.starts, start)
+	}
+	for _, inv := range invocations {
+		size := len(inv.thread) + len(inv.name) + len(inv.invocationType)
+		if len(r.invocations) >= 65536 || size > maxTelemetryBatch-r.retained {
+			return http.StatusRequestEntityTooLarge, errors.New("too many Codex CLI skill invocation events to translate")
+		}
+		r.retained += size
+		r.invocations = append(r.invocations, inv)
 	}
 	return http.StatusOK, nil
 }
@@ -170,7 +183,7 @@ func (r *receiver) stop() error {
 	return closeErr
 }
 
-func decodeBatch(body []byte) ([]startRecord, error) {
+func decodeBatch(body []byte) ([]startRecord, []skillInvocationRecord, error) {
 	var batch struct {
 		ResourceLogs []struct {
 			ScopeLogs []struct {
@@ -186,45 +199,55 @@ func decodeBatch(body []byte) ([]startRecord, error) {
 		} `json:"resourceLogs"`
 	}
 	if err := strictjson.DecodeOpen(body, &batch); err != nil {
-		return nil, fmt.Errorf("a telemetry batch isn't OTLP JSON: %w", err)
+		return nil, nil, fmt.Errorf("a telemetry batch isn't OTLP JSON: %w", err)
 	}
 	if batch.ResourceLogs == nil {
-		return nil, errors.New("an OTLP batch has no resourceLogs array")
+		return nil, nil, errors.New("an OTLP batch has no resourceLogs array")
 	}
 	var starts []startRecord
+	var invocations []skillInvocationRecord
 	for _, rl := range batch.ResourceLogs {
 		if rl.ScopeLogs == nil {
-			return nil, errors.New("OTLP resource logs have no scopeLogs array")
+			return nil, nil, errors.New("OTLP resource logs have no scopeLogs array")
 		}
 		for _, sl := range rl.ScopeLogs {
 			if sl.LogRecords == nil {
-				return nil, errors.New("OTLP scope logs have no logRecords array")
+				return nil, nil, errors.New("OTLP scope logs have no logRecords array")
 			}
 			for _, lr := range sl.LogRecords {
 				if lr.Attributes == nil {
-					return nil, errors.New("an OTLP log record has no attributes array")
+					return nil, nil, errors.New("an OTLP log record has no attributes array")
 				}
 				fields := map[string]string{}
 				for _, a := range lr.Attributes {
 					if a.Key == "" || a.Value == nil {
-						return nil, errors.New("an OTLP attribute lacks a key or value")
+						return nil, nil, errors.New("an OTLP attribute lacks a key or value")
 					}
 					switch a.Key {
-					case "event.name", "conversation.id", "model", "reasoning_effort":
+					case "event.name", "conversation.id", "model", "reasoning_effort", "skill.name", "skill.invocation_type":
 						if a.Value.String == nil {
-							return nil, fmt.Errorf("the Codex CLI attribute %s isn't a string", a.Key)
+							return nil, nil, fmt.Errorf("the Codex CLI attribute %s isn't a string", a.Key)
 						}
 						if old, ok := fields[a.Key]; ok && old != *a.Value.String {
-							return nil, fmt.Errorf("%w: %s", errAttributeConflict, a.Key)
+							return nil, nil, fmt.Errorf("%w: %s", errAttributeConflict, a.Key)
 						}
 						fields[a.Key] = *a.Value.String
 					}
 				}
-				if fields["event.name"] == "codex.conversation_starts" {
+				switch fields["event.name"] {
+				case "codex.conversation_starts":
 					starts = append(starts, startRecord{thread: fields["conversation.id"], model: fields["model"], effort: fields["reasoning_effort"]})
+				case "codex.skill_invocation":
+					if fields["skill.name"] != "" {
+						invocations = append(invocations, skillInvocationRecord{
+							thread:         fields["conversation.id"],
+							name:           fields["skill.name"],
+							invocationType: fields["skill.invocation_type"],
+						})
+					}
 				}
 			}
 		}
 	}
-	return starts, nil
+	return starts, invocations, nil
 }

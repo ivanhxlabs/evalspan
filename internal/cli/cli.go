@@ -11,9 +11,9 @@ import (
 const usage = `Usage: evalspan [--json 1] COMMAND
 
 Run:
-  preview PLAN [--case SUITE:ID]... [--target NAME]...
+  preview PLAN [--case SUITE:ID]... [--target NAME]... [--skill NAME]...
                                         Show offline what a plan would run
-  run PLAN [--case SUITE:ID]... [--target NAME]...
+  run PLAN [--case SUITE:ID]... [--target NAME]... [--skill NAME]...
                                         Show the preview, ask you to confirm, then run it
 
 Read:
@@ -47,6 +47,7 @@ type commandLine struct {
 	help        bool
 	cases       []string
 	targets     []string
+	skills      []string
 	words       []string
 	passthrough []string
 	parseErr    *Error
@@ -99,9 +100,12 @@ func Main(args []string, env Env) (code int) {
 		if len(req.targets) > 0 {
 			return out.failure("", usageError("invalid_flag", "--target is only supported by preview and run"))
 		}
+		if len(req.skills) > 0 {
+			return out.failure("", usageError("invalid_flag", "--skill is only supported by preview and run"))
+		}
 	}
 	action = strings.Replace(name, " ", ".", 1)
-	return cmd(commandContext{env: env, out: out, action: action, args: args, passthrough: req.passthrough, cases: req.cases, targets: req.targets})
+	return cmd(commandContext{env: env, out: out, action: action, args: args, passthrough: req.passthrough, cases: req.cases, targets: req.targets, skills: req.skills})
 }
 
 var commands = map[string]func(commandContext) int{
@@ -124,6 +128,7 @@ type commandContext struct {
 	passthrough []string
 	cases       []string
 	targets     []string
+	skills      []string
 }
 
 func (c commandContext) fail(e *Error) int { return c.out.failure(c.action, e) }
@@ -168,6 +173,11 @@ func parse(args []string) commandLine {
 			val, ok := flagValue(args, &i, "--target", setErr)
 			if ok {
 				req.targets = append(req.targets, val)
+			}
+		case arg == "--skill" || strings.HasPrefix(arg, "--skill="):
+			val, ok := flagValue(args, &i, "--skill", setErr)
+			if ok {
+				req.skills = append(req.skills, val)
 			}
 		case arg == "--help" || arg == "-h":
 			req.help = true

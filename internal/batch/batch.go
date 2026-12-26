@@ -104,6 +104,10 @@ func Begin(h *home.Folder, p *plan.Plan, getenv func(string) string) (*Owner, er
 			return nil, err
 		}
 	}
+	if err := writeTargetSkills(folder, p.Targets); err != nil {
+		o.Close()
+		return nil, err
+	}
 	if err := folder.AppendFile("setups.jsonl", nil); err != nil {
 		o.Close()
 		return nil, err
@@ -113,6 +117,40 @@ func Begin(h *home.Folder, p *plan.Plan, getenv func(string) string) (*Owner, er
 		return nil, err
 	}
 	return o, nil
+}
+
+func writeTargetSkills(folder *home.Folder, targets []plan.Target) error {
+	var skillsRoot *home.Folder
+	defer func() {
+		if skillsRoot != nil {
+			_ = skillsRoot.Close()
+		}
+	}()
+	for _, t := range targets {
+		if len(t.Skills) == 0 {
+			continue
+		}
+		if skillsRoot == nil {
+			var err error
+			if skillsRoot, err = folder.Sub("skills", home.CreateNew); err != nil {
+				return err
+			}
+		}
+		targetDir, err := skillsRoot.Sub(t.Name, home.CreateNew)
+		if err != nil {
+			return err
+		}
+		for _, skill := range t.Skills {
+			if err := writeSuiteSources(targetDir, skill.Name, skill.ArchiveSources()); err != nil {
+				_ = targetDir.Close()
+				return err
+			}
+		}
+		if err := targetDir.Close(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func writeSuiteSources(cases *home.Folder, alias string, sources []plan.SuiteSource) error {

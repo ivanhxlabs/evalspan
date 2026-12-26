@@ -47,7 +47,20 @@ type savedTarget struct {
 	Model     string                 `json:"model"`
 	Effort    string                 `json:"effort" added:"122"`
 	TurnLimit *string                `json:"turnLimit,omitempty" added:"132" nullable:"no"`
+	Skills    []savedSkill           `json:"skills,omitempty" added:"133"`
 	Sources   map[string]plan.Source `json:"sources" added:"131"`
+}
+
+type savedSkill struct {
+	Name            string   `json:"name"`
+	FrontmatterName string   `json:"frontmatterName,omitempty"`
+	Path            string   `json:"path"`
+	RealPath        string   `json:"realPath"`
+	Use             string   `json:"use,omitempty"`
+	Included        []string `json:"included"`
+	LeftOut         []string `json:"leftOut"`
+	SHA256          string   `json:"sha256"`
+	PinnedSHA256    string   `json:"pinnedSha256,omitempty"`
 }
 
 type savedInput struct {
@@ -72,6 +85,7 @@ type savedCase struct {
 	Description        string          `json:"description,omitempty" added:"132"`
 	ExpectedOutcome    string          `json:"expectedOutcome,omitempty" added:"132"`
 	Tags               []string        `json:"tags,omitempty" added:"132"`
+	SkillName          string          `json:"skillName,omitempty" added:"133"`
 	Prompt             string          `json:"prompt"`
 	PinnedModel        string          `json:"pinnedModel,omitempty" added:"132"`
 	Runs               int             `json:"runs"`
@@ -133,6 +147,14 @@ func readSavedPlan(folder *home.Folder) (*savedPlan, error) {
 	for _, target := range saved.Targets {
 		if target.TurnLimit != nil && *target.TurnLimit != "use-time-limit" {
 			return nil, fmt.Errorf("saved plan target %q has invalid turnLimit", target.Name)
+		}
+		for _, skill := range target.Skills {
+			if !plan.ValidName(skill.Name) || !plan.IsValidSHA256(skill.SHA256) || len(skill.Included) == 0 {
+				return nil, fmt.Errorf("saved plan target %q has invalid skill %q", target.Name, skill.Name)
+			}
+			if skill.PinnedSHA256 != "" && (!plan.IsValidSHA256(skill.PinnedSHA256) || skill.PinnedSHA256 != skill.SHA256) {
+				return nil, fmt.Errorf("saved plan target %q skill %q has invalid pinnedSha256", target.Name, skill.Name)
+			}
 		}
 	}
 	if len(saved.Cases) == 0 {
