@@ -243,6 +243,9 @@ PTY_HELPER='
 import errno, os, sys, pty, fcntl, termios, subprocess, select, time
 answer, log, argv = sys.argv[1], sys.argv[2], sys.argv[3:]
 master, slave = pty.openpty()
+attrs = termios.tcgetattr(slave)
+attrs[1] &= ~termios.ONLCR
+termios.tcsetattr(slave, termios.TCSANOW, attrs)
 def own_terminal():
     os.setsid()
     fcntl.ioctl(0, termios.TIOCSCTTY, 0)
@@ -274,7 +277,7 @@ finally:
     child.wait()
     os.close(master)
 with open(log, "wb") as terminal:
-    terminal.write(shown.replace(b"\r\n", b"\n"))
+    terminal.write(shown)
 sys.exit(code if code >= 0 else 128 - code)
 '
 

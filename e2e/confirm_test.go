@@ -9,8 +9,6 @@ import (
 	"syscall"
 	"testing"
 	"time"
-
-	"github.com/creack/pty"
 )
 
 func confirmSetup(t *testing.T) (*sandbox, *replayAdapter, string) {
@@ -98,20 +96,44 @@ func TestTerminalControlsAreEscapedOnlyForDisplay(t *testing.T) {
 	replay.register("replay")
 	suite := strings.NewReplacer("Veloria", `Veloria\u001b[2J`, "names the capital", `name\r\n`, "Port Amsel", `Port Amsel\u001b`).Replace(oneCaseSuite)
 	path := s.writePlan("plan.json", planFor(s.writeSuite("geo.json", suite), "replay"))
+	preview := s.run("preview", path)
+	if preview.exit != 0 {
+		t.Fatalf("preview: exit %d\n%s", preview.exit, preview.stderr)
+	}
 	res := s.runAnswering("yes\n", "--json", "1", "run", path)
 	r := decodeResult(t, res.stdout)
 	trial := r.onlyTrial(t)
 	if res.exit != 0 || trial.Answer == nil || *trial.Answer != answer || !strings.Contains(trial.Asked, "\x1b[2J") {
 		t.Fatalf("exit %d, trial %+v", res.exit, trial)
 	}
-	show := s.run("show", r.Batch)
-	for _, text := range []string{res.terminal, show.stdout} {
+	assertEscaped := func(label, text string, expectCaseName bool) {
+		t.Helper()
 		if strings.ContainsAny(text, "\x1b\r\u009b\u202e") || !strings.Contains(text, `Veloria\x1b[2J`) || !strings.Contains(text, `Port Amsel\x1b`) {
-			t.Errorf("unexpected display: %q", text)
+			t.Errorf("%s unexpected display: %q", label, text)
+		}
+		if expectCaseName && !strings.Contains(text, `name\r\n`) {
+			t.Errorf("%s case name not escaped: %q", label, text)
 		}
 	}
+	show := s.run("show", r.Batch)
+	assertEscaped("preview", preview.stdout, true)
+	assertEscaped("terminal", res.terminal, true)
+	assertEscaped("show", show.stdout, false)
 	if !strings.Contains(show.stdout, `\x1b[2J\r\u009b\u202e`) {
 		t.Errorf("answer not escaped: %q", show.stdout)
+	}
+
+	onlcrPreviewLen := len(preview.stdout) + strings.Count(preview.stdout, "\n")
+	echoedYesLen := len("yes\r\n")
+	ptyOutqBoundary := ((onlcrPreviewLen+echoedYesLen)/1024+1)*1024 - 1
+	for _, pad := range []int{ptyOutqBoundary - onlcrPreviewLen, ptyOutqBoundary - onlcrPreviewLen - echoedYesLen} {
+		paddedSuite := strings.Replace(suite, `Veloria\u001b[2J`, `Veloria\u001b[2J`+strings.Repeat("x", pad), 1)
+		s.writeSuite("geo.json", paddedSuite)
+		padded := s.runAnswering("yes\n", "--json", "1", "run", path)
+		if padded.exit != 0 {
+			t.Fatalf("boundary pad=%d: exit %d\n%s%s", pad, padded.exit, padded.stdout, padded.stderr)
+		}
+		assertEscaped("boundary terminal", padded.terminal, true)
 	}
 }
 
@@ -186,12 +208,12 @@ func runWithTwoTerminals(t *testing.T, asking, other string) (commandOutput, int
 	cmd.Dir = s.dir
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
-	terminal, tty, err := pty.Open()
+	terminal, tty, err := openPTY()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = terminal.Close() }()
-	otherTerminal, otherTTY, err := pty.Open()
+	otherTerminal, otherTTY, err := openPTY()
 	if err != nil {
 		t.Fatal(err)
 	}
