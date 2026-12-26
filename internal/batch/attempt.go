@@ -67,18 +67,20 @@ type PreparedBuiltIn struct {
 var ErrProcessGroupLive = errors.New("processes remain after forced termination")
 
 type request struct {
-	Contract      int      `json:"contract"`
-	Batch         string   `json:"batch"`
-	Case          string   `json:"case"`
-	Trial         int      `json:"trial"`
-	Attempt       int      `json:"attempt"`
-	Prompt        string   `json:"prompt"`
-	Model         string   `json:"model"`
-	Effort        string   `json:"effort,omitempty"`
-	Tools         []string `json:"tools"`
-	Workspace     string   `json:"workspace"`
-	Home          string   `json:"home"`
-	HarnessOutput string   `json:"harnessOutput"`
+	Contract       int      `json:"contract"`
+	Batch          string   `json:"batch"`
+	Case           string   `json:"case"`
+	Trial          int      `json:"trial"`
+	Attempt        int      `json:"attempt"`
+	Prompt         string   `json:"prompt"`
+	Model          string   `json:"model"`
+	Effort         string   `json:"effort,omitempty"`
+	MaxTurns       *int     `json:"maxTurns,omitempty"`
+	TimeoutSeconds *int     `json:"timeoutSeconds,omitempty"`
+	Tools          []string `json:"tools"`
+	Workspace      string   `json:"workspace"`
+	Home           string   `json:"home"`
+	HarnessOutput  string   `json:"harnessOutput"`
 }
 
 type setupRecord struct {
@@ -126,6 +128,13 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	o.nextSetup++
 	k := o.nextSetup
 	t := Trial{Case: l.Case.Ref(), CaseName: l.Case.Name, Trial: l.Trial, Setup: k, Asked: l.Case.Prompt, Events: map[string]int{}}
+	if l.Case.PinnedModel != "" {
+		pm := l.Case.PinnedModel
+		t.PinnedModel = &pm
+		if pm != l.Target.Model {
+			t.PinnedModelNote = PinnedModelDifferentNote
+		}
+	}
 	setupRec := setupRecord{Setup: k, Phase: "starting", Target: l.Target.Name, Adapter: l.Target.Adapter, Case: l.Case.Ref(), Trial: l.Trial}
 	if err := o.logSetup(setupRec); err != nil {
 		return t, err
@@ -231,14 +240,18 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	stderr := &capture.Buffer{Limit: maxAdapterStderr}
 	var problems []string
 	var runErr, closeErr error
+	timeout := attemptTimeout
+	if l.Case.TimeoutSeconds != nil {
+		timeout = time.Duration(*l.Case.TimeoutSeconds) * time.Second
+	}
 	if l.BuiltIn != nil {
 		output, _, startErr := o.startEvidence(attempt, l, folders, n)
 		if startErr != nil {
 			runErr = startErr
 		} else {
-			ctx, cancel := context.WithTimeout(parent, attemptTimeout)
+			ctx, cancel := context.WithTimeout(parent, timeout)
 			defer cancel()
-			problems, runErr = o.runBuiltInSubprocess(ctx, attempt, output, l, folders, prep, n, captured, stderr, &record)
+			problems, runErr = o.runBuiltInSubprocess(ctx, attempt, output, l, folders, prep, n, timeout, captured, stderr, &record)
 			runErr = errors.Join(runErr, output.Close())
 		}
 		closeErr = closePrep()
@@ -250,12 +263,12 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		if err != nil {
 			return t, err
 		}
-		ctx, cancel := context.WithTimeout(parent, attemptTimeout)
+		ctx, cancel := context.WithTimeout(parent, timeout)
 		defer cancel()
 		if err := output.Close(); err != nil {
 			return t, err
 		}
-		launchProblems, err := o.runRegistered(ctx, l, folders, req, captured, stderr, &record)
+		launchProblems, err := o.runRegistered(ctx, l, folders, req, timeout, captured, stderr, &record)
 		if err != nil {
 			return t, err
 		}
@@ -427,7 +440,7 @@ func (o *Owner) startEvidence(attempt *home.Folder, l Launch, folders *trial.Fol
 	}
 	req, err := json.Marshal(request{
 		Contract: adapter.ContractVersion, Batch: o.ID, Case: l.Case.Ref(), Trial: l.Trial, Attempt: n,
-		Prompt: l.Case.Prompt, Model: l.Target.Model, Effort: l.Target.Effort, Tools: []string{}, Workspace: folders.Workspace,
+		Prompt: l.Case.Prompt, Model: l.Target.Model, Effort: l.Target.Effort, MaxTurns: l.Case.MaxTurns, TimeoutSeconds: l.Case.TimeoutSeconds, Tools: []string{}, Workspace: folders.Workspace,
 		Home: folders.Home, HarnessOutput: attempt.Path("harness-output"),
 	})
 	if err == nil {
@@ -444,7 +457,7 @@ func (o *Owner) decideAll(t Trial, l Launch, decide func(check.Check) check.Deci
 	for _, c := range l.Case.Checks {
 		info := c.Info()
 		d := decide(c)
-		f := Finding{Check: info.Name, Type: info.Type, Category: info.Category, Weight: &info.Weight, Expected: info.Expected, Reads: c.Reads(),
+		f := Finding{Check: info.Name, Type: info.Type, Category: info.Category, Weight: &info.Weight, Arm: info.Arm, Expected: info.Expected, Reads: c.Reads(),
 			Outcome: d.Outcome, Reason: d.Reason, Matches: d.Matches, Seen: d.Seen}
 		if tool, ok := c.(check.ToolUsed); ok {
 			f.setActivation(tool.Tool, tool.Min, tool.Max)
@@ -557,7 +570,7 @@ func readTrace(attempt *home.Folder) (*string, error) {
 	return &s, nil
 }
 
-func (o *Owner) runBuiltInSubprocess(ctx context.Context, attempt *home.Folder, output *os.File, l Launch, folders *trial.Folders, prep *PreparedBuiltIn, n int, captured, stderr *capture.Buffer, record *launchRecord) ([]string, error) {
+func (o *Owner) runBuiltInSubprocess(ctx context.Context, attempt *home.Folder, output *os.File, l Launch, folders *trial.Folders, prep *PreparedBuiltIn, n int, timeout time.Duration, captured, stderr *capture.Buffer, record *launchRecord) ([]string, error) {
 	contract := adapter.ContractVersion
 	caseRef := l.Case.Ref()
 	trialNum := l.Trial
@@ -646,7 +659,7 @@ func (o *Owner) runBuiltInSubprocess(ctx context.Context, attempt *home.Folder, 
 	if fatal != nil {
 		return nil, fatal
 	}
-	wp := waitProblems(l.Target.Adapter, ctx.Err(), waitErr, record)
+	wp := waitProblems(l.Target.Adapter, timeout, ctx.Err(), waitErr, record)
 	if ctx.Err() == nil && errors.As(waitErr, &exitErr) {
 		if diag, ok := harness.ParseDiagnostic(stderr.Bytes()); ok && len(wp) > 0 {
 			wp[0] = fmt.Sprintf("%s: %s", wp[0], diag)
@@ -656,11 +669,11 @@ func (o *Owner) runBuiltInSubprocess(ctx context.Context, attempt *home.Folder, 
 	return problems, nil
 }
 
-func waitProblems(name string, ctxErr, waitErr error, record *launchRecord) []string {
+func waitProblems(name string, timeout time.Duration, ctxErr, waitErr error, record *launchRecord) []string {
 	var exitErr *exec.ExitError
 	switch {
 	case ctxErr != nil:
-		return []string{fmt.Sprintf("adapter %q didn't finish within %s", name, attemptTimeout)}
+		return []string{fmt.Sprintf("adapter %q didn't finish within %s", name, timeout)}
 	case errors.Is(waitErr, exec.ErrWaitDelay):
 		return []string{fmt.Sprintf("adapter %q left output pipes open after exit: %v", name, waitErr)}
 	case errors.As(waitErr, &exitErr):
@@ -739,7 +752,7 @@ func copyOneExtra(extrasRoot *os.Root, name string, attempt *home.Folder) error 
 	return nil
 }
 
-func (o *Owner) runRegistered(ctx context.Context, l Launch, folders *trial.Folders, req []byte, captured, stderr *capture.Buffer, record *launchRecord) ([]string, error) {
+func (o *Owner) runRegistered(ctx context.Context, l Launch, folders *trial.Folders, req []byte, timeout time.Duration, captured, stderr *capture.Buffer, record *launchRecord) ([]string, error) {
 	cmd := adapter.Command(ctx, l.Registration, func(key string) string {
 		switch key {
 		case "HOME":
@@ -764,7 +777,7 @@ func (o *Owner) runRegistered(ctx context.Context, l Launch, folders *trial.Fold
 		problems = append(problems, fmt.Sprintf("adapter %q couldn't start: %v", l.Registration.Name, startErr))
 	default:
 		waitErr := cmd.Wait()
-		problems = append(problems, waitProblems(l.Registration.Name, ctx.Err(), waitErr, record)...)
+		problems = append(problems, waitProblems(l.Registration.Name, timeout, ctx.Err(), waitErr, record)...)
 	}
 	return problems, nil
 }

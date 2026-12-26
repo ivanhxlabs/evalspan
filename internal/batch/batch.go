@@ -92,6 +92,13 @@ func Begin(h *home.Folder, p *plan.Plan, getenv func(string) string) (*Owner, er
 	}
 	defer func() { _ = cases.Close() }()
 	for _, s := range p.Suites {
+		if s.Format == "plugin-evals" {
+			if err := writeSuiteSources(cases, s.Alias, s.SourceFiles); err != nil {
+				o.Close()
+				return nil, err
+			}
+			continue
+		}
 		if err := cases.WriteFile(s.Alias+".json", s.Source); err != nil {
 			o.Close()
 			return nil, err
@@ -106,6 +113,40 @@ func Begin(h *home.Folder, p *plan.Plan, getenv func(string) string) (*Owner, er
 		return nil, err
 	}
 	return o, nil
+}
+
+func writeSuiteSources(cases *home.Folder, alias string, sources []plan.SuiteSource) error {
+	root, err := cases.Sub(alias, home.CreateNew)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	for _, src := range sources {
+		parts := strings.Split(src.Path, "/")
+		cur := root
+		var opened []*home.Folder
+		for _, dir := range parts[:len(parts)-1] {
+			sub, err := cur.Sub(dir, home.CreateOrOpen)
+			if err != nil {
+				closeFolders(opened)
+				return err
+			}
+			opened = append(opened, sub)
+			cur = sub
+		}
+		err := cur.WriteFile(parts[len(parts)-1], src.Data)
+		closeFolders(opened)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func closeFolders(folders []*home.Folder) {
+	for i := len(folders) - 1; i >= 0; i-- {
+		_ = folders[i].Close()
+	}
 }
 
 func (o *Owner) Close() {

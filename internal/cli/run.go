@@ -32,25 +32,48 @@ type previewData struct {
 	Pairings []previewPairing `json:"pairings"`
 	Launches previewLaunches  `json:"launches"`
 	Denied   []string         `json:"denied"`
+	Blockers []previewBlocker `json:"blockers,omitempty"`
 }
 
 const maxPreviewPairings = 100_000
 
-type previewPairing struct {
-	Target string `json:"target"`
+type previewBlocker struct {
 	Case   string `json:"case"`
-	Trials int    `json:"trials"`
+	Target string `json:"target,omitempty"`
+	Field  string `json:"field"`
+	Reason string `json:"reason"`
+}
+
+type previewPairing struct {
+	Target          string `json:"target"`
+	Case            string `json:"case"`
+	Trials          int    `json:"trials"`
+	Model           string `json:"model,omitempty"`
+	PinnedModel     string `json:"pinnedModel,omitempty"`
+	PinnedModelNote string `json:"pinnedModelNote,omitempty"`
 }
 
 type previewCase struct {
-	Case         string         `json:"case"`
-	Name         string         `json:"name,omitempty"`
-	Prompt       string         `json:"prompt"`
-	Trials       int            `json:"trials"`
-	TrialsSource plan.Source    `json:"trialsSource"`
-	Inputs       []previewInput `json:"inputs"`
-	Setup        *previewSetup  `json:"setup"`
-	Checks       []check.Check  `json:"checks"`
+	Case               string             `json:"case"`
+	Name               string             `json:"name,omitempty"`
+	Prompt             string             `json:"prompt"`
+	PinnedModel        string             `json:"pinnedModel,omitempty"`
+	Trials             int                `json:"trials"`
+	TrialsSource       plan.Source        `json:"trialsSource"`
+	MaxTurns           *int               `json:"maxTurns,omitempty"`
+	MaxTurnsSource     plan.Source        `json:"maxTurnsSource,omitempty"`
+	TimeoutSeconds     *int               `json:"timeoutSeconds,omitempty"`
+	TimeoutSource      plan.Source        `json:"timeoutSource,omitempty"`
+	Plugins            []string           `json:"plugins,omitempty"`
+	AllowedTools       *[]string          `json:"allowedTools,omitempty"`
+	DisallowedTools    []string           `json:"disallowedTools,omitempty"`
+	AppendSystemPrompt string             `json:"appendSystemPrompt,omitempty"`
+	AddDirs            []string           `json:"addDirs,omitempty"`
+	HistoryFile        string             `json:"historyFile,omitempty"`
+	Blockers           []plan.CaseBlocker `json:"blockers,omitempty"`
+	Inputs             []previewInput     `json:"inputs"`
+	Setup              *previewSetup      `json:"setup"`
+	Checks             []check.Check      `json:"checks"`
 }
 
 type previewInput struct {
@@ -295,7 +318,37 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 		preview.Targets = append(preview.Targets, target)
 	}
 	for _, cs := range p.Cases {
-		previewed := previewCase{Case: cs.Ref(), Name: cs.Name, Prompt: cs.Prompt, Trials: p.TrialsFor(cs), TrialsSource: p.TrialsSource(cs), Inputs: []previewInput{}, Checks: cs.Checks}
+		previewed := previewCase{
+			Case:               cs.Ref(),
+			Name:               cs.Name,
+			Prompt:             cs.Prompt,
+			PinnedModel:        cs.PinnedModel,
+			Trials:             p.TrialsFor(cs),
+			TrialsSource:       p.TrialsSource(cs),
+			MaxTurns:           cs.MaxTurns,
+			TimeoutSeconds:     cs.TimeoutSeconds,
+			Plugins:            slices.Clone(cs.Plugins),
+			DisallowedTools:    slices.Clone(cs.DisallowedTools),
+			AppendSystemPrompt: cs.AppendSystemPrompt,
+			AddDirs:            slices.Clone(cs.AddDirs),
+			HistoryFile:        cs.HistoryFile,
+			Blockers:           slices.Clone(cs.Blockers),
+			Inputs:             []previewInput{},
+			Checks:             cs.Checks,
+		}
+		if cs.MaxTurns != nil {
+			previewed.MaxTurnsSource = p.MaxTurnsSource(cs)
+		}
+		if cs.TimeoutSeconds != nil {
+			previewed.TimeoutSource = p.TimeoutSource(cs)
+		}
+		if cs.AllowedTools != nil {
+			cloned := slices.Clone(*cs.AllowedTools)
+			previewed.AllowedTools = &cloned
+		}
+		for _, b := range cs.Blockers {
+			preview.Blockers = append(preview.Blockers, previewBlocker{Case: cs.Ref(), Field: b.Field, Reason: b.Reason})
+		}
 		for _, in := range cs.Inputs {
 			previewed.Inputs = append(previewed.Inputs, previewInput{Entry: in.Entry, Source: in.From, Destination: in.To})
 		}
@@ -310,12 +363,29 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 	}
 	preview.Pairings = make([]previewPairing, 0, len(p.Cases)*len(p.Targets))
 	for _, t := range p.Targets {
+		_, isBuiltInTarget := prep.builtIn[t.Name]
 		for _, cs := range preview.Cases {
-			preview.Pairings = append(preview.Pairings, previewPairing{
+			pair := previewPairing{
 				Target: t.Name,
 				Case:   cs.Case,
 				Trials: cs.Trials,
-			})
+			}
+			if cs.PinnedModel != "" {
+				pair.Model = t.Model
+				pair.PinnedModel = cs.PinnedModel
+				if cs.PinnedModel != t.Model {
+					pair.PinnedModelNote = batch.PinnedModelDifferentNote
+				}
+			}
+			if isBuiltInTarget && cs.MaxTurns != nil {
+				preview.Blockers = append(preview.Blockers, previewBlocker{
+					Case:   cs.Case,
+					Target: t.Name,
+					Field:  "max_turns",
+					Reason: fmt.Sprintf(`case field "max_turns" isn't enforced by built-in adapter %q yet`, t.Adapter),
+				})
+			}
+			preview.Pairings = append(preview.Pairings, pair)
 		}
 	}
 	preview.Launches.Total = preview.Launches.Trials
@@ -389,6 +459,23 @@ func harnessError(t plan.Target, spec harness.Spec, err error) *Error {
 	return e
 }
 
+func blockedError(blockers []previewBlocker) *Error {
+	parts := make([]string, 0, len(blockers))
+	for _, b := range blockers {
+		label := "case " + b.Case
+		if b.Target != "" {
+			label += " on target " + b.Target
+		}
+		parts = append(parts, fmt.Sprintf("%s is blocked by %q (%s)", label, b.Field, b.Reason))
+	}
+	return &Error{
+		Exit:    exitRefused,
+		Code:    "case_blocked",
+		Message: "launch blocked: " + strings.Join(parts, "; "),
+		Details: map[string]any{"blockers": blockers},
+	}
+}
+
 func planError(err error) *Error {
 	var pe *plan.Error
 	if !errors.As(err, &pe) {
@@ -420,6 +507,9 @@ func runCommand(c commandContext) int {
 		return c.fail(e)
 	}
 	defer pr.close()
+	if len(pr.preview.Blockers) > 0 {
+		return c.fail(blockedError(pr.preview.Blockers))
+	}
 	text := formatPreview(pr.preview)
 	question := fmt.Sprintf("Launch %d trials now?", pr.preview.Launches.Total)
 	if e := confirm(c.env.LookupEnv, text, question); e != nil {
@@ -631,7 +721,7 @@ func formatPreview(p previewData) string {
 	b.WriteString("\n")
 	for _, cs := range p.Cases {
 		title := cs.Case
-		if cs.Name != "" {
+		if cs.Name != "" && !strings.HasSuffix(cs.Case, ":"+cs.Name) {
 			title += " (" + cs.Name + ")"
 		}
 		source := string(plan.SourceDefault)
@@ -640,6 +730,37 @@ func formatPreview(p previewData) string {
 		}
 		fmt.Fprintf(&b, "Case %s, %d trial(s) per target (%s)\n", terminalText(title), cs.Trials, source)
 		fmt.Fprintf(&b, "  prompt: %s\n", terminalText(cs.Prompt))
+		if cs.PinnedModel != "" {
+			fmt.Fprintf(&b, "  pinned model: %s\n", terminalText(cs.PinnedModel))
+		}
+		if cs.MaxTurns != nil || cs.TimeoutSeconds != nil {
+			var lims []string
+			if cs.MaxTurns != nil {
+				lims = append(lims, fmt.Sprintf("max %d turns (%s)", *cs.MaxTurns, formatLimitSource(cs.MaxTurnsSource)))
+			}
+			if cs.TimeoutSeconds != nil {
+				lims = append(lims, fmt.Sprintf("%d s wall time (%s)", *cs.TimeoutSeconds, formatLimitSource(cs.TimeoutSource)))
+			}
+			fmt.Fprintf(&b, "  limits: %s\n", strings.Join(lims, ", "))
+		}
+		if len(cs.Plugins) > 0 {
+			fmt.Fprintf(&b, "  plugins: %s\n", terminalText(strings.Join(cs.Plugins, ", ")))
+		}
+		if cs.AllowedTools != nil {
+			fmt.Fprintf(&b, "  allowed tools: %s\n", terminalText(strings.Join(*cs.AllowedTools, ", ")))
+		}
+		if len(cs.DisallowedTools) > 0 {
+			fmt.Fprintf(&b, "  disallowed tools: %s\n", terminalText(strings.Join(cs.DisallowedTools, ", ")))
+		}
+		if cs.AppendSystemPrompt != "" {
+			fmt.Fprintf(&b, "  append system prompt: %s\n", terminalText(cs.AppendSystemPrompt))
+		}
+		if len(cs.AddDirs) > 0 {
+			fmt.Fprintf(&b, "  add dirs: %s\n", terminalText(strings.Join(cs.AddDirs, ", ")))
+		}
+		if cs.HistoryFile != "" {
+			fmt.Fprintf(&b, "  history file: %s\n", terminalText(cs.HistoryFile))
+		}
 		for _, in := range cs.Inputs {
 			fmt.Fprintf(&b, "  input %s: copied to %s in the workspace\n", terminalText(in.Entry), terminalText(in.Destination))
 		}
@@ -648,17 +769,41 @@ func formatPreview(p previewData) string {
 		}
 		for _, ch := range cs.Checks {
 			info := ch.Info()
+			meta := []string{info.Type, info.Category}
 			if info.Weight != 1 {
-				fmt.Fprintf(&b, "  check %s (%s, %s, weight %s): %s\n", terminalText(info.Name), info.Type, info.Category, formatFloat(info.Weight), terminalText(info.Expected))
-			} else {
-				fmt.Fprintf(&b, "  check %s (%s, %s): %s\n", terminalText(info.Name), info.Type, info.Category, terminalText(info.Expected))
+				meta = append(meta, "weight "+formatFloat(info.Weight))
 			}
+			if info.Arm != "" {
+				meta = append(meta, "arm "+info.Arm)
+			}
+			fmt.Fprintf(&b, "  check %s (%s): %s\n", terminalText(info.Name), strings.Join(meta, ", "), terminalText(info.Expected))
+		}
+		for _, blk := range cs.Blockers {
+			fmt.Fprintf(&b, "  blocked: %s (%s)\n", terminalText(blk.Field), terminalText(blk.Reason))
 		}
 	}
 	if len(p.Pairings) > 0 {
 		b.WriteString("\nPairings:\n")
 		for _, pair := range p.Pairings {
-			fmt.Fprintf(&b, "  %s on %s: %d trial(s)\n", terminalText(pair.Case), terminalText(pair.Target), pair.Trials)
+			if pair.PinnedModel != "" {
+				if pair.PinnedModelNote != "" {
+					fmt.Fprintf(&b, "  %s on %s: %d trial(s) (target model %s; case pins model %s — %s)\n", terminalText(pair.Case), terminalText(pair.Target), pair.Trials, terminalText(pair.Model), terminalText(pair.PinnedModel), pair.PinnedModelNote)
+				} else {
+					fmt.Fprintf(&b, "  %s on %s: %d trial(s) (target model %s; matches case pinned model %s)\n", terminalText(pair.Case), terminalText(pair.Target), pair.Trials, terminalText(pair.Model), terminalText(pair.PinnedModel))
+				}
+			} else {
+				fmt.Fprintf(&b, "  %s on %s: %d trial(s)\n", terminalText(pair.Case), terminalText(pair.Target), pair.Trials)
+			}
+		}
+	}
+	if len(p.Blockers) > 0 {
+		b.WriteString("\nBlockers:\n")
+		for _, blk := range p.Blockers {
+			if blk.Target != "" {
+				fmt.Fprintf(&b, "  %s on %s: %s (%s)\n", terminalText(blk.Case), terminalText(blk.Target), terminalText(blk.Field), terminalText(blk.Reason))
+			} else {
+				fmt.Fprintf(&b, "  %s: %s (%s)\n", terminalText(blk.Case), terminalText(blk.Field), terminalText(blk.Reason))
+			}
 		}
 	}
 	fmt.Fprintf(&b, "\nLaunches: %d trial(s), %d judge vote(s), %d in total\n", p.Launches.Trials, p.Launches.Judge, p.Launches.Total)
@@ -708,6 +853,13 @@ func formatPreview(p previewData) string {
 	return b.String()
 }
 
+func formatLimitSource(src plan.Source) string {
+	if src == plan.SourceCase || src == plan.SourcePlan {
+		return "from " + string(src)
+	}
+	return string(plan.SourceDefault)
+}
+
 func formatPreviewCompat(c compat.PreviewStatus) string {
 	switch c.Status {
 	case compat.PreviewPassed:
@@ -739,11 +891,14 @@ func formatResult(r batch.Result) string {
 				fmt.Fprintf(&b, "  prompt invoked skills: %s\n", terminalText(strings.Join(*t.InvokedSkills, ", ")))
 			}
 			for _, f := range t.Findings {
+				meta := []string{f.Category}
 				if f.Weight != nil && *f.Weight != 1 {
-					fmt.Fprintf(&b, "  check %s (%s, weight %s)\n", terminalText(f.Check), f.Category, formatFloat(*f.Weight))
-				} else {
-					fmt.Fprintf(&b, "  check %s (%s)\n", terminalText(f.Check), f.Category)
+					meta = append(meta, "weight "+formatFloat(*f.Weight))
 				}
+				if f.Arm != "" {
+					meta = append(meta, "arm "+f.Arm)
+				}
+				fmt.Fprintf(&b, "  check %s (%s)\n", terminalText(f.Check), strings.Join(meta, ", "))
 				fmt.Fprintf(&b, "    expected: %s\n", terminalText(f.Expected))
 				fmt.Fprintf(&b, "    seen: %s\n", terminalText(f.Seen))
 				fmt.Fprintf(&b, "    finding: %s, %s\n", strings.ToUpper(string(f.Outcome)), terminalText(f.Reason))
@@ -771,6 +926,13 @@ func formatResult(r batch.Result) string {
 				fmt.Fprintf(&b, "  model: %s\n", terminalText(*t.ReportedModel))
 			} else if t.Status != batch.SetupError && t.Status != batch.AdapterError {
 				b.WriteString("  model: not reported\n")
+			}
+			if t.PinnedModel != nil {
+				if t.PinnedModelNote != "" {
+					fmt.Fprintf(&b, "  pinned model: %s (target model %s; %s)\n", terminalText(*t.PinnedModel), terminalText(e.Model), t.PinnedModelNote)
+				} else {
+					fmt.Fprintf(&b, "  pinned model: %s (matches target model %s)\n", terminalText(*t.PinnedModel), terminalText(e.Model))
+				}
 			}
 			if t.Effort != nil && t.EffortSource != nil {
 				fmt.Fprintf(&b, "  effort: %s (%s)\n", terminalText(*t.Effort), terminalText(*t.EffortSource))

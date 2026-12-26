@@ -62,18 +62,34 @@ type savedSetup struct {
 }
 
 type savedCase struct {
-	Suite    string          `json:"suite"`
-	ID       int64           `json:"id"`
-	Name     string          `json:"name,omitempty"`
-	Prompt   string          `json:"prompt"`
-	Runs     int             `json:"runs"`
-	Inputs   []savedInput    `json:"inputs" added:"129"`
-	Setup    json.RawMessage `json:"setup" added:"129"`
-	EnvNames *[]string       `json:"env" added:"122"`
-	Checks   []savedCheck    `json:"checks"`
+	Suite              string          `json:"suite"`
+	ID                 int64           `json:"id"`
+	Key                string          `json:"key,omitempty" added:"132"`
+	Name               string          `json:"name,omitempty"`
+	Description        string          `json:"description,omitempty" added:"132"`
+	ExpectedOutcome    string          `json:"expectedOutcome,omitempty" added:"132"`
+	Tags               []string        `json:"tags,omitempty" added:"132"`
+	Prompt             string          `json:"prompt"`
+	PinnedModel        string          `json:"pinnedModel,omitempty" added:"132"`
+	Runs               int             `json:"runs"`
+	MaxTurns           *int            `json:"maxTurns,omitempty" added:"132" nullable:"no"`
+	TimeoutSeconds     *int            `json:"timeoutSeconds,omitempty" added:"132" nullable:"no"`
+	Plugins            []string        `json:"plugins,omitempty" added:"132"`
+	AllowedTools       *[]string       `json:"allowedTools,omitempty" added:"132"`
+	DisallowedTools    []string        `json:"disallowedTools,omitempty" added:"132"`
+	AppendSystemPrompt string          `json:"appendSystemPrompt,omitempty" added:"132"`
+	AddDirs            []string        `json:"addDirs,omitempty" added:"132"`
+	HistoryFile        string          `json:"historyFile,omitempty" added:"132"`
+	Inputs             []savedInput    `json:"inputs" added:"129"`
+	Setup              json.RawMessage `json:"setup" added:"129"`
+	EnvNames           *[]string       `json:"env" added:"122"`
+	Checks             []savedCheck    `json:"checks"`
 }
 
 func (c savedCase) ref() string {
+	if c.Key != "" {
+		return c.Suite + ":" + c.Key
+	}
 	return c.Suite + ":" + strconv.FormatInt(c.ID, 10)
 }
 

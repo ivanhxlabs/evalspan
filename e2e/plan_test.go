@@ -257,10 +257,6 @@ func TestSettingsAndChecksNotBuiltYetAreRefusedByName(t *testing.T) {
 		t.Parallel()
 		previewError(t, strings.Replace(plan, `"model": "replay-model-1"`, `"model": "replay-model-1", "contextFiles": []`, 1), oneCaseSuite, "plan_setting_not_built", "contextFiles")
 	})
-	t.Run("plugin-evals suite", func(t *testing.T) {
-		t.Parallel()
-		previewError(t, strings.Replace(plan, `"format": "evalspan"`, `"format": "plugin-evals"`, 1), oneCaseSuite, "plan_setting_not_built", "plugin-evals")
-	})
 	t.Run("unknown check type", func(t *testing.T) {
 		t.Parallel()
 		previewError(t, plan, strings.Replace(oneCaseSuite, check, `{"name": "c", "type": "script"}`, 1), "case_invalid", `"script"`)

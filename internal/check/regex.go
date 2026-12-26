@@ -50,6 +50,7 @@ func (t Target) MarshalJSON() ([]byte, error) {
 type RegexOptions struct {
 	Name, Category string
 	Weight         float64
+	Arm            string
 	Pattern        string
 	Flags          string
 	Match          string
@@ -57,7 +58,7 @@ type RegexOptions struct {
 }
 
 func NewRegex(o RegexOptions) (Regex, error) {
-	r := Regex{Base: Base{Name: o.Name, Type: "regex", Category: o.Category, Weight: o.Weight}, Target: o.Target, Pattern: o.Pattern, Flags: o.Flags, Match: o.Match}
+	r := Regex{Base: Base{Name: o.Name, Type: "regex", Category: o.Category, Weight: o.Weight, Arm: o.Arm}, Target: o.Target, Pattern: o.Pattern, Flags: o.Flags, Match: o.Match}
 	match := o.Match
 	if r.Target.File != "" {
 		if err := CheckRelative(r.Target.File, false); err != nil {

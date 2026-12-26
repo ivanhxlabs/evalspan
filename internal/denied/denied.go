@@ -51,9 +51,16 @@ func Paths(p *plan.Plan, getenv func(string) string) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		folder := filepath.Dir(file)
-		if within(realHome, folder) {
-			folder = file
+		info, err := os.Lstat(file)
+		if err != nil {
+			return nil, err
+		}
+		folder := file
+		if !info.IsDir() {
+			folder = filepath.Dir(file)
+			if within(realHome, folder) {
+				folder = file
+			}
 		}
 		if err := add(folder); err != nil {
 			return nil, err

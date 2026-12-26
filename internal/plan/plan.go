@@ -60,7 +60,7 @@ type policyEntry struct {
 type suiteEntry struct {
 	Format       *string            `json:"format"`
 	File         *string            `json:"file"`
-	Cases        *[]int64           `json:"cases"`
+	Cases        json.RawMessage    `json:"cases"`
 	Destinations *map[string]string `json:"destinations"`
 }
 
@@ -90,12 +90,18 @@ func (p *Plan) SuitePaths() []string {
 	return p.allSuitePaths
 }
 
+type SuiteSource struct {
+	Path string
+	Data []byte
+}
+
 type Suite struct {
-	Alias  string `json:"alias"`
-	Format string `json:"format"`
-	File   string `json:"file"`
-	Path   string `json:"-"`
-	Source []byte `json:"-"`
+	Alias       string        `json:"alias"`
+	Format      string        `json:"format"`
+	File        string        `json:"file"`
+	Path        string        `json:"-"`
+	Source      []byte        `json:"-"`
+	SourceFiles []SuiteSource `json:"-"`
 }
 
 type Source string
@@ -128,6 +134,20 @@ func (p *Plan) TrialsSource(c Case) Source {
 		return SourcePlan
 	}
 	if c.RunsSet {
+		return SourceCase
+	}
+	return SourceDefault
+}
+
+func (p *Plan) MaxTurnsSource(c Case) Source {
+	if c.MaxTurnsSet {
+		return SourceCase
+	}
+	return SourceDefault
+}
+
+func (p *Plan) TimeoutSource(c Case) Source {
+	if c.TimeoutSet {
 		return SourceCase
 	}
 	return SourceDefault
@@ -245,10 +265,7 @@ func Read(path string) (*Plan, error) {
 			return fail(`suite %q needs a "format"`, alias)
 		}
 		switch *entry.Format {
-		case "evalspan":
-		case "plugin-evals":
-			return nil, &Error{Code: "plan_setting_not_built", Field: "plugin-evals",
-				Message: fmt.Sprintf("plan %s: suite %q has format \"plugin-evals\", which isn't built in this EvalSpan yet", path, alias)}
+		case "evalspan", "plugin-evals":
 		default:
 			return fail(`suite %q has unknown format %q; use "evalspan" or "plugin-evals"`, alias, *entry.Format)
 		}
@@ -259,43 +276,100 @@ func Read(path string) (*Plan, error) {
 			return fail("suite %q: file %q must be relative to the plan", alias, *entry.File)
 		}
 		suitePath := filepath.Join(dir, *entry.File)
-		source, suiteInfo, err := readRegular(suitePath)
-		if err != nil {
-			return nil, &Error{Code: "case_unreadable", Message: fmt.Sprintf("plan %s: can't read suite %q at %s: %v", path, alias, *entry.File, err)}
-		}
-		suiteDir := filepath.Dir(suitePath)
-		cases, err := readSuite(alias, *entry.File, suiteDir, source)
-		if err != nil {
-			return nil, err
-		}
-		if entry.Cases != nil {
-			if len(*entry.Cases) == 0 {
-				return fail(`suite %q: "cases" lists no case`, alias)
+		var cases []Case
+		var suite Suite
+		if *entry.Format == "evalspan" {
+			source, suiteInfo, err := readRegular(suitePath)
+			if err != nil {
+				return nil, &Error{Code: "case_unreadable", Message: fmt.Sprintf("plan %s: can't read suite %q at %s: %v", path, alias, *entry.File, err)}
 			}
-			byID := map[int64]Case{}
-			for _, c := range cases {
-				byID[c.ID] = c
+			suiteDir := filepath.Dir(suitePath)
+			cases, err = readSuite(alias, *entry.File, suiteDir, source)
+			if err != nil {
+				return nil, err
 			}
-			var selected []Case
-			picked := map[int64]bool{}
-			for _, id := range *entry.Cases {
-				c, ok := byID[id]
-				if !ok {
-					return fail("suite %q has no case with id %d", alias, id)
+			if entry.Cases != nil {
+				if string(entry.Cases) == "null" {
+					return fail(`suite %q: "cases" must be a list, not null`, alias)
 				}
-				if picked[id] {
-					return fail("suite %q lists case %d twice in \"cases\"", alias, id)
+				var ids []int64
+				if err := strictjson.Decode(entry.Cases, &ids); err != nil {
+					return fail(`suite %q: "cases": %v`, alias, err)
 				}
-				picked[id] = true
-				selected = append(selected, c)
+				if len(ids) == 0 {
+					return fail(`suite %q: "cases" lists no case`, alias)
+				}
+				byID := map[int64]Case{}
+				for _, c := range cases {
+					byID[c.ID] = c
+				}
+				var selected []Case
+				picked := map[int64]bool{}
+				for _, id := range ids {
+					c, ok := byID[id]
+					if !ok {
+						return fail("suite %q has no case with id %d", alias, id)
+					}
+					if picked[id] {
+						return fail("suite %q lists case %d twice in \"cases\"", alias, id)
+					}
+					picked[id] = true
+					selected = append(selected, c)
+				}
+				cases = selected
 			}
-			cases = selected
+			protected = append(protected, suiteInfo)
+			suite = Suite{Alias: alias, Format: *entry.Format, File: *entry.File, Path: suitePath, Source: source}
+		} else {
+			var sources []SuiteSource
+			var suiteProtected []os.FileInfo
+			var err error
+			cases, sources, suiteProtected, err = readPluginEvalsSuite(alias, *entry.File, suitePath)
+			if err != nil {
+				var pe *Error
+				if errors.As(err, &pe) {
+					pe.Message = fmt.Sprintf("plan %s: %s", path, pe.Message)
+					return nil, pe
+				}
+				return nil, err
+			}
+			if entry.Cases != nil {
+				if string(entry.Cases) == "null" {
+					return fail(`suite %q: "cases" must be a list, not null`, alias)
+				}
+				var names []string
+				if err := strictjson.Decode(entry.Cases, &names); err != nil {
+					return fail(`suite %q: "cases": %v`, alias, err)
+				}
+				if len(names) == 0 {
+					return fail(`suite %q: "cases" lists no case`, alias)
+				}
+				byKey := map[string]Case{}
+				for _, c := range cases {
+					byKey[c.Key] = c
+				}
+				var selected []Case
+				picked := map[string]bool{}
+				for _, name := range names {
+					c, ok := byKey[name]
+					if !ok {
+						return fail("suite %q has no case named %q", alias, name)
+					}
+					if picked[name] {
+						return fail("suite %q lists case %q twice in \"cases\"", alias, name)
+					}
+					picked[name] = true
+					selected = append(selected, c)
+				}
+				cases = selected
+			}
+			protected = append(protected, suiteProtected...)
+			suite = Suite{Alias: alias, Format: *entry.Format, File: *entry.File, Path: suitePath, SourceFiles: sources}
 		}
-		protected = append(protected, suiteInfo)
 		if err := place(cases, entry.Destinations); err != nil {
 			return fail("suite %q: %v", alias, err)
 		}
-		p.Suites = append(p.Suites, Suite{Alias: alias, Format: *entry.Format, File: *entry.File, Path: suitePath, Source: source})
+		p.Suites = append(p.Suites, suite)
 		p.allSuitePaths = append(p.allSuitePaths, suitePath)
 		p.Cases = append(p.Cases, cases...)
 	}

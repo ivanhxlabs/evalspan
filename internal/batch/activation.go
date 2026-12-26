@@ -32,6 +32,7 @@ type savedCheck struct {
 	Category   string            `json:"category"`
 	Expected   string            `json:"expected" added:"129"`
 	Weight     float64           `json:"weight,omitempty"`
+	Arm        string            `json:"arm,omitempty" added:"132"`
 	Tool       string            `json:"tool,omitempty"`
 	Min        *int              `json:"min,omitempty" nullable:"no"`
 	Max        *int              `json:"max,omitempty" nullable:"no"`
