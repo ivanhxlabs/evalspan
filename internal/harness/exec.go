@@ -415,7 +415,7 @@ func validateWireSkills(skills *[]trial.StagedSkill, kind string) error {
 		seenFiles := map[string]bool{}
 		for _, f := range s.Files {
 			if err := check.CheckRelative(f, false); err != nil {
-				return fmt.Errorf("%s request skill %q file %v", kind, s.Name, err)
+				return fmt.Errorf("%s request skill %q file %w", kind, s.Name, err)
 			}
 			fLow := strings.ToLower(f)
 			if seenFiles[fLow] {
