@@ -101,13 +101,28 @@ func (f *Folders) VerifyStagedSkills(skills []plan.Skill, subdir string) error {
 	if err := f.verify(); err != nil {
 		return err
 	}
+	if subdir == DefaultSkillsSubdir {
+		sRoot, err := f.root.OpenRoot("s")
+		if err != nil {
+			return fmt.Errorf("verify staged skills parent: %w", err)
+		}
+		sPath := filepath.Join(f.Root, "s")
+		parentErr := verifyOnlyEntries(sPath, sRoot, []string{"skills"}, "staged skills parent")
+		if err := errors.Join(parentErr, sRoot.Close()); err != nil {
+			return err
+		}
+	}
 	baseRoot, err := f.root.OpenRoot(subdir)
 	if err != nil {
 		return fmt.Errorf("verify staged skills: %w", err)
 	}
 	defer func() { _ = baseRoot.Close() }()
 	basePath := filepath.Join(f.Root, filepath.FromSlash(subdir))
-	if err := fileio.VerifyDirectory(basePath, baseRoot); err != nil {
+	expectedNames := make([]string, 0, len(skills))
+	for _, skill := range skills {
+		expectedNames = append(expectedNames, skill.Name)
+	}
+	if err := verifyOnlyEntries(basePath, baseRoot, expectedNames, "staged skills folder"); err != nil {
 		return err
 	}
 
@@ -120,6 +135,30 @@ func (f *Folders) VerifyStagedSkills(skills []plan.Skill, subdir string) error {
 		if err := errors.Join(verifyErr, skillRoot.Close()); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func verifyOnlyEntries(dirPath string, root *os.Root, want []string, label string) error {
+	if err := fileio.VerifyDirectory(dirPath, root); err != nil {
+		return err
+	}
+	entries, err := fs.ReadDir(root.FS(), ".")
+	if err != nil {
+		return fmt.Errorf("read %s: %w", label, err)
+	}
+	got := make([]string, 0, len(entries))
+	for _, e := range entries {
+		if !e.IsDir() {
+			return fmt.Errorf("%s holds unexpected entry %q", label, e.Name())
+		}
+		got = append(got, e.Name())
+	}
+	expected := slices.Clone(want)
+	slices.Sort(expected)
+	slices.Sort(got)
+	if !slices.Equal(got, expected) {
+		return fmt.Errorf("%s entries %v don't match expected %v", label, got, expected)
 	}
 	return nil
 }

@@ -175,12 +175,20 @@ func privateInfos(private []string) [][]privateFile {
 }
 
 func (in Input) touches(private []string, files [][]privateFile) string {
+	seen := make([]os.FileInfo, 0, len(in.previewed))
+	for _, info := range in.previewed {
+		seen = append(seen, info)
+	}
+	return touchesPrivate(in.From, seen, private, files)
+}
+
+func touchesPrivate(realPath string, infos []os.FileInfo, private []string, files [][]privateFile) string {
 	for i, p := range private {
-		if overlaps(in.From, p) {
+		if overlaps(realPath, p) {
 			return p
 		}
 		for _, f := range files[i] {
-			for _, seen := range in.previewed {
+			for _, seen := range infos {
 				if os.SameFile(seen, f.info) {
 					return f.path
 				}

@@ -93,7 +93,7 @@ func Begin(h *home.Folder, p *plan.Plan, getenv func(string) string) (*Owner, er
 	defer func() { _ = cases.Close() }()
 	for _, s := range p.Suites {
 		if s.Format == "plugin-evals" {
-			if err := writeSuiteSources(cases, s.Alias, s.SourceFiles); err != nil {
+			if err := writeArchiveSources(cases, "suite", s.Alias, s.SourceFiles); err != nil {
 				o.Close()
 				return nil, err
 			}
@@ -141,7 +141,7 @@ func writeTargetSkills(folder *home.Folder, targets []plan.Target) error {
 			return err
 		}
 		for _, skill := range t.Skills {
-			if err := writeSuiteSources(targetDir, skill.Name, skill.ArchiveSources()); err != nil {
+			if err := writeArchiveSources(targetDir, "skill", skill.Name, skill.ArchiveSources()); err != nil {
 				_ = targetDir.Close()
 				return err
 			}
@@ -153,8 +153,8 @@ func writeTargetSkills(folder *home.Folder, targets []plan.Target) error {
 	return nil
 }
 
-func writeSuiteSources(cases *home.Folder, alias string, sources []plan.SuiteSource) error {
-	root, err := cases.Sub(alias, home.CreateNew)
+func writeArchiveSources(parent *home.Folder, kind, name string, sources []plan.SuiteSource) error {
+	root, err := parent.Sub(name, home.CreateNew)
 	if err != nil {
 		return err
 	}
@@ -172,7 +172,7 @@ func writeSuiteSources(cases *home.Folder, alias string, sources []plan.SuiteSou
 			sub, err := cur.Sub(dir, mode)
 			if err != nil {
 				closeFolders(opened)
-				return fmt.Errorf("archiving suite %q source %q: %w", alias, src.Path, err)
+				return fmt.Errorf("archiving %s %q source %q: %w", kind, name, src.Path, err)
 			}
 			created[cur.Path(dir)] = true
 			opened = append(opened, sub)
@@ -181,7 +181,7 @@ func writeSuiteSources(cases *home.Folder, alias string, sources []plan.SuiteSou
 		err := writeNewSource(cur, parts[len(parts)-1], src.Data)
 		closeFolders(opened)
 		if err != nil {
-			return fmt.Errorf("archiving suite %q source %q: %w", alias, src.Path, err)
+			return fmt.Errorf("archiving %s %q source %q: %w", kind, name, src.Path, err)
 		}
 	}
 	return nil

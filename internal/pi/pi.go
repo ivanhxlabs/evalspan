@@ -21,6 +21,7 @@ var Spec = harness.Spec{
 	Links:         []string{".pi/agent/auth.json"},
 	Environment:   []string{"PI_OFFLINE=1", "PI_SKIP_VERSION_CHECK=1", "NODE_USE_ENV_PROXY=1"},
 	Warning:       "Pi has no sandbox and can't deny reads. Undeclared commands can use your sign-in, and a script that reads a protected file without naming it can go unnoticed. Pi may repeat the requested model instead of identifying the model that answered. Prompts with leading whitespace appear in Pi's command line.",
+	SkillGrant:    "read in Pi (no sandbox; required by Pi to offer staged skills)",
 	ValidateModel: validateModel, CheckModel: checkModel, StatusArgs: statusArgs, ParseStatus: parseStatus,
 	Args: args, NewStream: newTranslator,
 }

@@ -3,6 +3,7 @@ package e2e
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -1104,6 +1105,296 @@ func TestSkillAdapterStrictTranslationAndWireValidation(t *testing.T) {
 			if res.exit != 2 {
 				t.Errorf("%s: exit %d, want 2 (stderr: %s)", tc.name, res.exit, res.stderr)
 			}
+		}
+	})
+}
+
+func TestSkillSecurityAndStrictnessControls(t *testing.T) {
+	t.Parallel()
+
+	t.Run("setup injecting sibling skill or s-dir entry fails read-back", func(t *testing.T) {
+		s := newSandbox(t)
+		replay := s.newReplayAdapter("replay", nil, "", 0)
+		replay.setRun(answerEvents("The capital of Veloria is Port Amsel."), "ok", 0)
+		replay.register("replay")
+		writeSampleSkill(s, "skills/alpha")
+		for _, tc := range []struct {
+			name   string
+			script string
+		}{
+			{"sibling skill", "#!/bin/sh\nmkdir -p ../s/skills/evil\necho evil > ../s/skills/evil/SKILL.md\n"},
+			{"extra entry in s root", "#!/bin/sh\necho evil > ../s/plugin-manifest.json\n"},
+		} {
+			scriptRel := "inject-" + strings.ReplaceAll(tc.name, " ", "-") + ".sh"
+			s.writeFile("evals/"+scriptRel, tc.script, 0o700)
+			suiteFile := s.writeSuite("evals/"+scriptRel+".json", `{
+  "version": 1,
+  "evals": [{
+    "id": 1,
+    "prompt": "Hi",
+    "setup": "`+scriptRel+`",
+    "checks": [{"name": "ok", "type": "regex", "pattern": "ok"}]
+  }]
+}`)
+			planPath := s.writePlan("plan-"+scriptRel+".json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "`+suiteFile+`"}},
+  "targets": {
+    "t": {
+      "adapter": "replay",
+      "model": "replay-model-1",
+      "skills": {"alpha": {"path": "skills/alpha", "files": []}}
+    }
+  }
+}`)
+			res := s.runAnswering("y\n", "--json", "1", "run", planPath)
+			if res.exit != 3 {
+				t.Fatalf("%s: exit %d, want 3\n%s\n%s", tc.name, res.exit, res.stdout, res.stderr)
+			}
+			r := decodeResult(t, res.stdout)
+			if len(r.Evaluations) != 1 || len(r.Evaluations[0].Trials) != 1 || r.Evaluations[0].Trials[0].Status != "setup error" {
+				t.Fatalf("%s: unexpected trial result: %+v", tc.name, r)
+			}
+		}
+	})
+
+	t.Run("skill path resolves symlinks before dot-dot", func(t *testing.T) {
+		s := newSandbox(t)
+		replay := s.newReplayAdapter("replay", nil, "", 0)
+		replay.register("replay")
+		s.writeFile("SKILL.md", "---\nname: decoy\n---\nDECOY_PLAN_DIR_MARKER\n", 0o600)
+		s.writeFile("real-parent/SKILL.md", "---\nname: real\n---\nREAL_PARENT_MARKER\n", 0o600)
+		if err := os.MkdirAll(filepath.Join(s.dir, "real-parent", "sub"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(s.dir, "real-parent", "sub"), filepath.Join(s.dir, "link")); err != nil {
+			t.Fatal(err)
+		}
+		suiteFile := s.writeSuite("evals/geo.json", oneCaseSuite)
+		planPath := s.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "`+suiteFile+`"}},
+  "targets": {
+    "t": {
+      "adapter": "replay",
+      "model": "replay-model-1",
+      "skills": {"alpha": {"path": "link/..", "files": []}}
+    }
+  }
+}`)
+		env, res := s.runJSON("preview", planPath)
+		if res.exit != 0 {
+			t.Fatalf("preview exit %d: %s", res.exit, res.stderr)
+		}
+		var p struct {
+			Targets []struct {
+				Skills []struct {
+					FrontmatterName string `json:"frontmatterName"`
+					RealPath        string `json:"realPath"`
+				} `json:"skills"`
+			} `json:"targets"`
+		}
+		decodeData(t, env, &p)
+		wantDir, err := filepath.EvalSymlinks(filepath.Join(s.dir, "real-parent"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(p.Targets) != 1 || len(p.Targets[0].Skills) != 1 {
+			t.Fatalf("unexpected targets: %+v", p.Targets)
+		}
+		got := p.Targets[0].Skills[0]
+		if got.RealPath != wantDir || got.FrontmatterName != "real" {
+			t.Fatalf("got realPath=%q frontmatter=%q, want %q / \"real\"", got.RealPath, got.FrontmatterName, wantDir)
+		}
+	})
+
+	t.Run("malformed skill frontmatter and plugin manifest fail strictly", func(t *testing.T) {
+		s := newSandbox(t)
+		replay := s.newReplayAdapter("replay", nil, "", 0)
+		replay.register("replay")
+		suiteFile := s.writeSuite("evals/geo.json", oneCaseSuite)
+
+		s.writeFile("skills/bad-fm/SKILL.md", "---\nname: [1, 2]\n---\nBody.\n", 0o600)
+		badFMPlan := s.writePlan("bad-fm.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "`+suiteFile+`"}},
+  "targets": {"t": {"adapter": "replay", "model": "replay-model-1", "skills": {"alpha": {"path": "skills/bad-fm", "files": []}}}}
+}`)
+		_, res := s.runJSON("preview", badFMPlan)
+		if res.exit != 2 {
+			t.Fatalf("bad SKILL.md frontmatter: exit %d, want 2\n%s\n%s", res.exit, res.stdout, res.stderr)
+		}
+
+		s.writeFile("skills/unterminated/SKILL.md", "---\nname: alpha\nBody.\n", 0o600)
+		untermPlan := s.writePlan("unterm.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "`+suiteFile+`"}},
+  "targets": {"t": {"adapter": "replay", "model": "replay-model-1", "skills": {"alpha": {"path": "skills/unterminated", "files": []}}}}
+}`)
+		_, res = s.runJSON("preview", untermPlan)
+		if res.exit != 2 {
+			t.Fatalf("unterminated SKILL.md frontmatter: exit %d, want 2\n%s\n%s", res.exit, res.stdout, res.stderr)
+		}
+
+		s.writeFile("plugin-bad/.claude-plugin/plugin.json", `{not json`, 0o600)
+		s.writeFile("cases/c1/case.yaml", `schema_version: "1.1"
+name: c1
+plugins:
+  - ../../plugin-bad
+execution:
+  prompt: Hi
+graders:
+  - name: ok
+    type: regex
+    pattern: ok
+`, 0o600)
+		badPluginPlan := s.writePlan("bad-plugin.json", `{
+  "version": 1,
+  "suites": {"pe": {"format": "plugin-evals", "file": "cases/c1"}},
+  "targets": {"t": {"adapter": "replay", "model": "replay-model-1", "turnLimit": "use-time-limit"}}
+}`)
+		_, res = s.runJSON("preview", badPluginPlan)
+		if res.exit != 2 {
+			t.Fatalf("malformed plugin.json: exit %d, want 2\n%s\n%s", res.exit, res.stdout, res.stderr)
+		}
+	})
+
+	t.Run("unselected target skill stays denied and preview discloses skill tool grants", func(t *testing.T) {
+		s := newSandbox(t)
+		bin := filepath.Join(s.dir, "bin")
+		s.env["TMPDIR"] = neutralTemp(t)
+		s.env["PATH"] = bin + ":/usr/bin:/bin"
+		s.writeHome(".pi/agent/auth.json", `{"openai":{"type":"oauth","access":"a","refresh":"r","expires":4102444800000}}`)
+		s.writeFile("bin/claude", `#!/bin/sh
+case "$1" in
+--version) echo 2.1.356 ;;
+auth) echo '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"pro","apiProvider":"firstParty"}' ;;
+*) exit 2 ;;
+esac
+`, 0o700)
+		s.writeFile("bin/pi", `#!/bin/sh
+case "$1" in
+--version) echo 1.12.0 ;;
+auth) echo '{"status":"ready","provider":"openai","authType":"oauth"}' ;;
+--list-models) printf 'provider model context max-out thinking images\nopenai gpt-6.2-sol 128000 16384 yes yes\n' ;;
+*) exit 2 ;;
+esac
+`, 0o700)
+		writeSampleSkill(s, "skills/alpha")
+		writeSampleSkill(s, "skills/beta")
+		suiteFile := s.writeSuite("evals/geo.json", oneCaseSuite)
+		planPath := s.writePlan("built-ins.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "`+suiteFile+`"}},
+  "targets": {
+    "cc-skill": {"adapter": "claude-code", "model": "claude-veloria-1", "skills": {"alpha": {"path": "skills/alpha", "files": []}}},
+    "cc-plain": {"adapter": "claude-code", "model": "claude-veloria-1"},
+    "pi-skill": {"adapter": "pi", "model": "openai/gpt-6.2-sol", "skills": {"beta": {"path": "skills/beta", "files": []}}},
+    "pi-plain": {"adapter": "pi", "model": "openai/gpt-6.2-sol"}
+  }
+}`)
+		env, resJSON := s.runJSON("preview", "--target", "cc-plain", planPath)
+		if resJSON.exit != 0 {
+			t.Fatalf("preview --target cc-plain: exit %d\n%s", resJSON.exit, resJSON.stderr)
+		}
+		var prev struct {
+			Denied []string `json:"denied"`
+		}
+		decodeData(t, env, &prev)
+		betaReal, err := filepath.EvalSymlinks(filepath.Join(s.dir, "skills", "beta"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(prev.Denied, betaReal) {
+			t.Fatalf("unselected target skill %q missing from denied: %v", betaReal, prev.Denied)
+		}
+
+		resPiSkill := s.run("preview", "--target", "pi-skill", planPath)
+		if resPiSkill.exit != 0 {
+			t.Fatalf("preview pi-skill: exit %d\n%s", resPiSkill.exit, resPiSkill.stderr)
+		}
+		if !strings.Contains(resPiSkill.stdout, "Tools granted: read") {
+			t.Fatalf("pi-skill preview did not disclose read tool:\n%s", resPiSkill.stdout)
+		}
+		resPiPlain := s.run("preview", "--target", "pi-plain", planPath)
+		if resPiPlain.exit != 0 {
+			t.Fatalf("preview pi-plain: exit %d\n%s", resPiPlain.exit, resPiPlain.stderr)
+		}
+		if !strings.Contains(resPiPlain.stdout, "Tools granted: none") {
+			t.Fatalf("pi-plain preview should stay none:\n%s", resPiPlain.stdout)
+		}
+		resCCSkill := s.run("preview", "--target", "cc-skill", planPath)
+		if resCCSkill.exit != 0 {
+			t.Fatalf("preview cc-skill: exit %d\n%s", resCCSkill.exit, resCCSkill.stderr)
+		}
+		if !strings.Contains(resCCSkill.stdout, "Skill") {
+			t.Fatalf("cc-skill preview did not disclose Skill tool:\n%s", resCCSkill.stdout)
+		}
+	})
+
+	t.Run("show rejects tampered saved skill fields in plan.json", func(t *testing.T) {
+		s := newSandbox(t)
+		replay := s.newReplayAdapter("replay", nil, "", 0)
+		replay.setRun(answerEvents("The capital of Veloria is Port Amsel."), "ok", 0)
+		replay.register("replay")
+		writeSampleSkill(s, "skills/alpha")
+		suiteFile := s.writeSuite("evals/geo.json", oneCaseSuite)
+		planPath := s.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "`+suiteFile+`"}},
+  "targets": {"t": {"adapter": "replay", "model": "replay-model-1", "skills": {"alpha": {"path": "skills/alpha", "files": []}}}}
+}`)
+		runRes := s.runAnswering("y\n", "--json", "1", "run", planPath)
+		if runRes.exit != 0 {
+			t.Fatalf("run: exit %d\n%s", runRes.exit, runRes.stderr)
+		}
+		r := decodeResult(t, runRes.stdout)
+		planJSONPath := filepath.Join(r.Folder, "plan.json")
+		orig, err := os.ReadFile(planJSONPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tampers := []struct {
+			name   string
+			mutate func(sk map[string]any, skills *[]any)
+		}{
+			{"invalid use", func(sk map[string]any, _ *[]any) { sk["use"] = "bogus" }},
+			{"relative realPath", func(sk map[string]any, _ *[]any) { sk["realPath"] = "skills/alpha" }},
+			{"missing SKILL.md in included", func(sk map[string]any, _ *[]any) { sk["included"] = []string{"other.txt"} }},
+			{"duplicate skill names", func(sk map[string]any, skills *[]any) {
+				dup := maps.Clone(sk)
+				dup["name"] = "Alpha"
+				*skills = append(*skills, dup)
+			}},
+		}
+		for _, tc := range tampers {
+			var doc map[string]any
+			if err := json.Unmarshal(orig, &doc); err != nil {
+				t.Fatal(err)
+			}
+			targets := doc["targets"].([]any)
+			target := targets[0].(map[string]any)
+			skills := target["skills"].([]any)
+			sk := skills[0].(map[string]any)
+			tc.mutate(sk, &skills)
+			target["skills"] = skills
+			raw, err := json.MarshalIndent(doc, "", "  ")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(planJSONPath, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			_, showRes := s.runJSON("show", r.Batch)
+			if showRes.exit == 0 {
+				t.Errorf("%s: show unexpectedly succeeded", tc.name)
+			}
+		}
+		if err := os.WriteFile(planJSONPath, orig, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, showRes := s.runJSON("show", r.Batch); showRes.exit != 0 {
+			t.Fatalf("restored show failed: exit %d\n%s", showRes.exit, showRes.stderr)
 		}
 	})
 }

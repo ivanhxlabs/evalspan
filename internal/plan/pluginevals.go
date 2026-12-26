@@ -563,7 +563,11 @@ func readPluginEvalsCase(alias, where, caseDir, sourcePrefix string) (Case, []Su
 
 	var pluginInfos []Plugin
 	for _, entry := range plugins {
-		pluginInfos = append(pluginInfos, inspectPlugin(caseDir, entry))
+		pl, err := inspectPlugin(caseDir, entry)
+		if err != nil {
+			return fail("%s: %v", at, err)
+		}
+		pluginInfos = append(pluginInfos, pl)
 	}
 	c := Case{
 		Suite:              alias,

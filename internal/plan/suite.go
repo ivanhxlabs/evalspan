@@ -513,25 +513,7 @@ func jsonName(f reflect.StructField) string {
 }
 
 func within(dir, entry string) (string, error) {
-	if err := check.CheckRelative(entry, false); err != nil {
-		return "", err
-	}
-	full := filepath.Join(dir, filepath.FromSlash(entry))
-	real, err := filepath.EvalSymlinks(full)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return "", fmt.Errorf("%q: %w", entry, os.ErrNotExist)
-		}
-		return "", fmt.Errorf("%q can't be read: %w", entry, err)
-	}
-	realDir, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		return "", err
-	}
-	if rel, err := filepath.Rel(realDir, real); err != nil || !filepath.IsLocal(rel) {
-		return "", fmt.Errorf("%q leaves the suite's folder through a link", entry)
-	}
-	return real, nil
+	return withinFolder(dir, entry, "suite")
 }
 
 func overlaps(a, b string) bool {

@@ -84,6 +84,7 @@ type Plan struct {
 	PrivateFiles []string `json:"privateFiles"`
 
 	allSuitePaths    []string
+	allSkillPaths    []string
 	suiteExtraDenied map[string][]string
 }
 
@@ -96,15 +97,7 @@ func (p *Plan) SuiteExtraPaths(suitePath string) []string {
 }
 
 func (p *Plan) SkillPaths() []string {
-	var paths []string
-	for _, t := range p.Targets {
-		for _, s := range t.Skills {
-			if s.RealPath != "" && !slices.Contains(paths, s.RealPath) {
-				paths = append(paths, s.RealPath)
-			}
-		}
-	}
-	return paths
+	return p.allSkillPaths
 }
 
 type SuiteSource struct {
@@ -497,6 +490,17 @@ func Read(path string) (*Plan, error) {
 			target.Sources["skills"] = SourceDefaults
 		}
 		p.Targets = append(p.Targets, target)
+	}
+	recordSkillPath := func(skills []Skill) {
+		for _, s := range skills {
+			if s.RealPath != "" && !slices.Contains(p.allSkillPaths, s.RealPath) {
+				p.allSkillPaths = append(p.allSkillPaths, s.RealPath)
+			}
+		}
+	}
+	recordSkillPath(defaultSkills)
+	for _, t := range p.Targets {
+		recordSkillPath(t.Skills)
 	}
 	return p, nil
 }

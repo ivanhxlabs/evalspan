@@ -132,7 +132,7 @@ type previewTarget struct {
 	Warning            string                 `json:"warning,omitempty"`
 	Denies             bool                   `json:"deniesReads"`
 	CompatibilityCheck compat.PreviewStatus   `json:"compatibilityCheck"`
-	shell              *harness.Shell
+	grant              string
 }
 
 type previewLaunches struct {
@@ -307,7 +307,11 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 			hVersion := desc.Harness
 			target.Harness = &hVersion
 			target.Program = installed.Program
-			target.shell = spec.Shell
+			if len(t.Skills) > 0 && spec.SkillGrant != "" {
+				target.grant = spec.SkillGrant
+			} else if spec.Shell != nil {
+				target.grant = spec.Shell.Grant
+			}
 			target.Warning = spec.Warning
 			if spec.Shell != nil {
 				target.Warning = strings.TrimSpace(spec.Shell.Warning + " " + spec.Warning)
@@ -544,6 +548,21 @@ func harnessError(t plan.Target, spec harness.Spec, err error) *Error {
 	return e
 }
 
+func blockerLabel(b previewBlocker, escape func(string) string) string {
+	switch {
+	case b.Case != "" && b.Target != "":
+		return "case " + escape(b.Case) + " on target " + escape(b.Target)
+	case b.Case != "":
+		return "case " + escape(b.Case)
+	case b.Target != "" && b.Skill != "":
+		return fmt.Sprintf("skill %q on target %s", escape(b.Skill), escape(b.Target))
+	case b.Skill != "":
+		return fmt.Sprintf("skill %q", escape(b.Skill))
+	default:
+		return "target " + escape(b.Target)
+	}
+}
+
 func blockedError(blockers []previewBlocker) *Error {
 	code := "launch_blocked"
 	parts := make([]string, 0, len(blockers))
@@ -551,19 +570,7 @@ func blockedError(blockers []previewBlocker) *Error {
 		if b.Case != "" {
 			code = "case_blocked"
 		}
-		var label string
-		switch {
-		case b.Case != "" && b.Target != "":
-			label = "case " + b.Case + " on target " + b.Target
-		case b.Case != "":
-			label = "case " + b.Case
-		case b.Target != "" && b.Skill != "":
-			label = fmt.Sprintf("skill %q on target %s", b.Skill, b.Target)
-		case b.Skill != "":
-			label = fmt.Sprintf("skill %q", b.Skill)
-		default:
-			label = "target " + b.Target
-		}
+		label := blockerLabel(b, func(s string) string { return s })
 		parts = append(parts, fmt.Sprintf("%s is blocked by %q (%s)", label, b.Field, b.Reason))
 	}
 	return &Error{
@@ -928,29 +935,20 @@ func formatPreview(p previewData) string {
 	if len(p.Blockers) > 0 {
 		b.WriteString("\nBlockers:\n")
 		for _, blk := range p.Blockers {
-			switch {
-			case blk.Case != "" && blk.Target != "":
-				fmt.Fprintf(&b, "  %s on %s: %s (%s)\n", terminalText(blk.Case), terminalText(blk.Target), terminalText(blk.Field), terminalText(blk.Reason))
-			case blk.Case != "":
-				fmt.Fprintf(&b, "  %s: %s (%s)\n", terminalText(blk.Case), terminalText(blk.Field), terminalText(blk.Reason))
-			case blk.Target != "" && blk.Skill != "":
-				fmt.Fprintf(&b, "  target %s skill %s: %s (%s)\n", terminalText(blk.Target), terminalText(blk.Skill), terminalText(blk.Field), terminalText(blk.Reason))
-			default:
-				fmt.Fprintf(&b, "  %s: %s (%s)\n", terminalText(blk.Target), terminalText(blk.Field), terminalText(blk.Reason))
-			}
+			fmt.Fprintf(&b, "  %s: %s (%s)\n", blockerLabel(blk, terminalText), terminalText(blk.Field), terminalText(blk.Reason))
 		}
 	}
 	fmt.Fprintf(&b, "\nLaunches: %d trial(s), %d judge vote(s), %d in total\n", p.Launches.Trials, p.Launches.Judge, p.Launches.Total)
 	var grantDescriptions []string
 	shellTargets := map[string][]string{}
 	for _, target := range p.Targets {
-		if target.shell == nil {
+		if target.grant == "" {
 			continue
 		}
-		if _, seen := shellTargets[target.shell.Grant]; !seen {
-			grantDescriptions = append(grantDescriptions, target.shell.Grant)
+		if _, seen := shellTargets[target.grant]; !seen {
+			grantDescriptions = append(grantDescriptions, target.grant)
 		}
-		shellTargets[target.shell.Grant] = append(shellTargets[target.shell.Grant], terminalText(target.Name))
+		shellTargets[target.grant] = append(shellTargets[target.grant], terminalText(target.Name))
 	}
 	if len(grantDescriptions) == 0 {
 		b.WriteString("Tools granted: none\n")

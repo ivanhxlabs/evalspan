@@ -13,9 +13,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/ivanhxlabs/evalspan/internal/check"
 	"github.com/ivanhxlabs/evalspan/internal/fileio"
+	"github.com/ivanhxlabs/evalspan/internal/home"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 	"github.com/ivanhxlabs/evalspan/internal/strictyaml"
 )
@@ -30,12 +32,11 @@ type skillEntry struct {
 }
 
 type SkillFile struct {
-	Rel      string      `json:"path"`
-	RealPath string      `json:"-"`
-	SHA256   string      `json:"sha256"`
-	Exec     bool        `json:"-"`
-	Size     int64       `json:"-"`
-	Mode     fs.FileMode `json:"-"`
+	Rel      string
+	RealPath string
+	SHA256   string
+	Exec     bool
+	Size     int64
 
 	info os.FileInfo
 	data []byte
@@ -157,20 +158,20 @@ func resolveSkill(planPath, planDir, where, name string, entry skillEntry, prote
 		}
 		pinned = *entry.SHA256
 	}
-	rawDir := filepath.Join(planDir, filepath.FromSlash(*entry.Path))
-	realDir, err := filepath.EvalSymlinks(rawDir)
+	rawDir := planDir + "/" + *entry.Path
+	realDir, err := home.RealPath(rawDir)
+	if err == nil {
+		var dirInfo os.FileInfo
+		dirInfo, err = os.Lstat(realDir)
+		if err == nil && !dirInfo.IsDir() {
+			return fail("path %q must be a folder", *entry.Path)
+		}
+	}
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return fail("path %q doesn't exist", *entry.Path)
 		}
 		return fail("path %q can't be read: %v", *entry.Path, err)
-	}
-	dirInfo, err := os.Lstat(realDir)
-	if err != nil {
-		return fail("path %q can't be read: %v", *entry.Path, err)
-	}
-	if !dirInfo.IsDir() {
-		return fail("path %q must be a folder", *entry.Path)
 	}
 
 	root, err := os.OpenRoot(realDir)
@@ -247,7 +248,7 @@ func resolveSkill(planPath, planDir, where, name string, entry skillEntry, prote
 				return fail("staged file %q holds %s, which a trial must never see", rel, prot.Name())
 			}
 		}
-		if priv := skillFileTouchesPrivate(realPath, sf.info, privatePaths, privateFiles); priv != "" {
+		if priv := touchesPrivate(realPath, []os.FileInfo{sf.info}, privatePaths, privateFiles); priv != "" {
 			return Skill{}, &Error{
 				Code:  "skill_needs_private_file",
 				Field: "privateFiles",
@@ -275,7 +276,10 @@ func resolveSkill(planPath, planDir, where, name string, entry skillEntry, prote
 	if !filesSet && len(leftOut) > 0 {
 		blockedReason = fmt.Sprintf(`skill %q has other files (%s) and "files" is missing; list the files to include or write "files": []`, name, strings.Join(leftOut, ", "))
 	}
-	fmName := extractSkillFrontmatterName(stagedFiles[0].data)
+	fmName, err := extractSkillFrontmatterName(stagedFiles[0].data)
+	if err != nil {
+		return fail("%s: %v", skillEntryPoint, err)
+	}
 	return Skill{
 		Name:            name,
 		FrontmatterName: fmName,
@@ -317,24 +321,9 @@ func readSkillFile(root *os.Root, rel, relToRoot, realPath string) (SkillFile, e
 		SHA256:   hex.EncodeToString(sum[:]),
 		Exec:     info.Mode()&0o111 != 0,
 		Size:     int64(len(data)),
-		Mode:     info.Mode(),
 		info:     info,
 		data:     data,
 	}, nil
-}
-
-func skillFileTouchesPrivate(realPath string, info os.FileInfo, privatePaths []string, privateFiles [][]privateFile) string {
-	for i, p := range privatePaths {
-		if overlaps(realPath, p) {
-			return p
-		}
-		for _, pf := range privateFiles[i] {
-			if os.SameFile(info, pf.info) {
-				return pf.path
-			}
-		}
-	}
-	return ""
 }
 
 func listLeftOutSkillFiles(realDir string, included []string) ([]string, error) {
@@ -390,8 +379,7 @@ func withinFolder(dir, entry, kind string) (string, error) {
 }
 
 func (s Skill) Walk(visit func(rel string, file *os.File, mode fs.FileMode) error) error {
-	rawDir := filepath.Join(s.planDir, filepath.FromSlash(s.Path))
-	realDir, err := filepath.EvalSymlinks(rawDir)
+	realDir, err := home.RealPath(s.planDir + "/" + s.Path)
 	if err != nil {
 		return fmt.Errorf("skill %q at %q can't be resolved: %w", s.Name, s.Path, err)
 	}
@@ -448,47 +436,76 @@ func (s Skill) ArchiveSources() []SuiteSource {
 	return out
 }
 
-func extractSkillFrontmatterName(data []byte) string {
+func extractSkillFrontmatterName(data []byte) (string, error) {
+	if !utf8.Valid(data) {
+		return "", errors.New("not valid UTF-8")
+	}
 	rawFM, hasFM, _, err := splitFrontmatter(string(data))
-	if err != nil || !hasFM {
-		return ""
+	if err != nil {
+		return "", err
+	}
+	if !hasFM {
+		return "", nil
 	}
 	rawJSON, err := strictyaml.ToJSON([]byte(rawFM), true)
 	if err != nil {
-		return ""
+		return "", err
+	}
+	if len(rawJSON) == 0 {
+		return "", nil
 	}
 	var fields map[string]json.RawMessage
 	if err := strictjson.DecodeOpen(rawJSON, &fields); err != nil {
-		return ""
+		return "", err
 	}
 	rawName, ok := fields["name"]
 	if !ok {
-		return ""
+		return "", nil
+	}
+	if string(rawName) == "null" {
+		return "", errors.New(`frontmatter "name" must be a string, not null`)
 	}
 	var name string
 	if err := strictjson.Decode(rawName, &name); err != nil {
-		return ""
+		return "", fmt.Errorf(`frontmatter "name": %w`, err)
 	}
-	return strings.TrimSpace(name)
+	return strings.TrimSpace(name), nil
 }
 
-func inspectPlugin(caseDir, entry string) Plugin {
+func inspectPlugin(caseDir, entry string) (Plugin, error) {
 	base := filepath.Base(filepath.FromSlash(entry))
-	full := filepath.Join(caseDir, filepath.FromSlash(entry))
-	realDir, err := filepath.EvalSymlinks(full)
+	realDir, err := home.RealPath(caseDir + "/" + entry)
 	if err != nil {
-		return Plugin{Entry: entry, Name: base, Missing: true, Skills: []PluginSkill{}, Agents: []string{}}
+		if errors.Is(err, fs.ErrNotExist) {
+			return Plugin{Entry: entry, Name: base, Missing: true, Skills: []PluginSkill{}, Agents: []string{}}, nil
+		}
+		return Plugin{}, fmt.Errorf("plugin %q can't be resolved: %w", entry, err)
 	}
 	info, err := os.Lstat(realDir)
-	if err != nil || !info.IsDir() {
-		return Plugin{Entry: entry, Name: base, Missing: true, Skills: []PluginSkill{}, Agents: []string{}}
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return Plugin{Entry: entry, Name: base, Missing: true, Skills: []PluginSkill{}, Agents: []string{}}, nil
+		}
+		return Plugin{}, fmt.Errorf("plugin %q can't be inspected: %w", entry, err)
 	}
-	name := pluginManifestName(realDir)
+	if !info.IsDir() {
+		return Plugin{Entry: entry, Name: base, Missing: true, Skills: []PluginSkill{}, Agents: []string{}}, nil
+	}
+	name, err := pluginManifestName(realDir)
+	if err != nil {
+		return Plugin{}, fmt.Errorf("plugin %q: %w", entry, err)
+	}
 	if name == "" {
 		name = filepath.Base(realDir)
 	}
-	skills := discoverPluginSkills(realDir)
-	agents := discoverPluginAgents(realDir)
+	skills, err := discoverPluginSkills(realDir)
+	if err != nil {
+		return Plugin{}, fmt.Errorf("plugin %q: %w", entry, err)
+	}
+	agents, err := discoverPluginAgents(realDir)
+	if err != nil {
+		return Plugin{}, fmt.Errorf("plugin %q: %w", entry, err)
+	}
 	return Plugin{
 		Entry:    entry,
 		Name:     name,
@@ -496,56 +513,80 @@ func inspectPlugin(caseDir, entry string) Plugin {
 		RealPath: realDir,
 		Skills:   skills,
 		Agents:   agents,
-	}
+	}, nil
 }
 
-func pluginManifestName(realDir string) string {
+func pluginManifestName(realDir string) (string, error) {
 	manifestPath, err := withinFolder(realDir, ".claude-plugin/plugin.json", "plugin")
 	if err != nil {
-		return ""
+		if errors.Is(err, os.ErrNotExist) {
+			return "", nil
+		}
+		return "", err
 	}
 	data, _, err := readRegular(manifestPath)
 	if err != nil {
-		return ""
+		return "", fmt.Errorf(".claude-plugin/plugin.json: %w", err)
 	}
-	var m struct {
-		Name string `json:"name"`
+	var fields map[string]json.RawMessage
+	if err := strictjson.DecodeOpen(data, &fields); err != nil {
+		return "", fmt.Errorf(".claude-plugin/plugin.json: %w", err)
 	}
-	if err := strictjson.DecodeOpen(data, &m); err != nil {
-		return ""
+	rawName, ok := fields["name"]
+	if !ok {
+		return "", nil
 	}
-	return strings.TrimSpace(m.Name)
+	if string(rawName) == "null" {
+		return "", errors.New(`.claude-plugin/plugin.json: "name" must be a string, not null`)
+	}
+	var name string
+	if err := strictjson.Decode(rawName, &name); err != nil {
+		return "", fmt.Errorf(`.claude-plugin/plugin.json: "name": %w`, err)
+	}
+	return strings.TrimSpace(name), nil
 }
 
-func discoverPluginSkills(realDir string) []PluginSkill {
+func discoverPluginSkills(realDir string) ([]PluginSkill, error) {
 	skillsDir, err := withinFolder(realDir, "skills", "plugin")
 	if err != nil {
-		return []PluginSkill{}
+		if errors.Is(err, os.ErrNotExist) {
+			return []PluginSkill{}, nil
+		}
+		return nil, err
 	}
 	entries, err := os.ReadDir(skillsDir)
 	if err != nil {
-		return []PluginSkill{}
+		return nil, fmt.Errorf("skills: %w", err)
 	}
 	out := []PluginSkill{}
 	for _, entry := range entries {
 		rel := "skills/" + entry.Name()
 		realSkillDir, err := withinFolder(realDir, rel, "plugin")
 		if err != nil {
-			continue
+			return nil, err
 		}
 		info, err := os.Lstat(realSkillDir)
-		if err != nil || !info.IsDir() {
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", rel, err)
+		}
+		if !info.IsDir() {
 			continue
 		}
 		skillMD, err := withinFolder(realSkillDir, skillEntryPoint, "skill")
 		if err != nil {
-			continue
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return nil, fmt.Errorf("%s: %w", rel, err)
 		}
 		data, _, err := readRegular(skillMD)
 		if err != nil {
-			continue
+			return nil, fmt.Errorf("%s/%s: %w", rel, skillEntryPoint, err)
 		}
-		name := extractSkillFrontmatterName(data)
+		name, err := extractSkillFrontmatterName(data)
+		if err != nil {
+			return nil, fmt.Errorf("%s/%s: %w", rel, skillEntryPoint, err)
+		}
 		if name == "" {
 			name = entry.Name()
 		}
@@ -557,33 +598,42 @@ func discoverPluginSkills(realDir string) []PluginSkill {
 		}
 		return strings.Compare(a.RelPath, b.RelPath)
 	})
-	return out
+	return out, nil
 }
 
-func discoverPluginAgents(realDir string) []string {
+func discoverPluginAgents(realDir string) ([]string, error) {
 	agentsDir, err := withinFolder(realDir, "agents", "plugin")
 	if err != nil {
-		return []string{}
+		if errors.Is(err, os.ErrNotExist) {
+			return []string{}, nil
+		}
+		return nil, err
 	}
 	out := []string{}
 	seen := map[string]bool{}
-	_ = filepath.WalkDir(agentsDir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || !strings.HasSuffix(d.Name(), ".md") {
+	err = filepath.WalkDir(agentsDir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() || !strings.HasSuffix(d.Name(), ".md") {
 			return nil
 		}
 		rel, err := filepath.Rel(realDir, p)
 		if err != nil {
-			return nil
+			return err
 		}
 		resolved, err := withinFolder(realDir, filepath.ToSlash(rel), "plugin")
 		if err != nil {
-			return nil
+			return err
 		}
 		data, _, err := readRegular(resolved)
 		if err != nil {
-			return nil
+			return fmt.Errorf("%s: %w", filepath.ToSlash(rel), err)
 		}
-		name := extractSkillFrontmatterName(data)
+		name, err := extractSkillFrontmatterName(data)
+		if err != nil {
+			return fmt.Errorf("%s: %w", filepath.ToSlash(rel), err)
+		}
 		if name == "" {
 			name = strings.TrimSuffix(d.Name(), ".md")
 		}
@@ -593,8 +643,11 @@ func discoverPluginAgents(realDir string) []string {
 		}
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
 	slices.Sort(out)
-	return out
+	return out, nil
 }
 
 func (p Plugin) MatchTarget(skills []Skill) (included, leftOutSkills, leftOutAgents []string) {

@@ -31,6 +31,7 @@ type Spec struct {
 	PrivateTempVar                      string
 	Warning                             string
 	Shell                               *Shell
+	SkillGrant                          string
 	ValidateModel                       func(string) error
 	CheckModel                          func(model string, probe func(...string) ([]byte, error)) error
 	StatusArgs                          func(string) []string
