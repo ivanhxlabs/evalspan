@@ -129,6 +129,10 @@ func TestSkillStagingExactFilesAndStrictValidation(t *testing.T) {
 	if shown.exit != 0 {
 		t.Fatalf("show: exit %d\n%s%s", shown.exit, shown.stdout, shown.stderr)
 	}
+	shownRes := decodeResult(t, shown.stdout)
+	if shownRes.Batch != r.Batch || shownRes.Outcome != "passed" {
+		t.Fatalf("show result = %+v", shownRes)
+	}
 
 	replacedPlan := s.writePlan("plan-empty-skills.json", `{
   "version": 1,
@@ -337,6 +341,10 @@ func TestSkillFingerprintPinRecheckAndReadBack(t *testing.T) {
 	if extraRun.exit != 3 {
 		t.Fatalf("extra staged file tamper: exit %d, want 3\n%s", extraRun.exit, extraRun.stdout)
 	}
+	er := decodeResult(t, extraRun.stdout)
+	if er.Evaluations[0].Trials[0].Status != "setup error" {
+		t.Fatalf("extra staged file tamper trial = %+v", er.Evaluations[0].Trials[0])
+	}
 	if replay.runs() != 1 {
 		t.Fatalf("extra staged file still launched adapter (%d runs)", replay.runs())
 	}
@@ -420,6 +428,7 @@ func (s *sandbox) runInteractiveConfirm(t *testing.T, planPath string, beforeYes
 		_ = cmd.Process.Kill()
 		t.Fatal("interactive confirmation timed out")
 	}
+	_ = pty.SetReadDeadline(time.Now().Add(2 * time.Second))
 	<-termOut
 	exit := 0
 	if err != nil {
@@ -552,6 +561,11 @@ func TestPreviewListsSkillFilesAndSkillFilter(t *testing.T) {
 	ran := s.runAnswering("y\n", "--json", "1", "run", planPath, "--skill", "alpha")
 	if ran.exit != 0 || replay.runs() != 1 {
 		t.Fatalf("run --skill alpha: exit %d, runs %d\n%s", ran.exit, replay.runs(), ran.stdout)
+	}
+	ranRes := decodeResult(t, ran.stdout)
+	if len(ranRes.Evaluations) != 1 || ranRes.Evaluations[0].Target != "t-alpha" ||
+		len(ranRes.Evaluations[0].Trials) != 1 || ranRes.Evaluations[0].Trials[0].Case != "geo:1" {
+		t.Fatalf("run --skill alpha evaluations = %+v", ranRes.Evaluations)
 	}
 
 	envBoth, resBoth := s.runJSON("preview", planPath, "--skill", "alpha", "--skill", "beta")
@@ -858,6 +872,9 @@ func TestPiOffersStagedSkillOnlyAndReportsPromptInvocation(t *testing.T) {
 	if strings.Contains(sent, "MAINTAINER_PERSONAL_SKILL_MARKER") {
 		t.Error("Pi leaked maintainer personal skill to model")
 	}
+	if strings.Contains(sent, "OMITTED_SECRET_MARKER") {
+		t.Error("Pi leaked omitted skill file to model")
+	}
 	if len(tr.InvokedSkills) != 0 {
 		t.Errorf("normal prompt reported invokedSkills = %v", tr.InvokedSkills)
 	}
@@ -901,6 +918,35 @@ func TestPiOffersStagedSkillOnlyAndReportsPromptInvocation(t *testing.T) {
 	if !slices.Equal(trInv.InvokedSkills, []string{"alpha"}) || trInv.Events["request"] != 0 {
 		t.Fatalf("pi prompt-invoked: invokedSkills=%v, requests=%d", trInv.InvokedSkills, trInv.Events["request"])
 	}
+	plainShowPi := invokedWorld.run("show", rInv.Batch)
+	if !strings.Contains(plainShowPi.stdout, "prompt invoked skills: alpha") {
+		t.Errorf("pi plain show missing prompt invoked skills:\n%s", plainShowPi.stdout)
+	}
+
+	midWorld := newPiWorld(t, "--reply", "The capital of Veloria is Port Amsel.")
+	writeSampleSkill(midWorld.sandbox, "skills/alpha")
+	midWorld.writeSuite("geo.json", strings.Replace(claudeSuite, "What is the capital", "Please mention /skill:alpha and tell me what is the capital", 1))
+	midPlan := midWorld.writePlan("pi-mid.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "geo.json"}},
+  "targets": {
+    "local": {
+      "adapter": "pi",
+      "model": "openai/gpt-6.2-sol",
+      "effort": "low",
+      "skills": {"alpha": {"path": "skills/alpha", "files": []}}
+    }
+  }
+}`)
+	ranMid := midWorld.runAnswering("y\n", "--json", "1", "run", midPlan)
+	if ranMid.exit != 0 {
+		t.Fatalf("pi mid-prompt control: exit %d\n%s%s", ranMid.exit, ranMid.stdout, ranMid.stderr)
+	}
+	trMid := decodeResult(t, ranMid.stdout).Evaluations[0].Trials[0]
+	midCalls := midWorld.service.modelCalls()
+	if strings.Contains(string(midCalls[len(midCalls)-1].Body), "ALPHA_BODY_MARKER") || len(trMid.InvokedSkills) != 0 {
+		t.Fatalf("pi mid-prompt /skill:alpha should not be reported as invoked: invokedSkills=%v", trMid.InvokedSkills)
+	}
 }
 
 func TestCodexCLIOffersStagedSkillOnlyAndReportsPromptInvocation(t *testing.T) {
@@ -932,6 +978,9 @@ func TestCodexCLIOffersStagedSkillOnlyAndReportsPromptInvocation(t *testing.T) {
 	}
 	if strings.Contains(sent, "personal-skill") || strings.Contains(sent, "MAINTAINER_PERSONAL_SKILL_MARKER") {
 		t.Error("Codex CLI leaked maintainer personal skill to model")
+	}
+	if strings.Contains(sent, "OMITTED_SECRET_MARKER") {
+		t.Error("Codex CLI leaked omitted skill file to model")
 	}
 	if len(tr.InvokedSkills) != 0 {
 		t.Errorf("normal prompt reported invokedSkills = %v", tr.InvokedSkills)
@@ -972,6 +1021,32 @@ func TestCodexCLIOffersStagedSkillOnlyAndReportsPromptInvocation(t *testing.T) {
 	}
 	if !slices.Equal(trInv.InvokedSkills, []string{"alpha"}) || trInv.Events["request"] != 0 {
 		t.Fatalf("codex prompt-invoked: invokedSkills=%v, requests=%d", trInv.InvokedSkills, trInv.Events["request"])
+	}
+	plainShowCx := invokedWorld.run("show", decodeResult(t, resInv.stdout).Batch)
+	if !strings.Contains(plainShowCx.stdout, "prompt invoked skills: alpha") {
+		t.Errorf("codex plain show missing prompt invoked skills:\n%s", plainShowCx.stdout)
+	}
+
+	ghostWorld := newCodexWorld(t, false, "--reply", "The capital of Veloria is Port Amsel.")
+	writeSampleSkill(ghostWorld.sandbox, "skills/alpha")
+	ghostSuite := ghostWorld.writeSuite("evals/ghost.json", strings.Replace(claudeSuite, "What is the capital", "Mention $ghost and tell me what is the capital", 1))
+	ghostPlan := ghostWorld.writePlan("codex-ghost.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "`+ghostSuite+`"}},
+  "targets": {
+    "codex": {
+      "adapter": "codex-cli",
+      "model": "gpt-veloria-1",
+      "skills": {"alpha": {"path": "skills/alpha", "files": []}}
+    }
+  }
+}`)
+	resGhost, trGhost := ghostWorld.runBuiltIn(ghostPlan)
+	if resGhost.exit != 0 || trGhost.Status != "completed" {
+		t.Fatalf("codex non-staged $ghost control: exit %d, trial %+v", resGhost.exit, trGhost)
+	}
+	if strings.Contains(ghostWorld.modelBodies(), "ALPHA_BODY_MARKER") || len(trGhost.InvokedSkills) != 0 {
+		t.Fatalf("codex non-staged $ghost should not report invokedSkills: %v", trGhost.InvokedSkills)
 	}
 }
 
