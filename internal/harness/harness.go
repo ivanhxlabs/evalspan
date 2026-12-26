@@ -401,7 +401,7 @@ func (h *Harness) Prepare(ctx context.Context, req Request) (*Prepared, error) {
 		}
 	}
 	if h.CheckModel != nil {
-		if err := h.CheckModel(req.Model, func(args ...string) ([]byte, error) { return p.capture(ctx, false, args...) }); err != nil {
+		if err := h.CheckModel(req.Model, func(args ...string) ([]byte, error) { return p.capture(ctx, captureStdout, args...) }); err != nil {
 			return fail(err)
 		}
 	}
@@ -500,13 +500,9 @@ func (h *Harness) launchWith(ctx context.Context, home, tmpdir, workspace, priva
 	return cmd
 }
 
-func (p *Prepared) capture(parent context.Context, stderr bool, args ...string) ([]byte, error) {
+func (p *Prepared) capture(parent context.Context, stream captureStream, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(parent, statusTimeout)
 	defer cancel()
-	stream := captureStdout
-	if stderr {
-		stream = captureStderr
-	}
 	cmd := p.launch(ctx, stream, args...)
 	drainTimeout := cmd.WaitDelay
 	name := p.h.Binary + " " + strings.Join(args, " ")
@@ -559,7 +555,11 @@ func (p *Prepared) capture(parent context.Context, stderr bool, args ...string) 
 func (p *Prepared) status(ctx context.Context) (SignIn, error) {
 	args := p.h.StatusArgs(p.req.Model)
 	name := p.h.Binary + " " + strings.Join(args, " ")
-	out, err := p.capture(ctx, p.h.StatusOnStderr, args...)
+	stream := captureStdout
+	if p.h.StatusOnStderr {
+		stream = captureStderr
+	}
+	out, err := p.capture(ctx, stream, args...)
 	if err != nil {
 		if _, ok := errors.AsType[*exec.ExitError](err); !ok {
 			return SignIn{}, err
