@@ -419,15 +419,15 @@ graders:
 		t.Fatalf("defaults run launched %d trials, want 3", replay.runs())
 	}
 	reqs := replay.requestsSent()
-	var req struct {
-		MaxTurns       *int `json:"maxTurns"`
-		TimeoutSeconds *int `json:"timeoutSeconds"`
-	}
+	var req map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(reqs[0]), &req); err != nil {
 		t.Fatal(err)
 	}
-	if req.MaxTurns == nil || *req.MaxTurns != 10 || req.TimeoutSeconds == nil || *req.TimeoutSeconds != 300 {
-		t.Fatalf("request limits = %+v, want maxTurns=10 timeoutSeconds=300", req)
+	if _, has := req["maxTurns"]; has {
+		t.Fatalf("contract-1 request unexpectedly included maxTurns: %s", reqs[0])
+	}
+	if _, has := req["timeoutSeconds"]; has {
+		t.Fatalf("contract-1 request unexpectedly included timeoutSeconds: %s", reqs[0])
 	}
 
 	s.writeFile("custom/case.yaml", `schema_version: "1.1"
@@ -1128,6 +1128,7 @@ graders:
 	}
 	var runData struct {
 		Batch       string `json:"batch"`
+		Folder      string `json:"folder"`
 		Outcome     string `json:"outcome"`
 		Evaluations []struct {
 			Target string `json:"target"`
@@ -1161,6 +1162,37 @@ graders:
 	if !strings.Contains(plainShow.stdout, "pinned model: pinned-model-x (target model replay-model-1") ||
 		!strings.Contains(plainShow.stdout, "pinned model: pinned-model-x (matches target model pinned-model-x)") {
 		t.Errorf("plain show missing pinned model lines:\n%s", plainShow.stdout)
+	}
+
+	batchDir := runData.Folder
+	resultFile := filepath.Join(batchDir, "result.json")
+	origResult, err := os.ReadFile(resultFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nullPinned := strings.Replace(string(origResult), `"pinnedModel": "pinned-model-x"`, `"pinnedModel": null`, 1)
+	if err := os.WriteFile(resultFile, []byte(nullPinned), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tamperEnv, tamperRes := s.runJSON("show", runData.Batch)
+	expectError(t, tamperEnv, tamperRes, 6, "batch_unreadable")
+	if err := os.WriteFile(resultFile, origResult, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	planFile := filepath.Join(batchDir, "plan.json")
+	origPlan, err := os.ReadFile(planFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nullAllowed := strings.Replace(string(origPlan), `"runs": 1,`, `"runs": 1, "allowedTools": null,`, 1)
+	if err := os.WriteFile(planFile, []byte(nullAllowed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tamperPlanEnv, tamperPlanRes := s.runJSON("show", runData.Batch)
+	expectError(t, tamperPlanEnv, tamperPlanRes, 6, "batch_unreadable")
+	if err := os.WriteFile(planFile, origPlan, 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 

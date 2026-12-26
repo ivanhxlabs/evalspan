@@ -67,20 +67,18 @@ type PreparedBuiltIn struct {
 var ErrProcessGroupLive = errors.New("processes remain after forced termination")
 
 type request struct {
-	Contract       int      `json:"contract"`
-	Batch          string   `json:"batch"`
-	Case           string   `json:"case"`
-	Trial          int      `json:"trial"`
-	Attempt        int      `json:"attempt"`
-	Prompt         string   `json:"prompt"`
-	Model          string   `json:"model"`
-	Effort         string   `json:"effort,omitempty"`
-	MaxTurns       *int     `json:"maxTurns,omitempty"`
-	TimeoutSeconds *int     `json:"timeoutSeconds,omitempty"`
-	Tools          []string `json:"tools"`
-	Workspace      string   `json:"workspace"`
-	Home           string   `json:"home"`
-	HarnessOutput  string   `json:"harnessOutput"`
+	Contract      int      `json:"contract"`
+	Batch         string   `json:"batch"`
+	Case          string   `json:"case"`
+	Trial         int      `json:"trial"`
+	Attempt       int      `json:"attempt"`
+	Prompt        string   `json:"prompt"`
+	Model         string   `json:"model"`
+	Effort        string   `json:"effort,omitempty"`
+	Tools         []string `json:"tools"`
+	Workspace     string   `json:"workspace"`
+	Home          string   `json:"home"`
+	HarnessOutput string   `json:"harnessOutput"`
 }
 
 type setupRecord struct {
@@ -440,7 +438,7 @@ func (o *Owner) startEvidence(attempt *home.Folder, l Launch, folders *trial.Fol
 	}
 	req, err := json.Marshal(request{
 		Contract: adapter.ContractVersion, Batch: o.ID, Case: l.Case.Ref(), Trial: l.Trial, Attempt: n,
-		Prompt: l.Case.Prompt, Model: l.Target.Model, Effort: l.Target.Effort, MaxTurns: l.Case.MaxTurns, TimeoutSeconds: l.Case.TimeoutSeconds, Tools: []string{}, Workspace: folders.Workspace,
+		Prompt: l.Case.Prompt, Model: l.Target.Model, Effort: l.Target.Effort, Tools: []string{}, Workspace: folders.Workspace,
 		Home: folders.Home, HarnessOutput: attempt.Path("harness-output"),
 	})
 	if err == nil {

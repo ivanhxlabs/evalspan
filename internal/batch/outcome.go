@@ -306,7 +306,7 @@ type Trial struct {
 	Answer          *string        `json:"answer"`
 	ReportedModel   *string        `json:"reportedModel"`
 	ModelStatus     *ModelStatus   `json:"modelStatus" group:"summary"`
-	PinnedModel     *string        `json:"pinnedModel,omitempty" added:"132"`
+	PinnedModel     *string        `json:"pinnedModel,omitempty" added:"132" nullable:"no"`
 	PinnedModelNote string         `json:"pinnedModelNote,omitempty" added:"132"`
 	Effort          *string        `json:"effort" added:"122"`
 	EffortSource    *string        `json:"effortSource" added:"122"`

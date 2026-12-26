@@ -75,7 +75,7 @@ type savedCase struct {
 	MaxTurns           *int            `json:"maxTurns,omitempty" added:"132" nullable:"no"`
 	TimeoutSeconds     *int            `json:"timeoutSeconds,omitempty" added:"132" nullable:"no"`
 	Plugins            []string        `json:"plugins,omitempty" added:"132"`
-	AllowedTools       *[]string       `json:"allowedTools,omitempty" added:"132"`
+	AllowedTools       *[]string       `json:"allowedTools,omitempty" added:"132" nullable:"no"`
 	DisallowedTools    []string        `json:"disallowedTools,omitempty" added:"132"`
 	AppendSystemPrompt string          `json:"appendSystemPrompt,omitempty" added:"132"`
 	AddDirs            []string        `json:"addDirs,omitempty" added:"132"`
