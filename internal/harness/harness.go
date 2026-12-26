@@ -529,8 +529,6 @@ func (p *Prepared) capture(parent context.Context, stderr bool, args ...string) 
 	_, remaining, groupErr := KillGroup(cmd.Process.Pid)
 	if groupErr != nil {
 		groupErr = fmt.Errorf("terminate %s process group: %w", name, groupErr)
-	} else if remaining {
-		groupErr = fmt.Errorf("the %s process group still had members after exit", name)
 	}
 	deadlineErr := reader.SetReadDeadline(time.Now().Add(drainTimeout))
 	if deadlineErr != nil {
@@ -539,6 +537,9 @@ func (p *Prepared) capture(parent context.Context, stderr bool, args ...string) 
 	copyErr := <-copied
 	if deadlineErr == nil {
 		copyErr = errors.Join(copyErr, reader.Close())
+	}
+	if remaining {
+		return nil, &Problem{Code: LiveGroupErrorCode, Message: fmt.Sprintf("the %s process group still had live members after forced stop", name)}
 	}
 	if parent.Err() != nil {
 		return nil, parent.Err()
