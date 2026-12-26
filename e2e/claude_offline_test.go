@@ -580,3 +580,46 @@ echo '{"type":"result","is_error":false,"result":"Port Amsel","usage":{"input_to
 		})
 	}
 }
+
+func TestClaudeOfflineNoisyZshenv(t *testing.T) {
+	t.Parallel()
+	probe := fdProbeLines + `printf '%s env=%s fd3=%s fd1=%s\n' "$1" "${EVAL_FROM_ZSHENV:-}" "$fd3" "$fd1" >> "$log/calls"` + "\n"
+	for _, tc := range []struct {
+		name    string
+		setup   string
+		wantEnv string
+	}{
+		{name: "noisy zshenv", setup: "printf 'echo MARK-zshenv-stdout\\necho MARK-zshenv-stderr >&2\\nexport EVAL_FROM_ZSHENV=loaded\\n' > \"$HOME/.zshenv\"\n", wantEnv: "loaded"},
+		{name: "no zshenv (control)", setup: "true\n", wantEnv: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, plan := offlineClaude(t, probe+signedIn, probe+goodResult, `"setup":"setup.sh",`)
+			w.writeFile("evals/setup.sh", tc.setup, 0o600)
+			res, trial := w.runBuiltIn(plan)
+			if res.exit != 0 || trial.Status != "completed" || trial.Findings[0].Outcome != "passed" {
+				t.Fatalf("exit %d, trial %+v", res.exit, trial)
+			}
+			r := decodeResult(t, res.stdout)
+			raw, err := os.ReadFile(filepath.Join(r.Folder, "attempts/1/harness-output"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(raw), "MARK-zshenv") || !strings.HasPrefix(string(raw), `{"type":"result"`) {
+				t.Errorf("harness-output polluted: %q", raw)
+			}
+			calls, err := os.ReadFile(filepath.Join(w.bin, "calls"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []string{
+				"auth env=" + tc.wantEnv + " fd3=closed fd1=open",
+				"-p env=" + tc.wantEnv + " fd3=closed fd1=open",
+			} {
+				if !strings.Contains(string(calls), want) {
+					t.Errorf("calls missing %q:\n%s", want, calls)
+				}
+			}
+		})
+	}
+}
