@@ -152,9 +152,17 @@ func TestNoisyZshenvStaysOutOfPiOutput(t *testing.T) {
 		s, _, planPath := offlinePi(t, piOfflineAuth, piOfflineModels, "echo MARK-harness-noise\n"+piOfflineStream)
 
 		res := s.runAnswering("y\n", "--json", "1", "run", planPath)
-		trial := decodeResult(t, res.stdout).onlyTrial(t)
+		r := decodeResult(t, res.stdout)
+		trial := r.onlyTrial(t)
 		if res.exit != 3 || trial.Status == "completed" || trial.Findings[0].Outcome != "inconclusive" {
 			t.Fatalf("harness stdout noise wasn't caught: exit %d, trial %+v", res.exit, trial)
+		}
+		raw, err := os.ReadFile(filepath.Join(r.Folder, "attempts/1/harness-output"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(raw), "MARK-harness-noise") {
+			t.Errorf("harness-output missing injected harness noise: %q", raw)
 		}
 	})
 }
@@ -225,8 +233,14 @@ func TestNoisyZshenvStaysOutOfCodexOutput(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(calls), "exec env= ") || !strings.Contains(string(calls), "fd3=closed") {
-			t.Errorf("unexpected control calls:\n%s", calls)
+		var sawExec bool
+		for line := range strings.SplitSeq(strings.TrimSpace(string(calls)), "\n") {
+			if strings.HasPrefix(line, "exec env= ") && strings.HasSuffix(line, " fd3=closed fd1=open fd2=open") {
+				sawExec = true
+			}
+		}
+		if !sawExec {
+			t.Errorf("unexpected control calls (expected exec line with empty env and fd3=closed):\n%s", calls)
 		}
 	})
 
@@ -343,6 +357,9 @@ echo '{"type":"result","is_error":false,"result":"Port Amsel","terminal_reason":
 				if tc.promptNoise == "" && !strings.HasPrefix(string(raw), `{"type":"system"`) {
 					t.Errorf("harness-output didn't start with stream JSON: %q", raw)
 				}
+				if tc.promptNoise != "" && !strings.Contains(string(raw), "MARK-harness-noise") {
+					t.Errorf("harness-output missing injected harness noise: %q", raw)
+				}
 				calls, err := os.ReadFile(filepath.Join(bin, "calls"))
 				if err != nil {
 					t.Fatal(err)
@@ -437,7 +454,7 @@ fi
 count=$((count + 1))
 echo "$count" > "$HOME/.zsh-count"
 if [ "$count" -le 2 ]; then
-  (echo "$count" >> ` + shellQuote(started) + `; sleep 0.4; touch ` + shellQuote(survived) + `; sleep 25) &
+  (fd3=closed; if (exec >&3) 2>/dev/null; then fd3=open; fi; echo "$count fd3=$fd3" >> ` + shellQuote(started) + `; sleep 0.4; touch ` + shellQuote(survived) + `; sleep 25) &
 fi
 echo MARK-zshenv-stdout
 echo MARK-zshenv-stderr >&2
@@ -458,8 +475,8 @@ EOF
 			t.Errorf("checks hung waiting on background process holding fd 3: took %s", took)
 		}
 		data, err := os.ReadFile(started)
-		if err != nil || strings.Count(string(data), "\n") != 2 {
-			t.Fatalf("background helper didn't start on both auth and list-models: %q, %v", data, err)
+		if err != nil || strings.Count(string(data), "fd3=open\n") != 2 {
+			t.Fatalf("background helper didn't start with fd3 open on both auth and list-models: %q, %v", data, err)
 		}
 		time.Sleep(600 * time.Millisecond)
 		if _, err := os.Stat(survived); !os.IsNotExist(err) {
@@ -476,7 +493,7 @@ EOF
 		setup := `cat <<'EOF' > "$HOME/.zshenv"
 if [ ! -f "$HOME/.zsh-spawned" ]; then
   : > "$HOME/.zsh-spawned"
-  (touch ` + shellQuote(started) + `; sleep 0.4; touch ` + shellQuote(survived) + `; sleep 25) &
+  (fd3=closed; if (exec >&3) 2>/dev/null; then fd3=open; fi; echo "fd3=$fd3" > ` + shellQuote(started) + `; sleep 0.4; touch ` + shellQuote(survived) + `; sleep 25) &
 fi
 echo MARK-zshenv-stdout
 echo "Not logged in" >&2
@@ -496,8 +513,9 @@ EOF
 		if took > 8*time.Second {
 			t.Errorf("codex login status hung waiting on background process holding fd 3: took %s", took)
 		}
-		if _, err := os.Stat(started); err != nil {
-			t.Fatalf("background helper didn't start: %v", err)
+		data, err := os.ReadFile(started)
+		if err != nil || strings.TrimSpace(string(data)) != "fd3=open" {
+			t.Fatalf("background helper didn't start with fd3 open: %q, %v", data, err)
 		}
 		time.Sleep(600 * time.Millisecond)
 		if _, err := os.Stat(survived); !os.IsNotExist(err) {
@@ -527,7 +545,7 @@ esac
 		setup := `cat <<'EOF' > "$HOME/.zshenv"
 if [ ! -f "$HOME/.zsh-spawned" ]; then
   : > "$HOME/.zsh-spawned"
-  (touch ` + shellQuote(started) + `; sleep 0.4; touch ` + shellQuote(survived) + `; sleep 25) &
+  (fd3=closed; if (exec >&3) 2>/dev/null; then fd3=open; fi; echo "fd3=$fd3" > ` + shellQuote(started) + `; sleep 0.4; touch ` + shellQuote(survived) + `; sleep 25) &
 fi
 echo MARK-zshenv-stdout
 echo MARK-zshenv-stderr >&2
@@ -547,12 +565,33 @@ EOF
 		if took > 8*time.Second {
 			t.Errorf("claude auth status hung waiting on background process holding fd 3: took %s", took)
 		}
-		if _, err := os.Stat(started); err != nil {
-			t.Fatalf("background helper didn't start: %v", err)
+		data, err := os.ReadFile(started)
+		if err != nil || strings.TrimSpace(string(data)) != "fd3=open" {
+			t.Fatalf("background helper didn't start with fd3 open: %q, %v", data, err)
 		}
 		time.Sleep(600 * time.Millisecond)
 		if _, err := os.Stat(survived); !os.IsNotExist(err) {
 			t.Errorf("background process from .zshenv survived process-group cleanup: %v", err)
+		}
+	})
+
+	t.Run("sleeper creates sentinel without teardown (control)", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		started := filepath.Join(s.dir, "bg-started")
+		survived := filepath.Join(s.dir, "bg-survived")
+		s.writeHome(".zshenv", `(fd3=closed; if (exec >&3) 2>/dev/null; then fd3=open; fi; echo "fd3=$fd3" > `+shellQuote(started)+`; sleep 0.4; touch `+shellQuote(survived)+`) &`+"\n")
+		res := s.runProgram("/bin/sh", "-c", `exec 3>/dev/null; /bin/zsh -c 'exec "$@" 1>&3 3>&-' launch /usr/bin/true`)
+		if res.exit != 0 {
+			t.Fatalf("control zsh exit %d: %s", res.exit, res.stderr)
+		}
+		time.Sleep(600 * time.Millisecond)
+		data, err := os.ReadFile(started)
+		if err != nil || strings.TrimSpace(string(data)) != "fd3=open" {
+			t.Fatalf("control helper didn't start with fd3 open: %q, %v", data, err)
+		}
+		if _, err := os.Stat(survived); err != nil {
+			t.Fatalf("control sleeper didn't create sentinel without teardown, so its absence under EvalSpan proves nothing: %v", err)
 		}
 	})
 }
@@ -567,8 +606,20 @@ func TestCapturedCheckEndlessOutputIsCappedOffline(t *testing.T) {
 		begin := time.Now()
 		env, res := s.runJSON("preview", planPath)
 		expectError(t, env, res, 5, "harness_signed_out")
+		if !strings.Contains(env.Error.Message, "printed more than") {
+			t.Errorf("error message doesn't name the output cap: %q", env.Error.Message)
+		}
 		if took := time.Since(begin); took > 10*time.Second {
 			t.Errorf("pi auth check endless output took %s", took)
+		}
+	})
+
+	t.Run("pi stdout status under cap (control)", func(t *testing.T) {
+		t.Parallel()
+		s, _, planPath := offlinePi(t, piOfflineAuth, piOfflineModels, piOfflineStream)
+		env, res := s.runJSON("preview", planPath)
+		if res.exit != 0 || !env.OK {
+			t.Fatalf("control preview failed: exit %d\n%s", res.exit, res.stdout)
 		}
 	})
 
@@ -578,8 +629,20 @@ func TestCapturedCheckEndlessOutputIsCappedOffline(t *testing.T) {
 		begin := time.Now()
 		env, res := w.runJSON("preview", planPath)
 		expectError(t, env, res, 5, "harness_signed_out")
+		if !strings.Contains(env.Error.Message, "printed more than") {
+			t.Errorf("error message doesn't name the output cap: %q", env.Error.Message)
+		}
 		if took := time.Since(begin); took > 10*time.Second {
 			t.Errorf("codex login status endless output took %s", took)
+		}
+	})
+
+	t.Run("codex stderr status under cap (control)", func(t *testing.T) {
+		t.Parallel()
+		w, planPath := offlineCodex(t, codexSignedInStatus, "")
+		env, res := w.runJSON("preview", planPath)
+		if res.exit != 0 || !env.OK {
+			t.Fatalf("control preview failed: exit %d\n%s", res.exit, res.stdout)
 		}
 	})
 }
