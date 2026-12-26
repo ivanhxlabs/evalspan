@@ -742,11 +742,13 @@ echo '{"type":"turn.completed","usage":{"input_tokens":5,"output_tokens":3}}'
 }
 
 func TestAdapterExecReportsProbeCleanupFailure(t *testing.T) {
+	t.Parallel()
 	if os.Geteuid() == 0 {
 		t.Skip("root can remove read-only directories")
 	}
 	for _, lock := range []bool{false, true} {
 		t.Run("locked-"+strconv.FormatBool(lock), func(t *testing.T) {
+			t.Parallel()
 			s := newSandbox(t)
 			s.env["TMPDIR"] = neutralTemp(t)
 			s.env["PATH"] = filepath.Join(s.dir, "bin") + ":/usr/bin:/bin"

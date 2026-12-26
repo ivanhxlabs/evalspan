@@ -7,8 +7,10 @@ import (
 )
 
 func TestAdapterCheckRefreshRequiresHarnessOverlap(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ gate, want string }{{"probe", "failed"}, {"trial", "passed"}} {
 		t.Run(tc.gate, func(t *testing.T) {
+			t.Parallel()
 			s := newSandbox(t)
 			s.env["TMPDIR"] = neutralTemp(t)
 			s.env["PATH"] = filepath.Join(s.dir, "bin") + ":/usr/bin:/bin"
@@ -71,12 +73,14 @@ echo '{"type":"result","is_error":false,"result":"done","terminal_reason":"compl
 }
 
 func TestBuiltInCutoffRequiresLiveInterruption(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ name, line, tail, want string }{
 		{"live", `echo '{"type":"session","version":3,"id":"test","timestamp":"2025-01-01T00:00:00Z","cwd":"/tmp"}'`, "sleep 5", "passed"},
 		{"natural-exit", `echo '{"type":"session","version":3,"id":"test","timestamp":"2025-01-01T00:00:00Z","cwd":"/tmp"}'`, "exit 0", "failed"},
 		{"invalid-output", "echo '{invalid'", "sleep 5", "failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			s := newSandbox(t)
 			s.env["TMPDIR"] = neutralTemp(t)
 			s.env["PATH"] = filepath.Join(s.dir, "bin") + ":/usr/bin:/bin"

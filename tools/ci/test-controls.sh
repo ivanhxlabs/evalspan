@@ -476,7 +476,7 @@ if ! run_fake_hosted FAKE_NO_RACE=1 FAKE_EVENTS="$tmp/full-ok" "$fake_repo/tools
 	printf 'expected hosted full pass, got:\nstdout:\n%s\nstderr:\n%s\n' "$(cat "$tmp/hosted.out")" "$(cat "$tmp/hosted.err")" >&2
 	exit 1
 fi
-grep -Fq 'go test CGO=0 -count=1 -json ./...' "$fake_log"
+grep -Fq 'go test CGO=0 -count=1 -json -timeout=20m ./...' "$fake_log"
 grep -Fxq 'CI_COUNT 2' "$tmp/hosted.out"
 
 setup_fake_hosted local-absence-rejected

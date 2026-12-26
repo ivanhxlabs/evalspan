@@ -8,6 +8,7 @@ import (
 )
 
 func TestCodexReplayTelemetryLimits(t *testing.T) {
+	t.Parallel()
 	s := newSandbox(t)
 	raw := s.writeFile("raw/output.jsonl", threadStarted+"\n"+turnCompleted+"\n", 0600)
 	replay := func(paths ...string) (int, string, string) {

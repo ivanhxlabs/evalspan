@@ -54,6 +54,7 @@ func throughFakeService(t *testing.T, f *fakeService, connectTo, host string) in
 }
 
 func TestTheFakeServiceRejectsInvalidAndOversizedRequests(t *testing.T) {
+	t.Parallel()
 	f := startFakeService(t, t.TempDir())
 	pem, err := os.ReadFile(f.ca)
 	if err != nil {

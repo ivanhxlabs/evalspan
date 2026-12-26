@@ -7,8 +7,10 @@ import (
 )
 
 func TestScriptedHelperCannotEscapeWorkspace(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"../outside", "link", "helper.log"} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			s := newSandbox(t)
 			outside := filepath.Join(s.dir, "outside")
 			runs := passingCompatRuns()
@@ -65,6 +67,7 @@ esac
 }
 
 func TestAdapterCheckStopRejectsOneWrite(t *testing.T) {
+	t.Parallel()
 	s := newSandbox(t)
 	runs := passingCompatRuns()
 	r := runs["check:stop-with-helper"]
@@ -80,9 +83,21 @@ func TestAdapterCheckStopRejectsOneWrite(t *testing.T) {
 }
 
 func TestAdapterCheckStopRejectsExitedHelper(t *testing.T) {
-	s := newSandbox(t)
-	fixture := s.writeFile("fixture.json", buildCompatFixture(validDescribe, passingCompatRuns()), 0o600)
-	wrapper := s.writeFile("finite-helper", `#!/bin/sh
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		pre  string
+		post string
+	}{
+		{name: "exits-after-three"},
+		{name: "zero-byte-before-writes", pre: ": > helper.log"},
+		{name: "delayed-exit", post: "sleep 0.03 4>&-"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSandbox(t)
+			fixture := s.writeFile("fixture.json", buildCompatFixture(validDescribe, passingCompatRuns()), 0o600)
+			wrapper := s.writeFile("finite-helper", `#!/bin/sh
 if [ "$4" = describe ]; then exec "$1" --fixture "$2" describe; fi
 req=$(cat)
 case "$req" in
@@ -94,6 +109,7 @@ case "$req" in
   (
     cd "$ws" || exit 2
     exec 4>helper.live
+    `+tc.pre+`
     i=0
     while [ "$i" -lt 3 ] || [ -f "$3.continue" ]; do
       sleep 0.075 4>&-
@@ -101,22 +117,25 @@ case "$req" in
       printf . >&4
       i=$((i+1))
     done
+    cp "$ws/helper.log" "$3.tmp" && mv "$3.tmp" "$3"
+    `+tc.post+`
   ) || exit 2
-  cp "$ws/helper.log" "$3"
   while :; do sleep 0.1; done ;;
 *) printf '%s\n' "$req" | exec "$1" --fixture "$2" run ;;
 esac
 `, 0o700)
-	log := filepath.Join(s.dir, "finished")
-	if env, res := s.runJSON("adapter", "register", "replay", wrapper, scriptedAdapterBin, fixture, log); !env.OK || res.exit != 0 {
-		t.Fatalf("register: %s %s", res.stdout, res.stderr)
+			log := filepath.Join(s.dir, "finished")
+			if env, res := s.runJSON("adapter", "register", "replay", wrapper, scriptedAdapterBin, fixture, log); !env.OK || res.exit != 0 {
+				t.Fatalf("register: %s %s", res.stdout, res.stderr)
+			}
+			expectOnlyStopFailure(t, s)
+			if data, err := os.ReadFile(log); err != nil || string(data) != "tick\ntick\ntick\n" {
+				t.Fatalf("finished helper: %q, %v", data, err)
+			}
+			s.writeFile("finished.continue", "", 0o600)
+			expectScriptedCheckPass(t, s, "replay")
+		})
 	}
-	expectOnlyStopFailure(t, s)
-	if data, err := os.ReadFile(log); err != nil || string(data) != "tick\ntick\ntick\n" {
-		t.Fatalf("finished helper: %q, %v", data, err)
-	}
-	s.writeFile("finished.continue", "", 0o600)
-	expectScriptedCheckPass(t, s, "replay")
 }
 
 func expectOnlyStopFailure(t *testing.T, s *sandbox) {

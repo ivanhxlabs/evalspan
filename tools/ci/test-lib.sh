@@ -74,6 +74,7 @@ ci_run_go_test() {
 		set -- "$@" -short
 		;;
 	full)
+		set -- "$@" -timeout=20m
 		;;
 	race)
 		export CGO_ENABLED=1
