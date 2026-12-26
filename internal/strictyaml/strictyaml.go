@@ -67,15 +67,26 @@ func ToJSON(data []byte, allowEmpty bool) ([]byte, error) {
 		}
 		return nil, errors.New("no YAML document")
 	}
+	var realDocs []*ast.DocumentNode
 	for _, doc := range file.Docs {
 		if dir, ok := doc.Body.(*ast.DirectiveNode); ok {
+			if isYAMLVersionDirective(dir) {
+				continue
+			}
 			return nil, fmt.Errorf("unsafe YAML directive %q isn't allowed", strings.TrimSpace(dir.String()))
 		}
+		realDocs = append(realDocs, doc)
 	}
-	if len(file.Docs) > 1 {
+	if len(realDocs) == 0 {
+		if allowEmpty {
+			return nil, nil
+		}
+		return nil, errors.New("no YAML document")
+	}
+	if len(realDocs) > 1 {
 		return nil, errors.New("multiple YAML documents aren't supported")
 	}
-	body := file.Docs[0].Body
+	body := realDocs[0].Body
 	if body == nil {
 		if allowEmpty {
 			return nil, nil
@@ -97,6 +108,19 @@ func ToJSON(data []byte, allowEmpty bool) ([]byte, error) {
 		return nil, err
 	}
 	return bytes.TrimRight(buf.Bytes(), "\n"), nil
+}
+
+func isYAMLVersionDirective(dir *ast.DirectiveNode) bool {
+	if dir == nil {
+		return false
+	}
+	text := strings.TrimSpace(dir.String())
+	rest, ok := strings.CutPrefix(text, "%YAML")
+	if !ok {
+		return false
+	}
+	fields := strings.Fields(rest)
+	return len(fields) == 1 && (fields[0] == "1.1" || fields[0] == "1.2")
 }
 
 func isBlankOrComments(data []byte) bool {
@@ -122,15 +146,52 @@ func formatParseError(err error) error {
 }
 
 func checkDoubleQuotedSurrogates(src string) error {
+	lineStarts := []int{0}
+	for i := 0; i < len(src); i++ {
+		if src[i] == '\n' {
+			lineStarts = append(lineStarts, i+1)
+		}
+	}
 	for _, tk := range lexer.Tokenize(src) {
 		if tk.Type != token.DoubleQuoteType {
 			continue
 		}
-		if err := checkYAMLSurrogates(tk.Origin); err != nil {
+		raw := tk.Origin
+		if tk.Position != nil {
+			if extracted, ok := extractRawDoubleQuoted(src, lineStarts, tk.Position.Line, tk.Position.Column); ok {
+				raw = extracted
+			}
+		}
+		if err := checkYAMLSurrogates(raw); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func extractRawDoubleQuoted(src string, lineStarts []int, line, col int) (string, bool) {
+	if line < 1 || line > len(lineStarts) || col < 1 {
+		return "", false
+	}
+	idx := lineStarts[line-1]
+	for c := 1; c < col && idx < len(src); c++ {
+		_, size := utf8.DecodeRuneInString(src[idx:])
+		idx += size
+	}
+	if idx >= len(src) || src[idx] != '"' {
+		return "", false
+	}
+	start := idx + 1
+	for i := start; i < len(src); i++ {
+		if src[i] == '\\' {
+			i++
+			continue
+		}
+		if src[i] == '"' {
+			return src[start:i], true
+		}
+	}
+	return src[start:], true
 }
 
 func checkYAMLSurrogates(raw string) error {
@@ -141,8 +202,7 @@ func checkYAMLSurrogates(raw string) error {
 		switch raw[i+1] {
 		case 'u':
 			if i+6 > len(raw) {
-				i++
-				continue
+				return errors.New("truncated Unicode escape in YAML string")
 			}
 			unit, err := strconv.ParseUint(raw[i+2:i+6], 16, 16)
 			if err != nil {
@@ -161,18 +221,17 @@ func checkYAMLSurrogates(raw string) error {
 				i += 5
 			}
 		case 'U':
-			if i+10 <= len(raw) {
-				cp, err := strconv.ParseUint(raw[i+2:i+10], 16, 32)
-				if err != nil {
-					return fmt.Errorf("invalid Unicode escape in YAML string: %w", err)
-				}
-				if cp >= 0xd800 && cp <= 0xdfff {
-					return errors.New("unpaired UTF-16 surrogate in YAML string")
-				}
-				i += 9
-			} else {
-				i++
+			if i+10 > len(raw) {
+				return errors.New("truncated Unicode escape in YAML string")
 			}
+			cp, err := strconv.ParseUint(raw[i+2:i+10], 16, 32)
+			if err != nil {
+				return fmt.Errorf("invalid Unicode escape in YAML string: %w", err)
+			}
+			if cp >= 0xd800 && cp <= 0xdfff {
+				return errors.New("unpaired UTF-16 surrogate in YAML string")
+			}
+			i += 9
 		default:
 			i++
 		}
@@ -202,7 +261,7 @@ func (c *converter) convert(node ast.Node, depth int) (any, error) {
 	case *ast.DirectiveNode:
 		return nil, fmt.Errorf("unsafe YAML directive %q isn't allowed", strings.TrimSpace(n.String()))
 	case *ast.AnchorNode:
-		name := anchorName(n.Name)
+		name := nodeName(n.Name)
 		if name == "" {
 			return nil, errors.New("empty YAML anchor name")
 		}
@@ -215,7 +274,7 @@ func (c *converter) convert(node ast.Node, depth int) (any, error) {
 		delete(c.resolving, name)
 		return val, err
 	case *ast.AliasNode:
-		name := aliasName(n.Value)
+		name := nodeName(n.Value)
 		if name == "" {
 			return nil, errors.New("empty YAML alias name")
 		}
@@ -291,22 +350,11 @@ func (c *converter) convertTag(n *ast.TagNode, depth int) (any, error) {
 		if err != nil {
 			return nil, err
 		}
-		switch v := val.(type) {
-		case string:
-			return v, nil
-		case int64:
-			return strconv.FormatInt(v, 10), nil
-		case uint64:
-			return strconv.FormatUint(v, 10), nil
-		case float64:
-			return strconv.FormatFloat(v, 'f', -1, 64), nil
-		case bool:
-			return strconv.FormatBool(v), nil
-		case nil:
-			return "", nil
-		default:
-			return nil, fmt.Errorf("YAML tag %q cannot apply to a non-scalar value", tag)
+		s, ok := val.(string)
+		if !ok {
+			return nil, fmt.Errorf("YAML tag %q requires a string", tag)
 		}
+		return s, nil
 	case "!!int", "tag:yaml.org,2002:int":
 		val, err := c.convert(n.Value, depth+1)
 		if err != nil {
@@ -315,12 +363,6 @@ func (c *converter) convertTag(n *ast.TagNode, depth int) (any, error) {
 		switch v := val.(type) {
 		case int64, uint64:
 			return v, nil
-		case string:
-			parsed, err := strconv.ParseInt(v, 10, 64)
-			if err != nil {
-				return nil, fmt.Errorf("YAML tag %q value %q isn't an integer", tag, v)
-			}
-			return parsed, nil
 		default:
 			return nil, fmt.Errorf("YAML tag %q requires an integer", tag)
 		}
@@ -336,12 +378,6 @@ func (c *converter) convertTag(n *ast.TagNode, depth int) (any, error) {
 			return float64(v), nil
 		case uint64:
 			return float64(v), nil
-		case string:
-			parsed, err := strconv.ParseFloat(v, 64)
-			if err != nil || math.IsNaN(parsed) || math.IsInf(parsed, 0) {
-				return nil, fmt.Errorf("YAML tag %q value %q isn't a finite number", tag, v)
-			}
-			return parsed, nil
 		default:
 			return nil, fmt.Errorf("YAML tag %q requires a number", tag)
 		}
@@ -374,6 +410,13 @@ func (c *converter) convertTag(n *ast.TagNode, depth int) (any, error) {
 		}
 		return val, nil
 	case "!!null", "tag:yaml.org,2002:null":
+		val, err := c.convert(n.Value, depth+1)
+		if err != nil {
+			return nil, err
+		}
+		if val != nil {
+			return nil, fmt.Errorf("YAML tag %q requires null", tag)
+		}
 		return nil, nil
 	default:
 		return nil, fmt.Errorf("unsafe YAML tag %q isn't allowed", tag)
@@ -383,7 +426,7 @@ func (c *converter) convertTag(n *ast.TagNode, depth int) (any, error) {
 func (c *converter) convertMapping(entries []*ast.MappingValueNode, depth int) (map[string]any, error) {
 	out := make(map[string]any, len(entries))
 	explicit := make(map[string]bool, len(entries))
-	var merges []ast.Node
+	var mergeNode ast.Node
 	sawMerge := false
 	for _, entry := range entries {
 		if entry == nil {
@@ -394,7 +437,7 @@ func (c *converter) convertMapping(entries []*ast.MappingValueNode, depth int) (
 				return nil, errors.New(`duplicate key "<<" in YAML mapping`)
 			}
 			sawMerge = true
-			merges = append(merges, entry.Value)
+			mergeNode = entry.Value
 			continue
 		}
 		keyVal, err := c.convert(entry.Key, depth+1)
@@ -415,8 +458,8 @@ func (c *converter) convertMapping(entries []*ast.MappingValueNode, depth int) (
 		}
 		out[key] = val
 	}
-	for _, mergeVal := range merges {
-		if err := c.applyMerge(out, explicit, mergeVal, depth+1); err != nil {
+	if sawMerge {
+		if err := c.applyMerge(out, explicit, mergeNode, depth+1); err != nil {
 			return nil, err
 		}
 	}
@@ -430,13 +473,7 @@ func (c *converter) applyMerge(out map[string]any, explicit map[string]bool, nod
 	}
 	switch v := val.(type) {
 	case map[string]any:
-		for k, mv := range v {
-			if !explicit[k] {
-				if _, exists := out[k]; !exists {
-					out[k] = mv
-				}
-			}
-		}
+		mergeMap(out, explicit, v)
 		return nil
 	case []any:
 		for _, item := range v {
@@ -444,17 +481,21 @@ func (c *converter) applyMerge(out map[string]any, explicit map[string]bool, nod
 			if !ok {
 				return errors.New(`YAML merge key "<<" sequence must contain only mappings`)
 			}
-			for k, mv := range m {
-				if !explicit[k] {
-					if _, exists := out[k]; !exists {
-						out[k] = mv
-					}
-				}
-			}
+			mergeMap(out, explicit, m)
 		}
 		return nil
 	default:
 		return errors.New(`YAML merge key "<<" requires a mapping or sequence of mappings`)
+	}
+}
+
+func mergeMap(out map[string]any, explicit map[string]bool, src map[string]any) {
+	for k, mv := range src {
+		if !explicit[k] {
+			if _, exists := out[k]; !exists {
+				out[k] = mv
+			}
+		}
 	}
 }
 
@@ -468,17 +509,7 @@ func isMergeKey(k ast.MapKeyNode) bool {
 	return k.IsMergeKey()
 }
 
-func anchorName(n ast.Node) string {
-	if n == nil {
-		return ""
-	}
-	if s, ok := n.(*ast.StringNode); ok {
-		return s.Value
-	}
-	return strings.TrimSpace(n.String())
-}
-
-func aliasName(n ast.Node) string {
+func nodeName(n ast.Node) string {
 	if n == nil {
 		return ""
 	}

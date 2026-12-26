@@ -588,6 +588,56 @@ graders:
 
 	expectReject("unpaired-surrogate", "schema_version: \"1.1\"\nname: bad-surrogate\nexecution:\n  prompt: \"\\uD800\"\ngraders:\n  - name: c\n    type: regex\n    pattern: hi\n", "", "surrogate")
 
+	expectReject("invalid-unicode-escape", "schema_version: \"1.1\"\nname: bad-esc\nexecution:\n  prompt: \"\\u12zz\"\ngraders:\n  - name: c\n    type: regex\n    pattern: hi\n", "", "unicode escape")
+
+	expectReject("unsafe-tag-under-null", `schema_version: "1.1"
+name: null-nested-tag
+description: !!null !evil foo
+execution:
+  prompt: hi
+graders:
+  - name: c
+    type: regex
+    pattern: hi
+`, "", "unsafe YAML tag")
+
+	expectReject("str-tag-coercion-num", `schema_version: !!str 1.1
+name: coerced-ver
+execution:
+  prompt: hi
+graders:
+  - name: c
+    type: regex
+    pattern: hi
+`, "", "requires a string")
+
+	expectReject("str-tag-coercion-null", `schema_version: "1.1"
+name: coerced-null
+description: !!str null
+execution:
+  prompt: hi
+graders:
+  - name: c
+    type: regex
+    pattern: hi
+`, "", "requires a string")
+
+	s.writeFile("yaml-directive/case.yaml", `%YAML 1.2
+---
+schema_version: "1.1"
+name: yaml-ver-directive
+runs: 1
+execution:
+  prompt: Capital of Veloria?
+graders:
+  - name: names-capital
+    type: regex
+    pattern: Port Amsel
+`, 0o600)
+	if _, okRes := s.runJSON("preview", s.writePlan("yaml-dir.json", pluginEvalsPlan("yaml-directive/case.yaml"))); okRes.exit != 0 {
+		t.Fatalf("benign %%YAML 1.2 directive failed: exit %d\n%s%s", okRes.exit, okRes.stdout, okRes.stderr)
+	}
+
 	expectReject("dup-key-md", "", `---
 runs: 1
 runs: 2
