@@ -57,7 +57,7 @@ type rawCheck struct {
 	Match      *string         `json:"match" only:"regex"`
 	Target     json.RawMessage `json:"target" only:"regex"`
 	Weight     *float64        `json:"weight"`
-	Arm        json.RawMessage `json:"arm" built:"no"`
+	Arm        *string         `json:"arm"`
 	Actor      json.RawMessage `json:"actor" built:"no"`
 	Result     *string         `json:"result" only:"tool_used"`
 	Tool       *string         `json:"tool" only:"tool_used"`
@@ -74,18 +74,39 @@ type rawCheck struct {
 
 var checkTypes = []string{"regex", "tool_used", "tool_order", "file_exists", "llm"}
 
+type CaseBlocker struct {
+	Field  string `json:"field"`
+	Reason string `json:"reason"`
+}
+
 type Case struct {
-	Suite    string            `json:"suite"`
-	ID       int64             `json:"id"`
-	Name     string            `json:"name,omitempty"`
-	Prompt   string            `json:"prompt"`
-	Runs     int               `json:"runs"`
-	RunsSet  bool              `json:"-"`
-	Inputs   []Input           `json:"inputs"`
-	Setup    *Setup            `json:"setup"`
-	Env      map[string]string `json:"-"`
-	EnvNames []string          `json:"env"`
-	Checks   []check.Check     `json:"checks"`
+	Suite              string            `json:"suite"`
+	ID                 int64             `json:"id"`
+	Key                string            `json:"key,omitempty"`
+	Name               string            `json:"name,omitempty"`
+	Description        string            `json:"description,omitempty"`
+	ExpectedOutcome    string            `json:"expectedOutcome,omitempty"`
+	Tags               []string          `json:"tags,omitempty"`
+	Prompt             string            `json:"prompt"`
+	PinnedModel        string            `json:"pinnedModel,omitempty"`
+	Runs               int               `json:"runs"`
+	RunsSet            bool              `json:"-"`
+	MaxTurns           *int              `json:"maxTurns,omitempty"`
+	MaxTurnsSet        bool              `json:"-"`
+	TimeoutSeconds     *int              `json:"timeoutSeconds,omitempty"`
+	TimeoutSet         bool              `json:"-"`
+	Plugins            []string          `json:"plugins,omitempty"`
+	AllowedTools       *[]string         `json:"allowedTools,omitempty"`
+	DisallowedTools    []string          `json:"disallowedTools,omitempty"`
+	AppendSystemPrompt string            `json:"appendSystemPrompt,omitempty"`
+	AddDirs            []string          `json:"addDirs,omitempty"`
+	HistoryFile        string            `json:"historyFile,omitempty"`
+	Blockers           []CaseBlocker     `json:"-"`
+	Inputs             []Input           `json:"inputs"`
+	Setup              *Setup            `json:"setup"`
+	Env                map[string]string `json:"-"`
+	EnvNames           []string          `json:"env"`
+	Checks             []check.Check     `json:"checks"`
 }
 
 const SetupLimit = 120 * time.Second
@@ -144,7 +165,12 @@ func unchanged(before, now os.FileInfo) bool {
 
 var envName = regexp.MustCompile(`^EVAL_[A-Z0-9_]*$`)
 
-func (c Case) Ref() string { return c.Suite + ":" + strconv.FormatInt(c.ID, 10) }
+func (c Case) Ref() string {
+	if c.Key != "" {
+		return c.Suite + ":" + c.Key
+	}
+	return c.Suite + ":" + strconv.FormatInt(c.ID, 10)
+}
 
 func readSuite(alias, where, dir string, data []byte) ([]Case, error) {
 	fail := func(format string, args ...any) ([]Case, error) {
@@ -237,7 +263,7 @@ func readSuite(alias, where, dir string, data []byte) ([]Case, error) {
 		}
 		names := map[string]bool{}
 		for j, rc := range *nc.Checks {
-			chk, err := readCheck(rc, fmt.Sprintf("%s, check %d", at, j+1))
+			chk, err := readCheck(rc, fmt.Sprintf("%s, check %d", at, j+1), true)
 			if err != nil {
 				var e *Error
 				if errors.As(err, &e) {
@@ -257,7 +283,7 @@ func readSuite(alias, where, dir string, data []byte) ([]Case, error) {
 	return cases, nil
 }
 
-func readCheck(rc rawCheck, at string) (check.Check, error) {
+func readCheck(rc rawCheck, at string, allowResult bool) (check.Check, error) {
 	fail := func(format string, args ...any) (check.Check, error) {
 		return nil, &Error{Code: "case_invalid", Message: at + ": " + fmt.Sprintf(format, args...)}
 	}
@@ -309,6 +335,13 @@ func readCheck(rc rawCheck, at string) (check.Check, error) {
 		}
 		weight = *rc.Weight
 	}
+	arm := ""
+	if rc.Arm != nil {
+		if !check.ValidArm(*rc.Arm) {
+			return fail("unknown arm %q; use %s", *rc.Arm, strings.Join(check.Arms, " or "))
+		}
+		arm = *rc.Arm
+	}
 	switch typ {
 	case "file_exists":
 		if rc.Path == nil {
@@ -318,7 +351,7 @@ func readCheck(rc rawCheck, at string) (check.Check, error) {
 		if rc.Exists != nil {
 			exists = *rc.Exists
 		}
-		f, err := check.NewFileExists(*rc.Name, category, weight, *rc.Path, exists)
+		f, err := check.NewFileExists(*rc.Name, category, weight, arm, *rc.Path, exists)
 		if err != nil {
 			return fail("%v", err)
 		}
@@ -335,6 +368,7 @@ func readCheck(rc rawCheck, at string) (check.Check, error) {
 			Name:       *rc.Name,
 			Category:   category,
 			Weight:     weight,
+			Arm:        arm,
 			Tool:       *rc.Tool,
 			InputMatch: rc.InputMatch,
 			Min:        minCount,
@@ -352,15 +386,15 @@ func readCheck(rc rawCheck, at string) (check.Check, error) {
 		if rc.After == nil {
 			return fail(`needs an "after"`)
 		}
-		before, err := parseToolEndpoint(rc.Before, "before")
+		before, err := parseToolEndpoint(rc.Before, "before", allowResult)
 		if err != nil {
 			return fail("%v", err)
 		}
-		after, err := parseToolEndpoint(rc.After, "after")
+		after, err := parseToolEndpoint(rc.After, "after", allowResult)
 		if err != nil {
 			return fail("%v", err)
 		}
-		return check.NewToolOrder(*rc.Name, category, weight, before, after), nil
+		return check.NewToolOrder(*rc.Name, category, weight, arm, before, after), nil
 	}
 	var target check.Target
 	if rc.Target != nil {
@@ -407,32 +441,31 @@ func readCheck(rc rawCheck, at string) (check.Check, error) {
 	if rc.Match != nil {
 		match = *rc.Match
 	}
-	r, err := check.NewRegex(check.RegexOptions{Name: *rc.Name, Category: category, Weight: weight, Pattern: *rc.Pattern, Flags: flags, Match: match, Target: target})
+	r, err := check.NewRegex(check.RegexOptions{Name: *rc.Name, Category: category, Weight: weight, Arm: arm, Pattern: *rc.Pattern, Flags: flags, Match: match, Target: target})
 	if err != nil {
 		return fail("%v", err)
 	}
 	return r, nil
 }
 
-func parseToolEndpoint(raw json.RawMessage, field string) (check.ToolMatcher, error) {
+func parseToolEndpoint(raw json.RawMessage, field string, allowResult bool) (check.ToolMatcher, error) {
 	if string(raw) == "null" {
 		return check.ToolMatcher{}, fmt.Errorf(`%q must be a tool name or an object, not null`, field)
-	}
-	var name string
-	if err := strictjson.Decode(raw, &name); err == nil {
-		m, err := check.NewToolMatcher(name, nil, nil)
-		if err != nil {
-			return check.ToolMatcher{}, fmt.Errorf("%s: %w", field, err)
-		}
-		return m, nil
 	}
 	var obj struct {
 		Tool       *string `json:"tool"`
 		InputMatch *string `json:"input_match"`
 		Result     *string `json:"result"`
 	}
-	if err := strictjson.Decode(raw, &obj); err != nil {
+	if raw[0] == '"' {
+		if err := strictjson.Decode(raw, &obj.Tool); err != nil {
+			return check.ToolMatcher{}, fmt.Errorf("%s: %w", field, err)
+		}
+	} else if err := strictjson.Decode(raw, &obj); err != nil {
 		return check.ToolMatcher{}, fmt.Errorf("%s: %w", field, err)
+	}
+	if !allowResult && obj.Result != nil {
+		return check.ToolMatcher{}, fmt.Errorf(`%s: unknown field "result" in plugin-evals endpoint`, field)
 	}
 	if obj.Tool == nil {
 		return check.ToolMatcher{}, fmt.Errorf(`%s needs a "tool"`, field)
@@ -479,7 +512,7 @@ func within(dir, entry string) (string, error) {
 	real, err := filepath.EvalSymlinks(full)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return "", fmt.Errorf("%q doesn't exist", entry)
+			return "", fmt.Errorf("%q: %w", entry, os.ErrNotExist)
 		}
 		return "", fmt.Errorf("%q can't be read: %w", entry, err)
 	}

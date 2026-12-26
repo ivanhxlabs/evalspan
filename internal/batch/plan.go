@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/ivanhxlabs/evalspan/internal/check"
 	"github.com/ivanhxlabs/evalspan/internal/home"
 	"github.com/ivanhxlabs/evalspan/internal/plan"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
@@ -18,6 +19,7 @@ import (
 
 type savedPlan struct {
 	checks       map[string]map[string]savedCheck
+	pinnedModels map[string]string
 	suites       []SuitePlan
 	suitePlanned map[string]int
 	totalTrials  int
@@ -40,11 +42,12 @@ type savedSuite struct {
 }
 
 type savedTarget struct {
-	Name    string                 `json:"name"`
-	Adapter string                 `json:"adapter"`
-	Model   string                 `json:"model"`
-	Effort  string                 `json:"effort" added:"122"`
-	Sources map[string]plan.Source `json:"sources" added:"131"`
+	Name      string                 `json:"name"`
+	Adapter   string                 `json:"adapter"`
+	Model     string                 `json:"model"`
+	Effort    string                 `json:"effort" added:"122"`
+	TurnLimit *string                `json:"turnLimit,omitempty" added:"132" nullable:"no"`
+	Sources   map[string]plan.Source `json:"sources" added:"131"`
 }
 
 type savedInput struct {
@@ -62,18 +65,34 @@ type savedSetup struct {
 }
 
 type savedCase struct {
-	Suite    string          `json:"suite"`
-	ID       int64           `json:"id"`
-	Name     string          `json:"name,omitempty"`
-	Prompt   string          `json:"prompt"`
-	Runs     int             `json:"runs"`
-	Inputs   []savedInput    `json:"inputs" added:"129"`
-	Setup    json.RawMessage `json:"setup" added:"129"`
-	EnvNames *[]string       `json:"env" added:"122"`
-	Checks   []savedCheck    `json:"checks"`
+	Suite              string          `json:"suite"`
+	ID                 int64           `json:"id"`
+	Key                string          `json:"key,omitempty" added:"132"`
+	Name               string          `json:"name,omitempty"`
+	Description        string          `json:"description,omitempty" added:"132"`
+	ExpectedOutcome    string          `json:"expectedOutcome,omitempty" added:"132"`
+	Tags               []string        `json:"tags,omitempty" added:"132"`
+	Prompt             string          `json:"prompt"`
+	PinnedModel        string          `json:"pinnedModel,omitempty" added:"132"`
+	Runs               int             `json:"runs"`
+	MaxTurns           *int            `json:"maxTurns,omitempty" added:"132" nullable:"no"`
+	TimeoutSeconds     *int            `json:"timeoutSeconds,omitempty" added:"132" nullable:"no"`
+	Plugins            []string        `json:"plugins,omitempty" added:"132"`
+	AllowedTools       *[]string       `json:"allowedTools,omitempty" added:"132" nullable:"no"`
+	DisallowedTools    []string        `json:"disallowedTools,omitempty" added:"132"`
+	AppendSystemPrompt string          `json:"appendSystemPrompt,omitempty" added:"132"`
+	AddDirs            []string        `json:"addDirs,omitempty" added:"132"`
+	HistoryFile        string          `json:"historyFile,omitempty" added:"132"`
+	Inputs             []savedInput    `json:"inputs" added:"129"`
+	Setup              json.RawMessage `json:"setup" added:"129"`
+	EnvNames           *[]string       `json:"env" added:"122"`
+	Checks             []savedCheck    `json:"checks"`
 }
 
 func (c savedCase) ref() string {
+	if c.Key != "" {
+		return c.Suite + ":" + c.Key
+	}
 	return c.Suite + ":" + strconv.FormatInt(c.ID, 10)
 }
 
@@ -111,6 +130,11 @@ func readSavedPlan(folder *home.Folder) (*savedPlan, error) {
 	if len(saved.Targets) == 0 {
 		return nil, errors.New(`saved plan "targets" must not be empty`)
 	}
+	for _, target := range saved.Targets {
+		if target.TurnLimit != nil && *target.TurnLimit != "use-time-limit" {
+			return nil, fmt.Errorf("saved plan target %q has invalid turnLimit", target.Name)
+		}
+	}
 	if len(saved.Cases) == 0 {
 		return nil, errors.New(`saved plan "cases" must not be empty`)
 	}
@@ -128,6 +152,7 @@ func readSavedPlan(folder *home.Folder) (*savedPlan, error) {
 		foldedSuites[folded] = true
 	}
 	cases := make(map[string]map[string]savedCheck, len(saved.Cases))
+	pinnedModels := make(map[string]string, len(saved.Cases))
 	suitePlanned := make(map[string]int, len(saved.Suites))
 	totalTrials := 0
 	for _, c := range saved.Cases {
@@ -144,6 +169,15 @@ func readSavedPlan(folder *home.Folder) (*savedPlan, error) {
 		if c.Runs < 1 {
 			return nil, fmt.Errorf("saved plan case %q has invalid runs %d", ref, c.Runs)
 		}
+		if c.PinnedModel != "" && strings.TrimSpace(c.PinnedModel) == "" {
+			return nil, fmt.Errorf("saved plan case %q has blank pinnedModel", ref)
+		}
+		if c.MaxTurns != nil && *c.MaxTurns < 1 {
+			return nil, fmt.Errorf("saved plan case %q has invalid maxTurns %d", ref, *c.MaxTurns)
+		}
+		if c.TimeoutSeconds != nil && (*c.TimeoutSeconds < 1 || *c.TimeoutSeconds > plan.MaxTimeoutSeconds) {
+			return nil, fmt.Errorf("saved plan case %q has invalid timeoutSeconds %d", ref, *c.TimeoutSeconds)
+		}
 		trials := c.Runs
 		if saved.Trials != nil {
 			trials = *saved.Trials
@@ -158,9 +192,13 @@ func readSavedPlan(folder *home.Folder) (*savedPlan, error) {
 			if _, ok := checks[ch.Name]; ok {
 				return nil, fmt.Errorf("saved plan case %q has duplicate check %q", ref, ch.Name)
 			}
+			if ch.Arm != "" && !check.ValidArm(ch.Arm) {
+				return nil, fmt.Errorf("saved plan case %q check %q has invalid arm %q", ref, ch.Name, ch.Arm)
+			}
 			checks[ch.Name] = ch
 		}
 		cases[ref] = checks
+		pinnedModels[ref] = c.PinnedModel
 	}
 	emptySuite := ""
 	for _, s := range saved.Suites {
@@ -175,6 +213,7 @@ func readSavedPlan(folder *home.Folder) (*savedPlan, error) {
 	}
 	return &savedPlan{
 		checks:       cases,
+		pinnedModels: pinnedModels,
 		suites:       suites,
 		suitePlanned: suitePlanned,
 		totalTrials:  totalTrials,

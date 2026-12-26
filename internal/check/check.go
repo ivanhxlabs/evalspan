@@ -42,6 +42,10 @@ var Categories = []string{"correctness", "activation", "adherence", "authorizati
 
 func ValidCategory(c string) bool { return slices.Contains(Categories, c) }
 
+var Arms = []string{"with-only", "both"}
+
+func ValidArm(a string) bool { return slices.Contains(Arms, a) }
+
 func ValidWeight(w float64) bool {
 	return !math.IsNaN(w) && !math.IsInf(w, 0) && w >= MinWeight && w <= MaxWeight
 }
@@ -58,6 +62,7 @@ type Base struct {
 	Type     string  `json:"type"`
 	Category string  `json:"category"`
 	Weight   float64 `json:"weight"`
+	Arm      string  `json:"arm,omitempty"`
 	Expected string  `json:"expected"`
 }
 

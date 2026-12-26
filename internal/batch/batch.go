@@ -92,6 +92,13 @@ func Begin(h *home.Folder, p *plan.Plan, getenv func(string) string) (*Owner, er
 	}
 	defer func() { _ = cases.Close() }()
 	for _, s := range p.Suites {
+		if s.Format == "plugin-evals" {
+			if err := writeSuiteSources(cases, s.Alias, s.SourceFiles); err != nil {
+				o.Close()
+				return nil, err
+			}
+			continue
+		}
 		if err := cases.WriteFile(s.Alias+".json", s.Source); err != nil {
 			o.Close()
 			return nil, err
@@ -106,6 +113,62 @@ func Begin(h *home.Folder, p *plan.Plan, getenv func(string) string) (*Owner, er
 		return nil, err
 	}
 	return o, nil
+}
+
+func writeSuiteSources(cases *home.Folder, alias string, sources []plan.SuiteSource) error {
+	root, err := cases.Sub(alias, home.CreateNew)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	created := map[string]bool{}
+	for _, src := range sources {
+		parts := strings.Split(src.Path, "/")
+		cur := root
+		var opened []*home.Folder
+		for _, dir := range parts[:len(parts)-1] {
+			mode := home.CreateNew
+			if created[cur.Path(dir)] {
+				mode = home.OpenExisting
+			}
+			sub, err := cur.Sub(dir, mode)
+			if err != nil {
+				closeFolders(opened)
+				return fmt.Errorf("archiving suite %q source %q: %w", alias, src.Path, err)
+			}
+			created[cur.Path(dir)] = true
+			opened = append(opened, sub)
+			cur = sub
+		}
+		err := writeNewSource(cur, parts[len(parts)-1], src.Data)
+		closeFolders(opened)
+		if err != nil {
+			return fmt.Errorf("archiving suite %q source %q: %w", alias, src.Path, err)
+		}
+	}
+	return nil
+}
+
+func writeNewSource(dir *home.Folder, name string, data []byte) error {
+	file, err := dir.CreateFile(name)
+	if err != nil {
+		return err
+	}
+	if _, err := file.Write(data); err != nil {
+		_ = file.Close()
+		return err
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		return err
+	}
+	return file.Close()
+}
+
+func closeFolders(folders []*home.Folder) {
+	for i := len(folders) - 1; i >= 0; i-- {
+		_ = folders[i].Close()
+	}
 }
 
 func (o *Owner) Close() {

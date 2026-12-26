@@ -291,31 +291,35 @@ type Evaluation struct {
 	Trials              []Trial            `json:"trials"`
 }
 
+const PinnedModelDifferentNote = "a run on another model doesn't reproduce a failure specific to the pinned model"
+
 type Trial struct {
-	Asked         string         `json:"asked"`
-	Case          string         `json:"case"`
-	CaseName      string         `json:"caseName,omitempty"`
-	Trial         int            `json:"trial"`
-	Setup         int            `json:"setup"`
-	Attempt       *int           `json:"attempt"`
-	Status        TrialStatus    `json:"status"`
-	AdapterFailed bool           `json:"adapterFailed,omitempty"`
-	Problem       string         `json:"problem,omitempty"`
-	Answer        *string        `json:"answer"`
-	ReportedModel *string        `json:"reportedModel"`
-	ModelStatus   *ModelStatus   `json:"modelStatus" group:"summary"`
-	Effort        *string        `json:"effort" added:"122"`
-	EffortSource  *string        `json:"effortSource" added:"122"`
-	DeniedReads   *[]string      `json:"deniedReads" added:"125"`
-	Usage         *events.Usage  `json:"usage" added:"122"`
-	CostUnknown   *string        `json:"costUnknown" added:"122"`
-	Events        map[string]int `json:"events"`
-	Created       *[]string      `json:"created"`
-	Deleted       *[]string      `json:"deleted"`
-	NotSaved      *[]string      `json:"notSaved"`
-	InvokedSkills *[]string      `json:"invokedSkills" added:"139"`
-	Refusals      *[]Refusal     `json:"refusals" added:"139"`
-	Findings      []Finding      `json:"findings"`
+	Asked           string         `json:"asked"`
+	Case            string         `json:"case"`
+	CaseName        string         `json:"caseName,omitempty"`
+	Trial           int            `json:"trial"`
+	Setup           int            `json:"setup"`
+	Attempt         *int           `json:"attempt"`
+	Status          TrialStatus    `json:"status"`
+	AdapterFailed   bool           `json:"adapterFailed,omitempty"`
+	Problem         string         `json:"problem,omitempty"`
+	Answer          *string        `json:"answer"`
+	ReportedModel   *string        `json:"reportedModel"`
+	ModelStatus     *ModelStatus   `json:"modelStatus" group:"summary"`
+	PinnedModel     *string        `json:"pinnedModel,omitempty" added:"132" nullable:"no"`
+	PinnedModelNote string         `json:"pinnedModelNote,omitempty" added:"132"`
+	Effort          *string        `json:"effort" added:"122"`
+	EffortSource    *string        `json:"effortSource" added:"122"`
+	DeniedReads     *[]string      `json:"deniedReads" added:"125"`
+	Usage           *events.Usage  `json:"usage" added:"122"`
+	CostUnknown     *string        `json:"costUnknown" added:"122"`
+	Events          map[string]int `json:"events"`
+	Created         *[]string      `json:"created"`
+	Deleted         *[]string      `json:"deleted"`
+	NotSaved        *[]string      `json:"notSaved"`
+	InvokedSkills   *[]string      `json:"invokedSkills" added:"139"`
+	Refusals        *[]Refusal     `json:"refusals" added:"139"`
+	Findings        []Finding      `json:"findings"`
 }
 
 type Refusal struct {
@@ -342,6 +346,7 @@ type Finding struct {
 	Type          string                    `json:"type"`
 	Category      string                    `json:"category"`
 	Weight        *float64                  `json:"weight" group:"summary" nullable:"no"`
+	Arm           string                    `json:"arm,omitempty" added:"132"`
 	Activation    *check.ActivationPolarity `json:"activation" group:"summary"`
 	Reads         check.Capability          `json:"reads"`
 	Outcome       check.Outcome             `json:"outcome"`
@@ -721,6 +726,37 @@ func (r *Result) validate(id string, folder *home.Folder) error {
 				return fmt.Errorf("inconsistent modelStatus at trial %d", recorded)
 			}
 			t.ModelStatus = wantModelStatus
+			if t.PinnedModel != nil {
+				if strings.TrimSpace(*t.PinnedModel) == "" {
+					return fmt.Errorf("blank pinnedModel at trial %d", recorded)
+				}
+				if *t.PinnedModel == e.Model {
+					if t.PinnedModelNote != "" {
+						return fmt.Errorf("unexpected pinnedModelNote when pinned model matches target at trial %d", recorded)
+					}
+				} else if t.PinnedModelNote != PinnedModelDifferentNote {
+					return fmt.Errorf("missing or invalid pinnedModelNote when pinned model differs from target at trial %d", recorded)
+				}
+			} else if t.PinnedModelNote != "" {
+				return fmt.Errorf("unexpected pinnedModelNote without pinnedModel at trial %d", recorded)
+			}
+			sp, err := loadPlan()
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+			if sp != nil {
+				wantPinned, ok := sp.pinnedModels[t.Case]
+				if !ok {
+					return fmt.Errorf("case %q at trial %d is not in the saved plan", t.Case, recorded)
+				}
+				gotPinned := ""
+				if t.PinnedModel != nil {
+					gotPinned = *t.PinnedModel
+				}
+				if gotPinned != wantPinned {
+					return fmt.Errorf("pinnedModel %q at trial %d does not match saved plan %q", gotPinned, recorded, wantPinned)
+				}
+			}
 			if (t.Created == nil) != (t.Deleted == nil) || (t.Created == nil) != (t.NotSaved == nil) {
 				return fmt.Errorf("created, deleted and notSaved must all be lists or all be null at trial %d", recorded)
 			}
@@ -760,6 +796,18 @@ func (r *Result) validate(id string, folder *home.Folder) error {
 				}
 				if f.Weight != nil && !check.ValidWeight(*f.Weight) {
 					return fmt.Errorf("invalid check weight at trial %d", recorded)
+				}
+				if f.Arm != "" && !check.ValidArm(f.Arm) {
+					return fmt.Errorf("invalid check arm %q at trial %d", f.Arm, recorded)
+				}
+				if sp != nil {
+					savedCh, ok := sp.checks[t.Case][f.Check]
+					if !ok {
+						return fmt.Errorf("check %q at trial %d is not in the saved plan for case %q", f.Check, recorded, t.Case)
+					}
+					if f.Arm != savedCh.Arm {
+						return fmt.Errorf("check %q arm %q at trial %d does not match saved plan %q", f.Check, f.Arm, recorded, savedCh.Arm)
+					}
 				}
 				if f.Activation != nil && (f.Type != "tool_used" || f.Category != "activation") {
 					return fmt.Errorf("invalid activation polarity at trial %d", recorded)

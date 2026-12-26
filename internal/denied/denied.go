@@ -51,12 +51,30 @@ func Paths(p *plan.Plan, getenv func(string) string) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		folder := filepath.Dir(file)
-		if within(realHome, folder) {
-			folder = file
-		}
-		if err := add(folder); err != nil {
+		info, err := os.Lstat(file)
+		if err != nil {
 			return nil, err
+		}
+		folder := file
+		sources := p.SuiteExtraPaths(suitePath)
+		if !info.IsDir() {
+			folder = filepath.Dir(file)
+			if len(sources) > 0 {
+				folder, err = home.RealPath(filepath.Dir(suitePath))
+				if err != nil {
+					return nil, err
+				}
+			}
+		}
+		if !within(realHome, folder) {
+			sources = []string{folder}
+		} else if len(sources) == 0 {
+			sources = []string{file}
+		}
+		for _, source := range sources {
+			if err := add(source); err != nil {
+				return nil, err
+			}
 		}
 	}
 	for _, f := range p.PrivateFiles {

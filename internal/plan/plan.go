@@ -60,7 +60,7 @@ type policyEntry struct {
 type suiteEntry struct {
 	Format       *string            `json:"format"`
 	File         *string            `json:"file"`
-	Cases        *[]int64           `json:"cases"`
+	Cases        json.RawMessage    `json:"cases"`
 	Destinations *map[string]string `json:"destinations"`
 }
 
@@ -71,7 +71,7 @@ type targetEntry struct {
 	Skills       json.RawMessage `json:"skills" built:"no"`
 	Agents       json.RawMessage `json:"agents" built:"no"`
 	ContextFiles json.RawMessage `json:"contextFiles" built:"no"`
-	TurnLimit    json.RawMessage `json:"turnLimit" built:"no"`
+	TurnLimit    *string         `json:"turnLimit"`
 }
 
 type Plan struct {
@@ -83,19 +83,30 @@ type Plan struct {
 	Cases        []Case   `json:"cases"`
 	PrivateFiles []string `json:"privateFiles"`
 
-	allSuitePaths []string
+	allSuitePaths    []string
+	suiteExtraDenied map[string][]string
 }
 
 func (p *Plan) SuitePaths() []string {
 	return p.allSuitePaths
 }
 
+func (p *Plan) SuiteExtraPaths(suitePath string) []string {
+	return p.suiteExtraDenied[suitePath]
+}
+
+type SuiteSource struct {
+	Path string
+	Data []byte
+}
+
 type Suite struct {
-	Alias  string `json:"alias"`
-	Format string `json:"format"`
-	File   string `json:"file"`
-	Path   string `json:"-"`
-	Source []byte `json:"-"`
+	Alias       string        `json:"alias"`
+	Format      string        `json:"format"`
+	File        string        `json:"file"`
+	Path        string        `json:"-"`
+	Source      []byte        `json:"-"`
+	SourceFiles []SuiteSource `json:"-"`
 }
 
 type Source string
@@ -109,11 +120,12 @@ const (
 )
 
 type Target struct {
-	Name    string            `json:"name"`
-	Adapter string            `json:"adapter"`
-	Model   string            `json:"model"`
-	Effort  string            `json:"effort"`
-	Sources map[string]Source `json:"sources"`
+	Name      string            `json:"name"`
+	Adapter   string            `json:"adapter"`
+	Model     string            `json:"model"`
+	Effort    string            `json:"effort"`
+	TurnLimit string            `json:"turnLimit,omitempty"`
+	Sources   map[string]Source `json:"sources"`
 }
 
 func (p *Plan) TrialsFor(c Case) int {
@@ -128,6 +140,20 @@ func (p *Plan) TrialsSource(c Case) Source {
 		return SourcePlan
 	}
 	if c.RunsSet {
+		return SourceCase
+	}
+	return SourceDefault
+}
+
+func (p *Plan) MaxTurnsSource(c Case) Source {
+	if c.MaxTurnsSet {
+		return SourceCase
+	}
+	return SourceDefault
+}
+
+func (p *Plan) TimeoutSource(c Case) Source {
+	if c.TimeoutSet {
 		return SourceCase
 	}
 	return SourceDefault
@@ -245,10 +271,7 @@ func Read(path string) (*Plan, error) {
 			return fail(`suite %q needs a "format"`, alias)
 		}
 		switch *entry.Format {
-		case "evalspan":
-		case "plugin-evals":
-			return nil, &Error{Code: "plan_setting_not_built", Field: "plugin-evals",
-				Message: fmt.Sprintf("plan %s: suite %q has format \"plugin-evals\", which isn't built in this EvalSpan yet", path, alias)}
+		case "evalspan", "plugin-evals":
 		default:
 			return fail(`suite %q has unknown format %q; use "evalspan" or "plugin-evals"`, alias, *entry.Format)
 		}
@@ -259,43 +282,59 @@ func Read(path string) (*Plan, error) {
 			return fail("suite %q: file %q must be relative to the plan", alias, *entry.File)
 		}
 		suitePath := filepath.Join(dir, *entry.File)
-		source, suiteInfo, err := readRegular(suitePath)
-		if err != nil {
-			return nil, &Error{Code: "case_unreadable", Message: fmt.Sprintf("plan %s: can't read suite %q at %s: %v", path, alias, *entry.File, err)}
-		}
-		suiteDir := filepath.Dir(suitePath)
-		cases, err := readSuite(alias, *entry.File, suiteDir, source)
-		if err != nil {
-			return nil, err
-		}
-		if entry.Cases != nil {
-			if len(*entry.Cases) == 0 {
-				return fail(`suite %q: "cases" lists no case`, alias)
+		var cases []Case
+		var suite Suite
+		if *entry.Format == "evalspan" {
+			source, suiteInfo, err := readRegular(suitePath)
+			if err != nil {
+				return nil, &Error{Code: "case_unreadable", Message: fmt.Sprintf("plan %s: can't read suite %q at %s: %v", path, alias, *entry.File, err)}
 			}
-			byID := map[int64]Case{}
-			for _, c := range cases {
-				byID[c.ID] = c
+			suiteDir := filepath.Dir(suitePath)
+			cases, err = readSuite(alias, *entry.File, suiteDir, source)
+			if err != nil {
+				return nil, err
 			}
-			var selected []Case
-			picked := map[int64]bool{}
-			for _, id := range *entry.Cases {
-				c, ok := byID[id]
-				if !ok {
-					return fail("suite %q has no case with id %d", alias, id)
+			if entry.Cases != nil {
+				cases, err = selectSuiteCases(alias, entry.Cases, cases, func(c Case) int64 { return c.ID }, func(id int64) string { return fmt.Sprintf("with id %d", id) })
+				if err != nil {
+					return fail("%v", err)
 				}
-				if picked[id] {
-					return fail("suite %q lists case %d twice in \"cases\"", alias, id)
-				}
-				picked[id] = true
-				selected = append(selected, c)
 			}
-			cases = selected
+			protected = append(protected, suiteInfo)
+			suite = Suite{Alias: alias, Format: *entry.Format, File: *entry.File, Path: suitePath, Source: source}
+		} else {
+			var sources []SuiteSource
+			var suiteProtected []os.FileInfo
+			var extraDenied []string
+			var err error
+			cases, sources, suiteProtected, extraDenied, err = readPluginEvalsSuite(alias, *entry.File, suitePath, dir)
+			if err != nil {
+				var pe *Error
+				if errors.As(err, &pe) {
+					pe.Message = fmt.Sprintf("plan %s: %s", path, pe.Message)
+					return nil, pe
+				}
+				return nil, err
+			}
+			if entry.Cases != nil {
+				cases, err = selectSuiteCases(alias, entry.Cases, cases, func(c Case) string { return c.Key }, func(name string) string { return fmt.Sprintf("named %q", name) })
+				if err != nil {
+					return fail("%v", err)
+				}
+			}
+			protected = append(protected, suiteProtected...)
+			if len(extraDenied) > 0 {
+				if p.suiteExtraDenied == nil {
+					p.suiteExtraDenied = map[string][]string{}
+				}
+				p.suiteExtraDenied[suitePath] = append(p.suiteExtraDenied[suitePath], extraDenied...)
+			}
+			suite = Suite{Alias: alias, Format: *entry.Format, File: *entry.File, Path: suitePath, SourceFiles: sources}
 		}
-		protected = append(protected, suiteInfo)
 		if err := place(cases, entry.Destinations); err != nil {
 			return fail("suite %q: %v", alias, err)
 		}
-		p.Suites = append(p.Suites, Suite{Alias: alias, Format: *entry.Format, File: *entry.File, Path: suitePath, Source: source})
+		p.Suites = append(p.Suites, suite)
 		p.allSuitePaths = append(p.allSuitePaths, suitePath)
 		p.Cases = append(p.Cases, cases...)
 	}
@@ -350,6 +389,37 @@ func Read(path string) (*Plan, error) {
 	return p, nil
 }
 
+func selectSuiteCases[K comparable](alias string, raw json.RawMessage, cases []Case, keyOf func(Case) K, missing func(K) string) ([]Case, error) {
+	if string(raw) == "null" {
+		return nil, fmt.Errorf(`suite %q: "cases" must be a list, not null`, alias)
+	}
+	var keys []K
+	if err := strictjson.Decode(raw, &keys); err != nil {
+		return nil, fmt.Errorf(`suite %q: "cases": %w`, alias, err)
+	}
+	if len(keys) == 0 {
+		return nil, fmt.Errorf(`suite %q: "cases" lists no case`, alias)
+	}
+	byKey := make(map[K]Case, len(cases))
+	for _, c := range cases {
+		byKey[keyOf(c)] = c
+	}
+	selected := make([]Case, 0, len(keys))
+	picked := make(map[K]bool, len(keys))
+	for _, k := range keys {
+		c, ok := byKey[k]
+		if !ok {
+			return nil, fmt.Errorf("suite %q has no case %s", alias, missing(k))
+		}
+		if picked[k] {
+			return nil, fmt.Errorf(`suite %q lists case %v twice in "cases"`, alias, k)
+		}
+		picked[k] = true
+		selected = append(selected, c)
+	}
+	return selected, nil
+}
+
 func resolveTarget(name string, entry targetEntry, defaults *defaultsEntry) (Target, error) {
 	pick := func(field string, targetVal, defaultVal *string) (string, Source, error) {
 		if targetVal != nil {
@@ -389,7 +459,15 @@ func resolveTarget(name string, entry targetEntry, defaults *defaultsEntry) (Tar
 	if effortSrc != "" {
 		sources["effort"] = effortSrc
 	}
-	return Target{Name: name, Adapter: adapterVal, Model: modelVal, Effort: effortVal, Sources: sources}, nil
+	target := Target{Name: name, Adapter: adapterVal, Model: modelVal, Effort: effortVal, Sources: sources}
+	if entry.TurnLimit != nil {
+		if *entry.TurnLimit != "use-time-limit" {
+			return Target{}, fmt.Errorf(`target %q: "turnLimit" must be "use-time-limit"`, name)
+		}
+		target.TurnLimit = *entry.TurnLimit
+		sources["turnLimit"] = SourceTarget
+	}
+	return target, nil
 }
 
 func place(cases []Case, destinations *map[string]string) error {
