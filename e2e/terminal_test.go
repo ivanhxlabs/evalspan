@@ -227,13 +227,15 @@ func TestTerminalCaptureBoundaryAndRawCR(t *testing.T) {
 		t.Fatalf("raw CR control: got %q, want %q", control.stdout, raw)
 	}
 
-	ttyWant := strings.Repeat("a", 1021) + "\nhello\n"
-	ttyBoundary := s.answerProgram("y\n", nil, "/bin/sh", "-c", `printf '%s' "$1" >/dev/tty; IFS= read -r _ </dev/tty`, "tty-boundary", ttyWant)
-	if ttyBoundary.exit != 0 {
-		t.Fatalf("tty boundary: exit %d, terminal %q", ttyBoundary.exit, ttyBoundary.terminal)
-	}
-	if strings.ContainsRune(ttyBoundary.terminal, '\r') || !strings.Contains(ttyBoundary.terminal, ttyWant) {
-		t.Fatalf("tty boundary: unexpected terminal %q", ttyBoundary.terminal[max(0, len(ttyBoundary.terminal)-40):])
+	for n := 1014; n <= 1026; n++ {
+		ttyWant := strings.Repeat("a", n) + "\nhello\n"
+		ttyBoundary := s.answerProgram("y\n", nil, "/bin/sh", "-c", `printf '%s' "$1" >/dev/tty; IFS= read -r _ </dev/tty`, "tty-boundary", ttyWant)
+		if ttyBoundary.exit != 0 {
+			t.Fatalf("tty boundary n=%d: exit %d, terminal %q", n, ttyBoundary.exit, ttyBoundary.terminal)
+		}
+		if strings.ContainsRune(ttyBoundary.terminal, '\r') || !strings.Contains(ttyBoundary.terminal, ttyWant) {
+			t.Fatalf("tty boundary n=%d: unexpected terminal %q", n, ttyBoundary.terminal[max(0, len(ttyBoundary.terminal)-40):])
+		}
 	}
 
 	ttyControl := s.answerProgram("y\n", nil, "/bin/sh", "-c", `printf '%s' "$1" >/dev/tty; IFS= read -r _ </dev/tty`, "tty-raw-cr", raw)
