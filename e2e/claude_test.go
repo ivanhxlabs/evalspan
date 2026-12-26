@@ -416,6 +416,7 @@ func TestClaudeCodeStartsFromTheTrialsZshEnvironment(t *testing.T) {
 		setup string
 		want  string
 	}{
+		{name: "zshenv prints and exports a value", setup: "printf 'echo hello from zshenv\\necho err from zshenv >&2\\nexport EVAL_FROM_ZSHENV=loaded\\n' > \"$HOME/.zshenv\"\n", want: "loaded"},
 		{name: "zshenv exports a value", setup: "echo 'export EVAL_FROM_ZSHENV=loaded' > \"$HOME/.zshenv\"\n", want: "loaded"},
 		{name: "no zshenv (control)", setup: "true\n", want: ""},
 	} {
@@ -427,9 +428,11 @@ func TestClaudeCodeStartsFromTheTrialsZshEnvironment(t *testing.T) {
 			suite := strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "setup": "setup.sh",`, 1)
 			planPath := w.writePlan("plan.json", claudePlan(w.writeSuite("evals/geo.json", suite), ""))
 			res, trial := w.runBuiltIn(planPath)
-			if res.exit != 0 {
+			if res.exit != 0 || trial.Status != "completed" {
 				t.Fatalf("exit %d, %+v", res.exit, trial)
 			}
+			r := decodeResult(t, res.stdout)
+			assertCleanHarnessOutput(t, r.Folder, "{", "from zshenv")
 			launches := readSpy(t, spy)
 			if len(launches) != 1 {
 				t.Fatalf("claude -p ran %d times", len(launches))

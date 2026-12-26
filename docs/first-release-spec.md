@@ -401,7 +401,7 @@ Every harness follows this order:
 4. Deny reads, where the harness can.
 5. Run the launch check.
 6. Pass only a short allowlist of the maintainer's environment variables, such as `PATH`, locale and what sign-in needs, plus the case's own `EVAL_*` values. Never pass `EVALSPAN_HOME`.
-7. Start the harness from the trial's shell environment: `HOME=<trial home> zsh -c 'exec "$@"' launch <harness> <args>`. Without this, fakes installed through `~/.zshenv` can lose to the real command on all three harnesses ([fakes][e-fake]).
+7. Start the harness from the trial's shell environment, discarding `zsh`'s startup stdout and stderr (`/dev/null`) and handing the captured pipe on file descriptor 3 so it is bound only at `exec` and closed before the harness runs: `HOME=<trial home> zsh -c 'exec "$@" 1>&3 3>&-' launch <harness> <args>` (or `2>&3 3>&-` for stderr-captured status commands such as `codex login status`). Without starting from the trial's `zsh` environment, fakes installed through `~/.zshenv` can lose to the real command on all three harnesses ([fakes][e-fake]); discarding `zsh`'s startup output keeps a noisy `~/.zshenv` out of captured status, model-check and trial output.
 8. Afterwards, remove the links, never their targets.
 
 | | Claude Code | Pi | Codex CLI |

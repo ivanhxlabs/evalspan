@@ -513,3 +513,34 @@ func (w *codexWorld) builtIn(name string) listed {
 	w.t.Fatalf("adapter list has no built-in %s: %s", name, env.Data)
 	return listed{}
 }
+
+func TestCodexStartsFromNoisyZshenv(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		setup string
+		want  string
+	}{
+		{name: "noisy zshenv with misleading stderr", setup: "printf 'echo hello from zshenv\\necho Not logged in >&2\\nexport EVAL_FROM_ZSHENV=loaded\\n' > \"$HOME/.zshenv\"\n", want: "loaded"},
+		{name: "no zshenv (control)", setup: "true\n", want: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := newCodexWorld(t, false, "--reply", "Port Amsel")
+			spy := w.spyOnCodex()
+			w.writeFile("evals/setup.sh", tc.setup, 0o600)
+			suite := strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "setup": "setup.sh",`, 1)
+			planPath := w.writePlan("plan.json", codexPlan(w.writeSuite("evals/geo.json", suite), ""))
+			res, trial := w.runBuiltIn(planPath)
+			if res.exit != 0 || trial.Status != "completed" || trial.Findings[0].Outcome != "passed" {
+				t.Fatalf("exit %d, trial %+v", res.exit, trial)
+			}
+			r := decodeResult(t, res.stdout)
+			assertCleanHarnessOutput(t, r.Folder, "{", "from zshenv", "Not logged in")
+			_, trials := readCodexSpy(t, spy)
+			if len(trials) != 1 || trials[0].env["EVAL_FROM_ZSHENV"] != tc.want {
+				t.Errorf("trials = %+v, want EVAL_FROM_ZSHENV=%q", trials, tc.want)
+			}
+		})
+	}
+}

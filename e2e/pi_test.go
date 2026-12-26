@@ -598,3 +598,33 @@ func TestPiKeepsUsageFromAnIncompleteStream(t *testing.T) {
 		})
 	}
 }
+
+func TestPiStartsFromNoisyZshenv(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		setup string
+		want  string
+	}{
+		{name: "noisy zshenv", setup: "printf 'echo hello from zshenv\\necho err from zshenv >&2\\nexport EVAL_FROM_ZSHENV=loaded\\n' > \"$HOME/.zshenv\"\n", want: "loaded"},
+		{name: "no zshenv (control)", setup: "true\n", want: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := newPiWorld(t, "--reply", "Port Amsel")
+			w.writeFile("setup.sh", tc.setup, 0o600)
+			w.writeSuite("geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "setup":"setup.sh",`, 1))
+			res := w.runAnswering("y\n", "--json", "1", "run", w.plan)
+			r := decodeResult(t, res.stdout)
+			trial := r.onlyTrial(t)
+			if res.exit != 0 || trial.Status != "completed" || trial.Findings[0].Outcome != "passed" {
+				t.Fatalf("exit %d, trial %+v", res.exit, trial)
+			}
+			assertCleanHarnessOutput(t, r.Folder, "{", "from zshenv")
+			launches := readSpy(t, w.spy)
+			if len(launches) != 1 || launches[0].env["EVAL_FROM_ZSHENV"] != tc.want {
+				t.Errorf("launches = %+v, want EVAL_FROM_ZSHENV=%q", launches, tc.want)
+			}
+		})
+	}
+}

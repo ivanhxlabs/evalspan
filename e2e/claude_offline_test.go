@@ -90,8 +90,8 @@ func assertPromptsAndCleanup(t *testing.T, w *claudeWorld, kept []string, wantPr
 		t.Fatalf("%d prompt launches, want %d", n, wantPrompts)
 	}
 	trialHome := readTrimmed(t, filepath.Join(w.bin, "home"))
-	if cleanupFails && !strings.Contains(problem, trialHome+"/.claude") {
-		t.Errorf("problem %q doesn't report the cleanup failure", problem)
+	if strings.Contains(problem, trialHome+"/.claude") != cleanupFails {
+		t.Errorf("problem %q, want sign-in link cleanup failure: %t", problem, cleanupFails)
 	}
 	for _, path := range kept {
 		if data, err := os.ReadFile(path); err != nil || string(data) != "maintainer\n" {
@@ -577,6 +577,43 @@ echo '{"type":"assistant","message":{"model":"` + tc.secondModel + `"}}'
 echo '{"type":"result","is_error":false,"result":"Port Amsel","usage":{"input_tokens":8,"output_tokens":2},"total_cost_usd":0.01}'`
 			w, plan := offlineClaude(t, signedIn, stream, "")
 			tc.check(t, w.runAndShowBuiltIn(plan), `{"inputTokens":8,"outputTokens":2,"cost":0.01,"estimated":true}`, true)
+		})
+	}
+}
+
+func TestClaudeOfflineNoisyZshenv(t *testing.T) {
+	t.Parallel()
+	probe := fdProbeLines + `printf '%s env=%s fd3=%s fd1=%s\n' "$1" "${EVAL_FROM_ZSHENV:-}" "$fd3" "$fd1" >> "$log/calls"` + "\n"
+	for _, tc := range []struct {
+		name    string
+		setup   string
+		wantEnv string
+	}{
+		{name: "noisy zshenv", setup: "printf 'echo MARK-zshenv-stdout\\necho MARK-zshenv-stderr >&2\\nexport EVAL_FROM_ZSHENV=loaded\\n' > \"$HOME/.zshenv\"\n", wantEnv: "loaded"},
+		{name: "no zshenv (control)", setup: "true\n", wantEnv: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, plan := offlineClaude(t, probe+signedIn, probe+goodResult, `"setup":"setup.sh",`)
+			w.writeFile("evals/setup.sh", tc.setup, 0o600)
+			res, trial := w.runBuiltIn(plan)
+			if res.exit != 0 || trial.Status != "completed" || trial.Findings[0].Outcome != "passed" {
+				t.Fatalf("exit %d, trial %+v", res.exit, trial)
+			}
+			r := decodeResult(t, res.stdout)
+			assertCleanHarnessOutput(t, r.Folder, `{"type":"result"`, "MARK-zshenv")
+			calls, err := os.ReadFile(filepath.Join(w.bin, "calls"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []string{
+				"auth env=" + tc.wantEnv + " fd3=closed fd1=open",
+				"-p env=" + tc.wantEnv + " fd3=closed fd1=open",
+			} {
+				if !strings.Contains(string(calls), want) {
+					t.Errorf("calls missing %q:\n%s", want, calls)
+				}
+			}
 		})
 	}
 }

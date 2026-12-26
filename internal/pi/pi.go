@@ -43,6 +43,9 @@ func checkModel(model string, probe func(...string) ([]byte, error)) error {
 	provider, id, _ := strings.Cut(model, "/")
 	out, err := probe(append([]string{"--list-models", provider}, isolated...)...)
 	if err != nil {
+		if p, ok := errors.AsType[*harness.Problem](err); ok && p.Code == harness.LiveGroupErrorCode {
+			return err
+		}
 		return &harness.Problem{Code: "harness_status_failed", Message: fmt.Sprintf("pi --list-models failed: %v", err)}
 	}
 	header, rows, _ := strings.Cut(string(out), "\n")

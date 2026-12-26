@@ -184,6 +184,9 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 			return t, errors.Join(err, prepErr)
 		}
 		if prepErr != nil {
+			if errors.Is(prepErr, ErrProcessGroupLive) {
+				return t, prepErr
+			}
 			return o.setupFailed(t, setupRec, l, prepErr, notes)
 		}
 	}

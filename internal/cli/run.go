@@ -493,8 +493,11 @@ func prepareBuiltIn(h *harness.Harness, t plan.Target, confirmed harness.SignIn,
 		session, err := h.Prepare(ctx, harness.Request{Prompt: cs.Prompt, Model: t.Model, Effort: t.Effort, Env: cs.Env,
 			Folders: folders, Denied: deniedPaths})
 		if err != nil {
-			if _, ok := errors.AsType[*harness.Problem](err); ok {
-				return nil, errors.New(err.Error())
+			if p, ok := errors.AsType[*harness.Problem](err); ok {
+				if p.Code == harness.LiveGroupErrorCode {
+					return nil, fmt.Errorf("%w: %w", batch.ErrProcessGroupLive, err)
+				}
+				return nil, err
 			}
 			return nil, fmt.Errorf("the trial home couldn't be prepared: %w", err)
 		}

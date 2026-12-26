@@ -401,7 +401,7 @@ func (h *Harness) Prepare(ctx context.Context, req Request) (*Prepared, error) {
 		}
 	}
 	if h.CheckModel != nil {
-		if err := h.CheckModel(req.Model, func(args ...string) ([]byte, error) { return p.capture(ctx, false, args...) }); err != nil {
+		if err := h.CheckModel(req.Model, func(args ...string) ([]byte, error) { return p.capture(ctx, captureStdout, args...) }); err != nil {
 			return fail(err)
 		}
 	}
@@ -441,19 +441,27 @@ func (p *Prepared) tmpdir() string {
 	return p.req.Folders.Root
 }
 
-func (p *Prepared) launch(ctx context.Context, args ...string) *exec.Cmd {
-	return p.launchWith(ctx, nil, p.h.BypassLoopbackProxy, args...)
+type captureStream int
+
+const (
+	captureNone captureStream = iota
+	captureStdout
+	captureStderr
+)
+
+func (p *Prepared) launch(ctx context.Context, stream captureStream, args ...string) *exec.Cmd {
+	return p.launchWith(ctx, nil, p.h.BypassLoopbackProxy, stream, args...)
 }
 
 var exportName = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
 
 var providerSwitches = []string{"ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_OAUTH_TOKEN"}
 
-func (p *Prepared) launchWith(ctx context.Context, exports map[string]string, bypassProxy bool, args ...string) *exec.Cmd {
-	return p.h.launchWith(ctx, p.home.dir, p.tmpdir(), p.req.Folders.Workspace, p.privateTmp, p.req.Env, exports, bypassProxy, args...)
+func (p *Prepared) launchWith(ctx context.Context, exports map[string]string, bypassProxy bool, stream captureStream, args ...string) *exec.Cmd {
+	return p.h.launchWith(ctx, p.home.dir, p.tmpdir(), p.req.Folders.Workspace, p.privateTmp, p.req.Env, exports, bypassProxy, stream, args...)
 }
 
-func (h *Harness) launchWith(ctx context.Context, home, tmpdir, workspace, privateTmp string, reqEnv, exports map[string]string, bypassProxy bool, args ...string) *exec.Cmd {
+func (h *Harness) launchWith(ctx context.Context, home, tmpdir, workspace, privateTmp string, reqEnv, exports map[string]string, bypassProxy bool, stream captureStream, args ...string) *exec.Cmd {
 	script := `unset PI_CODING_AGENT_DIR CLAUDE_CONFIG_DIR EVALSPAN_HOME && export HOME="$1" TMPDIR="$2"`
 	names := slices.Sorted(maps.Keys(h.HomeVars))
 	for _, name := range names {
@@ -473,7 +481,14 @@ func (h *Harness) launchWith(ctx context.Context, home, tmpdir, workspace, priva
 	if bypassProxy {
 		script += ` && export NO_PROXY="127.0.0.1${NO_PROXY:+,$NO_PROXY}${no_proxy:+,$no_proxy}" && export no_proxy="$NO_PROXY"`
 	}
-	script += fmt.Sprintf(` && shift %d && exec "$@"`, len(positional))
+	redirect := ""
+	switch stream {
+	case captureStdout:
+		redirect = " 1>&3 3>&-"
+	case captureStderr:
+		redirect = " 2>&3 3>&-"
+	}
+	script += fmt.Sprintf(` && shift %d && exec "$@"`+redirect, len(positional))
 	all := append(append([]string{"-c", script, "launch"}, positional...), h.Program)
 	all = append(all, args...)
 	cmd := exec.CommandContext(ctx, h.Zsh, all...) //nolint:gosec // G204: the trial starts the selected harness from the trial's shell environment.
@@ -485,18 +500,44 @@ func (h *Harness) launchWith(ctx context.Context, home, tmpdir, workspace, priva
 	return cmd
 }
 
-func (p *Prepared) capture(parent context.Context, stderr bool, args ...string) ([]byte, error) {
+func (p *Prepared) capture(parent context.Context, stream captureStream, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(parent, statusTimeout)
 	defer cancel()
-	cmd := p.launch(ctx, args...)
+	cmd := p.launch(ctx, stream, args...)
+	drainTimeout := cmd.WaitDelay
 	name := p.h.Binary + " " + strings.Join(args, " ")
-	out := &capture.Buffer{Limit: maxCommandOutput, OnTruncate: cancel}
-	cmd.Stdout = out
-	cmd.Stderr = io.Discard
-	if stderr {
-		cmd.Stdout, cmd.Stderr = io.Discard, out
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		return nil, err
 	}
-	err := cmd.Run()
+	cmd.ExtraFiles = []*os.File{writer}
+	out := &capture.Buffer{Limit: maxCommandOutput, OnTruncate: cancel}
+	if err := cmd.Start(); err != nil {
+		return nil, errors.Join(err, writer.Close(), reader.Close())
+	}
+	closeErr := writer.Close()
+	copied := make(chan error, 1)
+	go func() {
+		_, err := io.Copy(out, reader)
+		copied <- err
+	}()
+	waitErr := cmd.Wait()
+	_, remaining, groupErr := KillGroup(cmd.Process.Pid)
+	if groupErr != nil {
+		groupErr = fmt.Errorf("terminate %s process group: %w", name, groupErr)
+	}
+	drain, stopDrain := context.WithTimeout(ctx, drainTimeout)
+	var copyErr error
+	select {
+	case copyErr = <-copied:
+		copyErr = errors.Join(copyErr, reader.Close())
+	case <-drain.Done():
+		copyErr = errors.Join(drain.Err(), reader.Close(), <-copied)
+	}
+	stopDrain()
+	if remaining {
+		return nil, &Problem{Code: LiveGroupErrorCode, Message: fmt.Sprintf("the %s process group still had live members after forced stop", name)}
+	}
 	if parent.Err() != nil {
 		return nil, parent.Err()
 	}
@@ -506,13 +547,20 @@ func (p *Prepared) capture(parent context.Context, stderr bool, args ...string) 
 	if ctx.Err() != nil {
 		return nil, &Problem{Code: "harness_status_failed", Message: name + " didn't answer within " + statusTimeout.String()}
 	}
-	return out.Bytes(), err
+	if ioErr := errors.Join(closeErr, groupErr, copyErr); ioErr != nil {
+		return nil, &Problem{Code: "harness_status_failed", Message: fmt.Sprintf("%s couldn't finish cleanly: %v", name, ioErr)}
+	}
+	return out.Bytes(), waitErr
 }
 
 func (p *Prepared) status(ctx context.Context) (SignIn, error) {
 	args := p.h.StatusArgs(p.req.Model)
 	name := p.h.Binary + " " + strings.Join(args, " ")
-	out, err := p.capture(ctx, p.h.StatusOnStderr, args...)
+	stream := captureStdout
+	if p.h.StatusOnStderr {
+		stream = captureStderr
+	}
+	out, err := p.capture(ctx, stream, args...)
 	if err != nil {
 		if _, ok := errors.AsType[*exec.ExitError](err); !ok {
 			return SignIn{}, err
@@ -553,7 +601,7 @@ func (p *Prepared) LaunchCheck(ctx context.Context) error {
 }
 
 func (p *Prepared) runCheck(ctx context.Context, exports map[string]string, args []string, stdin string) error {
-	cmd := p.launchWith(ctx, exports, true, args...)
+	cmd := p.launchWith(ctx, exports, true, captureNone, args...)
 	cmd.Stdin = strings.NewReader(stdin)
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
@@ -617,7 +665,7 @@ func (h *Harness) RunDirect(ctx context.Context, req Request, events io.Writer) 
 		stop = stopPrelaunch
 	}
 	args, stdin := h.Args(req)
-	cmd := h.launchWith(ctx, req.Home, req.TmpDir, req.Workspace, req.PrivateTemp, req.Env, nil, h.BypassLoopbackProxy, args...)
+	cmd := h.launchWith(ctx, req.Home, req.TmpDir, req.Workspace, req.PrivateTemp, req.Env, nil, h.BypassLoopbackProxy, captureStdout, args...)
 	drainTimeout := cmd.WaitDelay
 	var stopDeadline time.Time
 	if req.StopGrace > 0 {
@@ -638,7 +686,7 @@ func (h *Harness) RunDirect(ctx context.Context, req Request, events io.Writer) 
 	if err != nil {
 		return time.Time{}, false, errors.Join(err, stop())
 	}
-	cmd.Stdout = writer
+	cmd.ExtraFiles = []*os.File{writer}
 	if err := cmd.Start(); err != nil {
 		return time.Time{}, false, errors.Join(err, writer.Close(), reader.Close(), stop())
 	}
