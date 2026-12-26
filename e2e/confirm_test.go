@@ -9,8 +9,6 @@ import (
 	"syscall"
 	"testing"
 	"time"
-
-	"github.com/creack/pty"
 )
 
 func confirmSetup(t *testing.T) (*sandbox, *replayAdapter, string) {
@@ -98,6 +96,10 @@ func TestTerminalControlsAreEscapedOnlyForDisplay(t *testing.T) {
 	replay.register("replay")
 	suite := strings.NewReplacer("Veloria", `Veloria\u001b[2J`, "names the capital", `name\r\n`, "Port Amsel", `Port Amsel\u001b`).Replace(oneCaseSuite)
 	path := s.writePlan("plan.json", planFor(s.writeSuite("geo.json", suite), "replay"))
+	preview := s.run("preview", path)
+	if preview.exit != 0 {
+		t.Fatalf("preview: exit %d\n%s", preview.exit, preview.stderr)
+	}
 	res := s.runAnswering("yes\n", "--json", "1", "run", path)
 	r := decodeResult(t, res.stdout)
 	trial := r.onlyTrial(t)
@@ -105,13 +107,32 @@ func TestTerminalControlsAreEscapedOnlyForDisplay(t *testing.T) {
 		t.Fatalf("exit %d, trial %+v", res.exit, trial)
 	}
 	show := s.run("show", r.Batch)
-	for _, text := range []string{res.terminal, show.stdout} {
+	for _, text := range []string{preview.stdout, res.terminal, show.stdout} {
 		if strings.ContainsAny(text, "\x1b\r\u009b\u202e") || !strings.Contains(text, `Veloria\x1b[2J`) || !strings.Contains(text, `Port Amsel\x1b`) {
 			t.Errorf("unexpected display: %q", text)
 		}
 	}
+	for _, text := range []string{preview.stdout, res.terminal} {
+		if !strings.Contains(text, `name\r\n`) {
+			t.Errorf("case name not escaped: %q", text)
+		}
+	}
 	if !strings.Contains(show.stdout, `\x1b[2J\r\u009b\u202e`) {
 		t.Errorf("answer not escaped: %q", show.stdout)
+	}
+
+	baseExpanded := len(preview.stdout) + strings.Count(preview.stdout, "\n")
+	target := ((baseExpanded+len("yes\r\n"))/1024+1)*1024 - 1
+	for _, pad := range []int{target - baseExpanded, target - baseExpanded - len("yes\r\n")} {
+		paddedSuite := strings.Replace(suite, `Veloria\u001b[2J`, `Veloria\u001b[2J`+strings.Repeat("x", pad), 1)
+		s.writeSuite("geo.json", paddedSuite)
+		padded := s.runAnswering("yes\n", "--json", "1", "run", path)
+		if padded.exit != 0 {
+			t.Fatalf("boundary pad=%d: exit %d\n%s%s", pad, padded.exit, padded.stdout, padded.stderr)
+		}
+		if strings.ContainsAny(padded.terminal, "\x1b\r\u009b\u202e") || !strings.Contains(padded.terminal, `name\r\n`) || !strings.Contains(padded.terminal, `Veloria\x1b[2J`) || !strings.Contains(padded.terminal, `Port Amsel\x1b`) {
+			t.Errorf("boundary pad=%d unexpected terminal display: %q", pad, padded.terminal)
+		}
 	}
 }
 
@@ -186,12 +207,12 @@ func runWithTwoTerminals(t *testing.T, asking, other string) (commandOutput, int
 	cmd.Dir = s.dir
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
-	terminal, tty, err := pty.Open()
+	terminal, tty, err := openPTY()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = terminal.Close() }()
-	otherTerminal, otherTTY, err := pty.Open()
+	otherTerminal, otherTTY, err := openPTY()
 	if err != nil {
 		t.Fatal(err)
 	}
