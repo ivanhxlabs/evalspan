@@ -875,6 +875,7 @@ func TestClaudeCodeCallerMessagesFieldErrors(t *testing.T) {
 }
 
 func TestClaudeCodeCallerMessagesSizeLimit(t *testing.T) {
+	t.Parallel()
 	const lineLimit = 64 << 20
 	const overhead = len(`{"agent":"caller","final":false,"text":"","type":"message"}`) + 1
 	const budget = lineLimit - overhead

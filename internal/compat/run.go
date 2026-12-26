@@ -872,13 +872,33 @@ func newHelperProbe(workspace string) (helperProbe, error) {
 
 func (p helperProbe) close() error { return unix.Close(int(p)) }
 
-func (p helperProbe) writerOpen() bool {
-	var pending [256]byte
-	n, err := unix.Read(int(p), pending[:])
-	if n > 0 {
-		_, err = unix.Read(int(p), pending[:])
+const maxProbeDrain = 64 << 10
+
+func (p helperProbe) drain() (total int, open bool, err error) {
+	var buf [256]byte
+	for total < maxProbeDrain {
+		n, readErr := unix.Read(int(p), buf[:])
+		if n > 0 {
+			total += n
+			continue
+		}
+		if errors.Is(readErr, unix.EINTR) {
+			continue
+		}
+		if errors.Is(readErr, unix.EAGAIN) {
+			return total, true, nil
+		}
+		if readErr != nil {
+			return total, false, readErr
+		}
+		return total, false, nil
 	}
-	return errors.Is(err, unix.EAGAIN)
+	return total, false, errors.New("helper probe exceeded read limit")
+}
+
+func (p helperProbe) writerOpen() bool {
+	_, open, err := p.drain()
+	return err == nil && open
 }
 
 func (p helperProbe) waitForWriter(ctx context.Context, workspace string, root *os.Root, maxWait time.Duration) (bool, error) {
@@ -891,8 +911,7 @@ func (p helperProbe) waitForWriter(ctx context.Context, workspace string, root *
 	}
 	var previous os.FileInfo
 	growth := 0
-	var pulses [256]byte
-	var ready bool
+	var sawWriter, ready bool
 	for {
 		select {
 		case <-deadline.C:
@@ -903,8 +922,24 @@ func (p helperProbe) waitForWriter(ctx context.Context, workspace string, root *
 			if err := fileio.VerifyDirectory(workspace, root); err != nil {
 				return false, err
 			}
+			n, open, err := p.drain()
+			if err != nil {
+				return false, err
+			}
+			if open || n > 0 {
+				sawWriter = true
+			}
+			if !open {
+				if sawWriter {
+					return false, nil
+				}
+				continue
+			}
 			if ready {
-				return true, nil
+				if n > 0 {
+					return true, nil
+				}
+				continue
 			}
 			current, err := root.Lstat("helper.log")
 			if err != nil {
@@ -916,9 +951,8 @@ func (p helperProbe) waitForWriter(ctx context.Context, workspace string, root *
 			if !current.Mode().IsRegular() {
 				return false, errors.New("helper.log is not a regular file")
 			}
-			n, err := unix.Read(int(p), pulses[:])
-			if err != nil && !errors.Is(err, unix.EAGAIN) {
-				return false, err
+			if previous == nil && current.Size() == 0 {
+				continue
 			}
 			if previous != nil && current.Size() > previous.Size() {
 				growth++

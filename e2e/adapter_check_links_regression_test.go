@@ -3,6 +3,7 @@ package e2e
 import "testing"
 
 func TestAdapterCheckLinkAndResultRegressions(t *testing.T) {
+	t.Parallel()
 	base := passingCompatRuns()["check:agent-links"].Events
 	tests := []struct {
 		name, scenario string

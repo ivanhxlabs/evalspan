@@ -2,8 +2,10 @@ package e2e
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -221,17 +223,21 @@ func TestCodexOversizedTelemetryIsSavedButRejected(t *testing.T) {
 	const batch = `{"resourceLogs":[]}`
 	for _, tc := range []struct {
 		name   string
-		body   string
+		pad    byte
+		padLen int
+		suffix string
 		status string
 		exit   int
 		trial  string
 	}{
-		{name: "largest accepted batch (control)", body: fmt.Sprintf(`{ head -c %d /dev/zero | tr '\0' ' '; printf '%%s' '%s'; }`, 64<<20-len(batch), batch), status: "200", exit: 0, trial: "completed"},
-		{name: "one byte over", body: `{ dd if=/dev/zero bs=1048576 count=64 2>/dev/null; printf x; }`, status: "413", exit: 3, trial: "incomplete"},
+		{name: "largest accepted batch (control)", pad: ' ', padLen: 64<<20 - len(batch), suffix: batch, status: "200", exit: 0, trial: "completed"},
+		{name: "one byte over", pad: 0, padLen: 64 << 20, suffix: "x", status: "413", exit: 3, trial: "incomplete"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			stream := postTelemetry + tc.body + ` | curl -sS -X POST -T - -o /dev/null -w '%{http_code}' "$endpoint" > "$log/status"` + "\n" +
+			payload := filepath.Join(t.TempDir(), "telemetry.json")
+			writeLargePayload(t, payload, tc.pad, tc.padLen, tc.suffix)
+			stream := postTelemetry + `curl -sS -X POST -H 'Expect:' -T ` + shellQuote(payload) + ` -o /dev/null -w '%{http_code}' "$endpoint" > "$log/status"` + "\n" +
 				codexStream(threadStarted, `{"type":"item.completed","item":{"type":"agent_message","text":"Port Amsel"}}`, turnCompleted)
 			w, plan := offlineCodex(t, codexSignedInStatus, stream)
 			res := w.runAnswering("y\n", "--json", "1", "run", plan)
@@ -241,10 +247,35 @@ func TestCodexOversizedTelemetryIsSavedButRejected(t *testing.T) {
 				t.Fatalf("HTTP %q, %v, exit %d; want %s, exit %d, %s: %s", status, err, res.exit, tc.status, tc.exit, tc.trial, res.stdout)
 			}
 			info, err := os.Stat(filepath.Join(r.Folder, "attempts/1/telemetry-0001.json"))
-			if want := int64(64<<20 + 1); tc.status == "413" && (err != nil || info.Size() != want) {
-				t.Errorf("oversized evidence: %v, %v", info, err)
+			wantSize := int64(tc.padLen + len(tc.suffix))
+			if err != nil || info.Size() != wantSize {
+				t.Errorf("saved telemetry size: %v, %v; want %d", info, err, wantSize)
 			}
 		})
+	}
+}
+
+func writeLargePayload(t *testing.T, path string, pad byte, padLen int, suffix string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunk := bytes.Repeat([]byte{pad}, 1<<20)
+	for rem := padLen; rem > 0; {
+		n := min(rem, len(chunk))
+		if _, err := f.Write(chunk[:n]); err != nil {
+			_ = f.Close()
+			t.Fatal(err)
+		}
+		rem -= n
+	}
+	if _, err := io.WriteString(f, suffix); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 

@@ -8,12 +8,14 @@ import (
 )
 
 func TestAdapterExecRejectsToolSelection(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct{ adapter, binary, model, version, output string }{
 		{"claude-code", "claude", "claude-veloria-1", "2.1.352 (Claude Code)", `{"type":"result","is_error":false,"result":"ok","terminal_reason":"completed","usage":{"input_tokens":1,"output_tokens":1},"total_cost_usd":0}`},
 		{"pi", "pi", "openai/gpt-5.4", "1.10.0", `{"type":"agent_settled","aborted":false}`},
 		{"codex-cli", "codex", "gpt-5.4", "codex-cli 0.177.4", `{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}`},
 	} {
 		t.Run(tc.adapter, func(t *testing.T) {
+			t.Parallel()
 			s := newSandbox(t)
 			s.env["PATH"] = filepath.Join(s.dir, "bin") + ":/usr/bin:/bin"
 			s.env["TMPDIR"] = neutralTemp(t)
