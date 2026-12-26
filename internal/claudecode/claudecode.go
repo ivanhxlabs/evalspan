@@ -9,7 +9,6 @@ import (
 
 	"github.com/ivanhxlabs/evalspan/internal/harness"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
-	"github.com/ivanhxlabs/evalspan/internal/trial"
 )
 
 const Name = "claude-code"
@@ -54,15 +53,15 @@ func parseStatus(_ string, data []byte) (harness.SignIn, error) {
 	return s, nil
 }
 
-func skillPluginDirs(skills []trial.StagedSkill) []string {
+func skillPluginDirs(req harness.Request) []string {
 	var dirs []string
-	for _, s := range skills {
+	for _, s := range req.Skills {
 		if s.Dir == "" {
 			continue
 		}
 		parent := filepath.Dir(s.Dir)
 		pluginDir := parent
-		if filepath.Base(parent) == "skills" {
+		if filepath.Base(parent) == "skills" && req.TrialRoot != "" && parent == filepath.Join(req.TrialRoot, "s", "skills") {
 			pluginDir = filepath.Dir(parent)
 		}
 		if !slices.Contains(dirs, pluginDir) {
@@ -79,7 +78,7 @@ func args(req harness.Request) ([]string, string) {
 	}
 	args := []string{"-p", "--output-format", "stream-json", "--verbose", "--model", req.Model, "--tools", strings.Join(tools, ","),
 		"--setting-sources", "", "--strict-mcp-config", "--no-session-persistence", "--permission-mode", "dontAsk", "--settings", settings(req)}
-	for _, dir := range skillPluginDirs(req.Skills) {
+	for _, dir := range skillPluginDirs(req) {
 		args = append(args, "--plugin-dir", dir)
 	}
 	if req.Effort != "" {

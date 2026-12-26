@@ -148,7 +148,7 @@ func (t *translator) startEvent() (startRecord, error) {
 func (t *translator) invokedSkills() []string {
 	var invoked []string
 	for _, r := range t.invocations {
-		if t.threadID != "" && r.thread != "" && r.thread != t.threadID {
+		if t.threadID == "" || r.thread != t.threadID {
 			continue
 		}
 		if r.invocationType != "explicit" || r.name == "" {

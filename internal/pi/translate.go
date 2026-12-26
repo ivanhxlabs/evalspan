@@ -105,8 +105,13 @@ func (t *translator) Line(raw []byte) {
 	switch record.Type {
 	case "message_start":
 		var m message
-		if err := json.Unmarshal(record.Message, &m); err == nil {
-			t.observeSkillContext(m)
+		if err := json.Unmarshal(record.Message, &m); err != nil || m.Role == "" {
+			t.streamErr = errors.New("invalid Pi message_start")
+			return
+		}
+		if err := t.observeSkillContext(m); err != nil {
+			t.streamErr = err
+			return
 		}
 	case "message_end":
 		var m message
@@ -114,7 +119,10 @@ func (t *translator) Line(raw []byte) {
 			t.streamErr = errors.New("invalid Pi message_end")
 			return
 		}
-		t.observeSkillContext(m)
+		if err := t.observeSkillContext(m); err != nil {
+			t.streamErr = err
+			return
+		}
 		if m.Role == "assistant" {
 			t.pending = append(t.pending, m)
 			t.settled = false
@@ -287,15 +295,15 @@ func textPhase(raw json.RawMessage) (string, error) {
 	return *parsed.Phase, nil
 }
 
-func (t *translator) observeSkillContext(m message) {
+func (t *translator) observeSkillContext(m message) error {
 	switch m.Role {
 	case "system":
 		if t.sawSkillsSection || m.Sections == nil {
-			return
+			return nil
 		}
 		sec, ok := m.Sections["skills"]
 		if !ok || !strings.Contains(sec, "<available_skills>") {
-			return
+			return nil
 		}
 		t.sawSkillsSection = true
 		names, locs := parsePiAvailableSkills(sec)
@@ -304,16 +312,18 @@ func (t *translator) observeSkillContext(m message) {
 			t.skillLocations[name] = loc
 		}
 	case "user":
-		if t.sawUserMessage {
-			return
-		}
 		t.sawUserMessage = true
-		if name, loc, ok := parsePiPromptInvokedSkill(m.Content); ok {
-			if t.matchesKnownSkill(name, loc) && !slices.Contains(t.invokedSkills, name) {
-				t.invokedSkills = append(t.invokedSkills, name)
+		invoked, err := parsePiPromptInvokedSkills(m.Content)
+		if err != nil {
+			return err
+		}
+		for _, sk := range invoked {
+			if t.matchesKnownSkill(sk.name, sk.location) && !slices.Contains(t.invokedSkills, sk.name) {
+				t.invokedSkills = append(t.invokedSkills, sk.name)
 			}
 		}
 	}
+	return nil
 }
 
 func (t *translator) matchesKnownSkill(name, location string) bool {
@@ -329,7 +339,7 @@ func (t *translator) matchesKnownSkill(name, location string) bool {
 	if loc, ok := t.skillLocations[name]; ok {
 		return sameSkillLocation(location, loc)
 	}
-	return strings.HasSuffix(location, "/SKILL.md")
+	return false
 }
 
 func sameSkillLocation(a, b string) bool {
@@ -381,14 +391,22 @@ func xmlTagValue(block, tag string) string {
 	return strings.TrimSpace(val)
 }
 
-func parsePiPromptInvokedSkill(content json.RawMessage) (name, location string, ok bool) {
+type piInvokedSkill struct {
+	name, location string
+}
+
+func parsePiPromptInvokedSkills(content json.RawMessage) ([]piInvokedSkill, error) {
+	if len(content) == 0 || string(content) == "null" {
+		return nil, nil
+	}
 	var parts []struct {
 		Type string  `json:"type"`
 		Text *string `json:"text"`
 	}
 	if err := json.Unmarshal(content, &parts); err != nil {
-		return "", "", false
+		return nil, errors.New("invalid Pi user message content")
 	}
+	var out []piInvokedSkill
 	for _, p := range parts {
 		if p.Type != "text" || p.Text == nil {
 			continue
@@ -396,22 +414,22 @@ func parsePiPromptInvokedSkill(content json.RawMessage) (name, location string, 
 		text := *p.Text
 		rest, found := strings.CutPrefix(text, `<skill name="`)
 		if !found {
-			return "", "", false
+			continue
 		}
-		name, rest, found = strings.Cut(rest, `" location="`)
+		name, rest, found := strings.Cut(rest, `" location="`)
 		if !found || strings.TrimSpace(name) == "" {
-			return "", "", false
+			continue
 		}
-		location, rest, found = strings.Cut(rest, "\">\nReferences are relative to ")
+		location, rest, found := strings.Cut(rest, "\">\nReferences are relative to ")
 		if !found || strings.TrimSpace(location) == "" {
-			return "", "", false
+			continue
 		}
 		if !strings.Contains(rest, "\n</skill>") {
-			return "", "", false
+			continue
 		}
-		return name, location, true
+		out = append(out, piInvokedSkill{name: name, location: location})
 	}
-	return "", "", false
+	return out, nil
 }
 
 func (t *translator) settings(last message, model string) {
@@ -426,7 +444,7 @@ func (t *translator) settings(last message, model string) {
 	} else {
 		missing = append(missing, "skills")
 	}
-	if t.sawSkillsSection || len(t.invokedSkills) > 0 || len(t.stagedSkills) > 0 {
+	if t.sawUserMessage && (t.sawSkillsSection || len(t.invokedSkills) > 0 || len(t.stagedSkills) > 0) {
 		invoked := t.invokedSkills
 		if invoked == nil {
 			invoked = []string{}

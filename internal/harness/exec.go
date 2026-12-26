@@ -18,6 +18,7 @@ import (
 
 	"github.com/ivanhxlabs/evalspan/internal/adapter"
 	"github.com/ivanhxlabs/evalspan/internal/capture"
+	"github.com/ivanhxlabs/evalspan/internal/check"
 	"github.com/ivanhxlabs/evalspan/internal/plan"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 	"github.com/ivanhxlabs/evalspan/internal/trial"
@@ -392,15 +393,35 @@ func validateWireSkills(skills *[]trial.StagedSkill, kind string) error {
 	if skills == nil {
 		return nil
 	}
+	seenNames := map[string]string{}
 	for _, s := range *skills {
 		if !plan.ValidName(s.Name) {
 			return fmt.Errorf("%s request contains invalid skill name %q", kind, s.Name)
 		}
-		if !filepath.IsAbs(s.Dir) {
-			return fmt.Errorf("%s request skill %q path must be absolute", kind, s.Name)
+		low := strings.ToLower(s.Name)
+		if prev, dup := seenNames[low]; dup {
+			return fmt.Errorf("%s request has colliding skill names %q and %q", kind, prev, s.Name)
+		}
+		seenNames[low] = s.Name
+		if strings.ContainsRune(s.Dir, 0) || !filepath.IsAbs(s.Dir) {
+			return fmt.Errorf("%s request skill %q path must be a valid absolute path", kind, s.Name)
+		}
+		if s.Use != "" && s.Use != "discovery" && s.Use != "explicit" {
+			return fmt.Errorf("%s request skill %q has invalid use %q", kind, s.Name, s.Use)
 		}
 		if len(s.Files) == 0 {
 			return fmt.Errorf("%s request skill %q has no files", kind, s.Name)
+		}
+		seenFiles := map[string]bool{}
+		for _, f := range s.Files {
+			if err := check.CheckRelative(f, false); err != nil {
+				return fmt.Errorf("%s request skill %q file %v", kind, s.Name, err)
+			}
+			fLow := strings.ToLower(f)
+			if seenFiles[fLow] {
+				return fmt.Errorf("%s request skill %q lists colliding file %q", kind, s.Name, f)
+			}
+			seenFiles[fLow] = true
 		}
 		if !plan.IsValidSHA256(s.SHA256) {
 			return fmt.Errorf("%s request skill %q has invalid sha256", kind, s.Name)

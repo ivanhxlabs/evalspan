@@ -147,22 +147,26 @@ func (r *receiver) ingest(src io.Reader) (int, error) {
 		return http.StatusBadRequest, err
 	}
 	for _, start := range starts {
-		size := len(start.thread) + len(start.model) + len(start.effort)
-		if len(r.starts) >= 65536 || size > maxTelemetryBatch-r.retained {
-			return http.StatusRequestEntityTooLarge, errors.New("too many Codex CLI start events to translate")
+		if err := r.retain(len(r.starts), len(start.thread)+len(start.model)+len(start.effort), "start"); err != nil {
+			return http.StatusRequestEntityTooLarge, err
 		}
-		r.retained += size
 		r.starts = append(r.starts, start)
 	}
 	for _, inv := range invocations {
-		size := len(inv.thread) + len(inv.name) + len(inv.invocationType)
-		if len(r.invocations) >= 65536 || size > maxTelemetryBatch-r.retained {
-			return http.StatusRequestEntityTooLarge, errors.New("too many Codex CLI skill invocation events to translate")
+		if err := r.retain(len(r.invocations), len(inv.thread)+len(inv.name)+len(inv.invocationType), "skill invocation"); err != nil {
+			return http.StatusRequestEntityTooLarge, err
 		}
-		r.retained += size
 		r.invocations = append(r.invocations, inv)
 	}
 	return http.StatusOK, nil
+}
+
+func (r *receiver) retain(count, size int, kind string) error {
+	if count >= 65536 || size > maxTelemetryBatch-r.retained {
+		return fmt.Errorf("too many Codex CLI %s events to translate", kind)
+	}
+	r.retained += size
+	return nil
 }
 
 func (r *receiver) stop() error {
@@ -238,13 +242,14 @@ func decodeBatch(body []byte) ([]startRecord, []skillInvocationRecord, error) {
 				case "codex.conversation_starts":
 					starts = append(starts, startRecord{thread: fields["conversation.id"], model: fields["model"], effort: fields["reasoning_effort"]})
 				case "codex.skill_invocation":
-					if fields["skill.name"] != "" {
-						invocations = append(invocations, skillInvocationRecord{
-							thread:         fields["conversation.id"],
-							name:           fields["skill.name"],
-							invocationType: fields["skill.invocation_type"],
-						})
+					if strings.TrimSpace(fields["skill.name"]) == "" {
+						return nil, nil, errors.New("a Codex CLI skill_invocation event is missing skill.name")
 					}
+					invocations = append(invocations, skillInvocationRecord{
+						thread:         fields["conversation.id"],
+						name:           fields["skill.name"],
+						invocationType: fields["skill.invocation_type"],
+					})
 				}
 			}
 		}

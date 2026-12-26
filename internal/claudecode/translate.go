@@ -477,8 +477,8 @@ func (t *translator) sendSettings() {
 	}
 	if value := t.init["invokedSkills"]; value != nil && string(value) != "null" {
 		s["invokedSkills"] = value
-	} else if t.init != nil && len(t.stagedSkills) > 0 {
-		s["invokedSkills"] = detectPromptInvokedSkills(t.prompt, t.init["skills"], t.stagedSkills)
+	} else if invoked, ok := detectPromptInvokedSkills(t.prompt, t.init["skills"], t.stagedSkills); ok {
+		s["invokedSkills"] = invoked
 	} else {
 		missing = append(missing, "invokedSkills")
 	}
@@ -501,22 +501,25 @@ func (t *translator) sendSettings() {
 	t.emit(s)
 }
 
-func detectPromptInvokedSkills(prompt string, rawInitSkills json.RawMessage, staged []trial.StagedSkill) []string {
+func detectPromptInvokedSkills(prompt string, rawInitSkills json.RawMessage, staged []trial.StagedSkill) ([]string, bool) {
+	if len(staged) == 0 || len(rawInitSkills) == 0 || string(rawInitSkills) == "null" {
+		return nil, false
+	}
+	var initSkills []string
+	if err := strictjson.Decode(rawInitSkills, &initSkills); err != nil {
+		return nil, false
+	}
 	trimmed := strings.TrimLeftFunc(prompt, unicode.IsSpace)
 	if !strings.HasPrefix(trimmed, "/") {
-		return []string{}
+		return []string{}, true
 	}
 	fields := strings.Fields(trimmed)
 	if len(fields) == 0 {
-		return []string{}
+		return []string{}, true
 	}
 	cmd := strings.TrimPrefix(fields[0], "/")
 	if cmd == "" {
-		return []string{}
-	}
-	var initSkills []string
-	if len(rawInitSkills) > 0 {
-		_ = json.Unmarshal(rawInitSkills, &initSkills)
+		return []string{}, true
 	}
 	for _, sk := range staged {
 		names := []string{sk.Name}
@@ -540,10 +543,10 @@ func detectPromptInvokedSkills(prompt string, rawInitSkills json.RawMessage, sta
 			if canonical == "" {
 				canonical = sk.Name
 			}
-			return []string{canonical}
+			return []string{canonical}, true
 		}
 	}
-	return []string{}
+	return []string{}, true
 }
 
 func (t *translator) Finish(ctxErr, scanErr, waitErr error) error {
