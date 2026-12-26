@@ -83,11 +83,16 @@ type Plan struct {
 	Cases        []Case   `json:"cases"`
 	PrivateFiles []string `json:"privateFiles"`
 
-	allSuitePaths []string
+	allSuitePaths    []string
+	suiteExtraDenied map[string][]string
 }
 
 func (p *Plan) SuitePaths() []string {
 	return p.allSuitePaths
+}
+
+func (p *Plan) SuiteExtraPaths(suitePath string) []string {
+	return p.suiteExtraDenied[suitePath]
 }
 
 type SuiteSource struct {
@@ -299,8 +304,9 @@ func Read(path string) (*Plan, error) {
 		} else {
 			var sources []SuiteSource
 			var suiteProtected []os.FileInfo
+			var extraDenied []string
 			var err error
-			cases, sources, suiteProtected, err = readPluginEvalsSuite(alias, *entry.File, suitePath)
+			cases, sources, suiteProtected, extraDenied, err = readPluginEvalsSuite(alias, *entry.File, suitePath, dir)
 			if err != nil {
 				var pe *Error
 				if errors.As(err, &pe) {
@@ -316,6 +322,12 @@ func Read(path string) (*Plan, error) {
 				}
 			}
 			protected = append(protected, suiteProtected...)
+			if len(extraDenied) > 0 {
+				if p.suiteExtraDenied == nil {
+					p.suiteExtraDenied = map[string][]string{}
+				}
+				p.suiteExtraDenied[suitePath] = append(p.suiteExtraDenied[suitePath], extraDenied...)
+			}
 			suite = Suite{Alias: alias, Format: *entry.Format, File: *entry.File, Path: suitePath, SourceFiles: sources}
 		}
 		if err := place(cases, entry.Destinations); err != nil {

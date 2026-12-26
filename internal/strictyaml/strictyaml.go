@@ -48,16 +48,21 @@ func ToJSON(data []byte, allowEmpty bool) ([]byte, error) {
 	if !utf8.Valid(data) {
 		return nil, errors.New("not valid UTF-8")
 	}
-	if err := checkDoubleQuotedSurrogates(string(data)); err != nil {
+	normalized := normalizeLineBreaks(string(data))
+	if err := checkEOFTag(normalized); err != nil {
 		return nil, err
 	}
-	if isBlankOrComments(data) {
+	if err := checkDoubleQuotedEscapes(normalized); err != nil {
+		return nil, err
+	}
+	normBytes := []byte(normalized)
+	if isBlankOrComments(normBytes) {
 		if allowEmpty {
 			return nil, nil
 		}
 		return nil, errors.New("no YAML document")
 	}
-	file, err := parser.ParseBytes(data, 0)
+	file, err := parser.ParseBytes(normBytes, 0)
 	if err != nil {
 		return nil, formatParseError(err)
 	}
@@ -145,66 +150,156 @@ func formatParseError(err error) error {
 	return err
 }
 
-func checkDoubleQuotedSurrogates(src string) error {
+func normalizeLineBreaks(src string) string {
+	src = strings.ReplaceAll(src, "\r\n", "\n")
+	return strings.ReplaceAll(src, "\r", "\n")
+}
+
+func checkEOFTag(src string) error {
+	if src == "" || strings.HasSuffix(src, "\n") {
+		return nil
+	}
+	baseCount := 0
+	for _, tk := range lexer.Tokenize(src) {
+		if tk.Type == token.TagType {
+			baseCount++
+		}
+	}
+	withNL := lexer.Tokenize(src + "\n")
+	seen := 0
+	for _, tk := range withNL {
+		if tk.Type != token.TagType {
+			continue
+		}
+		seen++
+		if seen > baseCount {
+			return fmt.Errorf("unsafe YAML tag %q isn't allowed", tk.Value)
+		}
+	}
+	return nil
+}
+
+func checkDoubleQuotedEscapes(src string) error {
 	lineStarts := []int{0}
 	for i := 0; i < len(src); i++ {
 		if src[i] == '\n' {
 			lineStarts = append(lineStarts, i+1)
 		}
 	}
+	cursor := 0
 	for _, tk := range lexer.Tokenize(src) {
 		if tk.Type != token.DoubleQuoteType {
 			continue
 		}
-		raw := tk.Origin
-		if tk.Position != nil {
-			if extracted, ok := extractRawDoubleQuoted(src, lineStarts, tk.Position.Line, tk.Position.Column); ok {
-				raw = extracted
-			}
+		if tk.Position == nil {
+			return errors.New("unable to verify double-quoted escapes in YAML string")
 		}
-		if err := checkYAMLSurrogates(raw); err != nil {
+		raw, nextCursor, ok := extractRawDoubleQuoted(src, lineStarts, tk.Position.Line, tk.Position.Column, cursor)
+		if !ok {
+			return errors.New("unable to verify double-quoted escapes in YAML string")
+		}
+		cursor = nextCursor
+		if err := checkYAMLEscapes(raw); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func extractRawDoubleQuoted(src string, lineStarts []int, line, col int) (string, bool) {
+func extractRawDoubleQuoted(src string, lineStarts []int, line, col, cursor int) (string, int, bool) {
 	if line < 1 || line > len(lineStarts) || col < 1 {
-		return "", false
+		return "", cursor, false
 	}
-	idx := lineStarts[line-1]
-	for c := 1; c < col && idx < len(src); c++ {
+	lineStart := lineStarts[line-1]
+	lineEnd := len(src)
+	if line < len(lineStarts) {
+		lineEnd = lineStarts[line] - 1
+	}
+	idx := lineStart
+	for c := 1; c < col && idx < lineEnd; c++ {
 		_, size := utf8.DecodeRuneInString(src[idx:])
 		idx += size
 	}
-	if idx >= len(src) || src[idx] != '"' {
-		return "", false
+	if idx >= cursor && idx < lineEnd && src[idx] == '"' {
+		return scanRawDoubleQuotedAt(src, idx)
 	}
-	start := idx + 1
+	searchFrom := max(lineStart, cursor)
+	inSingle := false
+	for i := searchFrom; i < lineEnd; i++ {
+		ch := src[i]
+		if inSingle {
+			if ch == '\'' {
+				if i+1 < lineEnd && src[i+1] == '\'' {
+					i++
+					continue
+				}
+				inSingle = false
+			}
+			continue
+		}
+		switch ch {
+		case '\'':
+			if isQuoteBoundary(src, i, lineStart) {
+				inSingle = true
+			}
+		case '#':
+			if i == lineStart || src[i-1] == ' ' || src[i-1] == '\t' {
+				return "", cursor, false
+			}
+		case '"':
+			if isQuoteBoundary(src, i, lineStart) {
+				return scanRawDoubleQuotedAt(src, i)
+			}
+		}
+	}
+	return "", cursor, false
+}
+
+func isQuoteBoundary(src string, i, lineStart int) bool {
+	if i == lineStart {
+		return true
+	}
+	switch src[i-1] {
+	case ' ', '\t', '[', '{', ',', ':', '-':
+		return true
+	default:
+		return false
+	}
+}
+
+func scanRawDoubleQuotedAt(src string, openQuote int) (string, int, bool) {
+	start := openQuote + 1
 	for i := start; i < len(src); i++ {
 		if src[i] == '\\' {
 			i++
 			continue
 		}
 		if src[i] == '"' {
-			return src[start:i], true
+			return src[start:i], i + 1, true
 		}
 	}
-	return src[start:], true
+	return src[start:], len(src), true
 }
 
-func checkYAMLSurrogates(raw string) error {
+func checkYAMLEscapes(raw string) error {
 	for i := 0; i < len(raw); i++ {
 		if raw[i] != '\\' || i+1 >= len(raw) {
 			continue
 		}
 		switch raw[i+1] {
+		case 'x':
+			if i+4 > len(raw) {
+				return errors.New("truncated hex escape in YAML string")
+			}
+			if _, err := parseHex(raw[i+2 : i+4]); err != nil {
+				return fmt.Errorf("invalid hex escape in YAML string: %w", err)
+			}
+			i += 3
 		case 'u':
 			if i+6 > len(raw) {
 				return errors.New("truncated Unicode escape in YAML string")
 			}
-			unit, err := strconv.ParseUint(raw[i+2:i+6], 16, 16)
+			unit, err := parseHex(raw[i+2 : i+6])
 			if err != nil {
 				return fmt.Errorf("invalid Unicode escape in YAML string: %w", err)
 			}
@@ -212,7 +307,7 @@ func checkYAMLSurrogates(raw string) error {
 				if unit >= 0xdc00 || i+12 > len(raw) || raw[i+6] != '\\' || raw[i+7] != 'u' {
 					return errors.New("unpaired UTF-16 surrogate in YAML string")
 				}
-				low, err := strconv.ParseUint(raw[i+8:i+12], 16, 16)
+				low, err := parseHex(raw[i+8 : i+12])
 				if err != nil || low < 0xdc00 || low > 0xdfff {
 					return errors.New("unpaired UTF-16 surrogate in YAML string")
 				}
@@ -224,12 +319,15 @@ func checkYAMLSurrogates(raw string) error {
 			if i+10 > len(raw) {
 				return errors.New("truncated Unicode escape in YAML string")
 			}
-			cp, err := strconv.ParseUint(raw[i+2:i+10], 16, 32)
+			cp, err := parseHex(raw[i+2 : i+10])
 			if err != nil {
 				return fmt.Errorf("invalid Unicode escape in YAML string: %w", err)
 			}
 			if cp >= 0xd800 && cp <= 0xdfff {
 				return errors.New("unpaired UTF-16 surrogate in YAML string")
+			}
+			if cp > 0x10ffff {
+				return errors.New("invalid Unicode escape in YAML string: code point out of range")
 			}
 			i += 9
 		default:
@@ -237,6 +335,17 @@ func checkYAMLSurrogates(raw string) error {
 		}
 	}
 	return nil
+}
+
+func parseHex(s string) (uint64, error) {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isHex := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+		if !isHex {
+			return 0, fmt.Errorf("invalid hex digit %q", c)
+		}
+	}
+	return strconv.ParseUint(s, 16, 32)
 }
 
 type converter struct {

@@ -485,6 +485,23 @@ graders:
 	if tr.Status != "adapter error" || !strings.Contains(tr.Problem, "1s") {
 		t.Fatalf("short timeout trial = %+v, want adapter error mentioning 1s", tr)
 	}
+
+	s.writeFile("huge-timeout/case.yaml", `schema_version: "1.1"
+name: huge-timeout
+runs: 1
+execution:
+  prompt: Capital?
+  timeout_seconds: 10000000000
+graders:
+  - name: names-capital
+    type: regex
+    pattern: Port Amsel
+`, 0o600)
+	hugeEnv, hugeRes := s.runJSON("preview", s.writePlan("huge-timeout.json", pluginEvalsPlan("huge-timeout/case.yaml")))
+	expectError(t, hugeEnv, hugeRes, 2, "case_invalid")
+	if !strings.Contains(hugeEnv.Error.Message, "timeout_seconds") {
+		t.Errorf("huge timeout message %q doesn't name timeout_seconds", hugeEnv.Error.Message)
+	}
 }
 
 func TestPluginEvalsStrictYAMLAndUFFFF(t *testing.T) {
@@ -587,6 +604,25 @@ graders:
 `, "", "unsafe YAML")
 
 	expectReject("unpaired-surrogate", "schema_version: \"1.1\"\nname: bad-surrogate\nexecution:\n  prompt: \"\\uD800\"\ngraders:\n  - name: c\n    type: regex\n    pattern: hi\n", "", "surrogate")
+
+	expectReject("low-surrogate-crlf-comment", "# comment\r\nschema_version: \"1.1\"\r\nname: bad-crlf\r\nexecution:\r\n  prompt: hi\r\ngraders:\n  - name: c\r\n    type: regex\r\n    pattern: \"\\uDC00\"\r\n", "", "surrogate")
+
+	expectReject("u-surrogate-crlf-comment", "# comment\r\nschema_version: \"1.1\"\r\nname: bad-crlf-u\r\nexecution:\r\n  prompt: hi\r\ngraders:\r\n  - name: c\r\n    type: regex\r\n    pattern: \"\\U0000D800\"\r\n", "", "surrogate")
+
+	expectReject("low-surrogate-after-str-tag", "schema_version: \"1.1\"\nname: bad-tag-surrogate\nexecution:\n  prompt: hi\ngraders:\n  - name: c\n    type: regex\n    pattern: !!str \"\\uDC00\"\n", "", "surrogate")
+
+	expectReject("invalid-unicode-after-str-tag", "schema_version: \"1.1\"\nname: bad-tag-hex\nexecution:\n  prompt: hi\ngraders:\n  - name: c\n    type: regex\n    pattern: !!str \"\\uZZZZ\"\n", "", "unicode escape")
+
+	expectReject("u-out-of-range", "schema_version: \"1.1\"\nname: bad-u-range\nexecution:\n  prompt: hi\ngraders:\n  - name: c\n    type: regex\n    pattern: \"\\U00110000\"\n", "", "out of range")
+
+	expectReject("x-invalid-hex", "schema_version: \"1.1\"\nname: bad-x-hex\nexecution:\n  prompt: hi\ngraders:\n  - name: c\n    type: regex\n    pattern: \"\\xZZ\"\n", "", "hex escape")
+
+	expectReject("bare-eof-tag", "schema_version: \"1.1\"\nname: eof-tag\nexecution:\n  prompt: hi\ngraders:\n  - name: c\n    type: regex\n    pattern: hi\ndescription: !custom", "", "unsafe YAML tag")
+
+	s.writeFile("crlf-valid/case.yaml", "# valid CRLF comment with \"\\uDC00\"\r\nschema_version: \"1.1\"\r\nname: crlf-valid\r\nruns: 1\r\nexecution:\r\n  prompt: |\r\n    literal \"\\uDC00\" and '\\uDC00'\r\ngraders:\r\n  - name: c\r\n    type: regex\r\n    pattern: !!str \"\\x41\\u0042\\U0001F600\"\r\n", 0o600)
+	if _, okRes := s.runJSON("preview", s.writePlan("crlf-valid.json", pluginEvalsPlan("crlf-valid/case.yaml"))); okRes.exit != 0 {
+		t.Fatalf("valid CRLF/tag/escape control failed: exit %d\n%s%s", okRes.exit, okRes.stdout, okRes.stderr)
+	}
 
 	expectReject("invalid-unicode-escape", "schema_version: \"1.1\"\nname: bad-esc\nexecution:\n  prompt: \"\\u12zz\"\ngraders:\n  - name: c\n    type: regex\n    pattern: hi\n", "", "unicode escape")
 
@@ -892,6 +928,63 @@ graders:
 		t.Errorf("empty shared mocks message %q doesn't name mocks", emEnv.Error.Message)
 	}
 
+	s.writeFile("nested-shared-mocks/group/case-a/case.yaml", `schema_version: "1.1"
+name: nested-case-a
+execution:
+  prompt: Capital?
+graders:
+  - name: names-capital
+    type: regex
+    pattern: Port Amsel
+`, 0o600)
+	if err := os.MkdirAll(filepath.Join(s.dir, "nested-shared-mocks/mocks"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	nsEnv, nsRes := s.runJSON("preview", s.writePlan("nested-shared.json", pluginEvalsPlan("nested-shared-mocks/group/case-a/case.yaml")))
+	expectError(t, nsEnv, nsRes, 2, "case_invalid")
+	if !strings.Contains(nsEnv.Error.Message, "mocks") {
+		t.Errorf("nested shared mocks message %q doesn't name mocks", nsEnv.Error.Message)
+	}
+
+	s.writeFile("unrelated-repo/mocks/db_mock.go", "package mocks\n", 0o600)
+	s.writeFile("unrelated-repo/evals/case.yaml", `schema_version: "1.1"
+name: unrelated-repo-case
+runs: 1
+execution:
+  prompt: Capital?
+graders:
+  - name: names-capital
+    type: regex
+    pattern: Port Amsel
+`, 0o600)
+	unrelatedPlan := s.writeFile("unrelated-repo/plan.json", pluginEvalsPlan("evals/case.yaml"), 0o600)
+	if _, okRes := s.runJSON("preview", unrelatedPlan); okRes.exit != 0 {
+		t.Fatalf("unrelated parent repo mocks/ control failed: exit %d\n%s%s", okRes.exit, okRes.stdout, okRes.stderr)
+	}
+
+	s.writeFile("file-named-mocks/case-a/case.yaml", `schema_version: "1.1"
+name: file-named-mocks-case
+runs: 1
+execution:
+  prompt: Capital?
+graders:
+  - name: names-capital
+    type: regex
+    pattern: Port Amsel
+`, 0o600)
+	s.writeFile("file-named-mocks/mocks", "not a folder\n", 0o600)
+	if _, okRes := s.runJSON("preview", s.writePlan("file-named-mocks.json", pluginEvalsPlan("file-named-mocks"))); okRes.exit != 0 {
+		t.Fatalf("regular file named mocks control failed: exit %d\n%s%s", okRes.exit, okRes.stdout, okRes.stderr)
+	}
+
+	s.writeFile("long-grader/prompt.md", "Capital?\n", 0o600)
+	s.writeFile("long-grader/graders/"+strings.Repeat("g", 237)+".md", "---\ntype: regex\npattern: Port Amsel\n---\n", 0o600)
+	lgEnv, lgRes := s.runJSON("preview", s.writePlan("long-grader.json", pluginEvalsPlan("long-grader")))
+	expectError(t, lgEnv, lgRes, 2, "case_invalid")
+	if !strings.Contains(lgEnv.Error.Message, "bytes") {
+		t.Errorf("long grader filename message %q doesn't mention length limit", lgEnv.Error.Message)
+	}
+
 	s.writeFile("unsafe-add-dirs/case.yaml", `schema_version: "1.1"
 name: bad-add-dirs
 execution:
@@ -1009,6 +1102,7 @@ arm: with-only
 	}
 	var runData struct {
 		Batch       string `json:"batch"`
+		Folder      string `json:"folder"`
 		Evaluations []struct {
 			Trials []struct {
 				Findings []struct {
@@ -1036,6 +1130,21 @@ arm: with-only
 	findings = runData.Evaluations[0].Trials[0].Findings
 	if findings[0].Weight != 3 || findings[0].Arm != "both" || findings[1].Weight != 1.5 || findings[1].Arm != "with-only" {
 		t.Fatalf("show findings = %+v", findings)
+	}
+
+	resultFile := filepath.Join(runData.Folder, "result.json")
+	origResult, err := os.ReadFile(resultFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	flippedArm := strings.Replace(string(origResult), `"arm": "with-only"`, `"arm": "both"`, 1)
+	if err := os.WriteFile(resultFile, []byte(flippedArm), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	flipEnv, flipRes := s.runJSON("show", runData.Batch)
+	expectError(t, flipEnv, flipRes, 6, "batch_unreadable")
+	if err := os.WriteFile(resultFile, origResult, 0o600); err != nil {
+		t.Fatal(err)
 	}
 
 	s.writeFile("bad-arm/case.yaml", `schema_version: "1.1"
@@ -1180,6 +1289,26 @@ graders:
 		t.Fatal(err)
 	}
 
+	droppedNote := strings.Replace(string(origResult), `"pinnedModelNote": "a run on another model doesn't reproduce a failure specific to the pinned model",`, "", 1)
+	if err := os.WriteFile(resultFile, []byte(droppedNote), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dropNoteEnv, dropNoteRes := s.runJSON("show", runData.Batch)
+	expectError(t, dropNoteEnv, dropNoteRes, 6, "batch_unreadable")
+	if err := os.WriteFile(resultFile, origResult, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	droppedPinned := strings.Replace(droppedNote, `"pinnedModel": "pinned-model-x",`, "", 1)
+	if err := os.WriteFile(resultFile, []byte(droppedPinned), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dropPinnedEnv, dropPinnedRes := s.runJSON("show", runData.Batch)
+	expectError(t, dropPinnedEnv, dropPinnedRes, 6, "batch_unreadable")
+	if err := os.WriteFile(resultFile, origResult, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
 	planFile := filepath.Join(batchDir, "plan.json")
 	origPlan, err := os.ReadFile(planFile)
 	if err != nil {
@@ -1279,6 +1408,16 @@ graders:
     type: regex
     pattern: Port Amsel
 `},
+		{"max_turns", `schema_version: "1.1"
+name: blk-max-turns
+execution:
+  prompt: Capital?
+  max_turns: 3
+graders:
+  - name: c
+    type: regex
+    pattern: Port Amsel
+`},
 	}
 
 	for _, tc := range cases {
@@ -1315,5 +1454,81 @@ graders:
 	cleanRun := s.runAnswering("y\n", "--json", "1", "run", suitePlan, "--case", "pe:clean-case")
 	if cleanRun.exit != 0 || replay.runs() != 1 {
 		t.Fatalf("unblocked control: exit %d, runs %d\n%s%s", cleanRun.exit, replay.runs(), cleanRun.stdout, cleanRun.stderr)
+	}
+}
+
+func TestPluginEvalsHomeDeniedPathsOffline(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	binDir := filepath.Join(s.dir, "fakebin")
+	s.writeFile("fakebin/claude", `#!/bin/sh
+case "$1" in
+--version) echo "2.1.351 (Claude Code)"; exit 0 ;;
+auth) echo '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"pro","apiProvider":"firstParty"}'; exit 0 ;;
+*) exit 2 ;;
+esac
+`, 0o700)
+	s.env["PATH"] = binDir + ":" + os.Getenv("PATH")
+	homeDir, err := filepath.EvalSymlinks(s.env["HOME"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(homeDir, ".claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	writeHomeFile := func(rel, body string, mode os.FileMode) {
+		t.Helper()
+		full := filepath.Join(homeDir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeHomeFile("case.yaml", "schema_version: \"1.1\"\nname: home-pe\nexecution:\n  prompt: hi\ncontext:\n  scaffold_script: ./setup.sh\n", 0o600)
+	writeHomeFile("prompt.md", "Secret prompt\n", 0o600)
+	writeHomeFile("graders/check.md", "---\ntype: regex\npattern: SECRET\n---\n", 0o600)
+	writeHomeFile("setup.sh", "#!/bin/sh\nexit 0\n", 0o700)
+	homePlan := filepath.Join(homeDir, "plan.json")
+	writeHomeFile("plan.json", `{
+	  "version": 1,
+	  "suites": {"pe": {"format": "plugin-evals", "file": "case.yaml"}},
+	  "targets": {"cc": {"adapter": "claude-code", "model": "claude-sonnet-4-6"}}
+	}`, 0o600)
+
+	env, res := s.runJSON("preview", homePlan)
+	if res.exit != 0 {
+		t.Fatalf("home preview: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
+	}
+	var p struct {
+		Denied []string `json:"denied"`
+	}
+	decodeData(t, env, &p)
+	for _, rel := range []string{"case.yaml", "prompt.md", "graders", "setup.sh"} {
+		want := filepath.Join(homeDir, rel)
+		if !slices.Contains(p.Denied, want) {
+			t.Errorf("home plugin-evals denied %v missing %s", p.Denied, want)
+		}
+	}
+	if slices.Contains(p.Denied, homeDir) {
+		t.Errorf("home plugin-evals must never deny whole home %s", homeDir)
+	}
+
+	writeHomeFile("sub/case.yaml", "schema_version: \"1.1\"\nname: sub-pe\nexecution:\n  prompt: hi\ngraders:\n  - name: c\n    type: regex\n    pattern: ok\n", 0o600)
+	subPlan := filepath.Join(homeDir, "sub/plan.json")
+	writeHomeFile("sub/plan.json", `{
+	  "version": 1,
+	  "suites": {"pe": {"format": "plugin-evals", "file": "case.yaml"}},
+	  "targets": {"cc": {"adapter": "claude-code", "model": "claude-sonnet-4-6"}}
+	}`, 0o600)
+	subEnv, subRes := s.runJSON("preview", subPlan)
+	if subRes.exit != 0 {
+		t.Fatalf("sub control preview: exit %d\n%s%s", subRes.exit, subRes.stdout, subRes.stderr)
+	}
+	decodeData(t, subEnv, &p)
+	if !slices.Contains(p.Denied, filepath.Join(homeDir, "sub")) {
+		t.Errorf("subdir control denied %v missing %s", p.Denied, filepath.Join(homeDir, "sub"))
 	}
 }

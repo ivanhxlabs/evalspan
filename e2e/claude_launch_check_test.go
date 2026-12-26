@@ -496,6 +496,19 @@ func TestDeniedPathsFollowEveryLinkButNeverDenyTheHome(t *testing.T) {
 			plan := strings.Replace(strings.Replace(w.planText(), `"evals/geo.json"`, `"geo.json"`, 1), `"notes/answers.md"`, `"../notes/answers.md"`, 1)
 			return w.writeHome("plan.json", plan), []string{filepath.Join(w.home(), "geo.json")}, []string{w.home()}
 		}},
+		{name: "a plugin-evals case directly in the home denies all its companion files", arrange: func(w *checkWorld) (string, []string, []string) {
+			w.writeHome("case.yaml", "schema_version: \"1.1\"\nname: home-pe\nexecution:\n  prompt: hi\ncontext:\n  scaffold_script: ./setup.sh\n")
+			w.writeHome("prompt.md", "Secret prompt\n")
+			w.writeHome("graders/check.md", "---\ntype: regex\npattern: SECRET\n---\n")
+			w.writeHome("setup.sh", "#!/bin/sh\nexit 0\n")
+			plan := strings.Replace(strings.Replace(strings.Replace(w.planText(), `"format": "evalspan"`, `"format": "plugin-evals"`, 1), `"evals/geo.json"`, `"case.yaml"`, 1), `"notes/answers.md"`, `"../notes/answers.md"`, 1)
+			return w.writeHome("plan.json", plan), []string{
+				filepath.Join(w.home(), "case.yaml"),
+				filepath.Join(w.home(), "prompt.md"),
+				filepath.Join(w.home(), "graders"),
+				filepath.Join(w.home(), "setup.sh"),
+			}, []string{w.home()}
+		}},
 		{name: "a suite in a folder of the home (control)", arrange: func(w *checkWorld) (string, []string, []string) {
 			w.writeHome("work/geo.json", claudeSuite)
 			plan := strings.Replace(strings.Replace(w.planText(), `"evals/geo.json"`, `"geo.json"`, 1), `"notes/answers.md"`, `"../../notes/answers.md"`, 1)

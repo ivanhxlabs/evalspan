@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/ivanhxlabs/evalspan/internal/check"
 	"github.com/ivanhxlabs/evalspan/internal/home"
 	"github.com/ivanhxlabs/evalspan/internal/plan"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
@@ -18,6 +19,7 @@ import (
 
 type savedPlan struct {
 	checks       map[string]map[string]savedCheck
+	pinnedModels map[string]string
 	suites       []SuitePlan
 	suitePlanned map[string]int
 	totalTrials  int
@@ -144,6 +146,7 @@ func readSavedPlan(folder *home.Folder) (*savedPlan, error) {
 		foldedSuites[folded] = true
 	}
 	cases := make(map[string]map[string]savedCheck, len(saved.Cases))
+	pinnedModels := make(map[string]string, len(saved.Cases))
 	suitePlanned := make(map[string]int, len(saved.Suites))
 	totalTrials := 0
 	for _, c := range saved.Cases {
@@ -160,6 +163,15 @@ func readSavedPlan(folder *home.Folder) (*savedPlan, error) {
 		if c.Runs < 1 {
 			return nil, fmt.Errorf("saved plan case %q has invalid runs %d", ref, c.Runs)
 		}
+		if c.PinnedModel != "" && strings.TrimSpace(c.PinnedModel) == "" {
+			return nil, fmt.Errorf("saved plan case %q has blank pinnedModel", ref)
+		}
+		if c.MaxTurns != nil && *c.MaxTurns < 1 {
+			return nil, fmt.Errorf("saved plan case %q has invalid maxTurns %d", ref, *c.MaxTurns)
+		}
+		if c.TimeoutSeconds != nil && (*c.TimeoutSeconds < 1 || *c.TimeoutSeconds > plan.MaxTimeoutSeconds) {
+			return nil, fmt.Errorf("saved plan case %q has invalid timeoutSeconds %d", ref, *c.TimeoutSeconds)
+		}
 		trials := c.Runs
 		if saved.Trials != nil {
 			trials = *saved.Trials
@@ -174,9 +186,13 @@ func readSavedPlan(folder *home.Folder) (*savedPlan, error) {
 			if _, ok := checks[ch.Name]; ok {
 				return nil, fmt.Errorf("saved plan case %q has duplicate check %q", ref, ch.Name)
 			}
+			if ch.Arm != "" && !check.ValidArm(ch.Arm) {
+				return nil, fmt.Errorf("saved plan case %q check %q has invalid arm %q", ref, ch.Name, ch.Arm)
+			}
 			checks[ch.Name] = ch
 		}
 		cases[ref] = checks
+		pinnedModels[ref] = c.PinnedModel
 	}
 	emptySuite := ""
 	for _, s := range saved.Suites {
@@ -191,6 +207,7 @@ func readSavedPlan(folder *home.Folder) (*savedPlan, error) {
 	}
 	return &savedPlan{
 		checks:       cases,
+		pinnedModels: pinnedModels,
 		suites:       suites,
 		suitePlanned: suitePlanned,
 		totalTrials:  totalTrials,

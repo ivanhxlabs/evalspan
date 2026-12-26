@@ -25,6 +25,8 @@ const (
 	pluginEvalsDefaultRuns           = 3
 	pluginEvalsDefaultMaxTurns       = 10
 	pluginEvalsDefaultTimeoutSeconds = 300
+	MaxTimeoutSeconds                = 365 * 24 * 60 * 60
+	maxArchiveFilenameBytes          = 230
 )
 
 type pluginCaseYAML struct {
@@ -135,57 +137,57 @@ func (g pluginYAMLCheck) toRawCheck() rawCheck {
 	}
 }
 
-func readPluginEvalsSuite(alias, relFile, suitePath string) ([]Case, []SuiteSource, []os.FileInfo, error) {
+func readPluginEvalsSuite(alias, relFile, suitePath, planDir string) ([]Case, []SuiteSource, []os.FileInfo, []string, error) {
 	info, err := os.Stat(suitePath)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return nil, nil, nil, &Error{Code: "case_unreadable", Message: fmt.Sprintf("can't read suite %q at %s: no such file", alias, relFile)}
+			return nil, nil, nil, nil, &Error{Code: "case_unreadable", Message: fmt.Sprintf("can't read suite %q at %s: no such file", alias, relFile)}
 		}
-		return nil, nil, nil, &Error{Code: "case_unreadable", Message: fmt.Sprintf("can't read suite %q at %s: %v", alias, relFile, err)}
+		return nil, nil, nil, nil, &Error{Code: "case_unreadable", Message: fmt.Sprintf("can't read suite %q at %s: %v", alias, relFile, err)}
 	}
 	if !info.IsDir() {
 		if !info.Mode().IsRegular() {
-			return nil, nil, nil, &Error{Code: "case_unreadable", Message: fmt.Sprintf("can't read suite %q at %s: not a regular file or folder", alias, relFile)}
+			return nil, nil, nil, nil, &Error{Code: "case_unreadable", Message: fmt.Sprintf("can't read suite %q at %s: not a regular file or folder", alias, relFile)}
 		}
 		base := filepath.Base(suitePath)
 		if base != "case.yaml" && base != "prompt.md" {
-			return nil, nil, nil, &Error{Code: "case_invalid", Message: fmt.Sprintf("suite %q (%s): a plugin-evals suite must point to case.yaml, prompt.md, or a folder of cases", alias, relFile)}
+			return nil, nil, nil, nil, &Error{Code: "case_invalid", Message: fmt.Sprintf("suite %q (%s): a plugin-evals suite must point to case.yaml, prompt.md, or a folder of cases", alias, relFile)}
 		}
 		caseDir := filepath.Dir(suitePath)
-		if err := rejectSharedMocks(filepath.Dir(caseDir), relFile); err != nil {
-			return nil, nil, nil, err
+		if err := rejectSharedMocks(caseDir, planDir, relFile); err != nil {
+			return nil, nil, nil, nil, err
 		}
-		c, sources, protected, err := readPluginEvalsCase(alias, relFile, caseDir, "")
+		c, sources, protected, extraDenied, err := readPluginEvalsCase(alias, relFile, caseDir, "")
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
-		return []Case{c}, sources, protected, nil
+		return []Case{c}, sources, protected, extraDenied, nil
 	}
 
 	if err := rejectMocksDir(suitePath, relFile); err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	isCase, err := hasCaseFile(suitePath, relFile)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	if isCase {
-		if err := rejectSharedMocks(filepath.Dir(suitePath), relFile); err != nil {
-			return nil, nil, nil, err
+		if err := rejectSharedMocks(suitePath, planDir, relFile); err != nil {
+			return nil, nil, nil, nil, err
 		}
-		c, sources, protected, err := readPluginEvalsCase(alias, relFile, suitePath, "")
+		c, sources, protected, extraDenied, err := readPluginEvalsCase(alias, relFile, suitePath, "")
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
-		return []Case{c}, sources, protected, nil
+		return []Case{c}, sources, protected, extraDenied, nil
 	}
 
 	caseDirs, err := discoverPluginEvalsCases(suitePath, relFile)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	if len(caseDirs) == 0 {
-		return nil, nil, nil, &Error{Code: "case_invalid", Message: fmt.Sprintf("%s: no plugin-evals cases found", relFile)}
+		return nil, nil, nil, nil, &Error{Code: "case_invalid", Message: fmt.Sprintf("%s: no plugin-evals cases found", relFile)}
 	}
 	var cases []Case
 	var allSources []SuiteSource
@@ -194,19 +196,19 @@ func readPluginEvalsSuite(alias, relFile, suitePath string) ([]Case, []SuiteSour
 	for _, relDir := range caseDirs {
 		dir := filepath.Join(suitePath, filepath.FromSlash(relDir))
 		where := path.Join(filepath.ToSlash(relFile), relDir)
-		c, sources, protected, err := readPluginEvalsCase(alias, where, dir, relDir)
+		c, sources, protected, _, err := readPluginEvalsCase(alias, where, dir, relDir)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		if seen[c.Key] {
-			return nil, nil, nil, &Error{Code: "case_invalid", Message: fmt.Sprintf("%s: duplicate case name %q in suite %q", relFile, c.Key, alias)}
+			return nil, nil, nil, nil, &Error{Code: "case_invalid", Message: fmt.Sprintf("%s: duplicate case name %q in suite %q", relFile, c.Key, alias)}
 		}
 		seen[c.Key] = true
 		cases = append(cases, c)
 		allSources = append(allSources, sources...)
 		allProtected = append(allProtected, protected...)
 	}
-	return cases, allSources, allProtected, nil
+	return cases, allSources, allProtected, nil, nil
 }
 
 func hasCaseFile(dir, where string) (bool, error) {
@@ -227,7 +229,7 @@ func discoverPluginEvalsCases(root, where string) ([]string, error) {
 	if err != nil {
 		return nil, &Error{Code: "case_unreadable", Message: fmt.Sprintf("%s: %v", where, err)}
 	}
-	visited := map[string]bool{realRoot: true}
+	inStack := map[string]bool{realRoot: true}
 	var dirs []string
 	var walk func(dir, rel string) error
 	walk = func(dir, rel string) error {
@@ -242,9 +244,6 @@ func discoverPluginEvalsCases(root, where string) ([]string, error) {
 				childRel = rel + "/" + name
 			}
 			childPath := filepath.Join(dir, name)
-			if name == "mocks" {
-				return &Error{Code: "case_invalid", Message: fmt.Sprintf("%s: mock answers in %q folder aren't supported by EvalSpan", where, childRel)}
-			}
 			info, err := os.Lstat(childPath)
 			if err != nil {
 				return &Error{Code: "case_unreadable", Message: fmt.Sprintf("%s: %v", where, err)}
@@ -266,19 +265,29 @@ func discoverPluginEvalsCases(root, where string) ([]string, error) {
 			if !info.IsDir() {
 				continue
 			}
-			if visited[realChild] {
+			if name == "mocks" {
+				return &Error{Code: "case_invalid", Message: fmt.Sprintf("%s: mock answers in %q folder aren't supported by EvalSpan", where, childRel)}
+			}
+			if len(name) > maxArchiveFilenameBytes {
+				return &Error{Code: "case_invalid", Message: fmt.Sprintf("%s: folder name %q exceeds %d bytes", where, childRel, maxArchiveFilenameBytes)}
+			}
+			if inStack[realChild] {
 				return &Error{Code: "case_invalid", Message: fmt.Sprintf("%s: %q creates a symlink cycle", where, childRel)}
 			}
-			visited[realChild] = true
+			inStack[realChild] = true
 			isCase, err := hasCaseFile(childPath, where)
 			if err != nil {
+				delete(inStack, realChild)
 				return err
 			}
 			if isCase {
 				dirs = append(dirs, childRel)
+				delete(inStack, realChild)
 				continue
 			}
-			if err := walk(childPath, childRel); err != nil {
+			err = walk(childPath, childRel)
+			delete(inStack, realChild)
+			if err != nil {
 				return err
 			}
 		}
@@ -290,48 +299,78 @@ func discoverPluginEvalsCases(root, where string) ([]string, error) {
 	return dirs, nil
 }
 
-func rejectMocksDir(dir, where string) error {
-	_, err := os.Lstat(filepath.Join(dir, "mocks"))
-	if err == nil {
-		return &Error{Code: "case_invalid", Message: fmt.Sprintf(`%s: mock answers in a "mocks" folder aren't supported by EvalSpan`, where)}
+func isDirPath(p string) (bool, error) {
+	info, err := os.Lstat(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
 	}
-	if !errors.Is(err, fs.ErrNotExist) {
-		return &Error{Code: "case_unreadable", Message: fmt.Sprintf("%s: can't inspect mocks folder: %v", where, err)}
+	if err != nil {
+		return false, err
 	}
-	return nil
+	if info.Mode()&os.ModeSymlink != 0 {
+		info, err = os.Stat(p)
+		if err != nil {
+			return false, err
+		}
+	}
+	return info.IsDir(), nil
 }
 
-func rejectSharedMocks(parentDir, where string) error {
-	mocksDir := filepath.Join(parentDir, "mocks")
-	info, err := os.Lstat(mocksDir)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
+func rejectMocksDir(dir, where string) error {
+	isDir, err := isDirPath(filepath.Join(dir, "mocks"))
 	if err != nil {
 		return &Error{Code: "case_unreadable", Message: fmt.Sprintf("%s: can't inspect mocks folder: %v", where, err)}
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		info, err = os.Stat(mocksDir)
-		if err != nil {
-			return &Error{Code: "case_unreadable", Message: fmt.Sprintf("%s: can't inspect mocks folder: %v", where, err)}
-		}
-	}
-	if info.IsDir() {
+	if isDir {
 		return &Error{Code: "case_invalid", Message: fmt.Sprintf(`%s: mock answers in a "mocks" folder aren't supported by EvalSpan`, where)}
 	}
 	return nil
 }
 
-func readPluginEvalsCase(alias, where, caseDir, sourcePrefix string) (Case, []SuiteSource, []os.FileInfo, error) {
-	fail := func(format string, args ...any) (Case, []SuiteSource, []os.FileInfo, error) {
-		return Case{}, nil, nil, &Error{Code: "case_invalid", Message: where + ": " + fmt.Sprintf(format, args...)}
+func rejectSharedMocks(caseDir, planDir, where string) error {
+	realCaseDir, err := filepath.EvalSymlinks(caseDir)
+	if err != nil {
+		realCaseDir = filepath.Clean(caseDir)
+	}
+	realPlanDir, err := filepath.EvalSymlinks(planDir)
+	if err != nil {
+		realPlanDir = filepath.Clean(planDir)
+	}
+	for parent := filepath.Dir(realCaseDir); parent != filepath.Dir(parent); parent = filepath.Dir(parent) {
+		if isSameOrAncestor(parent, realPlanDir) {
+			break
+		}
+		if _, err := os.Lstat(filepath.Join(parent, ".git")); err == nil {
+			break
+		}
+		if err := rejectMocksDir(parent, where); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func isSameOrAncestor(dir, target string) bool {
+	rel, err := filepath.Rel(dir, target)
+	return err == nil && (rel == "." || filepath.IsLocal(rel))
+}
+
+func readPluginEvalsCase(alias, where, caseDir, sourcePrefix string) (Case, []SuiteSource, []os.FileInfo, []string, error) {
+	fail := func(format string, args ...any) (Case, []SuiteSource, []os.FileInfo, []string, error) {
+		return Case{}, nil, nil, nil, &Error{Code: "case_invalid", Message: where + ": " + fmt.Sprintf(format, args...)}
 	}
 	if err := rejectMocksDir(caseDir, where); err != nil {
-		return Case{}, nil, nil, err
+		return Case{}, nil, nil, nil, err
 	}
 
 	var sources []SuiteSource
 	var protected []os.FileInfo
+	var extraDenied []string
+	addDenied := func(p string) {
+		if p != "" && !slices.Contains(extraDenied, p) {
+			extraDenied = append(extraDenied, p)
+		}
+	}
 	readCaseFile := func(rel string) ([]byte, bool, error) {
 		full := filepath.Join(caseDir, filepath.FromSlash(rel))
 		if _, err := os.Lstat(full); err != nil {
@@ -354,16 +393,19 @@ func readPluginEvalsCase(alias, where, caseDir, sourcePrefix string) (Case, []Su
 		}
 		sources = append(sources, SuiteSource{Path: srcPath, Data: data})
 		protected = append(protected, info)
+		if !strings.Contains(rel, "/") {
+			addDenied(resolved)
+		}
 		return data, true, nil
 	}
 
 	yamlBytes, hasYAML, err := readCaseFile("case.yaml")
 	if err != nil {
-		return Case{}, nil, nil, err
+		return Case{}, nil, nil, nil, err
 	}
 	mdBytes, hasMD, err := readCaseFile("prompt.md")
 	if err != nil {
-		return Case{}, nil, nil, err
+		return Case{}, nil, nil, nil, err
 	}
 	if !hasYAML && !hasMD {
 		return fail("plugin-evals case needs case.yaml or prompt.md")
@@ -485,6 +527,7 @@ func readPluginEvalsCase(alias, where, caseDir, sourcePrefix string) (Case, []Su
 				return fail("%s: scaffold_script %q isn't a file", at, *yc.Context.ScaffoldScript)
 			}
 			setup = &Setup{Entry: entry, Root: caseDir, Path: script, info: info}
+			addDenied(script)
 		}
 		if yc.Context.AddDirs != nil {
 			addDirs = slices.Clone(*yc.Context.AddDirs)
@@ -517,7 +560,7 @@ func readPluginEvalsCase(alias, where, caseDir, sourcePrefix string) (Case, []Su
 		for i, raw := range *yc.Graders {
 			chk, err := readPluginYAMLCheck(raw, fmt.Sprintf("%s, check %d", at, i+1))
 			if err := appendCheck(chk, err); err != nil {
-				return Case{}, nil, nil, err
+				return Case{}, nil, nil, nil, err
 			}
 		}
 	}
@@ -535,18 +578,22 @@ func readPluginEvalsCase(alias, where, caseDir, sourcePrefix string) (Case, []Su
 		if !gInfo.IsDir() {
 			return fail(`%s: "graders" must be a folder`, at)
 		}
+		addDenied(resolvedGraders)
 		entries, err := os.ReadDir(resolvedGraders)
 		if err != nil {
-			return Case{}, nil, nil, &Error{Code: "case_unreadable", Message: fmt.Sprintf("%s: can't read graders folder: %v", where, err)}
+			return Case{}, nil, nil, nil, &Error{Code: "case_unreadable", Message: fmt.Sprintf("%s: can't read graders folder: %v", where, err)}
 		}
 		for _, entry := range entries {
 			if !strings.HasSuffix(entry.Name(), ".md") {
 				continue
 			}
+			if len(entry.Name()) > maxArchiveFilenameBytes {
+				return fail("%s: check file name %q exceeds %d bytes", at, entry.Name(), maxArchiveFilenameBytes)
+			}
 			rel := "graders/" + entry.Name()
 			data, ok, err := readCaseFile(rel)
 			if err != nil {
-				return Case{}, nil, nil, err
+				return Case{}, nil, nil, nil, err
 			}
 			if !ok {
 				continue
@@ -557,11 +604,11 @@ func readPluginEvalsCase(alias, where, caseDir, sourcePrefix string) (Case, []Su
 			}
 			chk, err := readPluginMDCheck(data, stem, fmt.Sprintf("%s, %s", at, rel))
 			if err := appendCheck(chk, err); err != nil {
-				return Case{}, nil, nil, err
+				return Case{}, nil, nil, nil, err
 			}
 		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
-		return Case{}, nil, nil, &Error{Code: "case_unreadable", Message: fmt.Sprintf("%s: can't read graders folder: %v", where, err)}
+		return Case{}, nil, nil, nil, &Error{Code: "case_unreadable", Message: fmt.Sprintf("%s: can't read graders folder: %v", where, err)}
 	}
 
 	if len(checks) == 0 {
@@ -598,7 +645,7 @@ func readPluginEvalsCase(alias, where, caseDir, sourcePrefix string) (Case, []Su
 		c.EnvNames = slices.Sorted(maps.Keys(env))
 	}
 	c.Blockers = collectCaseBlockers(c)
-	return c, sources, protected, nil
+	return c, sources, protected, extraDenied, nil
 }
 
 func collectCaseBlockers(c Case) []CaseBlocker {
@@ -747,8 +794,8 @@ func validateExecutionFields(prefix string, model *string, maxTurns, timeoutSeco
 	if maxTurns != nil && *maxTurns < 1 {
 		return fmt.Errorf(`"%smax_turns" must be at least 1`, prefix)
 	}
-	if timeoutSeconds != nil && *timeoutSeconds < 1 {
-		return fmt.Errorf(`"%stimeout_seconds" must be at least 1`, prefix)
+	if timeoutSeconds != nil && (*timeoutSeconds < 1 || *timeoutSeconds > MaxTimeoutSeconds) {
+		return fmt.Errorf(`"%stimeout_seconds" must be between 1 and %d`, prefix, MaxTimeoutSeconds)
 	}
 	if err := checkNonBlankList(allowedTools, prefix+"allowed_tools"); err != nil {
 		return err

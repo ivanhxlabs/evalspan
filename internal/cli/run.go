@@ -377,12 +377,16 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 					pair.PinnedModelNote = batch.PinnedModelDifferentNote
 				}
 			}
-			if isBuiltInTarget && cs.MaxTurns != nil {
+			if cs.MaxTurns != nil && (isBuiltInTarget || cs.MaxTurnsSource == plan.SourceCase) {
+				reason := fmt.Sprintf(`case field "max_turns" isn't enforced by built-in adapter %q yet`, t.Adapter)
+				if !isBuiltInTarget {
+					reason = fmt.Sprintf(`case field "max_turns" isn't sent to external adapter %q in contract 1 yet`, t.Adapter)
+				}
 				preview.Blockers = append(preview.Blockers, previewBlocker{
 					Case:   cs.Case,
 					Target: t.Name,
 					Field:  "max_turns",
-					Reason: fmt.Sprintf(`case field "max_turns" isn't enforced by built-in adapter %q yet`, t.Adapter),
+					Reason: reason,
 				})
 			}
 			preview.Pairings = append(preview.Pairings, pair)

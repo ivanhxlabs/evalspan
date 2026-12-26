@@ -730,11 +730,28 @@ func (r *Result) validate(id string, folder *home.Folder) error {
 				if strings.TrimSpace(*t.PinnedModel) == "" {
 					return fmt.Errorf("blank pinnedModel at trial %d", recorded)
 				}
-				if *t.PinnedModel == e.Model && t.PinnedModelNote != "" {
-					return fmt.Errorf("unexpected pinnedModelNote when pinned model matches target at trial %d", recorded)
+				if *t.PinnedModel == e.Model {
+					if t.PinnedModelNote != "" {
+						return fmt.Errorf("unexpected pinnedModelNote when pinned model matches target at trial %d", recorded)
+					}
+				} else if t.PinnedModelNote != PinnedModelDifferentNote {
+					return fmt.Errorf("missing or invalid pinnedModelNote when pinned model differs from target at trial %d", recorded)
 				}
 			} else if t.PinnedModelNote != "" {
 				return fmt.Errorf("unexpected pinnedModelNote without pinnedModel at trial %d", recorded)
+			}
+			if sp, err := loadPlan(); err == nil {
+				if wantPinned, ok := sp.pinnedModels[t.Case]; ok {
+					gotPinned := ""
+					if t.PinnedModel != nil {
+						gotPinned = *t.PinnedModel
+					}
+					if gotPinned != wantPinned {
+						return fmt.Errorf("pinnedModel %q at trial %d does not match saved plan %q", gotPinned, recorded, wantPinned)
+					}
+				}
+			} else if !errors.Is(err, fs.ErrNotExist) {
+				return err
 			}
 			if (t.Created == nil) != (t.Deleted == nil) || (t.Created == nil) != (t.NotSaved == nil) {
 				return fmt.Errorf("created, deleted and notSaved must all be lists or all be null at trial %d", recorded)
@@ -778,6 +795,13 @@ func (r *Result) validate(id string, folder *home.Folder) error {
 				}
 				if f.Arm != "" && !check.ValidArm(f.Arm) {
 					return fmt.Errorf("invalid check arm %q at trial %d", f.Arm, recorded)
+				}
+				if sp, err := loadPlan(); err == nil {
+					if savedCh, ok := sp.checks[t.Case][f.Check]; ok && f.Arm != savedCh.Arm {
+						return fmt.Errorf("check %q arm %q at trial %d does not match saved plan %q", f.Check, f.Arm, recorded, savedCh.Arm)
+					}
+				} else if !errors.Is(err, fs.ErrNotExist) {
+					return err
 				}
 				if f.Activation != nil && (f.Type != "tool_used" || f.Category != "activation") {
 					return fmt.Errorf("invalid activation polarity at trial %d", recorded)
