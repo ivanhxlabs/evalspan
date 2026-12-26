@@ -42,11 +42,12 @@ type savedSuite struct {
 }
 
 type savedTarget struct {
-	Name    string                 `json:"name"`
-	Adapter string                 `json:"adapter"`
-	Model   string                 `json:"model"`
-	Effort  string                 `json:"effort" added:"122"`
-	Sources map[string]plan.Source `json:"sources" added:"131"`
+	Name      string                 `json:"name"`
+	Adapter   string                 `json:"adapter"`
+	Model     string                 `json:"model"`
+	Effort    string                 `json:"effort" added:"122"`
+	TurnLimit *string                `json:"turnLimit,omitempty" added:"132" nullable:"no"`
+	Sources   map[string]plan.Source `json:"sources" added:"131"`
 }
 
 type savedInput struct {
@@ -128,6 +129,11 @@ func readSavedPlan(folder *home.Folder) (*savedPlan, error) {
 	}
 	if len(saved.Targets) == 0 {
 		return nil, errors.New(`saved plan "targets" must not be empty`)
+	}
+	for _, target := range saved.Targets {
+		if target.TurnLimit != nil && *target.TurnLimit != "use-time-limit" {
+			return nil, fmt.Errorf("saved plan target %q has invalid turnLimit", target.Name)
+		}
 	}
 	if len(saved.Cases) == 0 {
 		return nil, errors.New(`saved plan "cases" must not be empty`)

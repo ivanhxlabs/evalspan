@@ -96,6 +96,7 @@ type previewTarget struct {
 	Adapter            string                 `json:"adapter"`
 	Model              string                 `json:"model"`
 	Effort             string                 `json:"effort,omitempty"`
+	TurnLimit          string                 `json:"turnLimit,omitempty"`
 	Sources            map[string]plan.Source `json:"sources"`
 	Harness            *adapter.Version       `json:"harness"`
 	Program            string                 `json:"program"`
@@ -205,7 +206,7 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 		}
 	}
 	for _, t := range p.Targets {
-		target := previewTarget{Name: t.Name, Adapter: t.Adapter, Model: t.Model, Effort: t.Effort, Sources: maps.Clone(t.Sources)}
+		target := previewTarget{Name: t.Name, Adapter: t.Adapter, Model: t.Model, Effort: t.Effort, TurnLimit: t.TurnLimit, Sources: maps.Clone(t.Sources)}
 		if spec, ok := builtIn(t.Adapter); ok {
 			if e := checkBuiltInTarget(t, spec); e != nil {
 				return nil, e
@@ -377,10 +378,10 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 					pair.PinnedModelNote = batch.PinnedModelDifferentNote
 				}
 			}
-			if cs.MaxTurns != nil && (isBuiltInTarget || cs.MaxTurnsSource == plan.SourceCase) {
+			if cs.MaxTurns != nil && t.TurnLimit == "" {
 				reason := fmt.Sprintf(`case field "max_turns" isn't enforced by built-in adapter %q yet`, t.Adapter)
 				if !isBuiltInTarget {
-					reason = fmt.Sprintf(`case field "max_turns" isn't sent to external adapter %q in contract 1 yet`, t.Adapter)
+					reason = fmt.Sprintf(`case field "max_turns" isn't sent to external adapter %q in contract 1; set "turnLimit": "use-time-limit" on the target to accept the time limit instead`, t.Adapter)
 				}
 				preview.Blockers = append(preview.Blockers, previewBlocker{
 					Case:   cs.Case,
@@ -398,6 +399,9 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 }
 
 func checkBuiltInTarget(t plan.Target, spec harness.Spec) *Error {
+	if t.TurnLimit != "" {
+		return invalid("plan_invalid", `target %q: "turnLimit" isn't supported by built-in adapter %q yet`, t.Name, t.Adapter)
+	}
 	if e := checkShortName(t, spec.ShortModelNames); e != nil {
 		return e
 	}
@@ -691,6 +695,9 @@ func formatPreview(p previewData) string {
 	fmt.Fprintf(&b, "Plan %s\n\n", terminalText(p.Plan))
 	for _, t := range p.Targets {
 		fmt.Fprintf(&b, "Target %s: adapter %s, model %s\n", terminalText(t.Name), terminalText(t.Adapter), terminalText(t.Model))
+		if t.TurnLimit != "" {
+			b.WriteString("  turnLimit: use-time-limit (wall time only; turn limits are not enforced)\n")
+		}
 		if t.Effort != "" {
 			fmt.Fprintf(&b, "  effort: %s\n", terminalText(t.Effort))
 		}

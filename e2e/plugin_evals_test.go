@@ -13,7 +13,7 @@ func pluginEvalsPlan(file string) string {
 	return `{
   "version": 1,
   "suites": {"pe": {"format": "plugin-evals", "file": "` + file + `"}},
-  "targets": {"main": {"adapter": "replay", "model": "replay-model-1"}}
+  "targets": {"main": {"adapter": "replay", "model": "replay-model-1", "turnLimit": "use-time-limit"}}
 }`
 }
 
@@ -260,11 +260,15 @@ graders:
 		t.Fatalf("base preview = %+v", p.Cases)
 	}
 
-	s.writeFile("override/prompt.md", `---
-name: overridden-name
----
-Overridden prompt from Markdown
-`, 0o600)
+	const header = "---\r\nname: overridden-name\r\n---\r\n"
+	s.writeFile("override/prompt.md", header+" \t\r\n", 0o600)
+	blank, res := s.runJSON("preview", basePlan)
+	expectError(t, blank, res, 2, "case_invalid")
+	if !strings.Contains(blank.Error.Message, "prompt") {
+		t.Fatal(blank.Error.Message)
+	}
+	const body = "    Overridden prompt from Markdown  \r\n"
+	s.writeFile("override/prompt.md", header+body, 0o600)
 	s.writeFile("override/graders/second-md.md", `---
 type: regex
 pattern: River Orin
@@ -275,7 +279,7 @@ pattern: River Orin
 		t.Fatalf("merged preview: exit %d\n%s", resMerged.exit, resMerged.stdout)
 	}
 	decodeData(t, envMerged, &p)
-	if len(p.Cases) != 1 || p.Cases[0].Case != "pe:overridden-name" || p.Cases[0].Prompt != "Overridden prompt from Markdown" || p.Cases[0].Trials != 2 {
+	if len(p.Cases) != 1 || p.Cases[0].Case != "pe:overridden-name" || p.Cases[0].Prompt != body || p.Cases[0].Trials != 2 {
 		t.Fatalf("merged preview = %+v", p.Cases)
 	}
 	if len(p.Cases[0].Checks) != 2 || p.Cases[0].Checks[0].Name != "first-yaml" || p.Cases[0].Checks[1].Name != "second-md" {
@@ -287,7 +291,7 @@ pattern: River Orin
 		t.Fatalf("merged run: exit %d\n%s%s", ran.exit, ran.stdout, ran.stderr)
 	}
 	reqs := replay.requestsSent()
-	if len(reqs) != 2 || !strings.Contains(reqs[0], `"case":"pe:overridden-name"`) || !strings.Contains(reqs[0], `"prompt":"Overridden prompt from Markdown"`) {
+	if len(reqs) != 2 || !strings.Contains(reqs[0], `"case":"pe:overridden-name"`) || !strings.Contains(reqs[0], `"prompt":"    Overridden prompt from Markdown  \r\n"`) {
 		t.Fatalf("merged run requests = %v", reqs)
 	}
 
@@ -405,7 +409,7 @@ graders:
 	}
 
 	plain := s.run("preview", defPlan)
-	for _, want := range []string{"3 trial(s) per target (default)", "max 10 turns (default)", "300 s wall time (default)", "120-second limit"} {
+	for _, want := range []string{"turn limits are not enforced", "3 trial(s) per target (default)", "max 10 turns (default)", "300 s wall time (default)", "120-second limit"} {
 		if !strings.Contains(plain.stdout, want) {
 			t.Errorf("plain preview lacks %q:\n%s", want, plain.stdout)
 		}
@@ -475,7 +479,7 @@ graders:
 	timeoutPlan := s.writePlan("timeout.json", `{
 	  "version": 1,
 	  "suites": {"pe": {"format": "plugin-evals", "file": "timeout/case.yaml"}},
-	  "targets": {"main": {"adapter": "slow", "model": "replay-model-1"}}
+	  "targets": {"main": {"adapter": "slow", "model": "replay-model-1", "turnLimit": "use-time-limit"}}
 	}`)
 	timedOut := s.runAnswering("y\n", "--json", "1", "run", timeoutPlan)
 	if timedOut.exit != 3 {
@@ -1189,8 +1193,8 @@ graders:
 	  "version": 1,
 	  "suites": {"pe": {"format": "plugin-evals", "file": "pinned/case.yaml"}},
 	  "targets": {
-	    "different": {"adapter": "replay", "model": "replay-model-1"},
-	    "same": {"adapter": "replay", "model": "pinned-model-x"}
+	    "different": {"adapter": "replay", "model": "replay-model-1", "turnLimit": "use-time-limit"},
+	    "same": {"adapter": "replay", "model": "pinned-model-x", "turnLimit": "use-time-limit"}
 	  }
 	}`)
 
@@ -1408,16 +1412,6 @@ graders:
     type: regex
     pattern: Port Amsel
 `},
-		{"max_turns", `schema_version: "1.1"
-name: blk-max-turns
-execution:
-  prompt: Capital?
-  max_turns: 3
-graders:
-  - name: c
-    type: regex
-    pattern: Port Amsel
-`},
 	}
 
 	for _, tc := range cases {
@@ -1490,6 +1484,10 @@ esac
 	writeHomeFile("case.yaml", "schema_version: \"1.1\"\nname: home-pe\nexecution:\n  prompt: hi\ncontext:\n  scaffold_script: ./setup.sh\n", 0o600)
 	writeHomeFile("prompt.md", "Secret prompt\n", 0o600)
 	writeHomeFile("graders/check.md", "---\ntype: regex\npattern: SECRET\n---\n", 0o600)
+	writeHomeFile("answers.md", "---\ntype: regex\npattern: answer\n---\n", 0o600)
+	if err := os.Symlink("../answers.md", filepath.Join(homeDir, "graders/linked.md")); err != nil {
+		t.Fatal(err)
+	}
 	writeHomeFile("setup.sh", "#!/bin/sh\nexit 0\n", 0o700)
 	homePlan := filepath.Join(homeDir, "plan.json")
 	writeHomeFile("plan.json", `{
@@ -1506,7 +1504,7 @@ esac
 		Denied []string `json:"denied"`
 	}
 	decodeData(t, env, &p)
-	for _, rel := range []string{"case.yaml", "prompt.md", "graders", "setup.sh"} {
+	for _, rel := range []string{"case.yaml", "prompt.md", "graders", "answers.md", "setup.sh"} {
 		want := filepath.Join(homeDir, rel)
 		if !slices.Contains(p.Denied, want) {
 			t.Errorf("home plugin-evals denied %v missing %s", p.Denied, want)
@@ -1516,7 +1514,12 @@ esac
 		t.Errorf("home plugin-evals must never deny whole home %s", homeDir)
 	}
 
-	writeHomeFile("sub/case.yaml", "schema_version: \"1.1\"\nname: sub-pe\nexecution:\n  prompt: hi\ngraders:\n  - name: c\n    type: regex\n    pattern: ok\n", 0o600)
+	writeHomeFile("sub/config/case.yaml", "schema_version: \"1.1\"\nname: sub-pe\nexecution:\n  prompt: hi\ngraders:\n  - name: c\n    type: regex\n    pattern: ok\n", 0o600)
+	if err := os.Symlink("config/case.yaml", filepath.Join(homeDir, "sub/case.yaml")); err != nil {
+		t.Fatal(err)
+	}
+	writeHomeFile("sub/prompt.md", "Alternate prompt", 0o600)
+	writeHomeFile("sub/graders/answer.md", "---\ntype: regex\npattern: ok\n---\n", 0o600)
 	subPlan := filepath.Join(homeDir, "sub/plan.json")
 	writeHomeFile("sub/plan.json", `{
 	  "version": 1,

@@ -452,43 +452,25 @@ func parseToolEndpoint(raw json.RawMessage, field string, allowResult bool) (che
 	if string(raw) == "null" {
 		return check.ToolMatcher{}, fmt.Errorf(`%q must be a tool name or an object, not null`, field)
 	}
-	var name string
-	if err := strictjson.Decode(raw, &name); err == nil {
-		m, err := check.NewToolMatcher(name, nil, nil)
-		if err != nil {
-			return check.ToolMatcher{}, fmt.Errorf("%s: %w", field, err)
-		}
-		return m, nil
-	}
-	if allowResult {
-		var obj struct {
-			Tool       *string `json:"tool"`
-			InputMatch *string `json:"input_match"`
-			Result     *string `json:"result"`
-		}
-		if err := strictjson.Decode(raw, &obj); err != nil {
-			return check.ToolMatcher{}, fmt.Errorf("%s: %w", field, err)
-		}
-		if obj.Tool == nil {
-			return check.ToolMatcher{}, fmt.Errorf(`%s needs a "tool"`, field)
-		}
-		m, err := check.NewToolMatcher(*obj.Tool, obj.InputMatch, obj.Result)
-		if err != nil {
-			return check.ToolMatcher{}, fmt.Errorf("%s: %w", field, err)
-		}
-		return m, nil
-	}
 	var obj struct {
 		Tool       *string `json:"tool"`
 		InputMatch *string `json:"input_match"`
+		Result     *string `json:"result"`
 	}
-	if err := strictjson.Decode(raw, &obj); err != nil {
+	if raw[0] == '"' {
+		if err := strictjson.Decode(raw, &obj.Tool); err != nil {
+			return check.ToolMatcher{}, fmt.Errorf("%s: %w", field, err)
+		}
+	} else if err := strictjson.Decode(raw, &obj); err != nil {
 		return check.ToolMatcher{}, fmt.Errorf("%s: %w", field, err)
+	}
+	if !allowResult && obj.Result != nil {
+		return check.ToolMatcher{}, fmt.Errorf(`%s: unknown field "result" in plugin-evals endpoint`, field)
 	}
 	if obj.Tool == nil {
 		return check.ToolMatcher{}, fmt.Errorf(`%s needs a "tool"`, field)
 	}
-	m, err := check.NewToolMatcher(*obj.Tool, obj.InputMatch, nil)
+	m, err := check.NewToolMatcher(*obj.Tool, obj.InputMatch, obj.Result)
 	if err != nil {
 		return check.ToolMatcher{}, fmt.Errorf("%s: %w", field, err)
 	}
@@ -530,7 +512,7 @@ func within(dir, entry string) (string, error) {
 	real, err := filepath.EvalSymlinks(full)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return "", fmt.Errorf("%q doesn't exist", entry)
+			return "", fmt.Errorf("%q: %w", entry, os.ErrNotExist)
 		}
 		return "", fmt.Errorf("%q can't be read: %w", entry, err)
 	}

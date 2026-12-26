@@ -71,7 +71,7 @@ type targetEntry struct {
 	Skills       json.RawMessage `json:"skills" built:"no"`
 	Agents       json.RawMessage `json:"agents" built:"no"`
 	ContextFiles json.RawMessage `json:"contextFiles" built:"no"`
-	TurnLimit    json.RawMessage `json:"turnLimit" built:"no"`
+	TurnLimit    *string         `json:"turnLimit"`
 }
 
 type Plan struct {
@@ -120,11 +120,12 @@ const (
 )
 
 type Target struct {
-	Name    string            `json:"name"`
-	Adapter string            `json:"adapter"`
-	Model   string            `json:"model"`
-	Effort  string            `json:"effort"`
-	Sources map[string]Source `json:"sources"`
+	Name      string            `json:"name"`
+	Adapter   string            `json:"adapter"`
+	Model     string            `json:"model"`
+	Effort    string            `json:"effort"`
+	TurnLimit string            `json:"turnLimit,omitempty"`
+	Sources   map[string]Source `json:"sources"`
 }
 
 func (p *Plan) TrialsFor(c Case) int {
@@ -458,7 +459,15 @@ func resolveTarget(name string, entry targetEntry, defaults *defaultsEntry) (Tar
 	if effortSrc != "" {
 		sources["effort"] = effortSrc
 	}
-	return Target{Name: name, Adapter: adapterVal, Model: modelVal, Effort: effortVal, Sources: sources}, nil
+	target := Target{Name: name, Adapter: adapterVal, Model: modelVal, Effort: effortVal, Sources: sources}
+	if entry.TurnLimit != nil {
+		if *entry.TurnLimit != "use-time-limit" {
+			return Target{}, fmt.Errorf(`target %q: "turnLimit" must be "use-time-limit"`, name)
+		}
+		target.TurnLimit = *entry.TurnLimit
+		sources["turnLimit"] = SourceTarget
+	}
+	return target, nil
 }
 
 func place(cases []Case, destinations *map[string]string) error {

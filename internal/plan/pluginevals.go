@@ -1,7 +1,6 @@
 package plan
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -76,67 +75,6 @@ type pluginPromptFrontmatter struct {
 	Env                *map[string]string `json:"env"`
 }
 
-type pluginYAMLCheck struct {
-	Name       *string         `json:"name"`
-	Type       *string         `json:"type"`
-	Weight     *float64        `json:"weight"`
-	Arm        *string         `json:"arm"`
-	Pattern    *string         `json:"pattern"`
-	Flags      *string         `json:"flags"`
-	Match      *string         `json:"match"`
-	Target     json.RawMessage `json:"target"`
-	Tool       *string         `json:"tool"`
-	InputMatch *string         `json:"input_match"`
-	Min        *int            `json:"min"`
-	Max        *int            `json:"max"`
-	Before     json.RawMessage `json:"before"`
-	After      json.RawMessage `json:"after"`
-	Path       *string         `json:"path"`
-	Exists     *bool           `json:"exists"`
-	Criteria   json.RawMessage `json:"criteria"`
-	Focus      json.RawMessage `json:"focus"`
-}
-
-type pluginMDCheck struct {
-	Type       *string         `json:"type"`
-	Weight     *float64        `json:"weight"`
-	Arm        *string         `json:"arm"`
-	Pattern    *string         `json:"pattern"`
-	Flags      *string         `json:"flags"`
-	Match      *string         `json:"match"`
-	Target     json.RawMessage `json:"target"`
-	Tool       *string         `json:"tool"`
-	InputMatch *string         `json:"input_match"`
-	Min        *int            `json:"min"`
-	Max        *int            `json:"max"`
-	Before     json.RawMessage `json:"before"`
-	After      json.RawMessage `json:"after"`
-	Path       *string         `json:"path"`
-	Exists     *bool           `json:"exists"`
-	Criteria   json.RawMessage `json:"criteria"`
-	Focus      json.RawMessage `json:"focus"`
-}
-
-func (g pluginMDCheck) withName(name string) pluginYAMLCheck {
-	return pluginYAMLCheck{
-		Name: &name, Type: g.Type, Weight: g.Weight, Arm: g.Arm,
-		Pattern: g.Pattern, Flags: g.Flags, Match: g.Match, Target: g.Target,
-		Tool: g.Tool, InputMatch: g.InputMatch, Min: g.Min, Max: g.Max,
-		Before: g.Before, After: g.After, Path: g.Path, Exists: g.Exists,
-		Criteria: g.Criteria, Focus: g.Focus,
-	}
-}
-
-func (g pluginYAMLCheck) toRawCheck() rawCheck {
-	return rawCheck{
-		Name: g.Name, Type: g.Type, Weight: g.Weight, Arm: g.Arm,
-		Pattern: g.Pattern, Flags: g.Flags, Match: g.Match, Target: g.Target,
-		Tool: g.Tool, InputMatch: g.InputMatch, Min: g.Min, Max: g.Max,
-		Before: g.Before, After: g.After, Path: g.Path, Exists: g.Exists,
-		Criteria: g.Criteria, Focus: g.Focus,
-	}
-}
-
 func readPluginEvalsSuite(alias, relFile, suitePath, planDir string) ([]Case, []SuiteSource, []os.FileInfo, []string, error) {
 	info, err := os.Stat(suitePath)
 	if err != nil {
@@ -145,7 +83,8 @@ func readPluginEvalsSuite(alias, relFile, suitePath, planDir string) ([]Case, []
 		}
 		return nil, nil, nil, nil, &Error{Code: "case_unreadable", Message: fmt.Sprintf("can't read suite %q at %s: %v", alias, relFile, err)}
 	}
-	if !info.IsDir() {
+	isCase := !info.IsDir()
+	if isCase {
 		if !info.Mode().IsRegular() {
 			return nil, nil, nil, nil, &Error{Code: "case_unreadable", Message: fmt.Sprintf("can't read suite %q at %s: not a regular file or folder", alias, relFile)}
 		}
@@ -153,11 +92,18 @@ func readPluginEvalsSuite(alias, relFile, suitePath, planDir string) ([]Case, []
 		if base != "case.yaml" && base != "prompt.md" {
 			return nil, nil, nil, nil, &Error{Code: "case_invalid", Message: fmt.Sprintf("suite %q (%s): a plugin-evals suite must point to case.yaml, prompt.md, or a folder of cases", alias, relFile)}
 		}
-		caseDir := filepath.Dir(suitePath)
-		if err := rejectSharedMocks(caseDir, planDir, relFile); err != nil {
+		suitePath = filepath.Dir(suitePath)
+	} else {
+		isCase, err = hasCaseFile(suitePath, relFile)
+		if err != nil {
 			return nil, nil, nil, nil, err
 		}
-		c, sources, protected, extraDenied, err := readPluginEvalsCase(alias, relFile, caseDir, "")
+	}
+	if err := rejectSharedMocks(suitePath, planDir, relFile); err != nil {
+		return nil, nil, nil, nil, err
+	}
+	if isCase {
+		c, sources, protected, extraDenied, err := readPluginEvalsCase(alias, relFile, suitePath, "")
 		if err != nil {
 			return nil, nil, nil, nil, err
 		}
@@ -167,21 +113,6 @@ func readPluginEvalsSuite(alias, relFile, suitePath, planDir string) ([]Case, []
 	if err := rejectMocksDir(suitePath, relFile); err != nil {
 		return nil, nil, nil, nil, err
 	}
-	isCase, err := hasCaseFile(suitePath, relFile)
-	if err != nil {
-		return nil, nil, nil, nil, err
-	}
-	if isCase {
-		if err := rejectSharedMocks(suitePath, planDir, relFile); err != nil {
-			return nil, nil, nil, nil, err
-		}
-		c, sources, protected, extraDenied, err := readPluginEvalsCase(alias, relFile, suitePath, "")
-		if err != nil {
-			return nil, nil, nil, nil, err
-		}
-		return []Case{c}, sources, protected, extraDenied, nil
-	}
-
 	caseDirs, err := discoverPluginEvalsCases(suitePath, relFile)
 	if err != nil {
 		return nil, nil, nil, nil, err
@@ -268,6 +199,9 @@ func discoverPluginEvalsCases(root, where string) ([]string, error) {
 			if name == "mocks" {
 				return &Error{Code: "case_invalid", Message: fmt.Sprintf("%s: mock answers in %q folder aren't supported by EvalSpan", where, childRel)}
 			}
+			if !utf8.ValidString(name) {
+				return &Error{Code: "case_invalid", Message: fmt.Sprintf("%s: folder name %q is not valid UTF-8", where, name)}
+			}
 			if len(name) > maxArchiveFilenameBytes {
 				return &Error{Code: "case_invalid", Message: fmt.Sprintf("%s: folder name %q exceeds %d bytes", where, childRel, maxArchiveFilenameBytes)}
 			}
@@ -330,21 +264,28 @@ func rejectMocksDir(dir, where string) error {
 func rejectSharedMocks(caseDir, planDir, where string) error {
 	realCaseDir, err := filepath.EvalSymlinks(caseDir)
 	if err != nil {
-		realCaseDir = filepath.Clean(caseDir)
+		return &Error{Code: "case_unreadable", Message: fmt.Sprintf("%s: can't resolve case folder: %v", where, err)}
 	}
 	realPlanDir, err := filepath.EvalSymlinks(planDir)
 	if err != nil {
-		realPlanDir = filepath.Clean(planDir)
+		return &Error{Code: "case_unreadable", Message: fmt.Sprintf("%s: can't resolve plan folder: %v", where, err)}
+	}
+	if filepath.Base(realCaseDir) == "evals" {
+		return nil
 	}
 	for parent := filepath.Dir(realCaseDir); parent != filepath.Dir(parent); parent = filepath.Dir(parent) {
-		if isSameOrAncestor(parent, realPlanDir) {
-			break
+		if filepath.Base(parent) == "evals" {
+			return rejectMocksDir(parent, where)
 		}
 		if _, err := os.Lstat(filepath.Join(parent, ".git")); err == nil {
 			break
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return &Error{Code: "case_unreadable", Message: fmt.Sprintf("%s: can't inspect repository boundary: %v", where, err)}
 		}
-		if err := rejectMocksDir(parent, where); err != nil {
-			return err
+		if !isSameOrAncestor(parent, realPlanDir) {
+			if err := rejectMocksDir(parent, where); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -371,21 +312,18 @@ func readPluginEvalsCase(alias, where, caseDir, sourcePrefix string) (Case, []Su
 			extraDenied = append(extraDenied, p)
 		}
 	}
-	readCaseFile := func(rel string) ([]byte, bool, error) {
-		full := filepath.Join(caseDir, filepath.FromSlash(rel))
-		if _, err := os.Lstat(full); err != nil {
-			if errors.Is(err, fs.ErrNotExist) {
-				return nil, false, nil
-			}
-			return nil, false, &Error{Code: "case_unreadable", Message: fmt.Sprintf("%s: can't read %s: %v", where, rel, err)}
-		}
+	readCaseFile := func(rel, deniedDir string) ([]byte, error) {
 		resolved, err := within(caseDir, rel)
 		if err != nil {
-			return nil, false, &Error{Code: "case_invalid", Message: fmt.Sprintf("%s: %v", where, err)}
+			code := "case_invalid"
+			if errors.Is(err, fs.ErrNotExist) {
+				code = "case_unreadable"
+			}
+			return nil, &Error{Code: code, Message: fmt.Sprintf("%s: %v", where, err)}
 		}
 		data, info, err := readRegular(resolved)
 		if err != nil {
-			return nil, false, &Error{Code: "case_unreadable", Message: fmt.Sprintf("%s: can't read %s: %v", where, rel, err)}
+			return nil, &Error{Code: "case_unreadable", Message: fmt.Sprintf("%s: can't read %s: %v", where, rel, err)}
 		}
 		srcPath := rel
 		if sourcePrefix != "" {
@@ -393,17 +331,27 @@ func readPluginEvalsCase(alias, where, caseDir, sourcePrefix string) (Case, []Su
 		}
 		sources = append(sources, SuiteSource{Path: srcPath, Data: data})
 		protected = append(protected, info)
-		if !strings.Contains(rel, "/") {
+		if deniedDir == "" || !isSameOrAncestor(deniedDir, resolved) {
 			addDenied(resolved)
 		}
-		return data, true, nil
+		return data, nil
+	}
+	readOptional := func(name string) ([]byte, bool, error) {
+		if _, err := os.Lstat(filepath.Join(caseDir, name)); err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil, false, nil
+			}
+			return nil, false, &Error{Code: "case_unreadable", Message: fmt.Sprintf("%s: can't read %s: %v", where, name, err)}
+		}
+		data, err := readCaseFile(name, "")
+		return data, true, err
 	}
 
-	yamlBytes, hasYAML, err := readCaseFile("case.yaml")
+	yamlBytes, hasYAML, err := readOptional("case.yaml")
 	if err != nil {
 		return Case{}, nil, nil, nil, err
 	}
-	mdBytes, hasMD, err := readCaseFile("prompt.md")
+	mdBytes, hasMD, err := readOptional("prompt.md")
 	if err != nil {
 		return Case{}, nil, nil, nil, err
 	}
@@ -435,7 +383,7 @@ func readPluginEvalsCase(alias, where, caseDir, sourcePrefix string) (Case, []Su
 	}
 
 	var fm pluginPromptFrontmatter
-	var mdBody string
+	var mdPrompt *string
 	if hasMD {
 		if !utf8.Valid(mdBytes) {
 			return fail("prompt.md: not valid UTF-8")
@@ -444,7 +392,7 @@ func readPluginEvalsCase(alias, where, caseDir, sourcePrefix string) (Case, []Su
 		if err != nil {
 			return fail("prompt.md: %v", err)
 		}
-		mdBody = body
+		mdPrompt = &body
 		if hasFM {
 			if err := strictyaml.DecodeOptional([]byte(rawFM), &fm); err != nil {
 				return fail("prompt.md: %v", err)
@@ -464,16 +412,14 @@ func readPluginEvalsCase(alias, where, caseDir, sourcePrefix string) (Case, []Su
 	}
 
 	effectiveName, _ := mergeString(yc.Name, fm.Name, filepath.Base(caseDir))
+	if !utf8.ValidString(effectiveName) {
+		return fail("case name %q is not valid UTF-8", effectiveName)
+	}
 	if !validCaseName(effectiveName) {
 		return fail(`case needs a nonblank "name"`)
 	}
 	at := fmt.Sprintf("case %s:%s", alias, effectiveName)
 
-	var mdPrompt *string
-	if hasMD && strings.TrimSpace(mdBody) != "" {
-		trimmed := strings.TrimSpace(mdBody)
-		mdPrompt = &trimmed
-	}
 	prompt, _ := mergeString(ex.Prompt, mdPrompt, "")
 	if strings.TrimSpace(prompt) == "" {
 		return fail(`%s needs a nonblank "prompt"`, at)
@@ -558,7 +504,7 @@ func readPluginEvalsCase(alias, where, caseDir, sourcePrefix string) (Case, []Su
 
 	if hasYAML && yc.Graders != nil {
 		for i, raw := range *yc.Graders {
-			chk, err := readPluginYAMLCheck(raw, fmt.Sprintf("%s, check %d", at, i+1))
+			chk, err := readPluginCheck(raw, fmt.Sprintf("%s, check %d", at, i+1), "", "")
 			if err := appendCheck(chk, err); err != nil {
 				return Case{}, nil, nil, nil, err
 			}
@@ -587,16 +533,16 @@ func readPluginEvalsCase(alias, where, caseDir, sourcePrefix string) (Case, []Su
 			if !strings.HasSuffix(entry.Name(), ".md") {
 				continue
 			}
+			if !utf8.ValidString(entry.Name()) {
+				return fail("%s: check file name %q is not valid UTF-8", at, entry.Name())
+			}
 			if len(entry.Name()) > maxArchiveFilenameBytes {
 				return fail("%s: check file name %q exceeds %d bytes", at, entry.Name(), maxArchiveFilenameBytes)
 			}
 			rel := "graders/" + entry.Name()
-			data, ok, err := readCaseFile(rel)
+			data, err := readCaseFile(rel, resolvedGraders)
 			if err != nil {
 				return Case{}, nil, nil, nil, err
-			}
-			if !ok {
-				continue
 			}
 			stem := strings.TrimSuffix(entry.Name(), ".md")
 			if strings.TrimSpace(stem) == "" {
@@ -674,25 +620,11 @@ func collectCaseBlockers(c Case) []CaseBlocker {
 	return blockers
 }
 
-func readPluginYAMLCheck(raw json.RawMessage, at string) (check.Check, error) {
-	if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
-		return nil, &Error{Code: "case_invalid", Message: at + ": check must be an object, not null"}
-	}
-	if err := rejectUnsupportedPluginCheck(raw, at); err != nil {
-		return nil, err
-	}
-	var g pluginYAMLCheck
-	if err := strictjson.Decode(raw, &g); err != nil {
-		return nil, &Error{Code: "case_invalid", Message: at + ": " + err.Error()}
-	}
-	return readCheck(g.toRawCheck(), at, false)
-}
-
 func readPluginMDCheck(data []byte, stem, at string) (check.Check, error) {
 	if !utf8.Valid(data) {
 		return nil, &Error{Code: "case_invalid", Message: at + ": not valid UTF-8"}
 	}
-	rawFM, hasFM, _, err := splitFrontmatter(string(data))
+	rawFM, hasFM, body, err := splitFrontmatter(string(data))
 	if err != nil {
 		return nil, &Error{Code: "case_invalid", Message: at + ": " + err.Error()}
 	}
@@ -703,67 +635,88 @@ func readPluginMDCheck(data []byte, stem, at string) (check.Check, error) {
 	if err != nil {
 		return nil, &Error{Code: "case_invalid", Message: at + ": " + err.Error()}
 	}
-	if err := rejectUnsupportedPluginCheck(rawJSON, at); err != nil {
-		return nil, err
-	}
-	var g pluginMDCheck
-	if err := strictjson.Decode(rawJSON, &g); err != nil {
-		return nil, &Error{Code: "case_invalid", Message: at + ": " + err.Error()}
-	}
-	return readCheck(g.withName(stem).toRawCheck(), at, false)
+	return readPluginCheck(rawJSON, at, stem, body)
 }
 
-func rejectUnsupportedPluginCheck(raw json.RawMessage, at string) error {
-	var peek map[string]json.RawMessage
-	if err := strictjson.DecodeOpen(raw, &peek); err != nil {
-		return nil
+func readPluginCheck(raw json.RawMessage, at, stem, body string) (check.Check, error) {
+	if err := validatePluginCheckFields(raw, stem != ""); err != nil {
+		return nil, &Error{Code: "case_invalid", Message: at + ": " + err.Error()}
 	}
-	if rawType, ok := peek["type"]; ok {
-		var typ string
-		if err := strictjson.Decode(rawType, &typ); err == nil && typ == "baseline" {
-			return &Error{Code: "case_invalid", Message: at + `: check type "baseline" isn't supported by EvalSpan`}
+	var g rawCheck
+	if err := strictjson.Decode(raw, &g); err != nil {
+		return nil, &Error{Code: "case_invalid", Message: at + ": " + err.Error()}
+	}
+	if stem != "" {
+		g.Name = &stem
+	}
+	if g.Type != nil && *g.Type == "regex" && strings.TrimSpace(body) != "" {
+		pattern := strings.Trim(body, "\r\n")
+		if g.Pattern != nil && *g.Pattern != pattern {
+			return nil, &Error{Code: "case_invalid", Message: at + `: conflicting "pattern" in frontmatter and body`}
+		}
+		g.Pattern = &pattern
+	}
+	return readCheck(g, at, false)
+}
+
+func validatePluginCheckFields(raw json.RawMessage, markdown bool) error {
+	var fields map[string]json.RawMessage
+	if err := strictjson.Decode(raw, &fields); err != nil {
+		return err
+	}
+	if markdown && fields["name"] != nil {
+		return errors.New(`a Markdown grader takes its "name" from the filename, not frontmatter`)
+	}
+	for _, field := range []string{"actor", "category", "result"} {
+		if fields[field] != nil {
+			return fmt.Errorf("unknown field %q in plugin-evals grader", field)
 		}
 	}
-	for _, key := range []string{"target", "focus"} {
-		rawTarget, ok := peek[key]
-		if !ok {
+	if rawType := fields["type"]; rawType != nil {
+		var typ string
+		if err := strictjson.Decode(rawType, &typ); err != nil {
+			return fmt.Errorf("type: %w", err)
+		}
+		if typ == "baseline" {
+			return errors.New(`check type "baseline" isn't supported by EvalSpan`)
+		}
+	}
+	for _, field := range []string{"target", "focus"} {
+		value := fields[field]
+		if value == nil {
 			continue
 		}
-		if isMockCallsRef(rawTarget) {
-			return &Error{Code: "case_invalid", Message: at + `: target "mock_calls" isn't supported by EvalSpan`}
+		var source string
+		if value[0] == '{' {
+			var obj struct {
+				Source string `json:"source"`
+				Path   string `json:"path"`
+			}
+			if err := strictjson.Decode(value, &obj); err != nil {
+				return fmt.Errorf("%s: %w", field, err)
+			}
+			source = obj.Source
+		} else if err := strictjson.Decode(value, &source); err != nil {
+			return fmt.Errorf("%s: %w", field, err)
+		}
+		if source == "mock_calls" {
+			return errors.New(`target "mock_calls" isn't supported by EvalSpan`)
 		}
 	}
 	return nil
 }
 
-func isMockCallsRef(raw json.RawMessage) bool {
-	var name string
-	if err := strictjson.Decode(raw, &name); err == nil {
-		return name == "mock_calls"
-	}
-	var obj struct {
-		Source *string `json:"source"`
-	}
-	if err := strictjson.DecodeOpen(raw, &obj); err == nil && obj.Source != nil {
-		return *obj.Source == "mock_calls"
-	}
-	return false
-}
-
 func splitFrontmatter(src string) (fm string, hasFM bool, body string, err error) {
-	normalized := strings.ReplaceAll(src, "\r\n", "\n")
-	if !strings.HasPrefix(normalized, "---\n") && normalized != "---" {
-		return "", false, normalized, nil
+	first, rest, _ := strings.Cut(src, "\n")
+	if strings.TrimSuffix(first, "\r") != "---" {
+		return "", false, src, nil
 	}
-	if normalized == "---" {
-		return "", false, "", errors.New("unterminated YAML frontmatter")
-	}
-	rest := normalized[len("---\n"):]
-	lines := strings.Split(rest, "\n")
-	for i, line := range lines {
-		if line == "---" {
-			return strings.Join(lines[:i], "\n"), true, strings.Join(lines[i+1:], "\n"), nil
+	for remaining := rest; remaining != ""; {
+		line, after, _ := strings.Cut(remaining, "\n")
+		if strings.TrimSuffix(line, "\r") == "---" {
+			return rest[:len(rest)-len(remaining)], true, after, nil
 		}
+		remaining = after
 	}
 	return "", false, "", errors.New("unterminated YAML frontmatter")
 }
@@ -778,8 +731,8 @@ func validateCaseMetadata(schemaVersion, name *string, requireName bool, runs *i
 	if !requireName && name != nil && !validCaseName(*name) {
 		return errors.New(`"name" must be nonblank`)
 	}
-	if runs != nil && *runs < 1 {
-		return errors.New(`"runs" must be at least 1`)
+	if runs != nil && (*runs < 1 || *runs > 50) {
+		return errors.New(`"runs" must be between 1 and 50`)
 	}
 	if err := checkNonBlankList(tags, "tags"); err != nil {
 		return err
@@ -791,11 +744,11 @@ func validateExecutionFields(prefix string, model *string, maxTurns, timeoutSeco
 	if model != nil && strings.TrimSpace(*model) == "" {
 		return fmt.Errorf(`"%smodel" can't be blank`, prefix)
 	}
-	if maxTurns != nil && *maxTurns < 1 {
-		return fmt.Errorf(`"%smax_turns" must be at least 1`, prefix)
+	if maxTurns != nil && (*maxTurns < 1 || *maxTurns > 200) {
+		return fmt.Errorf(`"%smax_turns" must be between 1 and 200`, prefix)
 	}
-	if timeoutSeconds != nil && (*timeoutSeconds < 1 || *timeoutSeconds > MaxTimeoutSeconds) {
-		return fmt.Errorf(`"%stimeout_seconds" must be between 1 and %d`, prefix, MaxTimeoutSeconds)
+	if timeoutSeconds != nil && (*timeoutSeconds < 1 || *timeoutSeconds > 3600) {
+		return fmt.Errorf(`"%stimeout_seconds" must be between 1 and 3600`, prefix)
 	}
 	if err := checkNonBlankList(allowedTools, prefix+"allowed_tools"); err != nil {
 		return err

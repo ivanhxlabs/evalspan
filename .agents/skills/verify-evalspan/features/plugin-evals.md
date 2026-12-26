@@ -27,6 +27,8 @@ Preconditions:
 - Baseline run from `verify.sh launch`, `verify.sh doctor "$RUN"` passes.
 - Write `$RUN/fixtures/pe.json` with a valid `describe` reply and `"runs"` entries returning matching/failing answers and tool requests for the cases below, then register it as `replay` with `--log "$RUN/evidence/replay.log"` and `--requests "$RUN/evidence/replay.requests.jsonl"`.
 
+- For the successful runs below, set `"turnLimit": "use-time-limit"` on each external target. The terminal preview must disclose that only wall time is enforced. As a control, remove the setting: both omitted `max_turns` and explicit `max_turns: 10` must show a `max_turns` blocker and refuse `run` with exit 5 `case_blocked` and no adapter launch.
+
 - **Three input forms and exact identity.** Create three cases under `$RUN/sandbox/work/evals/`:
   1. `yaml-only/case.yaml` (`schema_version: "1.1"`, `name: yaml-only-case`, `runs: 1`, `execution.prompt`, inline `regex` check).
   2. `md-dir-name/prompt.md` (`runs: 1` in frontmatter, no `name`, prompt body) plus `md-dir-name/graders/names-river.md` (`type: regex`).

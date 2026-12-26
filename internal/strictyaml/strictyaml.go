@@ -62,7 +62,7 @@ func ToJSON(data []byte, allowEmpty bool) ([]byte, error) {
 		}
 		return nil, errors.New("no YAML document")
 	}
-	file, err := parser.ParseBytes(normBytes, 0)
+	file, err := parser.ParseBytes(normBytes, 0, parser.AllowDuplicateMapKey())
 	if err != nil {
 		return nil, formatParseError(err)
 	}
@@ -98,10 +98,7 @@ func ToJSON(data []byte, allowEmpty bool) ([]byte, error) {
 		}
 		return nil, errors.New("empty YAML document")
 	}
-	c := &converter{
-		anchors:   map[string]ast.Node{},
-		resolving: map[string]bool{},
-	}
+	c := &converter{anchors: map[string]*anchor{}}
 	val, err := c.convert(body, 0)
 	if err != nil {
 		return nil, err
@@ -139,15 +136,13 @@ func isBlankOrComments(data []byte) bool {
 }
 
 func formatParseError(err error) error {
-	var dup *yaml.DuplicateKeyError
-	if errors.As(err, &dup) {
-		return fmt.Errorf("duplicate key in YAML: %s", dup.Message)
+	var parseErr yaml.Error
+	if errors.As(err, &parseErr) {
+		if tk := parseErr.GetToken(); tk != nil && tk.Position != nil {
+			return fmt.Errorf("invalid YAML syntax at line %d, column %d", tk.Position.Line, tk.Position.Column)
+		}
 	}
-	msg := err.Error()
-	if strings.Contains(msg, "already defined") {
-		return fmt.Errorf("duplicate key in YAML: %s", msg)
-	}
-	return err
+	return errors.New("invalid YAML syntax")
 }
 
 func normalizeLineBreaks(src string) string {
@@ -348,20 +343,34 @@ func parseHex(s string) (uint64, error) {
 	return strconv.ParseUint(s, 16, 32)
 }
 
+type anchor struct {
+	value                  any
+	nodes, aliases, height int
+}
+
 type converter struct {
-	anchors   map[string]ast.Node
-	resolving map[string]bool
-	aliases   int
-	nodes     int
+	anchors                 map[string]*anchor
+	nodes, aliases, deepest int
+}
+
+func (c *converter) account(nodes, aliases, depth int) error {
+	c.nodes += nodes
+	c.aliases += aliases
+	c.deepest = max(c.deepest, depth)
+	switch {
+	case depth > maxNestingDepth:
+		return fmt.Errorf("YAML nesting exceeds limit of %d", maxNestingDepth)
+	case c.aliases > maxAliasExpansions:
+		return fmt.Errorf("excessive YAML aliases (limit %d exceeded)", maxAliasExpansions)
+	case c.nodes > maxExpandedNodes:
+		return fmt.Errorf("excessive YAML aliases or nodes (limit %d exceeded)", maxExpandedNodes)
+	}
+	return nil
 }
 
 func (c *converter) convert(node ast.Node, depth int) (any, error) {
-	if depth > maxNestingDepth {
-		return nil, fmt.Errorf("YAML nesting exceeds limit of %d", maxNestingDepth)
-	}
-	c.nodes++
-	if c.nodes > maxExpandedNodes {
-		return nil, fmt.Errorf("excessive YAML aliases or nodes (limit %d exceeded)", maxExpandedNodes)
+	if err := c.account(1, 0, depth); err != nil {
+		return nil, err
 	}
 	if node == nil {
 		return nil, nil
@@ -374,34 +383,33 @@ func (c *converter) convert(node ast.Node, depth int) (any, error) {
 		if name == "" {
 			return nil, errors.New("empty YAML anchor name")
 		}
-		if c.resolving[name] {
-			return nil, fmt.Errorf("YAML alias cycle involving anchor %q", name)
-		}
-		c.anchors[name] = n.Value
-		c.resolving[name] = true
+		a := &anchor{}
+		c.anchors[name] = a
+		nodes, aliases, deepest := c.nodes, c.aliases, c.deepest
+		c.deepest = depth
 		val, err := c.convert(n.Value, depth+1)
-		delete(c.resolving, name)
-		return val, err
+		if err != nil {
+			return nil, err
+		}
+		a.value, a.nodes, a.aliases, a.height = val, c.nodes-nodes, c.aliases-aliases, c.deepest-depth
+		c.deepest = max(deepest, c.deepest)
+		return val, nil
 	case *ast.AliasNode:
 		name := nodeName(n.Value)
 		if name == "" {
 			return nil, errors.New("empty YAML alias name")
 		}
-		if c.resolving[name] {
-			return nil, fmt.Errorf("YAML alias cycle involving anchor %q", name)
-		}
-		target, ok := c.anchors[name]
+		a, ok := c.anchors[name]
 		if !ok {
 			return nil, fmt.Errorf("unknown YAML alias %q", "*"+name)
 		}
-		c.aliases++
-		if c.aliases > maxAliasExpansions {
-			return nil, fmt.Errorf("excessive YAML aliases (limit %d exceeded)", maxAliasExpansions)
+		if a.nodes == 0 {
+			return nil, fmt.Errorf("YAML alias cycle involving anchor %q", name)
 		}
-		c.resolving[name] = true
-		val, err := c.convert(target, depth+1)
-		delete(c.resolving, name)
-		return val, err
+		if err := c.account(a.nodes, a.aliases+1, depth+a.height); err != nil {
+			return nil, err
+		}
+		return a.value, nil
 	case *ast.TagNode:
 		return c.convertTag(n, depth)
 	case *ast.MappingNode:
@@ -431,7 +439,7 @@ func (c *converter) convert(node ast.Node, depth int) (any, error) {
 		if math.IsNaN(n.Value) || math.IsInf(n.Value, 0) {
 			return nil, errors.New("non-finite YAML number isn't allowed")
 		}
-		return n.Value, nil
+		return json.Number(strconv.FormatFloat(n.Value, 'e', -1, 64)), nil
 	case *ast.InfinityNode, *ast.NanNode:
 		return nil, errors.New("non-finite YAML number isn't allowed")
 	case *ast.BoolNode:
@@ -481,12 +489,10 @@ func (c *converter) convertTag(n *ast.TagNode, depth int) (any, error) {
 			return nil, err
 		}
 		switch v := val.(type) {
-		case float64:
+		case json.Number:
 			return v, nil
-		case int64:
-			return float64(v), nil
-		case uint64:
-			return float64(v), nil
+		case int64, uint64:
+			return json.Number(fmt.Sprint(v) + ".0"), nil
 		default:
 			return nil, fmt.Errorf("YAML tag %q requires a number", tag)
 		}
@@ -535,7 +541,6 @@ func (c *converter) convertTag(n *ast.TagNode, depth int) (any, error) {
 func (c *converter) convertMapping(entries []*ast.MappingValueNode, depth int) (map[string]any, error) {
 	out := make(map[string]any, len(entries))
 	explicit := make(map[string]bool, len(entries))
-	var mergeNode ast.Node
 	sawMerge := false
 	for _, entry := range entries {
 		if entry == nil {
@@ -546,7 +551,9 @@ func (c *converter) convertMapping(entries []*ast.MappingValueNode, depth int) (
 				return nil, errors.New(`duplicate key "<<" in YAML mapping`)
 			}
 			sawMerge = true
-			mergeNode = entry.Value
+			if err := c.applyMerge(out, entry.Value, depth+1); err != nil {
+				return nil, err
+			}
 			continue
 		}
 		keyVal, err := c.convert(entry.Key, depth+1)
@@ -567,22 +574,17 @@ func (c *converter) convertMapping(entries []*ast.MappingValueNode, depth int) (
 		}
 		out[key] = val
 	}
-	if sawMerge {
-		if err := c.applyMerge(out, explicit, mergeNode, depth+1); err != nil {
-			return nil, err
-		}
-	}
 	return out, nil
 }
 
-func (c *converter) applyMerge(out map[string]any, explicit map[string]bool, node ast.Node, depth int) error {
+func (c *converter) applyMerge(out map[string]any, node ast.Node, depth int) error {
 	val, err := c.convert(node, depth)
 	if err != nil {
 		return err
 	}
 	switch v := val.(type) {
 	case map[string]any:
-		mergeMap(out, explicit, v)
+		mergeMap(out, v)
 		return nil
 	case []any:
 		for _, item := range v {
@@ -590,7 +592,7 @@ func (c *converter) applyMerge(out map[string]any, explicit map[string]bool, nod
 			if !ok {
 				return errors.New(`YAML merge key "<<" sequence must contain only mappings`)
 			}
-			mergeMap(out, explicit, m)
+			mergeMap(out, m)
 		}
 		return nil
 	default:
@@ -598,12 +600,10 @@ func (c *converter) applyMerge(out map[string]any, explicit map[string]bool, nod
 	}
 }
 
-func mergeMap(out map[string]any, explicit map[string]bool, src map[string]any) {
+func mergeMap(out, src map[string]any) {
 	for k, mv := range src {
-		if !explicit[k] {
-			if _, exists := out[k]; !exists {
-				out[k] = mv
-			}
+		if _, exists := out[k]; !exists {
+			out[k] = mv
 		}
 	}
 }
