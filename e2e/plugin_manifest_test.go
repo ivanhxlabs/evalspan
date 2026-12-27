@@ -349,6 +349,8 @@ func TestPluginEvalsManifestInvalidPaths(t *testing.T) {
 	s.writeFile("plugins/strict/bad-fm/SKILL.md", "---\nname: [broken\n---\nBroken.\n", 0o600)
 	s.writeFile("plugins/strict/README.md", "Regular file.\n", 0o600)
 	s.writeFile("plugins/strict/custom/good.md", "---\nname: good-agent\n---\nGood.\n", 0o600)
+	s.writeFile("plugins/strict/custom/.md", "Blank stem without frontmatter.\n", 0o600)
+	s.writeFile("plugins/strict/custom/named/.md", "---\nname: dot-named\n---\nNamed dot md.\n", 0o600)
 	s.writeFile("plugins/strict/custom/bad-fm.md", "---\nname: [broken\n---\nBroken.\n", 0o600)
 	s.writeFile("plugins/strict/custom/note.txt", "Not markdown.\n", 0o600)
 	if err := os.MkdirAll(filepath.Join(s.dir, "plugins/strict/custom/dir.md"), 0o700); err != nil {
@@ -448,6 +450,7 @@ graders:
 		{"agents sign-in file", `{"agents":"./custom/signin-agent.md"}`, ""},
 		{"skills malformed frontmatter", `{"skills":"./bad-fm"}`, ""},
 		{"agents malformed frontmatter", `{"agents":"./custom/bad-fm.md"}`, ""},
+		{"agents blank stem without frontmatter", `{"agents":"./custom/.md"}`, "./custom/.md"},
 		{"duplicate manifest key", `{"skills":"./extra","skills":"./extra"}`, ""},
 	}
 	for _, tc := range cases {
@@ -459,11 +462,11 @@ graders:
 		}
 	}
 
-	s.writeFile("plugins/strict/.claude-plugin/plugin.json", `{"name":"strict-ok","skills":"./extra/","agents":"./custom/good.md"}`, 0o600)
+	s.writeFile("plugins/strict/.claude-plugin/plugin.json", `{"name":"strict-ok","skills":"./extra/","agents":["./custom/good.md","./custom/named/.md"]}`, 0o600)
 	var pOK manifestPluginPreview
 	decodeData(t, mustPreview(t, s, planPath), &pOK)
 	pl := pOK.Pairings[0].Plugins[0]
-	if pl.Name != "strict-ok" || !slices.Equal(pl.LeftOutSkills, []string{"good"}) || !slices.Equal(pl.LeftOutAgents, []string{"good-agent"}) {
+	if pl.Name != "strict-ok" || !slices.Equal(pl.LeftOutSkills, []string{"good"}) || !slices.Equal(pl.LeftOutAgents, []string{"dot-named", "good-agent"}) {
 		t.Fatalf("valid control preview = %+v", pl)
 	}
 }

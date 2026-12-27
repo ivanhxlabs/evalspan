@@ -855,9 +855,12 @@ func (r sourceReader) discoverPluginAgents(realDir string, manifest pluginManife
 				return nil, fmt.Errorf("%s: %w", raw, err)
 			}
 			if name == "" {
-				name = strings.TrimSuffix(path.Base(cleanRel), ".md")
+				name = strings.TrimSpace(strings.TrimSuffix(path.Base(cleanRel), ".md"))
 			}
-			if name != "" && !seen[name] {
+			if name == "" {
+				return nil, fmt.Errorf(`.claude-plugin/plugin.json: "agents" %q has a blank name`, raw)
+			}
+			if !seen[name] {
 				seen[name] = true
 				out = append(out, name)
 			}
