@@ -270,7 +270,7 @@ func caseMatchesSkill(c Case, targets []Target, wanted []string) bool {
 			}
 			for _, t := range targets {
 				for _, s := range t.Skills {
-					if ps.RealPath == s.RealPath && (slices.Contains(wanted, s.Name) || (s.FrontmatterName != "" && slices.Contains(wanted, s.FrontmatterName))) {
+					if os.SameFile(ps.dirInfo, s.dirInfo) && (slices.Contains(wanted, s.Name) || (s.FrontmatterName != "" && slices.Contains(wanted, s.FrontmatterName))) {
 						return true
 					}
 				}
