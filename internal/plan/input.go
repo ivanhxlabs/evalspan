@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/ivanhxlabs/evalspan/internal/fileio"
 	"github.com/ivanhxlabs/evalspan/internal/home"
@@ -130,6 +131,49 @@ func (in Input) checkProtected(info os.FileInfo) error {
 	for _, private := range in.protected {
 		if os.SameFile(info, private) {
 			return fmt.Errorf("input %q holds %s, which a trial must never see", in.Entry, private.Name())
+		}
+	}
+	return nil
+}
+
+func checkSkillInputs(cases []Case, skillPaths []string) error {
+	if len(skillPaths) == 0 {
+		return nil
+	}
+	type inputFile struct {
+		ref, entry string
+		info       os.FileInfo
+	}
+	byInode := map[uint64][]inputFile{}
+	for _, c := range cases {
+		for _, in := range c.Inputs {
+			for _, info := range in.previewed {
+				ino := info.Sys().(*syscall.Stat_t).Ino
+				byInode[ino] = append(byInode[ino], inputFile{c.Ref(), in.Entry, info})
+			}
+		}
+	}
+	if len(byInode) == 0 {
+		return nil
+	}
+	for _, dir := range skillPaths {
+		err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			for _, in := range byInode[info.Sys().(*syscall.Stat_t).Ino] {
+				if os.SameFile(info, in.info) {
+					return fmt.Errorf("case %s: input %q overlaps skill source %q; skill files must only be supplied through skills", in.ref, in.entry, path)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return err
 		}
 	}
 	return nil

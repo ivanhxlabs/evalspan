@@ -74,7 +74,10 @@ func (f *Folders) StageSkills(skills []plan.Skill, subdir string) ([]StagedSkill
 			if err != nil {
 				return err
 			}
-			_, copyErr := io.Copy(dst, src)
+			n, copyErr := io.Copy(dst, io.LimitReader(src, fileio.MaxWorkspaceFileSize+1))
+			if copyErr == nil && n > fileio.MaxWorkspaceFileSize {
+				copyErr = fmt.Errorf("file %q exceeds %d bytes", rel, fileio.MaxWorkspaceFileSize)
+			}
 			return errors.Join(copyErr, dst.Close())
 		})
 		closeErr := skillRoot.Close()
@@ -97,11 +100,25 @@ func (f *Folders) StageSkills(skills []plan.Skill, subdir string) ([]StagedSkill
 }
 
 func (f *Folders) VerifyStagedSkills(skills []plan.Skill, subdir string) error {
-	if len(skills) == 0 {
+	if len(skills) == 0 && subdir != CodexSkillsSubdir {
 		return nil
 	}
 	if err := f.verify(); err != nil {
 		return err
+	}
+	if len(skills) == 0 {
+		for _, path := range []string{".agents", ".agents/skills"} {
+			info, err := f.home.Lstat(path)
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			if err != nil {
+				return err
+			}
+			if !info.IsDir() {
+				return fmt.Errorf("unexpected entry at %q in the trial home", path)
+			}
+		}
 	}
 	if subdir == DefaultSkillsSubdir {
 		sRoot, err := f.root.OpenRoot("s")
@@ -156,6 +173,13 @@ func verifyOnlyEntries(dirPath string, root *os.Root, want []string, label strin
 	if err := fileio.VerifyDirectory(dirPath, root); err != nil {
 		return err
 	}
+	info, err := root.Stat(".")
+	if err != nil {
+		return err
+	}
+	if info.Mode() != fs.ModeDir|0o700 {
+		return fmt.Errorf("%s must have mode 0700", label)
+	}
 	entries, err := fs.ReadDir(root.FS(), ".")
 	if err != nil {
 		return fmt.Errorf("read %s: %w", label, err)
@@ -193,12 +217,16 @@ func verifyOneStagedSkill(skillPath string, skillRoot *os.Root, expected plan.Sk
 		if err != nil {
 			return err
 		}
-		if p == "." {
-			return nil
-		}
 		if d.IsDir() {
 			if !allowedDirs[p] {
 				return fmt.Errorf("staged skill %q holds unexpected folder %q", expected.Name, p)
+			}
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			if info.Mode() != fs.ModeDir|0o700 {
+				return fmt.Errorf("folder %q must have mode 0700", p)
 			}
 			return nil
 		}
@@ -213,6 +241,9 @@ func verifyOneStagedSkill(skillPath string, skillRoot *os.Root, expected plan.Sk
 		info, err := file.Stat()
 		if err != nil {
 			return err
+		}
+		if info.Mode() != 0o600 && info.Mode() != 0o700 {
+			return fmt.Errorf("file %q must have mode 0600 or 0700", p)
 		}
 		if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Nlink != 1 {
 			return fmt.Errorf("staged skill %q file %q must have exactly one hard link", expected.Name, p)
@@ -229,7 +260,7 @@ func verifyOneStagedSkill(skillPath string, skillRoot *os.Root, expected plan.Sk
 		found = append(found, plan.SkillFile{
 			Rel:    p,
 			SHA256: hex.EncodeToString(sum[:]),
-			Exec:   info.Mode()&0o111 != 0,
+			Exec:   info.Mode() == 0o700,
 			Size:   int64(len(data)),
 		})
 		return nil

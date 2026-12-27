@@ -180,49 +180,18 @@ func resolveSkill(planPath, planDir, where, name string, entry skillEntry, prote
 	}
 	defer func() { _ = root.Close() }()
 
-	var listed []string
 	filesSet := entry.Files != nil
+	included := []string{skillEntryPoint}
 	if filesSet {
-		seenFolded := map[string]string{strings.ToLower(skillEntryPoint): skillEntryPoint}
-		seenDirs := map[string]string{}
-		for _, item := range *entry.Files {
-			if strings.ContainsAny(item, "*?[]") {
-				return fail(`patterns aren't allowed in "files" (%q); list each file explicitly`, item)
-			}
-			if err := check.CheckRelative(item, false); err != nil {
-				return fail(`"files": %v`, err)
-			}
-			if item == skillEntryPoint {
-				return fail(`%q is always staged; list only other files in "files"`, skillEntryPoint)
-			}
-			low := strings.ToLower(item)
-			if other, ok := seenFolded[low]; ok {
-				return fail(`"files" lists %q and %q, which collide`, other, item)
-			}
-			if other, ok := seenDirs[low]; ok {
-				return fail(`"files" lists %q and folder %q, which collide`, item, other)
-			}
-			parts := strings.Split(item, "/")
-			for i := 1; i < len(parts); i++ {
-				prefix := strings.Join(parts[:i], "/")
-				prefixLow := strings.ToLower(prefix)
-				if other, ok := seenFolded[prefixLow]; ok {
-					return fail(`"files" lists %q and folder %q, which collide`, other, prefix)
-				}
-				if other, ok := seenDirs[prefixLow]; ok && other != prefix {
-					return fail(`"files" uses folders %q and %q, which differ only in case`, other, prefix)
-				}
-				seenDirs[prefixLow] = prefix
-			}
-			seenFolded[low] = item
-			listed = append(listed, item)
+		if slices.Contains(*entry.Files, skillEntryPoint) {
+			return fail(`%q is always staged; list only other files in "files"`, skillEntryPoint)
 		}
-		slices.Sort(listed)
+		included = append(included, *entry.Files...)
 	}
-
-	included := make([]string, 0, 1+len(listed))
-	included = append(included, skillEntryPoint)
-	included = append(included, listed...)
+	if err := ValidateSkillFiles(included); err != nil {
+		return fail(`"files": %v`, err)
+	}
+	slices.Sort(included[1:])
 
 	stagedFiles := make([]SkillFile, 0, len(included))
 	includedReal := map[string]string{}
@@ -255,22 +224,22 @@ func resolveSkill(planPath, planDir, where, name string, entry skillEntry, prote
 		if err != nil {
 			return fail("%q: %v", rel, err)
 		}
-		sf, err := readSkillFile(root, rel, relToRoot, realPath)
-		if err != nil {
-			return fail("%q: %v", rel, err)
-		}
 		for _, prot := range protected {
-			if os.SameFile(sf.info, prot) {
+			if os.SameFile(linfo, prot) {
 				return fail("staged file %q holds %s, which a trial must never see", rel, prot.Name())
 			}
 		}
-		if priv := touchesPrivate(realPath, []os.FileInfo{sf.info}, privatePaths, privateFiles); priv != "" {
+		if priv := touchesPrivate(realPath, []os.FileInfo{linfo}, privatePaths, privateFiles); priv != "" {
 			return Skill{}, &Error{
 				Code:  "skill_needs_private_file",
 				Field: "privateFiles",
 				Message: fmt.Sprintf("plan %s: %s: skill %q stages %q, which holds or sits in %s, a file the plan marks private. A trial is never given a private file",
 					planPath, where, name, rel, priv),
 			}
+		}
+		sf, err := readSkillFile(root, rel, relToRoot, realPath, linfo)
+		if err != nil {
+			return fail("%q: %v", rel, err)
 		}
 		stagedFiles = append(stagedFiles, sf)
 	}
@@ -313,7 +282,42 @@ func resolveSkill(planPath, planDir, where, name string, entry skillEntry, prote
 	}, nil
 }
 
-func readSkillFile(root *os.Root, rel, relToRoot, realPath string) (SkillFile, error) {
+func ValidateSkillFiles(files []string) error {
+	if !slices.Contains(files, skillEntryPoint) {
+		return fmt.Errorf("missing %s", skillEntryPoint)
+	}
+	seenFiles := map[string]string{}
+	seenDirs := map[string]string{}
+	for _, item := range files {
+		if strings.ContainsAny(item, "*?[]") {
+			return fmt.Errorf("patterns aren't allowed (%q); list each file explicitly", item)
+		}
+		if err := check.CheckRelative(item, false); err != nil {
+			return err
+		}
+		low := strings.ToLower(item)
+		if other, ok := seenFiles[low]; ok {
+			return fmt.Errorf("%q and %q collide", other, item)
+		}
+		if other, ok := seenDirs[low]; ok {
+			return fmt.Errorf("%q and folder %q collide", item, other)
+		}
+		for prefix := filepath.Dir(item); prefix != "."; prefix = filepath.Dir(prefix) {
+			prefixLow := strings.ToLower(prefix)
+			if other, ok := seenFiles[prefixLow]; ok {
+				return fmt.Errorf("%q and folder %q collide", other, prefix)
+			}
+			if other, ok := seenDirs[prefixLow]; ok && other != prefix {
+				return fmt.Errorf("folders %q and %q differ only in case", other, prefix)
+			}
+			seenDirs[prefixLow] = prefix
+		}
+		seenFiles[low] = item
+	}
+	return nil
+}
+
+func readSkillFile(root *os.Root, rel, relToRoot, realPath string, checked os.FileInfo) (SkillFile, error) {
 	f, err := fileio.OpenRegular(root, filepath.ToSlash(relToRoot))
 	if err != nil {
 		return SkillFile{}, err
@@ -322,6 +326,9 @@ func readSkillFile(root *os.Root, rel, relToRoot, realPath string) (SkillFile, e
 	info, err := f.Stat()
 	if err != nil {
 		return SkillFile{}, err
+	}
+	if !unchanged(checked, info) {
+		return SkillFile{}, errors.New("file changed while opening it")
 	}
 	data, err := io.ReadAll(io.LimitReader(f, fileio.MaxWorkspaceFileSize+1))
 	if err != nil {
@@ -368,6 +375,12 @@ func listLeftOutSkillFiles(realDir string, included []string) ([]string, error) 
 			onDiskFolded[low] = rel
 		}
 		if !incSet[rel] {
+			if !utf8.ValidString(rel) {
+				return fmt.Errorf("omitted file %q is not valid UTF-8", rel)
+			}
+			if err := check.CheckRelative(rel, false); err != nil {
+				return fmt.Errorf("omitted file: %w", err)
+			}
 			leftOut = append(leftOut, rel)
 		}
 		return nil
@@ -447,6 +460,9 @@ func (s Skill) Walk(visit func(rel string, file *os.File, mode fs.FileMode) erro
 			return fmt.Errorf("skill %q file %q: %w", s.Name, sf.Rel, err)
 		}
 		info, statErr := file.Stat()
+		if statErr == nil && !unchanged(sf.info, info) {
+			statErr = fmt.Errorf("skill %q file %q changed after preview", s.Name, sf.Rel)
+		}
 		if statErr != nil {
 			return errors.Join(statErr, file.Close())
 		}
@@ -477,16 +493,16 @@ func extractSkillFrontmatterName(data []byte) (string, error) {
 	if !hasFM {
 		return "", nil
 	}
-	rawJSON, err := strictyaml.ToJSON([]byte(rawFM), true)
+	rawJSON, err := strictyaml.ToJSON([]byte(rawFM), false)
 	if err != nil {
 		return "", err
-	}
-	if len(rawJSON) == 0 {
-		return "", nil
 	}
 	var fields map[string]json.RawMessage
 	if err := strictjson.DecodeOpen(rawJSON, &fields); err != nil {
 		return "", err
+	}
+	if fields == nil {
+		return "", errors.New("frontmatter must be an object")
 	}
 	rawName, ok := fields["name"]
 	if !ok {
@@ -499,10 +515,13 @@ func extractSkillFrontmatterName(data []byte) (string, error) {
 	if err := strictjson.Decode(rawName, &name); err != nil {
 		return "", fmt.Errorf(`frontmatter "name": %w`, err)
 	}
+	if strings.ContainsRune(name, 0) {
+		return "", errors.New(`frontmatter "name" contains a NUL byte`)
+	}
 	return strings.TrimSpace(name), nil
 }
 
-func inspectPlugin(caseDir, entry string) (Plugin, error) {
+func (r sourceReader) inspectPlugin(caseDir, entry string) (Plugin, error) {
 	base := filepath.Base(filepath.FromSlash(entry))
 	realDir, err := home.RealPath(caseDir + "/" + entry)
 	if err != nil {
@@ -521,18 +540,18 @@ func inspectPlugin(caseDir, entry string) (Plugin, error) {
 	if !info.IsDir() {
 		return Plugin{Entry: entry, Name: base, Missing: true, Skills: []PluginSkill{}, Agents: []string{}}, nil
 	}
-	name, err := pluginManifestName(realDir)
+	name, err := r.pluginManifestName(realDir)
 	if err != nil {
 		return Plugin{}, fmt.Errorf("plugin %q: %w", entry, err)
 	}
 	if name == "" {
 		name = filepath.Base(realDir)
 	}
-	skills, err := discoverPluginSkills(realDir)
+	skills, err := r.discoverPluginSkills(realDir)
 	if err != nil {
 		return Plugin{}, fmt.Errorf("plugin %q: %w", entry, err)
 	}
-	agents, err := discoverPluginAgents(realDir)
+	agents, err := r.discoverPluginAgents(realDir)
 	if err != nil {
 		return Plugin{}, fmt.Errorf("plugin %q: %w", entry, err)
 	}
@@ -546,7 +565,7 @@ func inspectPlugin(caseDir, entry string) (Plugin, error) {
 	}, nil
 }
 
-func pluginManifestName(realDir string) (string, error) {
+func (r sourceReader) pluginManifestName(realDir string) (string, error) {
 	manifestPath, err := withinFolder(realDir, ".claude-plugin/plugin.json", "plugin")
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -554,13 +573,21 @@ func pluginManifestName(realDir string) (string, error) {
 		}
 		return "", err
 	}
-	data, _, err := readRegular(manifestPath)
+	data, _, err := r.readRegular(manifestPath)
 	if err != nil {
 		return "", fmt.Errorf(".claude-plugin/plugin.json: %w", err)
 	}
 	var fields map[string]json.RawMessage
 	if err := strictjson.DecodeOpen(data, &fields); err != nil {
 		return "", fmt.Errorf(".claude-plugin/plugin.json: %w", err)
+	}
+	if fields == nil {
+		return "", errors.New(".claude-plugin/plugin.json must be an object")
+	}
+	for _, field := range []string{"skills", "agents"} {
+		if _, present := fields[field]; present {
+			return "", fmt.Errorf(".claude-plugin/plugin.json: custom component paths in %q aren't supported", field)
+		}
 	}
 	rawName, ok := fields["name"]
 	if !ok {
@@ -576,7 +603,7 @@ func pluginManifestName(realDir string) (string, error) {
 	return strings.TrimSpace(name), nil
 }
 
-func discoverPluginSkills(realDir string) ([]PluginSkill, error) {
+func (r sourceReader) discoverPluginSkills(realDir string) ([]PluginSkill, error) {
 	skillsDir, err := withinFolder(realDir, "skills", "plugin")
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -609,7 +636,7 @@ func discoverPluginSkills(realDir string) ([]PluginSkill, error) {
 			}
 			return nil, fmt.Errorf("%s: %w", rel, err)
 		}
-		data, _, err := readRegular(skillMD)
+		data, _, err := r.readRegular(skillMD)
 		if err != nil {
 			return nil, fmt.Errorf("%s/%s: %w", rel, skillEntryPoint, err)
 		}
@@ -631,7 +658,7 @@ func discoverPluginSkills(realDir string) ([]PluginSkill, error) {
 	return out, nil
 }
 
-func discoverPluginAgents(realDir string) ([]string, error) {
+func (r sourceReader) discoverPluginAgents(realDir string) ([]string, error) {
 	agentsDir, err := withinFolder(realDir, "agents", "plugin")
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -656,7 +683,7 @@ func discoverPluginAgents(realDir string) ([]string, error) {
 		if err != nil {
 			return err
 		}
-		data, _, err := readRegular(resolved)
+		data, _, err := r.readRegular(resolved)
 		if err != nil {
 			return fmt.Errorf("%s: %w", filepath.ToSlash(rel), err)
 		}
@@ -694,18 +721,11 @@ func (p Plugin) MatchTarget(skills []Skill) (included, leftOutSkills, leftOutAge
 	for _, s := range skills {
 		byReal[s.RealPath] = s
 	}
-	matchedReal := map[string]bool{}
 	for _, ps := range p.Skills {
 		if _, ok := byReal[ps.RealPath]; ok {
 			included = append(included, ps.Name)
-			matchedReal[ps.RealPath] = true
 		} else {
 			leftOutSkills = append(leftOutSkills, ps.Name)
-		}
-	}
-	for _, s := range skills {
-		if !matchedReal[s.RealPath] && isSameOrAncestor(p.RealPath, s.RealPath) {
-			included = append(included, s.Name)
 		}
 	}
 	slices.Sort(included)

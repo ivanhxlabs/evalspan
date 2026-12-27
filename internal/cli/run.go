@@ -132,7 +132,7 @@ type previewTarget struct {
 	Warning            string                 `json:"warning,omitempty"`
 	Denies             bool                   `json:"deniesReads"`
 	CompatibilityCheck compat.PreviewStatus   `json:"compatibilityCheck"`
-	grant              string
+	ToolsGranted       string                 `json:"toolsGranted"`
 }
 
 type previewLaunches struct {
@@ -167,7 +167,7 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 		return nil, usageError("invalid_arguments", "usage: %s", usage)
 	}
 	path := c.args[0]
-	p, err := plan.Read(path)
+	p, err := plan.Read(path, c.env.Getenv)
 	if err != nil {
 		return nil, planError(err)
 	}
@@ -308,9 +308,9 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 			target.Harness = &hVersion
 			target.Program = installed.Program
 			if len(t.Skills) > 0 && spec.SkillGrant != "" {
-				target.grant = spec.SkillGrant
+				target.ToolsGranted = spec.SkillGrant
 			} else if spec.Shell != nil {
-				target.grant = spec.Shell.Grant
+				target.ToolsGranted = spec.Shell.Grant
 			}
 			target.Warning = spec.Warning
 			if spec.Shell != nil {
@@ -942,13 +942,14 @@ func formatPreview(p previewData) string {
 	var grantDescriptions []string
 	shellTargets := map[string][]string{}
 	for _, target := range p.Targets {
-		if target.grant == "" {
+		grant := target.ToolsGranted
+		if grant == "" {
 			continue
 		}
-		if _, seen := shellTargets[target.grant]; !seen {
-			grantDescriptions = append(grantDescriptions, target.grant)
+		if _, seen := shellTargets[grant]; !seen {
+			grantDescriptions = append(grantDescriptions, grant)
 		}
-		shellTargets[target.grant] = append(shellTargets[target.grant], terminalText(target.Name))
+		shellTargets[grant] = append(shellTargets[grant], terminalText(target.Name))
 	}
 	if len(grantDescriptions) == 0 {
 		b.WriteString("Tools granted: none\n")

@@ -18,7 +18,6 @@ import (
 
 	"github.com/ivanhxlabs/evalspan/internal/adapter"
 	"github.com/ivanhxlabs/evalspan/internal/capture"
-	"github.com/ivanhxlabs/evalspan/internal/check"
 	"github.com/ivanhxlabs/evalspan/internal/plan"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 	"github.com/ivanhxlabs/evalspan/internal/trial"
@@ -412,29 +411,8 @@ func validateWireSkills(skills *[]trial.StagedSkill, kind string) error {
 		if s.Use != "" && s.Use != "discovery" && s.Use != "explicit" {
 			return fmt.Errorf("%s request skill %q has invalid use %q", kind, s.Name, s.Use)
 		}
-		if len(s.Files) == 0 {
-			return fmt.Errorf("%s request skill %q has no files", kind, s.Name)
-		}
-		seenFiles := map[string]bool{}
-		hasEntry := false
-		for _, f := range s.Files {
-			if strings.ContainsAny(f, "*?[]") {
-				return fmt.Errorf("%s request skill %q file %q contains a glob pattern", kind, s.Name, f)
-			}
-			if err := check.CheckRelative(f, false); err != nil {
-				return fmt.Errorf("%s request skill %q file %w", kind, s.Name, err)
-			}
-			fLow := strings.ToLower(f)
-			if seenFiles[fLow] {
-				return fmt.Errorf("%s request skill %q lists colliding file %q", kind, s.Name, f)
-			}
-			seenFiles[fLow] = true
-			if f == "SKILL.md" {
-				hasEntry = true
-			}
-		}
-		if !hasEntry {
-			return fmt.Errorf("%s request skill %q is missing SKILL.md", kind, s.Name)
+		if err := plan.ValidateSkillFiles(s.Files); err != nil {
+			return fmt.Errorf("%s request skill %q files: %w", kind, s.Name, err)
 		}
 		if !plan.IsValidSHA256(s.SHA256) {
 			return fmt.Errorf("%s request skill %q has invalid sha256", kind, s.Name)

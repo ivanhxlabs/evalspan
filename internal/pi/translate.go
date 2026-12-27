@@ -2,9 +2,11 @@ package pi
 
 import (
 	"encoding/json"
+	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -17,21 +19,20 @@ import (
 )
 
 type translator struct {
-	out              *json.Encoder
-	writeErr         error
-	streamErr        error
-	stagedSkills     []trial.StagedSkill
-	availableSkills  []string
-	skillLocations   map[string]string
-	sawSkillsSection bool
-	invokedSkills    []string
-	sawUserMessage   bool
-	pending          []message
-	last             *message
-	model            string
-	conflict         error
-	settled          bool
-	aborted          bool
+	out             *json.Encoder
+	writeErr        error
+	streamErr       error
+	stagedSkills    []trial.StagedSkill
+	availableSkills []string
+	skillLocations  map[string]string
+	invokedSkills   []string
+	sawUserMessage  bool
+	pending         []message
+	last            *message
+	model           string
+	conflict        error
+	settled         bool
+	aborted         bool
 }
 
 type message struct {
@@ -71,9 +72,8 @@ type messageUsage struct {
 
 func newTranslator(version string, req harness.Request, out io.Writer) harness.Stream {
 	t := &translator{
-		out:            json.NewEncoder(out),
-		stagedSkills:   slices.Clone(req.Skills),
-		skillLocations: map[string]string{},
+		out:          json.NewEncoder(out),
+		stagedSkills: slices.Clone(req.Skills),
 	}
 	t.emit(map[string]any{"type": "start", "contract": 1, "adapter": map[string]string{"name": Name, "version": AdapterVersion}, "harness": map[string]string{"name": "Pi", "version": version}})
 	return t
@@ -298,29 +298,32 @@ func textPhase(raw json.RawMessage) (string, error) {
 func (t *translator) observeSkillContext(m message) error {
 	switch m.Role {
 	case "system":
-		if t.sawSkillsSection || m.Sections == nil {
-			return nil
-		}
 		rawSec, ok := m.Sections["skills"]
 		if !ok {
 			return nil
 		}
 		var sec string
-		if err := json.Unmarshal(rawSec, &sec); err != nil || !strings.Contains(sec, "<available_skills>") {
+		if err := strictjson.Decode(rawSec, &sec); err != nil {
+			return fmt.Errorf("invalid Pi skills section: %w", err)
+		}
+		if strings.TrimSpace(sec) == "" {
 			return nil
 		}
-		t.sawSkillsSection = true
-		names, locs := parsePiAvailableSkills(sec)
-		t.availableSkills = names
-		for name, loc := range locs {
-			t.skillLocations[name] = loc
-		}
-	case "user":
-		t.sawUserMessage = true
-		invoked, err := parsePiPromptInvokedSkills(m.Content)
+		names, locs, err := parsePiAvailableSkills(sec)
 		if err != nil {
 			return err
 		}
+		if t.skillLocations != nil && !maps.Equal(locs, t.skillLocations) {
+			return errors.New("conflicting Pi skill inventories")
+		}
+		t.availableSkills, t.skillLocations = names, locs
+	case "user":
+		invoked, err := parsePiPromptInvokedSkills(m.Content)
+		if err != nil {
+			t.sawUserMessage = false
+			return err
+		}
+		t.sawUserMessage = true
 		for _, sk := range invoked {
 			if t.matchesKnownSkill(sk.name, sk.location) && !slices.Contains(t.invokedSkills, sk.name) {
 				t.invokedSkills = append(t.invokedSkills, sk.name)
@@ -331,72 +334,67 @@ func (t *translator) observeSkillContext(m message) error {
 }
 
 func (t *translator) matchesKnownSkill(name, location string) bool {
-	if len(t.stagedSkills) > 0 {
-		for _, s := range t.stagedSkills {
-			nameMatches := name == s.Name || (s.FrontmatterName != "" && name == s.FrontmatterName)
-			if !nameMatches {
-				continue
-			}
-			want := filepath.Join(s.Dir, "SKILL.md")
-			if sameSkillLocation(location, want) {
-				return true
-			}
+	for _, s := range t.stagedSkills {
+		if (name == s.Name || name == s.FrontmatterName) && location == filepath.Join(s.Dir, "SKILL.md") {
+			return true
 		}
-		return false
-	}
-	if loc, ok := t.skillLocations[name]; ok {
-		return sameSkillLocation(location, loc)
 	}
 	return false
 }
 
-func sameSkillLocation(a, b string) bool {
-	if a == b || filepath.Clean(a) == filepath.Clean(b) {
-		return true
+func parsePiAvailableSkills(section string) ([]string, map[string]string, error) {
+	section = strings.TrimSpace(section)
+	if strings.HasPrefix(section, "<skills>") {
+		inner, ok := strings.CutSuffix(section, "</skills>")
+		if !ok {
+			return nil, nil, errors.New("unterminated Pi skills section")
+		}
+		section = strings.TrimSpace(strings.TrimPrefix(inner, "<skills>"))
 	}
-	ra, errA := filepath.EvalSymlinks(a)
-	rb, errB := filepath.EvalSymlinks(b)
-	return errA == nil && errB == nil && ra == rb
-}
-
-func parsePiAvailableSkills(section string) ([]string, map[string]string) {
-	var names []string
+	const open, closeTag = "<available_skills>", "</available_skills>"
+	start := strings.Index(section, open)
+	if start < 0 || strings.Count(section, open) != 1 || strings.Count(section, closeTag) != 1 || !strings.HasSuffix(section, closeTag) {
+		return nil, nil, errors.New("invalid Pi available_skills section")
+	}
+	type field struct {
+		Text   string     `xml:",chardata"`
+		Nested []struct{} `xml:",any"`
+	}
+	var inventory struct {
+		Text   string     `xml:",chardata"`
+		Other  []struct{} `xml:",any"`
+		Skills []struct {
+			Names        []field    `xml:"name"`
+			Locations    []field    `xml:"location"`
+			Descriptions []field    `xml:"description"`
+			Text         string     `xml:",chardata"`
+			Other        []struct{} `xml:",any"`
+		} `xml:"skill"`
+	}
+	if err := xml.Unmarshal([]byte(section[start:]), &inventory); err != nil {
+		return nil, nil, fmt.Errorf("invalid Pi skill inventory: %w", err)
+	}
+	if strings.TrimSpace(inventory.Text) != "" || len(inventory.Other) != 0 {
+		return nil, nil, errors.New("unexpected content in Pi skill inventory")
+	}
+	names := make([]string, 0, len(inventory.Skills))
 	locs := map[string]string{}
-	rest := section
-	for {
-		_, after, ok := strings.Cut(rest, "<skill>")
-		if !ok {
-			break
+	for _, skill := range inventory.Skills {
+		if len(skill.Names) != 1 || len(skill.Locations) != 1 || len(skill.Descriptions) > 1 ||
+			len(skill.Names[0].Nested) != 0 || len(skill.Locations[0].Nested) != 0 ||
+			(len(skill.Descriptions) == 1 && len(skill.Descriptions[0].Nested) != 0) ||
+			strings.TrimSpace(skill.Text) != "" || len(skill.Other) != 0 {
+			return nil, nil, errors.New("invalid Pi skill block")
 		}
-		block, tail, ok := strings.Cut(after, "</skill>")
-		if !ok {
-			break
+		name := strings.TrimSpace(skill.Names[0].Text)
+		loc := strings.TrimSpace(skill.Locations[0].Text)
+		if name == "" || locs[name] != "" || !filepath.IsAbs(loc) || filepath.Clean(loc) != loc {
+			return nil, nil, errors.New("invalid or duplicate Pi skill name or location")
 		}
-		rest = tail
-		name := xmlTagValue(block, "name")
-		loc := xmlTagValue(block, "location")
-		if name != "" {
-			if !slices.Contains(names, name) {
-				names = append(names, name)
-			}
-			if loc != "" {
-				locs[name] = loc
-			}
-		}
+		names = append(names, name)
+		locs[name] = loc
 	}
-	return names, locs
-}
-
-func xmlTagValue(block, tag string) string {
-	_, after, ok := strings.Cut(block, "<"+tag+">")
-	if !ok {
-		return ""
-	}
-	val, _, ok := strings.Cut(after, "</"+tag+">")
-	if !ok {
-		return ""
-	}
-	return strings.TrimSpace(val)
+	return names, locs, nil
 }
 
 type piInvokedSkill struct {
@@ -425,7 +423,7 @@ func parsePiSkillExpansion(text string) (piInvokedSkill, bool) {
 func parsePiPromptInvokedSkills(content json.RawMessage) ([]piInvokedSkill, error) {
 	trimmed := strings.TrimSpace(string(content))
 	if trimmed == "" || trimmed == "null" {
-		return nil, nil
+		return nil, errors.New("missing Pi user message content")
 	}
 	if strings.HasPrefix(trimmed, `"`) {
 		var text string
@@ -441,13 +439,13 @@ func parsePiPromptInvokedSkills(content json.RawMessage) ([]piInvokedSkill, erro
 		Type string  `json:"type"`
 		Text *string `json:"text"`
 	}
-	if err := json.Unmarshal(content, &parts); err != nil {
+	if err := json.Unmarshal(content, &parts); err != nil || len(parts) == 0 {
 		return nil, errors.New("invalid Pi user message content")
 	}
 	var out []piInvokedSkill
 	for _, p := range parts {
 		if p.Type != "text" || p.Text == nil {
-			continue
+			return nil, errors.New("invalid Pi user message part")
 		}
 		if sk, ok := parsePiSkillExpansion(*p.Text); ok {
 			out = append(out, sk)
@@ -459,16 +457,12 @@ func parsePiPromptInvokedSkills(content json.RawMessage) ([]piInvokedSkill, erro
 func (t *translator) settings(last message, model string) {
 	settings := map[string]any{"type": "settings"}
 	missing := []string{"tools", "permissionMode"}
-	if t.sawSkillsSection {
-		skills := t.availableSkills
-		if skills == nil {
-			skills = []string{}
-		}
-		settings["skills"] = skills
+	if t.availableSkills != nil {
+		settings["skills"] = t.availableSkills
 	} else {
 		missing = append(missing, "skills")
 	}
-	if t.sawUserMessage && (t.sawSkillsSection || len(t.invokedSkills) > 0 || len(t.stagedSkills) > 0) {
+	if t.sawUserMessage && (len(t.stagedSkills) > 0 || t.availableSkills != nil && len(t.availableSkills) == 0) {
 		invoked := t.invokedSkills
 		if invoked == nil {
 			invoked = []string{}

@@ -75,7 +75,7 @@ type pluginPromptFrontmatter struct {
 	Env                *map[string]string `json:"env"`
 }
 
-func readPluginEvalsSuite(alias, relFile, suitePath, planDir string) ([]Case, []SuiteSource, []os.FileInfo, []string, error) {
+func (r sourceReader) readPluginEvalsSuite(alias, relFile, suitePath, planDir string) ([]Case, []SuiteSource, []os.FileInfo, []string, error) {
 	info, err := os.Stat(suitePath)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -103,7 +103,7 @@ func readPluginEvalsSuite(alias, relFile, suitePath, planDir string) ([]Case, []
 		return nil, nil, nil, nil, err
 	}
 	if isCase {
-		c, sources, protected, extraDenied, err := readPluginEvalsCase(alias, relFile, suitePath, "")
+		c, sources, protected, extraDenied, err := r.readPluginEvalsCase(alias, relFile, suitePath, "")
 		if err != nil {
 			return nil, nil, nil, nil, err
 		}
@@ -127,7 +127,7 @@ func readPluginEvalsSuite(alias, relFile, suitePath, planDir string) ([]Case, []
 	for _, relDir := range caseDirs {
 		dir := filepath.Join(suitePath, filepath.FromSlash(relDir))
 		where := path.Join(filepath.ToSlash(relFile), relDir)
-		c, sources, protected, _, err := readPluginEvalsCase(alias, where, dir, relDir)
+		c, sources, protected, _, err := r.readPluginEvalsCase(alias, where, dir, relDir)
 		if err != nil {
 			return nil, nil, nil, nil, err
 		}
@@ -296,7 +296,7 @@ func isSameOrAncestor(dir, target string) bool {
 	return err == nil && (rel == "." || filepath.IsLocal(rel))
 }
 
-func readPluginEvalsCase(alias, where, caseDir, sourcePrefix string) (Case, []SuiteSource, []os.FileInfo, []string, error) {
+func (r sourceReader) readPluginEvalsCase(alias, where, caseDir, sourcePrefix string) (Case, []SuiteSource, []os.FileInfo, []string, error) {
 	fail := func(format string, args ...any) (Case, []SuiteSource, []os.FileInfo, []string, error) {
 		return Case{}, nil, nil, nil, &Error{Code: "case_invalid", Message: where + ": " + fmt.Sprintf(format, args...)}
 	}
@@ -321,7 +321,7 @@ func readPluginEvalsCase(alias, where, caseDir, sourcePrefix string) (Case, []Su
 			}
 			return nil, &Error{Code: code, Message: fmt.Sprintf("%s: %v", where, err)}
 		}
-		data, info, err := readRegular(resolved)
+		data, info, err := r.readRegular(resolved)
 		if err != nil {
 			return nil, &Error{Code: "case_unreadable", Message: fmt.Sprintf("%s: can't read %s: %v", where, rel, err)}
 		}
@@ -563,7 +563,7 @@ func readPluginEvalsCase(alias, where, caseDir, sourcePrefix string) (Case, []Su
 
 	var pluginInfos []Plugin
 	for _, entry := range plugins {
-		pl, err := inspectPlugin(caseDir, entry)
+		pl, err := r.inspectPlugin(caseDir, entry)
 		if err != nil {
 			return fail("%s: %v", at, err)
 		}

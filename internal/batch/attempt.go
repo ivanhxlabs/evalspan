@@ -161,7 +161,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		if setupErr == nil {
 			setupOutput, setupErr = folders.RunSetup(parent, l.Case.Setup, o.getenv)
 		}
-		if setupErr == nil && len(l.Target.Skills) > 0 {
+		if setupErr == nil && l.BuiltIn != nil && l.Case.Setup != nil {
 			setupErr = folders.VerifyStagedSkills(l.Target.Skills, skillsSubdir)
 		}
 	}
@@ -212,6 +212,9 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		}
 	}
 	snapshot, snapErr := folders.Snapshot()
+	if snapErr == nil {
+		snapErr = folders.VerifyStagedSkills(l.Target.Skills, skillsSubdir)
+	}
 	if snapErr != nil {
 		cerr := closePrep()
 		if err := parent.Err(); err != nil {

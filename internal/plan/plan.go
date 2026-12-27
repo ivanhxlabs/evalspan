@@ -268,11 +268,9 @@ func caseMatchesSkill(c Case, targets []Target, wanted []string) bool {
 			if slices.Contains(wanted, ps.Name) {
 				return true
 			}
-		}
-		for _, t := range targets {
-			for _, s := range t.Skills {
-				if !pl.Missing && pl.RealPath != "" && isSameOrAncestor(pl.RealPath, s.RealPath) {
-					if slices.Contains(wanted, s.Name) || (s.FrontmatterName != "" && slices.Contains(wanted, s.FrontmatterName)) {
+			for _, t := range targets {
+				for _, s := range t.Skills {
+					if ps.RealPath == s.RealPath && (slices.Contains(wanted, s.Name) || (s.FrontmatterName != "" && slices.Contains(wanted, s.FrontmatterName))) {
 						return true
 					}
 				}
@@ -282,12 +280,45 @@ func caseMatchesSkill(c Case, targets []Target, wanted []string) bool {
 	return false
 }
 
-func Read(path string) (*Plan, error) {
+type sourceReader struct {
+	signIns []os.FileInfo
+}
+
+func signInFiles(getenv func(string) string) ([]os.FileInfo, error) {
+	home := getenv("HOME")
+	var files []os.FileInfo
+	for _, source := range []struct{ dir, file string }{
+		{home, ".codex/auth.json"}, {getenv("CODEX_HOME"), "auth.json"},
+		{home, ".pi/agent/auth.json"}, {getenv("PI_CODING_AGENT_DIR"), "auth.json"},
+		{home, ".claude/.credentials.json"}, {getenv("CLAUDE_CONFIG_DIR"), ".credentials.json"},
+		{home, ".claude.json"}, {home, "Library/Keychains/login.keychain-db"},
+	} {
+		if source.dir == "" {
+			continue
+		}
+		info, err := os.Stat(source.dir + "/" + source.file)
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ELOOP) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("can't check sign-in file identity: %w", err)
+		}
+		files = append(files, info)
+	}
+	return files, nil
+}
+
+func Read(path string, getenv func(string) string) (*Plan, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
 	}
-	data, planInfo, err := readRegular(abs)
+	signIns, err := signInFiles(getenv)
+	if err != nil {
+		return nil, &Error{Code: "plan_unreadable", Message: err.Error()}
+	}
+	reader := sourceReader{signIns: signIns}
+	data, planInfo, err := reader.readRegular(abs)
 	if err != nil {
 		return nil, &Error{Code: "plan_unreadable", Message: fmt.Sprintf("can't read the plan %s: %v", path, err)}
 	}
@@ -337,7 +368,7 @@ func Read(path string) (*Plan, error) {
 		}
 	}
 
-	protected := []os.FileInfo{planInfo}
+	protected := append([]os.FileInfo{planInfo}, signIns...)
 	folded := map[string]string{}
 	for _, alias := range slices.Sorted(maps.Keys(*f.Suites)) {
 		entry := (*f.Suites)[alias]
@@ -369,7 +400,7 @@ func Read(path string) (*Plan, error) {
 		var cases []Case
 		var suite Suite
 		if *entry.Format == "evalspan" {
-			source, suiteInfo, err := readRegular(suitePath)
+			source, suiteInfo, err := reader.readRegular(suitePath)
 			if err != nil {
 				return nil, &Error{Code: "case_unreadable", Message: fmt.Sprintf("plan %s: can't read suite %q at %s: %v", path, alias, *entry.File, err)}
 			}
@@ -391,7 +422,7 @@ func Read(path string) (*Plan, error) {
 			var suiteProtected []os.FileInfo
 			var extraDenied []string
 			var err error
-			cases, sources, suiteProtected, extraDenied, err = readPluginEvalsSuite(alias, *entry.File, suitePath, dir)
+			cases, sources, suiteProtected, extraDenied, err = reader.readPluginEvalsSuite(alias, *entry.File, suitePath, dir)
 			if err != nil {
 				var pe *Error
 				if errors.As(err, &pe) {
@@ -425,6 +456,9 @@ func Read(path string) (*Plan, error) {
 
 	privateFiles := privateInfos(p.PrivateFiles)
 	for _, c := range p.Cases {
+		if c.Setup != nil && reader.isSignIn(c.Setup.info) {
+			return fail("case %s: setup script is a sign-in file", c.Ref())
+		}
 		for i := range c.Inputs {
 			if err := c.Inputs[i].protect(protected); err != nil {
 				return fail("case %s: %v", c.Ref(), err)
@@ -506,6 +540,9 @@ func Read(path string) (*Plan, error) {
 	recordSkillPath(defaultSkills)
 	for _, t := range p.Targets {
 		recordSkillPath(t.Skills)
+	}
+	if err := checkSkillInputs(p.Cases, p.allSkillPaths); err != nil {
+		return fail("%v", err)
 	}
 	return p, nil
 }
@@ -624,7 +661,11 @@ func place(cases []Case, destinations *map[string]string) error {
 	return nil
 }
 
-func readRegular(path string) ([]byte, os.FileInfo, error) {
+func (r sourceReader) isSignIn(info os.FileInfo) bool {
+	return slices.ContainsFunc(r.signIns, func(auth os.FileInfo) bool { return os.SameFile(info, auth) })
+}
+
+func (r sourceReader) readRegular(path string) ([]byte, os.FileInfo, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) //nolint:gosec // G304: the plan or suite the maintainer named.
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -639,6 +680,9 @@ func readRegular(path string) ([]byte, os.FileInfo, error) {
 	}
 	if !info.Mode().IsRegular() {
 		return nil, nil, errors.New("not a regular file")
+	}
+	if r.isSignIn(info) {
+		return nil, nil, errors.New("refusing to read a sign-in file")
 	}
 	data, err := io.ReadAll(f)
 	return data, info, err

@@ -183,6 +183,13 @@ func TestSkillStagingExactFilesAndStrictValidation(t *testing.T) {
 		})
 	}
 
+	badName := s.writeFile(`skills/alpha/bad\name`, "omitted", 0o600)
+	env, res = s.runJSON("preview", planPath)
+	expectError(t, env, res, 2, "plan_invalid")
+	if err := os.Remove(badName); err != nil {
+		t.Fatal(err)
+	}
+
 	omittedPrivatePlan := s.writePlan("omitted-private.json", `{
   "version": 1,
   "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
@@ -191,6 +198,57 @@ func TestSkillStagingExactFilesAndStrictValidation(t *testing.T) {
 }`)
 	if env, res := s.runJSON("preview", omittedPrivatePlan); res.exit != 0 || !env.OK {
 		t.Fatalf("omitting a private file inside the skill should succeed: exit %d\n%s", res.exit, res.stdout)
+	}
+}
+
+func TestSkillSourcesStaySeparateFromSignInAndWorkspaceInputs(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	replay := s.newReplayAdapter("replay", answerEvents("Port Amsel"), "", 0)
+	replay.register("replay")
+	s.writeSuite("suite.json", oneCaseSuite)
+	plan := func(dir, files string) string {
+		return s.writePlan("plan.json", `{"version":1,"suites":{"geo":{"format":"evalspan","file":"suite.json"}},
+		"defaults":{"skills":{"alpha":{"path":"`+dir+`","files":`+files+`}}},
+		"targets":{"main":{"adapter":"replay","model":"replay-model-1"}}}`)
+	}
+	s.writeFile("alpha/SKILL.md", "Alpha", 0o600)
+	s.env["CODEX_HOME"] = filepath.Join(s.dir, "home", "custom")
+	for _, rel := range []string{".codex/auth.json", "custom/auth.json", ".pi/agent/auth.json", ".claude/.credentials.json", "Library/Keychains/login.keychain-db"} {
+		auth := s.writeHome(rel, `{"invented":true}`)
+		alias := filepath.Join(s.dir, "alpha", "alias")
+		if err := os.Link(auth, alias); err != nil {
+			t.Fatal(err)
+		}
+		env, res := s.runJSON("preview", plan("alpha", `["alias"]`))
+		expectError(t, env, res, 2, "plan_invalid")
+		if err := os.Remove(alias); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.writeHome(".codex/SKILL.md", "Alpha")
+	env, res := s.runJSON("preview", plan("home/.codex", `["auth.json"]`))
+	expectError(t, env, res, 2, "plan_invalid")
+
+	answer := s.writeFile("alpha/answer.txt", "OMITTED", 0o600)
+	if err := os.Link(answer, filepath.Join(s.dir, "alias.txt")); err != nil {
+		t.Fatal(err)
+	}
+	path := plan("alpha", `[]`)
+	for _, input := range []string{"alpha", "alpha/answer.txt", "alias.txt"} {
+		s.writeSuite("suite.json", strings.Replace(oneCaseSuite, `"id": 7,`, `"id": 7, "files":["`+input+`"],`, 1))
+		env, res := s.runJSON("run", path)
+		expectError(t, env, res, 2, "plan_invalid")
+	}
+	if replay.runs() != 0 {
+		t.Fatal("an unsafe source reached the adapter")
+	}
+	s.writeFile("unrelated.txt", "input", 0o600)
+	s.writeFile("alpha/auth.json", "ordinary file", 0o600)
+	s.writeSuite("suite.json", strings.Replace(oneCaseSuite, `"id": 7,`, `"id": 7, "files":["unrelated.txt"],`, 1))
+	ran := s.runAnswering("y\n", "--json", "1", "run", plan("alpha", `["auth.json"]`))
+	if ran.exit != 0 || replay.runs() != 1 || decodeResult(t, ran.stdout).Outcome != "passed" {
+		t.Fatalf("unrelated files: %+v", ran)
 	}
 }
 
@@ -349,6 +407,23 @@ func TestSkillFingerprintPinRecheckAndReadBack(t *testing.T) {
 		t.Fatalf("extra staged file still launched adapter (%d runs)", replay.runs())
 	}
 
+	for _, oversized := range []bool{false, true} {
+		replaced := s.runInteractiveConfirm(t, pinnedPlan, func() {
+			path := s.writeFile("replacement", "RULES_REF_MARKER\n", 0o600)
+			if oversized {
+				if err := os.Truncate(path, 65<<20); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Rename(path, filepath.Join(s.dir, "skills/alpha/references/rules.md")); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if replaced.exit != 3 || decodeResult(t, replaced.stdout).Evaluations[0].Trials[0].Status != "setup error" || replay.runs() != 1 {
+			t.Fatalf("replacement (oversized=%v) should stop before launch: %+v", oversized, replaced)
+		}
+	}
+	s.writeFile("skills/alpha/references/rules.md", "RULES_REF_MARKER\n", 0o600)
 	changedMidRun := s.runInteractiveConfirm(t, pinnedPlan, func() {
 		s.writeFile("skills/alpha/SKILL.md", "---\nname: alpha\ndescription: EDITED_AFTER_PREVIEW\n---\nEdited.\n", 0o600)
 	})
@@ -595,14 +670,14 @@ func TestPluginEvalsPluginsPreviewBlockingAndNeverLoaded(t *testing.T) {
 	s.writeFile("plugins/plugin-a/skills/alpha/SKILL.md", "---\nname: alpha\ndescription: Alpha skill\n---\nAlpha body.\n", 0o600)
 	s.writeFile("plugins/plugin-a/skills/beta/SKILL.md", "---\nname: beta\ndescription: Beta skill\n---\nBeta body.\n", 0o600)
 	s.writeFile("plugins/plugin-a/agents/verifier.md", "---\nname: verifier\ndescription: Verifier\n---\nVerify.\n", 0o600)
-	s.writeFile("plugins/plugin-b/skills/gamma/SKILL.md", "---\nname: gamma\ndescription: Gamma skill\n---\nGamma body.\n", 0o600)
+	s.writeFile("plugins/plugin-a/nested/skills/gamma/SKILL.md", "---\nname: gamma\ndescription: Gamma skill\n---\nGamma body.\n", 0o600)
 	s.writeFile("unrelated/alpha/SKILL.md", "---\nname: alpha\ndescription: Unrelated alpha\n---\nWrong alpha.\n", 0o600)
 	s.writeFile("evals/dual/case.yaml", `schema_version: "1.1"
 name: dual-plugin-case
 runs: 1
 plugins:
   - ../../plugins/plugin-a
-  - ../../plugins/plugin-b
+  - ../../plugins/plugin-a/nested
 execution:
   prompt: Answer Veloria.
 graders:
@@ -685,7 +760,23 @@ graders:
 		t.Fatalf("blocked plugin runs launched adapter %d times", replay.runs())
 	}
 
-	bothPlan := makePlan("both.json", `, "skills": {"alpha": {"path": "plugins/plugin-a/skills/alpha"}, "gamma": {"path": "plugins/plugin-b/skills/gamma"}}`)
+	innerPlan := makePlan("inner.json", `, "skills": {"inner": {"path": "plugins/plugin-a/nested/skills/gamma"}}`)
+	var inner pluginPreview
+	decodeData(t, mustPreview(t, s, innerPlan), &inner)
+	if len(inner.Blockers) != 1 || len(inner.Pairings[0].Plugins[0].IncludedSkills) != 0 || !slices.Equal(inner.Pairings[0].Plugins[1].IncludedSkills, []string{"gamma"}) {
+		t.Fatalf("nested component must satisfy only its own plugin: %+v", inner)
+	}
+	if ran := s.runAnswering("y\n", "--json", "1", "run", innerPlan); ran.exit != 5 || replay.runs() != 0 {
+		t.Fatalf("nested component bypassed the outer plugin blocker: %+v", ran)
+	}
+	s.writeFile("plugins/plugin-a/examples/demo/SKILL.md", "Example", 0o600)
+	example := makePlan("example.json", `, "skills": {"example": {"path": "plugins/plugin-a/examples/demo"}}`)
+	env, res = s.runJSON("preview", example, "--skill", "example")
+	expectError(t, env, res, 2, "selection_empty")
+	if env, res = s.runJSON("preview", innerPlan, "--skill", "inner"); res.exit != 0 || !env.OK {
+		t.Fatalf("filter by discovered skill alias: %+v", res)
+	}
+	bothPlan := makePlan("both.json", `, "skills": {"alpha": {"path": "plugins/plugin-a/skills/alpha"}, "gamma": {"path": "plugins/plugin-a/nested/skills/gamma"}}`)
 	var pBoth pluginPreview
 	decodeData(t, mustPreview(t, s, bothPlan), &pBoth)
 	if len(pBoth.Blockers) != 0 {
@@ -1050,6 +1141,121 @@ func TestCodexCLIOffersStagedSkillOnlyAndReportsPromptInvocation(t *testing.T) {
 	}
 }
 
+type skillSettings struct {
+	Skills  []string `json:"skills"`
+	Invoked []string `json:"invokedSkills"`
+	Missing []string `json:"missing"`
+}
+
+func completedSkillSettings(t *testing.T, res commandOutput) skillSettings {
+	t.Helper()
+	var settings *skillSettings
+	completed := false
+	for line := range strings.SplitSeq(strings.TrimSpace(res.stdout), "\n") {
+		var event struct {
+			Type     string          `json:"type"`
+			Status   string          `json:"status"`
+			Captured bool            `json:"captured"`
+			Invoked  json.RawMessage `json:"invokedSkills"`
+		}
+		if err := json.Unmarshal([]byte(line), &event); err != nil {
+			t.Fatalf("invalid event: %v, %+v", err, res)
+		}
+		if event.Type == "settings" {
+			if string(event.Invoked) == "null" || settings != nil {
+				t.Fatalf("invalid skill settings: %s", res.stdout)
+			}
+			if err := json.Unmarshal([]byte(line), &settings); err != nil {
+				t.Fatal(err)
+			}
+		}
+		completed = event.Type == "end" && event.Status == "completed" && event.Captured
+	}
+	if res.exit != 0 || settings == nil || !completed {
+		t.Fatalf("expected settings and a completed translation: %+v", res)
+	}
+	return *settings
+}
+
+func TestPiSkillEvidenceRequiresCompleteRecordsAndExactLocations(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	entry := s.writeFile("staged/alpha/SKILL.md", "Alpha", 0o600)
+	dir := filepath.Dir(entry)
+	skills := []map[string]any{{"name": "alpha", "path": dir, "files": []string{"SKILL.md"}, "sha256": strings.Repeat("a", 64)}}
+	translate := func(section, user string) commandOutput {
+		t.Helper()
+		raw := s.writeFile("pi.jsonl", strings.Join([]string{
+			`{"type":"message_start","message":{"role":"system","sections":{"skills":` + asJSON(section) + `}}}`,
+			`{"type":"message_end","message":{"role":"user"` + user + `}}`,
+			`{"type":"agent_end","messages":[{"role":"assistant","provider":"openai","model":"example","stopReason":"stop","content":[{"type":"text","text":"done"}]}]}`,
+			`{"type":"agent_settled","aborted":false}`,
+		}, "\n")+"\n", 0o600)
+		return s.runWithStdin(asJSON(map[string]any{"contract": 1, "harnessVersion": "1.12.0", "harnessOutput": raw, "skills": skills}), "adapter-exec", "pi", "translate")
+	}
+	block := `<skill><name>alpha</name><description>A &amp; B</description><location>` + entry + `</location></skill>`
+	const open, closeTag = "<available_skills>", "</available_skills>"
+	section := "<skills>\nSkills:\n" + open + block + closeTag + "\n</skills>"
+	const plain = `,"content":[{"type":"text","text":"hi"}]`
+	assertFailed := func(res commandOutput) {
+		t.Helper()
+		if res.exit != 0 || !strings.Contains(res.stdout, `"status":"failed"`) || !strings.Contains(res.stdout, `"captured":false`) || strings.Contains(res.stdout, `"invokedSkills":[]`) || strings.Contains(res.stdout, `"skills":[`) {
+			t.Fatalf("expected failed translation without definitive skill lists: %+v", res)
+		}
+	}
+	for _, user := range []string{"", `,"content":null`, `,"content":[{"type":"text"}]`, `,"content":[{"type":"text","text":null}]`, `,"content":[]`} {
+		assertFailed(translate(section, user))
+	}
+	for _, inventory := range []string{open, open + block, "<skills>" + open + block + closeTag, open + block + "<skill>" + closeTag, open + "<skill><name>beta</name></skill>" + closeTag, open + block + block + closeTag, open + "<unexpected/>" + closeTag} {
+		assertFailed(translate(inventory, plain))
+	}
+	got := completedSkillSettings(t, translate(section, plain))
+	if !slices.Equal(got.Skills, []string{"alpha"}) || got.Invoked == nil || len(got.Invoked) != 0 {
+		t.Fatalf("complete inventory and ordinary user message: %+v", got)
+	}
+	if empty := completedSkillSettings(t, translate(open+closeTag, plain)); empty.Skills == nil || len(empty.Skills) != 0 {
+		t.Fatalf("complete empty inventory: %+v", empty)
+	}
+	if err := os.Symlink(dir, filepath.Join(s.dir, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	s.writeFile("other/child/example", "different", 0o600)
+	s.writeFile("other/SKILL.md", "different", 0o600)
+	if err := os.Symlink(filepath.Join(s.dir, "other/child"), filepath.Join(dir, "link")); err != nil {
+		t.Fatal(err)
+	}
+	for _, location := range []string{entry, filepath.Join(s.dir, "alias/SKILL.md"), dir + "/link/../SKILL.md"} {
+		user := `,"content":` + asJSON(`<skill name="alpha" location="`+location+"\">\nReferences are relative to "+dir+".\n\nBody\n</skill>")
+		before := translate(section, user)
+		settings := completedSkillSettings(t, before)
+		want := []string{}
+		if location == entry {
+			want = []string{"alpha"}
+		}
+		if settings.Invoked == nil || !slices.Equal(settings.Invoked, want) {
+			t.Fatalf("location %q: %+v", location, settings)
+		}
+		if location == entry {
+			staged := skills
+			skills = []map[string]any{}
+			unverified := completedSkillSettings(t, translate(section, user))
+			if unverified.Invoked != nil || !slices.Contains(unverified.Missing, "invokedSkills") {
+				t.Fatalf("inventory alone cannot establish a staged invocation: %+v", unverified)
+			}
+			skills = staged
+		}
+		if err := os.Rename(dir, dir+"-gone"); err != nil {
+			t.Fatal(err)
+		}
+		after := translate(section, user)
+		completedSkillSettings(t, after)
+		assertJSONLinesEqual(t, "after trial cleanup", before.stdout, after.stdout)
+		if err := os.Rename(dir+"-gone", dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestSkillAdapterStrictTranslationAndWireValidation(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t)
@@ -1132,13 +1338,22 @@ func TestSkillAdapterStrictTranslationAndWireValidation(t *testing.T) {
 			`{"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"Port Amsel"}}`,
 			`{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}`,
 		}, "\n")+"\n", 0o600)
-		unlinkedTel := s.writeFile("telemetry-0001.json", `{"resourceLogs":[{"scopeLogs":[{"logRecords":[
+		unlinked := `{"resourceLogs":[{"scopeLogs":[{"logRecords":[
 			{"attributes":[{"key":"event.name","value":{"stringValue":"codex.conversation_starts"}},{"key":"conversation.id","value":{"stringValue":"thr-1"}},{"key":"model","value":{"stringValue":"gpt-veloria-1"}}]},
 			{"attributes":[{"key":"event.name","value":{"stringValue":"codex.skill_invocation"}},{"key":"skill.name","value":{"stringValue":"alpha"}},{"key":"skill.invocation_type","value":{"stringValue":"explicit"}}]}
-		]}]}]}`, 0o600)
-		resUnlinked := s.runWithStdin(asJSON(map[string]any{"contract": 1, "harnessVersion": "0.177.4", "harnessOutput": raw, "extras": []string{unlinkedTel}}), "adapter-exec", "codex-cli", "translate")
-		if strings.Contains(resUnlinked.stdout, `"invokedSkills":["alpha"]`) {
-			t.Fatalf("codex accepted unlinked skill_invocation with no conversation.id:\n%s", resUnlinked.stdout)
+		]}]}]}`
+		translate := func(telemetry string) skillSettings {
+			t.Helper()
+			tel := s.writeFile("telemetry-0001.json", telemetry, 0o600)
+			res := s.runWithStdin(asJSON(map[string]any{"contract": 1, "harnessVersion": "0.177.4", "harnessOutput": raw, "extras": []string{tel}}), "adapter-exec", "codex-cli", "translate")
+			return completedSkillSettings(t, res)
+		}
+		if got := translate(unlinked); got.Invoked != nil || !slices.Contains(got.Missing, "invokedSkills") {
+			t.Fatalf("unlinked invocation must be missing: %+v", got)
+		}
+		linked := strings.Replace(unlinked, `{"key":"skill.name"`, `{"key":"conversation.id","value":{"stringValue":"thr-1"}},{"key":"skill.name"`, 1)
+		if got := translate(linked); !slices.Equal(got.Invoked, []string{"alpha"}) || slices.Contains(got.Missing, "invokedSkills") {
+			t.Fatalf("linked invocation: %+v", got)
 		}
 
 		emptyNameTel := s.writeFile("telemetry-0002.json", `{"resourceLogs":[{"scopeLogs":[{"logRecords":[
@@ -1199,6 +1414,11 @@ func TestSkillSecurityAndStrictnessControls(t *testing.T) {
 		}{
 			{"sibling skill", "#!/bin/sh\nmkdir -p ../s/skills/evil\necho evil > ../s/skills/evil/SKILL.md\n"},
 			{"extra entry in s root", "#!/bin/sh\necho evil > ../s/plugin-manifest.json\n"},
+			{"owner cannot execute", "chmod 0611 ../s/skills/alpha/scripts/check.sh"},
+			{"readable file", "chmod 0644 ../s/skills/alpha/SKILL.md"},
+			{"readable folder", "chmod 0755 ../s/skills/alpha/scripts"},
+			{"readable parent", "chmod 0755 ../s/skills"},
+			{"clean permissions", "chmod 0700 ../s/skills/alpha/scripts/check.sh"},
 		} {
 			scriptRel := "inject-" + strings.ReplaceAll(tc.name, " ", "-") + ".sh"
 			s.writeFile("evals/"+scriptRel, tc.script, 0o700)
@@ -1208,7 +1428,7 @@ func TestSkillSecurityAndStrictnessControls(t *testing.T) {
     "id": 1,
     "prompt": "Hi",
     "setup": "`+scriptRel+`",
-    "checks": [{"name": "ok", "type": "regex", "pattern": "ok"}]
+    "checks": [{"name": "ok", "type": "regex", "pattern": "Port Amsel"}]
   }]
 }`)
 			planPath := s.writePlan("plan-"+scriptRel+".json", `{
@@ -1218,13 +1438,19 @@ func TestSkillSecurityAndStrictnessControls(t *testing.T) {
     "t": {
       "adapter": "replay",
       "model": "replay-model-1",
-      "skills": {"alpha": {"path": "skills/alpha", "files": []}}
+      "skills": {"alpha": {"path": "skills/alpha", "files": ["scripts/check.sh"]}}
     }
   }
 }`)
 			res := s.runAnswering("y\n", "--json", "1", "run", planPath)
-			if res.exit != 3 {
-				t.Fatalf("%s: exit %d, want 3\n%s\n%s", tc.name, res.exit, res.stdout, res.stderr)
+			if tc.name == "clean permissions" {
+				if res.exit != 0 || replay.runs() != 1 {
+					t.Fatalf("clean permissions: %+v", res)
+				}
+				continue
+			}
+			if res.exit != 3 || replay.runs() != 0 {
+				t.Fatalf("%s: expected setup failure without launch: %+v", tc.name, res)
 			}
 			r := decodeResult(t, res.stdout)
 			if len(r.Evaluations) != 1 || len(r.Evaluations[0].Trials) != 1 || r.Evaluations[0].Trials[0].Status != "setup error" {
@@ -1300,6 +1526,14 @@ func TestSkillSecurityAndStrictnessControls(t *testing.T) {
 			t.Fatalf("bad SKILL.md frontmatter: exit %d, want 2\n%s\n%s", res.exit, res.stdout, res.stderr)
 		}
 
+		for _, fm := range []string{"null", `name: "bad\u0000name"`, ""} {
+			s.writeFile("skills/bad-fm/SKILL.md", "---\n"+fm+"\n---\nBody.", 0o600)
+			env, result := s.runJSON("preview", badFMPlan)
+			expectError(t, env, result, 2, "plan_invalid")
+		}
+		s.writeFile("skills/bad-fm/SKILL.md", "---\nname: alpha\n---\nBody.", 0o600)
+		mustPreview(t, s, badFMPlan)
+
 		s.writeFile("skills/unterminated/SKILL.md", "---\nname: alpha\nBody.\n", 0o600)
 		untermPlan := s.writePlan("unterm.json", `{
   "version": 1,
@@ -1311,7 +1545,6 @@ func TestSkillSecurityAndStrictnessControls(t *testing.T) {
 			t.Fatalf("unterminated SKILL.md frontmatter: exit %d, want 2\n%s\n%s", res.exit, res.stdout, res.stderr)
 		}
 
-		s.writeFile("plugin-bad/.claude-plugin/plugin.json", `{not json`, 0o600)
 		s.writeFile("cases/c1/case.yaml", `schema_version: "1.1"
 name: c1
 plugins:
@@ -1328,10 +1561,13 @@ graders:
   "suites": {"pe": {"format": "plugin-evals", "file": "cases/c1"}},
   "targets": {"t": {"adapter": "replay", "model": "replay-model-1", "turnLimit": "use-time-limit"}}
 }`)
-		_, res = s.runJSON("preview", badPluginPlan)
-		if res.exit != 2 {
-			t.Fatalf("malformed plugin.json: exit %d, want 2\n%s\n%s", res.exit, res.stdout, res.stderr)
+		for _, manifest := range []string{`{not json`, `null`, `{"skills":["./extra/"]}`, `{"agents":"./other.md"}`} {
+			s.writeFile("plugin-bad/.claude-plugin/plugin.json", manifest, 0o600)
+			env, result := s.runJSON("preview", badPluginPlan)
+			expectError(t, env, result, 2, "case_invalid")
 		}
+		s.writeFile("plugin-bad/.claude-plugin/plugin.json", `{"name":"example"}`, 0o600)
+		mustPreview(t, s, badPluginPlan)
 	})
 
 	t.Run("unselected target skill stays denied and preview discloses skill tool grants", func(t *testing.T) {
@@ -1382,6 +1618,26 @@ esac
 		}
 		if !slices.Contains(prev.Denied, betaReal) {
 			t.Fatalf("unselected target skill %q missing from denied: %v", betaReal, prev.Denied)
+		}
+
+		var grants struct {
+			Targets []struct {
+				Name  string  `json:"name"`
+				Tools *string `json:"toolsGranted"`
+			} `json:"targets"`
+		}
+		decodeData(t, mustPreview(t, s, planPath), &grants)
+		plain := s.run("preview", planPath)
+		if len(grants.Targets) != 4 || plain.exit != 0 {
+			t.Fatalf("grant previews: %+v, %+v", grants, plain)
+		}
+		for _, target := range grants.Targets {
+			if target.Tools == nil || (*target.Tools == "") != (target.Name == "pi-plain") ||
+				strings.Contains(*target.Tools, "Skill") != (target.Name == "cc-skill") ||
+				strings.HasPrefix(*target.Tools, "read in Pi") != (target.Name == "pi-skill") ||
+				(*target.Tools != "" && !strings.Contains(plain.stdout, *target.Tools+" (targets: "+target.Name+")")) {
+				t.Fatalf("grant mismatch for %s: %s\n%s", target.Name, asJSON(target), plain.stdout)
+			}
 		}
 
 		resPiSkill := s.run("preview", "--target", "pi-skill", planPath)
@@ -1436,6 +1692,8 @@ esac
 			{"invalid use", func(sk map[string]any, _ *[]any) { sk["use"] = "bogus" }},
 			{"relative realPath", func(sk map[string]any, _ *[]any) { sk["realPath"] = "skills/alpha" }},
 			{"missing SKILL.md in included", func(sk map[string]any, _ *[]any) { sk["included"] = []string{"other.txt"} }},
+			{"file and folder", func(sk map[string]any, _ *[]any) { sk["included"] = []string{"SKILL.md", "refs", "refs/a"} }},
+			{"case collision", func(sk map[string]any, _ *[]any) { sk["included"] = []string{"SKILL.md", "refs/a", "Refs/b"} }},
 			{"duplicate skill names", func(sk map[string]any, skills *[]any) {
 				dup := maps.Clone(sk)
 				dup["name"] = "Alpha"
@@ -1460,10 +1718,8 @@ esac
 			if err := os.WriteFile(planJSONPath, raw, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			_, showRes := s.runJSON("show", r.Batch)
-			if showRes.exit == 0 {
-				t.Errorf("%s: show unexpectedly succeeded", tc.name)
-			}
+			env, showRes := s.runJSON("show", r.Batch)
+			expectError(t, env, showRes, 6, "batch_unreadable")
 		}
 		if err := os.WriteFile(planJSONPath, orig, 0o600); err != nil {
 			t.Fatal(err)
@@ -1772,6 +2028,8 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
 			{"relative symlink agents", "#!/bin/sh\nmv \"$HOME/.agents\" \"$PWD/hijacked\"\nln -s ../work/hijacked \"$HOME/.agents\"\n"},
 			{"empty injected subdir", "#!/bin/sh\nmkdir \"$HOME/.agents/skills/alpha/injected\"\n"},
 			{"hard-linked skill file", "#!/bin/sh\nln \"$HOME/.agents/skills/alpha/SKILL.md\" \"$PWD/linked.md\"\n"},
+			{"preflight mutation", `echo 'echo changed >> "$HOME/.agents/skills/alpha/SKILL.md"' > "$HOME/.zshenv"`},
+			{"empty selection", `mkdir -p "$HOME/.agents/skills/alpha"; echo injected > "$HOME/.agents/skills/alpha/SKILL.md"`},
 		} {
 			scriptRel := "cx-" + strings.ReplaceAll(tc.name, " ", "-") + ".sh"
 			s.writeFile("evals/"+scriptRel, tc.script, 0o700)
@@ -1779,17 +2037,22 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
   "version": 1,
   "evals": [{"id": 1, "prompt": "Hi", "setup": "`+scriptRel+`", "checks": [{"name": "ok", "type": "regex", "pattern": "Port Amsel"}]}]
 }`)
+			override := ""
+			if tc.name == "empty selection" {
+				override = `, "skills": {}`
+			}
 			planPath := s.writePlan("plan-"+scriptRel+".json", `{
   "version": 1,
   "suites": {"geo": {"format": "evalspan", "file": "`+suiteFile+`"}},
-  "targets": {"cx": {"adapter": "codex-cli", "model": "gpt-6.2-sol", "skills": {"alpha": {"path": "skills/alpha", "files": []}}}}
+  "defaults": {"skills": {"alpha": {"path": "skills/alpha", "files": []}}},
+  "targets": {"cx": {"adapter": "codex-cli", "model": "gpt-6.2-sol"`+override+`}}
 }`)
 			res := s.runAnswering("y\n", "--json", "1", "run", planPath)
 			if res.exit != 3 {
 				t.Fatalf("%s: exit %d, want 3\n%s\n%s", tc.name, res.exit, res.stdout, res.stderr)
 			}
 			r := decodeResult(t, res.stdout)
-			if len(r.Evaluations) != 1 || len(r.Evaluations[0].Trials) != 1 || r.Evaluations[0].Trials[0].Status != "setup error" {
+			if len(r.Evaluations) != 1 || len(r.Evaluations[0].Trials) != 1 || r.Evaluations[0].Trials[0].Status != "setup error" || string(r.Evaluations[0].Trials[0].Attempt) != "null" {
 				t.Fatalf("%s: unexpected result: %+v", tc.name, r)
 			}
 		}
@@ -1811,8 +2074,17 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
 		if cleanRes.exit != 0 {
 			t.Fatalf("clean codex control failed: exit %d\n%s\n%s", cleanRes.exit, cleanRes.stdout, cleanRes.stderr)
 		}
-		if _, err := os.Stat(launches); err != nil {
-			t.Fatalf("clean codex control did not launch codex: %v", err)
+		emptyPlan := s.writePlan("plan-cx-empty.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "`+cleanSuite+`"}},
+  "defaults": {"skills": {"alpha": {"path": "skills/alpha", "files": []}}},
+  "targets": {"cx": {"adapter": "codex-cli", "model": "gpt-6.2-sol", "skills": {}}}
+}`)
+		if ran := s.runAnswering("y\n", "--json", "1", "run", emptyPlan); ran.exit != 0 {
+			t.Fatalf("clean empty selection: %+v", ran)
+		}
+		if log, err := os.ReadFile(launches); err != nil || string(log) != "launched\nlaunched\n" {
+			t.Fatalf("expected both clean controls to launch codex: %q, %v", log, err)
 		}
 	})
 
@@ -1854,6 +2126,9 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
 		}{
 			{"missing SKILL.md", []string{"notes.md"}},
 			{"glob pattern", []string{"SKILL.md", "refs/*.md"}},
+			{"file and folder", []string{"SKILL.md", "refs", "refs/a"}},
+			{"folder and file", []string{"SKILL.md", "refs/a", "refs"}},
+			{"case collision", []string{"SKILL.md", "refs/a", "Refs/b"}},
 		} {
 			req := map[string]any{
 				"contract":       1,
