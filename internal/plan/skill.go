@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"unicode/utf8"
 
 	"github.com/ivanhxlabs/evalspan/internal/check"
@@ -58,6 +59,7 @@ type Skill struct {
 	BlockedReason   string   `json:"-"`
 
 	planDir string
+	dirInfo os.FileInfo
 	files   []SkillFile
 }
 
@@ -72,9 +74,25 @@ type Plugin struct {
 }
 
 type PluginSkill struct {
-	Name     string `json:"name"`
-	RelPath  string `json:"path"`
-	RealPath string `json:"-"`
+	Name    string `json:"name"`
+	RelPath string `json:"path"`
+	dirInfo os.FileInfo
+}
+
+type directorySet map[uint64][]os.FileInfo
+
+func (dirs directorySet) contains(info os.FileInfo) bool {
+	for _, other := range dirs[info.Sys().(*syscall.Stat_t).Ino] {
+		if os.SameFile(info, other) {
+			return true
+		}
+	}
+	return false
+}
+
+func (dirs directorySet) add(info os.FileInfo) {
+	ino := info.Sys().(*syscall.Stat_t).Ino
+	dirs[ino] = append(dirs[ino], info)
 }
 
 func ComputeSkillFingerprint(files []SkillFile) string {
@@ -161,9 +179,9 @@ func resolveSkill(planPath, planDir, where, name string, entry skillEntry, prote
 		pinned = *entry.SHA256
 	}
 	rawDir := planDir + "/" + *entry.Path
+	var dirInfo os.FileInfo
 	realDir, err := home.RealPath(rawDir)
 	if err == nil {
-		var dirInfo os.FileInfo
 		dirInfo, err = os.Lstat(realDir)
 		if err == nil && !dirInfo.IsDir() {
 			return fail("path %q must be a folder", *entry.Path)
@@ -280,6 +298,7 @@ func resolveSkill(planPath, planDir, where, name string, entry skillEntry, prote
 		PinnedSHA256:    pinned,
 		BlockedReason:   blockedReason,
 		planDir:         planDir,
+		dirInfo:         dirInfo,
 		files:           stagedFiles,
 	}, nil
 }
@@ -558,7 +577,7 @@ func (r sourceReader) inspectPlugin(caseDir, entry string) (Plugin, error) {
 	if name == "" {
 		name = filepath.Base(realDir)
 	}
-	skills, err := r.discoverPluginSkills(realDir, name, manifest)
+	skills, err := r.discoverPluginSkills(realDir, info, name, manifest)
 	if err != nil {
 		return Plugin{}, fmt.Errorf("plugin %q: %w", entry, err)
 	}
@@ -663,51 +682,24 @@ func jsonValueKind(raw []byte) string {
 	}
 }
 
-func parseManifestSkillPath(raw string) (string, error) {
-	if err := checkManifestPathChars(raw); err != nil {
-		return "", err
-	}
-	if raw == "." || raw == "./" {
+func parseManifestPath(raw string, directory bool) (string, error) {
+	if directory && (raw == "." || raw == "./") {
 		return ".", nil
 	}
-	if !strings.HasPrefix(raw, "./") {
-		return "", fmt.Errorf(`%q must start with "./" or be "."`, raw)
-	}
-	trimmed := strings.TrimSuffix(strings.TrimPrefix(raw, "./"), "/")
-	if err := check.CheckRelative(trimmed, false); err != nil {
-		return "", fmt.Errorf("%q: %w", raw, err)
-	}
-	return trimmed, nil
-}
-
-func parseManifestAgentPath(raw string) (string, error) {
-	if err := checkManifestPathChars(raw); err != nil {
-		return "", err
-	}
-	if !strings.HasPrefix(raw, "./") {
+	rel, prefixed := strings.CutPrefix(raw, "./")
+	if !prefixed && raw != "" {
 		return "", fmt.Errorf(`%q must start with "./"`, raw)
 	}
-	trimmed := strings.TrimPrefix(raw, "./")
-	if err := check.CheckRelative(trimmed, false); err != nil {
-		return "", fmt.Errorf("%q: %w", raw, err)
+	if directory {
+		rel = strings.TrimSuffix(rel, "/")
 	}
-	return trimmed, nil
+	if err := check.CheckRelative(rel, false); err != nil {
+		return "", fmt.Errorf("%q: path %w", raw, err)
+	}
+	return rel, nil
 }
 
-func checkManifestPathChars(raw string) error {
-	if raw == "" {
-		return errors.New("path is empty")
-	}
-	if strings.ContainsRune(raw, 0) {
-		return fmt.Errorf("%q contains a NUL character", raw)
-	}
-	if strings.ContainsRune(raw, '\\') {
-		return fmt.Errorf("%q contains a backslash", raw)
-	}
-	return nil
-}
-
-func (r sourceReader) readPluginSkill(realDir, realSkillDir, pluginName string) (PluginSkill, bool, error) {
+func (r sourceReader) readPluginSkill(realDir, realSkillDir, fallback string) (PluginSkill, bool, error) {
 	if _, err := os.Lstat(filepath.Join(realSkillDir, skillEntryPoint)); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return PluginSkill{}, false, nil
@@ -730,18 +722,16 @@ func (r sourceReader) readPluginSkill(realDir, realSkillDir, pluginName string) 
 	if err != nil {
 		return PluginSkill{}, false, err
 	}
-	relSlash := filepath.ToSlash(rel)
 	if name == "" {
-		if realSkillDir == realDir {
-			name = pluginName
-		} else {
-			name = filepath.Base(realSkillDir)
+		name = fallback
+		if !utf8.ValidString(name) {
+			return PluginSkill{}, false, fmt.Errorf("skill name %q is not valid UTF-8", name)
 		}
 	}
-	return PluginSkill{Name: name, RelPath: relSlash, RealPath: realSkillDir}, true, nil
+	return PluginSkill{Name: name, RelPath: filepath.ToSlash(rel)}, true, nil
 }
 
-func (r sourceReader) scanPluginSkillChildren(realDir, parentDir, label, pluginName string, add func(PluginSkill)) error {
+func scanPluginSkillChildren(realDir, parentDir, label string, inspect func(string, os.FileInfo, string) (bool, error)) error {
 	entries, err := os.ReadDir(parentDir)
 	if err != nil {
 		return fmt.Errorf("%s: %w", label, err)
@@ -767,25 +757,31 @@ func (r sourceReader) scanPluginSkillChildren(realDir, parentDir, label, pluginN
 		if !info.IsDir() {
 			continue
 		}
-		ps, found, err := r.readPluginSkill(realDir, realSkillDir, pluginName)
-		if err != nil {
+		if _, err := inspect(realSkillDir, info, entry.Name()); err != nil {
 			return fmt.Errorf("%s/%s: %w", rel, skillEntryPoint, err)
-		}
-		if found {
-			add(ps)
 		}
 	}
 	return nil
 }
 
-func (r sourceReader) discoverPluginSkills(realDir, pluginName string, manifest pluginManifest) ([]PluginSkill, error) {
+func (r sourceReader) discoverPluginSkills(realDir string, rootInfo os.FileInfo, pluginName string, manifest pluginManifest) ([]PluginSkill, error) {
 	out := []PluginSkill{}
-	seen := map[string]bool{}
-	add := func(ps PluginSkill) {
-		if !seen[ps.RealPath] {
-			seen[ps.RealPath] = true
+	checked, skills, scanned := directorySet{}, directorySet{}, directorySet{}
+	inspect := func(dir string, info os.FileInfo, fallback string) (bool, error) {
+		if checked.contains(info) {
+			return skills.contains(info), nil
+		}
+		ps, found, err := r.readPluginSkill(realDir, dir, fallback)
+		if err != nil {
+			return false, err
+		}
+		checked.add(info)
+		if found {
+			ps.dirInfo = info
+			skills.add(info)
 			out = append(out, ps)
 		}
+		return found, nil
 	}
 
 	hasDefaultSkillsDir := false
@@ -795,16 +791,21 @@ func (r sourceReader) discoverPluginSkills(realDir, pluginName string, manifest 
 		if err != nil {
 			return nil, err
 		}
-		if err := r.scanPluginSkillChildren(realDir, skillsDir, "skills", pluginName, add); err != nil {
+		info, err := os.Lstat(skillsDir)
+		if err != nil {
+			return nil, fmt.Errorf("skills: %w", err)
+		}
+		if err := scanPluginSkillChildren(realDir, skillsDir, "skills", inspect); err != nil {
 			return nil, err
 		}
+		scanned.add(info)
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("skills: %w", err)
 	}
 
 	if manifest.skillsSet {
 		for _, raw := range manifest.skills {
-			cleanRel, err := parseManifestSkillPath(raw)
+			cleanRel, err := parseManifestPath(raw, true)
 			if err != nil {
 				return nil, fmt.Errorf(`.claude-plugin/plugin.json: "skills": %w`, err)
 			}
@@ -822,29 +823,25 @@ func (r sourceReader) discoverPluginSkills(realDir, pluginName string, manifest 
 			if !info.IsDir() {
 				return nil, fmt.Errorf(`.claude-plugin/plugin.json: "skills" %q must be a folder`, raw)
 			}
-			ps, found, err := r.readPluginSkill(realDir, targetDir, pluginName)
-			if err != nil {
-				skillPath := skillEntryPoint
-				if cleanRel != "." {
-					skillPath = path.Join(cleanRel, skillEntryPoint)
-				}
-				return nil, fmt.Errorf("%s: %w", skillPath, err)
+			fallback := filepath.Base(targetDir)
+			if os.SameFile(info, rootInfo) {
+				fallback = pluginName
 			}
-			if found {
-				add(ps)
+			found, err := inspect(targetDir, info, fallback)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", path.Join(cleanRel, skillEntryPoint), err)
+			}
+			if found || scanned.contains(info) {
 				continue
 			}
-			if err := r.scanPluginSkillChildren(realDir, targetDir, raw, pluginName, add); err != nil {
+			if err := scanPluginSkillChildren(realDir, targetDir, raw, inspect); err != nil {
 				return nil, err
 			}
+			scanned.add(info)
 		}
 	} else if !hasDefaultSkillsDir {
-		ps, found, err := r.readPluginSkill(realDir, realDir, pluginName)
-		if err != nil {
+		if _, err := inspect(realDir, rootInfo, pluginName); err != nil {
 			return nil, fmt.Errorf("%s: %w", skillEntryPoint, err)
-		}
-		if found {
-			add(ps)
 		}
 	}
 
@@ -867,7 +864,13 @@ func (r sourceReader) readPluginAgent(resolved, filename string) (string, error)
 		return "", err
 	}
 	if name == "" {
-		name = strings.TrimSpace(strings.TrimSuffix(filename, ".md"))
+		name = strings.TrimSuffix(filename, ".md")
+		if !utf8.ValidString(name) {
+			return "", fmt.Errorf("agent name %q is not valid UTF-8", name)
+		}
+		if strings.TrimSpace(name) == "" {
+			return "", errors.New("agent has a blank name")
+		}
 	}
 	return name, nil
 }
@@ -876,14 +879,14 @@ func (r sourceReader) discoverPluginAgents(realDir string, manifest pluginManife
 	out := []string{}
 	seen := map[string]bool{}
 	add := func(name string) {
-		if name != "" && !seen[name] {
+		if !seen[name] {
 			seen[name] = true
 			out = append(out, name)
 		}
 	}
 	if manifest.agentsSet {
 		for _, raw := range manifest.agents {
-			cleanRel, err := parseManifestAgentPath(raw)
+			cleanRel, err := parseManifestPath(raw, false)
 			if err != nil {
 				return nil, fmt.Errorf(`.claude-plugin/plugin.json: "agents": %w`, err)
 			}
@@ -904,9 +907,6 @@ func (r sourceReader) discoverPluginAgents(realDir string, manifest pluginManife
 			name, err := r.readPluginAgent(resolved, path.Base(cleanRel))
 			if err != nil {
 				return nil, fmt.Errorf(`.claude-plugin/plugin.json: "agents" %q: %w`, raw, err)
-			}
-			if name == "" {
-				return nil, fmt.Errorf(`.claude-plugin/plugin.json: "agents" %q has a blank name`, raw)
 			}
 			add(name)
 		}
@@ -959,12 +959,12 @@ func (p Plugin) MatchTarget(skills []Skill) (included, leftOutSkills, leftOutAge
 	if p.Missing || p.RealPath == "" {
 		return included, leftOutSkills, leftOutAgents
 	}
-	byReal := make(map[string]Skill, len(skills))
+	staged := make(directorySet, len(skills))
 	for _, s := range skills {
-		byReal[s.RealPath] = s
+		staged.add(s.dirInfo)
 	}
 	for _, ps := range p.Skills {
-		if _, ok := byReal[ps.RealPath]; ok {
+		if staged.contains(ps.dirInfo) {
 			included = append(included, ps.Name)
 		} else {
 			leftOutSkills = append(leftOutSkills, ps.Name)

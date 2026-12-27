@@ -32,6 +32,143 @@ func writePluginCase(s *sandbox, rel, name, pluginEntry string) {
 	s.writeFile(rel, "schema_version: \"1.1\"\nname: "+name+"\nruns: 1\nplugins:\n  - "+pluginEntry+"\nexecution:\n  prompt: Answer Veloria.\ngraders:\n  - name: names-capital\n    type: regex\n    pattern: Port Amsel\n", 0o600)
 }
 
+func TestPluginEvalsManifestDirectoryIdentity(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	s.newReplayAdapter("replay", nil, "", 0).register("replay")
+	writePluginCase(s, "evals/case.yaml", "identity", "../plugin")
+	s.writeFile("plugin/.claude-plugin/plugin.json", `{"skills":"./extra/ALPHA"}`, 0o600)
+	entry := s.writeFile("plugin/extra/alpha/SKILL.md", "---\nname: original\n---\nBody.\n", 0o600)
+	upper := filepath.Join(s.dir, "plugin/extra/ALPHA")
+	if _, err := os.Stat(upper); os.IsNotExist(err) {
+		if err := os.Symlink("alpha", upper); err != nil {
+			t.Fatal(err)
+		}
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(s.dir, "other"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(entry, filepath.Join(s.dir, "other/SKILL.md")); err != nil {
+		t.Fatal(err)
+	}
+	plan := s.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {"pe": {"format": "plugin-evals", "file": "evals/case.yaml"}},
+  "targets": {
+    "same": {"adapter":"replay","model":"replay-model-1","turnLimit":"use-time-limit","skills":{"staged":{"path":"plugin/extra/alpha"}}},
+    "other": {"adapter":"replay","model":"replay-model-1","turnLimit":"use-time-limit","skills":{"copy":{"path":"other"}}}
+  }
+}`)
+	for _, overlap := range []bool{false, true} {
+		if overlap {
+			if err := os.Symlink("extra", filepath.Join(s.dir, "plugin/skills")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var p manifestPluginPreview
+		decodeData(t, mustPreview(t, s, plan), &p)
+		if len(p.Pairings) != 2 || len(p.Blockers) != 1 || p.Blockers[0].Target != "other" || p.Blockers[0].Field != "plugins" {
+			t.Fatalf("overlap=%v: preview = %+v", overlap, p)
+		}
+		for _, pair := range p.Pairings {
+			pl := pair.Plugins[0]
+			included, leftOut := []string{"original"}, []string{}
+			if pair.Target == "other" {
+				included, leftOut = leftOut, included
+			}
+			if !slices.Equal(pl.IncludedSkills, included) || !slices.Equal(pl.LeftOutSkills, leftOut) {
+				t.Fatalf("overlap=%v: pairing = %+v", overlap, pair)
+			}
+		}
+		env, res := s.runJSON("preview", plan, "--skill", "staged")
+		if res.exit != 0 || !env.OK {
+			t.Fatalf("--skill staged: %+v", res)
+		}
+		var filtered manifestPluginPreview
+		decodeData(t, env, &filtered)
+		if len(filtered.Pairings) != 1 || filtered.Pairings[0].Target != "same" || len(filtered.Blockers) != 0 {
+			t.Fatalf("--skill staged: %+v", filtered)
+		}
+		env, res = s.runJSON("preview", plan, "--skill", "copy")
+		expectError(t, env, res, 2, "selection_empty")
+	}
+}
+
+func TestPluginEvalsPluginsSymlinkName(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	s.newReplayAdapter("replay", nil, "", 0).register("replay")
+	writePluginCase(s, "evals/case.yaml", "alias", "../plugin")
+	s.writeFile("plugin/extra/alpha/SKILL.md", "No frontmatter.\n", 0o600)
+	if err := os.Mkdir(filepath.Join(s.dir, "plugin/skills"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../extra/alpha", filepath.Join(s.dir, "plugin/skills/public")); err != nil {
+		t.Fatal(err)
+	}
+	plan := s.writePlan("plan.json", pluginEvalsPlan("evals/case.yaml"))
+	for _, manifest := range []string{`{}`, `{"skills":["./extra","./extra/alpha"]}`} {
+		s.writeFile("plugin/.claude-plugin/plugin.json", manifest, 0o600)
+		env, res := s.runJSON("preview", plan, "--skill", "public")
+		if res.exit != 0 || !env.OK {
+			t.Fatalf("--skill public: %+v", res)
+		}
+		var p manifestPluginPreview
+		decodeData(t, env, &p)
+		if got := p.Pairings[0].Plugins[0].LeftOutSkills; !slices.Equal(got, []string{"public"}) {
+			t.Fatalf("discovered skills = %q", got)
+		}
+		env, res = s.runJSON("preview", plan, "--skill", "alpha")
+		expectError(t, env, res, 2, "selection_empty")
+	}
+}
+
+func TestPluginEvalsPluginsAgentFilenameStems(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	s.newReplayAdapter("replay", nil, "", 0).register("replay")
+	writePluginCase(s, "evals/case.yaml", "agent-names", "../plugin")
+	s.writeFile("plugin/agents/review.md", "Review.\n", 0o600)
+	s.writeFile("plugin/agents/ review.md", "Another review.\n", 0o600)
+	plan := s.writePlan("plan.json", pluginEvalsPlan("evals/case.yaml"))
+	for _, manifest := range []string{`{}`, `{"agents":["./agents/review.md","./agents/ review.md","./agents/  .md"]}`} {
+		s.writeFile("plugin/.claude-plugin/plugin.json", manifest, 0o600)
+		s.writeFile("plugin/agents/  .md", "---\nname: named\n---\nReview.\n", 0o600)
+		var p manifestPluginPreview
+		decodeData(t, mustPreview(t, s, plan), &p)
+		if got := p.Pairings[0].Plugins[0].LeftOutAgents; !slices.Equal(got, []string{" review", "named", "review"}) {
+			t.Fatalf("agents for %s = %q", manifest, got)
+		}
+		s.writeFile("plugin/agents/  .md", "No frontmatter.\n", 0o600)
+		env, res := s.runJSON("preview", plan)
+		expectError(t, env, res, 2, "case_invalid")
+	}
+}
+
+func TestPluginEvalsManifestRepeatedDirectories(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	s.newReplayAdapter("replay", nil, "", 0).register("replay")
+	writePluginCase(s, "evals/case.yaml", "overlap", "../plugin")
+	s.writeFile("plugin/skills/SKILL.md", "---\nname: direct\n---\nBody.\n", 0o600)
+	s.writeFile("plugin/skills/first/SKILL.md", "First.\n", 0o600)
+	s.writeFile("plugin/skills/first/hidden/SKILL.md", "Nested inside a skill.\n", 0o600)
+	s.writeFile("plugin/skills/group/second/SKILL.md", "Second.\n", 0o600)
+	plan := s.writePlan("plan.json", pluginEvalsPlan("evals/case.yaml"))
+	const manifest = "plugin/.claude-plugin/plugin.json"
+	s.writeFile(manifest, `{"skills":["./skills","./skills/first","./skills/group","./skills/group/"]}`, 0o600)
+	var p manifestPluginPreview
+	decodeData(t, mustPreview(t, s, plan), &p)
+	if got := p.Pairings[0].Plugins[0].LeftOutSkills; !slices.Equal(got, []string{"direct", "first", "second"}) {
+		t.Fatalf("overlapping skills = %q", got)
+	}
+	s.writeFile(manifest, `{"skills":["./skills/group","./skills/group/../group"]}`, 0o600)
+	env, res := s.runJSON("preview", plan)
+	expectError(t, env, res, 2, "case_invalid")
+}
+
 func TestPluginEvalsManifestCustomSkillsDiscovery(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t)
