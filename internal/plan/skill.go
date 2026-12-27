@@ -644,37 +644,67 @@ func decodeManifestPaths(field string, raw json.RawMessage) ([]string, error) {
 		}
 		return list, nil
 	default:
-		return nil, fmt.Errorf(".claude-plugin/plugin.json: %q must be a string or list of strings", field)
+		return nil, fmt.Errorf(".claude-plugin/plugin.json: %q must be a string or list of strings, not %s", field, jsonValueKind(trimmed))
 	}
 }
 
-func parseManifestPath(raw string, allowDir bool) (string, error) {
-	if raw == "" {
-		return "", errors.New("path is empty")
+func jsonValueKind(raw []byte) string {
+	switch raw[0] {
+	case 'n':
+		return "null"
+	case 't', 'f':
+		return "bool"
+	case '{':
+		return "object"
+	case '-', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9':
+		return "number"
+	default:
+		return "invalid value"
 	}
-	if strings.ContainsRune(raw, 0) {
-		return "", fmt.Errorf("%q contains a NUL character", raw)
+}
+
+func parseManifestSkillPath(raw string) (string, error) {
+	if err := checkManifestPathChars(raw); err != nil {
+		return "", err
 	}
-	if strings.ContainsRune(raw, '\\') {
-		return "", fmt.Errorf("%q contains a backslash", raw)
-	}
-	if allowDir && (raw == "." || raw == "./") {
+	if raw == "." || raw == "./" {
 		return ".", nil
 	}
 	if !strings.HasPrefix(raw, "./") {
-		if allowDir {
-			return "", fmt.Errorf(`%q must start with "./" or be "."`, raw)
-		}
-		return "", fmt.Errorf(`%q must start with "./"`, raw)
+		return "", fmt.Errorf(`%q must start with "./" or be "."`, raw)
 	}
-	trimmed := strings.TrimPrefix(raw, "./")
-	if allowDir {
-		trimmed = strings.TrimSuffix(trimmed, "/")
-	}
+	trimmed := strings.TrimSuffix(strings.TrimPrefix(raw, "./"), "/")
 	if err := check.CheckRelative(trimmed, false); err != nil {
 		return "", fmt.Errorf("%q: %w", raw, err)
 	}
 	return trimmed, nil
+}
+
+func parseManifestAgentPath(raw string) (string, error) {
+	if err := checkManifestPathChars(raw); err != nil {
+		return "", err
+	}
+	if !strings.HasPrefix(raw, "./") {
+		return "", fmt.Errorf(`%q must start with "./"`, raw)
+	}
+	trimmed := strings.TrimPrefix(raw, "./")
+	if err := check.CheckRelative(trimmed, false); err != nil {
+		return "", fmt.Errorf("%q: %w", raw, err)
+	}
+	return trimmed, nil
+}
+
+func checkManifestPathChars(raw string) error {
+	if raw == "" {
+		return errors.New("path is empty")
+	}
+	if strings.ContainsRune(raw, 0) {
+		return fmt.Errorf("%q contains a NUL character", raw)
+	}
+	if strings.ContainsRune(raw, '\\') {
+		return fmt.Errorf("%q contains a backslash", raw)
+	}
+	return nil
 }
 
 func (r sourceReader) readPluginSkill(realDir, realSkillDir, pluginName string) (PluginSkill, bool, error) {
@@ -774,7 +804,7 @@ func (r sourceReader) discoverPluginSkills(realDir, pluginName string, manifest 
 
 	if manifest.skillsSet {
 		for _, raw := range manifest.skills {
-			cleanRel, err := parseManifestPath(raw, true)
+			cleanRel, err := parseManifestSkillPath(raw)
 			if err != nil {
 				return nil, fmt.Errorf(`.claude-plugin/plugin.json: "skills": %w`, err)
 			}
@@ -794,7 +824,11 @@ func (r sourceReader) discoverPluginSkills(realDir, pluginName string, manifest 
 			}
 			ps, found, err := r.readPluginSkill(realDir, targetDir, pluginName)
 			if err != nil {
-				return nil, fmt.Errorf("%s/%s: %w", raw, skillEntryPoint, err)
+				skillPath := skillEntryPoint
+				if cleanRel != "." {
+					skillPath = path.Join(cleanRel, skillEntryPoint)
+				}
+				return nil, fmt.Errorf("%s: %w", skillPath, err)
 			}
 			if found {
 				add(ps)
@@ -823,12 +857,33 @@ func (r sourceReader) discoverPluginSkills(realDir, pluginName string, manifest 
 	return out, nil
 }
 
+func (r sourceReader) readPluginAgent(resolved, filename string) (string, error) {
+	data, _, err := r.readRegular(resolved)
+	if err != nil {
+		return "", err
+	}
+	name, err := extractSkillFrontmatterName(data)
+	if err != nil {
+		return "", err
+	}
+	if name == "" {
+		name = strings.TrimSpace(strings.TrimSuffix(filename, ".md"))
+	}
+	return name, nil
+}
+
 func (r sourceReader) discoverPluginAgents(realDir string, manifest pluginManifest) ([]string, error) {
+	out := []string{}
+	seen := map[string]bool{}
+	add := func(name string) {
+		if name != "" && !seen[name] {
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
 	if manifest.agentsSet {
-		out := []string{}
-		seen := map[string]bool{}
 		for _, raw := range manifest.agents {
-			cleanRel, err := parseManifestPath(raw, false)
+			cleanRel, err := parseManifestAgentPath(raw)
 			if err != nil {
 				return nil, fmt.Errorf(`.claude-plugin/plugin.json: "agents": %w`, err)
 			}
@@ -846,24 +901,14 @@ func (r sourceReader) discoverPluginAgents(realDir string, manifest pluginManife
 			if !info.Mode().IsRegular() {
 				return nil, fmt.Errorf(`.claude-plugin/plugin.json: "agents" %q must be a regular file`, raw)
 			}
-			data, _, err := r.readRegular(resolved)
+			name, err := r.readPluginAgent(resolved, path.Base(cleanRel))
 			if err != nil {
 				return nil, fmt.Errorf(`.claude-plugin/plugin.json: "agents" %q: %w`, raw, err)
-			}
-			name, err := extractSkillFrontmatterName(data)
-			if err != nil {
-				return nil, fmt.Errorf("%s: %w", raw, err)
-			}
-			if name == "" {
-				name = strings.TrimSpace(strings.TrimSuffix(path.Base(cleanRel), ".md"))
 			}
 			if name == "" {
 				return nil, fmt.Errorf(`.claude-plugin/plugin.json: "agents" %q has a blank name`, raw)
 			}
-			if !seen[name] {
-				seen[name] = true
-				out = append(out, name)
-			}
+			add(name)
 		}
 		slices.Sort(out)
 		return out, nil
@@ -875,8 +920,6 @@ func (r sourceReader) discoverPluginAgents(realDir string, manifest pluginManife
 		}
 		return nil, err
 	}
-	out := []string{}
-	seen := map[string]bool{}
 	err = filepath.WalkDir(agentsDir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -892,21 +935,11 @@ func (r sourceReader) discoverPluginAgents(realDir string, manifest pluginManife
 		if err != nil {
 			return err
 		}
-		data, _, err := r.readRegular(resolved)
+		name, err := r.readPluginAgent(resolved, d.Name())
 		if err != nil {
 			return fmt.Errorf("%s: %w", filepath.ToSlash(rel), err)
 		}
-		name, err := extractSkillFrontmatterName(data)
-		if err != nil {
-			return fmt.Errorf("%s: %w", filepath.ToSlash(rel), err)
-		}
-		if name == "" {
-			name = strings.TrimSuffix(d.Name(), ".md")
-		}
-		if name != "" && !seen[name] {
-			seen[name] = true
-			out = append(out, name)
-		}
+		add(name)
 		return nil
 	})
 	if err != nil {
