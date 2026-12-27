@@ -217,7 +217,7 @@ func TestSettingsAndChecksNotBuiltYetAreRefusedByName(t *testing.T) {
 			previewError(t, plan, strings.Replace(oneCaseSuite, check, `{"name": "c", "type": "`+typ+`"}`, 1), "check_type_not_built", typ)
 		})
 	}
-	for _, field := range []string{`"target": "files"`, `"actor": "caller"`} {
+	for _, field := range []string{`"target": "files"`} {
 		name := strings.Split(field, `"`)[1]
 		t.Run("check field "+name, func(t *testing.T) {
 			t.Parallel()

@@ -325,6 +325,8 @@ type Trial struct {
 type Refusal struct {
 	Request     *string `json:"request"`
 	Tool        *string `json:"tool"`
+	Agent       *string `json:"agent,omitempty" added:"140"`
+	Actor       *string `json:"actor,omitempty" added:"140"`
 	Enforcement string  `json:"enforcement"`
 }
 
@@ -345,6 +347,7 @@ type Finding struct {
 	Check         string                    `json:"check"`
 	Type          string                    `json:"type"`
 	Category      string                    `json:"category"`
+	Actor         string                    `json:"actor,omitempty" added:"140"`
 	Weight        *float64                  `json:"weight" group:"summary" nullable:"no"`
 	Arm           string                    `json:"arm,omitempty" added:"132"`
 	Activation    *check.ActivationPolarity `json:"activation" group:"summary"`
@@ -352,6 +355,7 @@ type Finding struct {
 	Outcome       check.Outcome             `json:"outcome"`
 	Reason        string                    `json:"reason"`
 	Matches       *int                      `json:"matches,omitempty"`
+	Requests      []check.MatchedRequest    `json:"requests,omitempty" added:"140"`
 	activationMin int
 }
 
@@ -592,8 +596,14 @@ func (t Trial) supports(f Finding) bool {
 	if f.Outcome == check.Ungraded {
 		return f.Reads != check.Files || t.Created != nil
 	}
-	if f.Reads == check.Answer && t.Answer == nil {
-		return f.Outcome == check.Inconclusive
+	if f.Reads == check.Answer {
+		if f.Actor == "" || f.Actor == events.Caller {
+			if t.Answer == nil {
+				return f.Outcome == check.Inconclusive
+			}
+		} else if t.Events["message"] == 0 {
+			return f.Outcome == check.Inconclusive
+		}
 	}
 	if f.Reads == check.Files && t.Created == nil {
 		return f.Outcome == check.GraderError || t.Status == SetAside && f.Outcome == check.Inconclusive
@@ -808,6 +818,15 @@ func (r *Result) validate(id string, folder *home.Folder) error {
 					if f.Arm != savedCh.Arm {
 						return fmt.Errorf("check %q arm %q at trial %d does not match saved plan %q", f.Check, f.Arm, recorded, savedCh.Arm)
 					}
+					if f.Actor != savedCh.Actor {
+						return fmt.Errorf("check %q actor %q at trial %d does not match saved plan %q", f.Check, f.Actor, recorded, savedCh.Actor)
+					}
+				}
+				if f.Actor != "" && (f.Type == "file_exists" || f.Reads == check.Files || f.Reads == check.Trace) {
+					return fmt.Errorf("invalid actor on check %q at trial %d", f.Check, recorded)
+				}
+				if len(f.Requests) > 0 && f.Type != "tool_used" && f.Type != "tool_order" {
+					return fmt.Errorf("unexpected requests on check %q at trial %d", f.Check, recorded)
 				}
 				if f.Activation != nil && (f.Type != "tool_used" || f.Category != "activation") {
 					return fmt.Errorf("invalid activation polarity at trial %d", recorded)

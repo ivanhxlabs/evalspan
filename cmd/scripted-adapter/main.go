@@ -58,6 +58,7 @@ type runFixture struct {
 	HardLinkLaunchLogTo         string            `json:"hardLinkLaunchLogTo"`
 	RecordWorkspaceTo           string            `json:"recordWorkspaceTo"`
 	RecordSkillsTo              string            `json:"recordSkillsTo"`
+	RecordAgentsTo              string            `json:"recordAgentsTo"`
 	ReplaceWorkspaceWithLinkTo  string            `json:"replaceWorkspaceWithLinkTo"`
 	WriteFiles                  map[string]string `json:"writeFiles"`
 	FakeModel                   string            `json:"fakeModel"`
@@ -76,8 +77,17 @@ type runRequest struct {
 	Model         string         `json:"model"`
 	Effort        string         `json:"effort"`
 	Skills        []requestSkill `json:"skills"`
+	Agents        []requestAgent `json:"agents"`
 	HarnessOutput string         `json:"harnessOutput"`
 	Workspace     string         `json:"workspace"`
+}
+
+type requestAgent struct {
+	Name            string   `json:"name"`
+	FrontmatterName string   `json:"frontmatterName"`
+	Path            string   `json:"path"`
+	Allow           []string `json:"allow"`
+	SHA256          string   `json:"sha256"`
 }
 
 type requestSkill struct {
@@ -300,6 +310,53 @@ func recordSkills(run *runFixture, skills []requestSkill) error {
 	return os.WriteFile(run.RecordSkillsTo, data, 0o600)
 }
 
+func recordAgents(run *runFixture, agents []requestAgent) error {
+	if run.RecordAgentsTo == "" {
+		return nil
+	}
+	type recordedAgent struct {
+		Name            string   `json:"name"`
+		FrontmatterName string   `json:"frontmatterName,omitempty"`
+		Path            string   `json:"path"`
+		Allow           []string `json:"allow"`
+		SHA256          string   `json:"sha256"`
+		Content         string   `json:"content"`
+	}
+	out := make([]recordedAgent, 0, len(agents))
+	for _, a := range agents {
+		content := ""
+		if a.Path != "" {
+			root, err := os.OpenRoot(filepath.Dir(a.Path))
+			if err != nil {
+				return err
+			}
+			f, err := fileio.OpenRegular(root, filepath.Base(a.Path))
+			if err != nil {
+				_ = root.Close()
+				return err
+			}
+			data, readErr := io.ReadAll(f)
+			if closeErr := errors.Join(readErr, f.Close(), root.Close()); closeErr != nil {
+				return closeErr
+			}
+			content = string(data)
+		}
+		out = append(out, recordedAgent{
+			Name:            a.Name,
+			FrontmatterName: a.FrontmatterName,
+			Path:            a.Path,
+			Allow:           a.Allow,
+			SHA256:          a.SHA256,
+			Content:         content,
+		})
+	}
+	data, err := json.Marshal(out)
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(run.RecordAgentsTo, data, 0o600)
+}
+
 func writeBytes(root *os.Root, target, size string) error {
 	n, err := strconv.ParseInt(size, 10, 64)
 	if err != nil {
@@ -373,6 +430,10 @@ func replay(fx fixture, requestsPath string, stdin io.Reader, stdout, stderr io.
 		return 1
 	}
 	if err := recordSkills(run, req.Skills); err != nil {
+		diagnosticln(stderr, err)
+		return 1
+	}
+	if err := recordAgents(run, req.Agents); err != nil {
 		diagnosticln(stderr, err)
 		return 1
 	}

@@ -108,6 +108,10 @@ func Begin(h *home.Folder, p *plan.Plan, getenv func(string) string) (*Owner, er
 		o.Close()
 		return nil, err
 	}
+	if err := writeTargetAgents(folder, p.Targets); err != nil {
+		o.Close()
+		return nil, err
+	}
 	if err := folder.AppendFile("setups.jsonl", nil); err != nil {
 		o.Close()
 		return nil, err
@@ -144,6 +148,40 @@ func writeTargetSkills(folder *home.Folder, targets []plan.Target) error {
 			if err := writeArchiveSources(targetDir, "skill", skill.Name, skill.ArchiveSources()); err != nil {
 				_ = targetDir.Close()
 				return err
+			}
+		}
+		if err := targetDir.Close(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func writeTargetAgents(folder *home.Folder, targets []plan.Target) error {
+	var agentsRoot *home.Folder
+	defer func() {
+		if agentsRoot != nil {
+			_ = agentsRoot.Close()
+		}
+	}()
+	for _, t := range targets {
+		if len(t.Agents) == 0 {
+			continue
+		}
+		if agentsRoot == nil {
+			var err error
+			if agentsRoot, err = folder.Sub("agents", home.CreateNew); err != nil {
+				return err
+			}
+		}
+		targetDir, err := agentsRoot.Sub(t.Name, home.CreateNew)
+		if err != nil {
+			return err
+		}
+		for _, ag := range t.Agents {
+			if err := writeNewSource(targetDir, ag.Name, ag.ArchiveData()); err != nil {
+				_ = targetDir.Close()
+				return fmt.Errorf("archiving agent %q: %w", ag.Name, err)
 			}
 		}
 		if err := targetDir.Close(); err != nil {

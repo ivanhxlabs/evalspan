@@ -49,7 +49,18 @@ type savedTarget struct {
 	Effort    string                 `json:"effort" added:"122"`
 	TurnLimit *string                `json:"turnLimit,omitempty" added:"132" nullable:"no"`
 	Skills    []savedSkill           `json:"skills,omitempty" added:"133"`
+	Agents    []savedAgent           `json:"agents,omitempty" added:"140"`
 	Sources   map[string]plan.Source `json:"sources" added:"131"`
+}
+
+type savedAgent struct {
+	Name            string   `json:"name"`
+	FrontmatterName string   `json:"frontmatterName,omitempty"`
+	Definition      string   `json:"definition"`
+	RealPath        string   `json:"realPath"`
+	Allow           []string `json:"allow"`
+	SHA256          string   `json:"sha256"`
+	PinnedSHA256    string   `json:"pinnedSha256,omitempty"`
 }
 
 type savedSkill struct {
@@ -186,6 +197,29 @@ func readSavedPlan(folder *home.Folder) (*savedPlan, error) {
 			}
 			if skill.PinnedSHA256 != "" && (!plan.IsValidSHA256(skill.PinnedSHA256) || skill.PinnedSHA256 != skill.SHA256) {
 				return nil, fmt.Errorf("saved plan target %q skill %q has invalid pinnedSha256", target.Name, skill.Name)
+			}
+		}
+		seenAgents := make(map[string]bool, len(target.Agents))
+		for _, ag := range target.Agents {
+			if !plan.ValidName(ag.Name) || strings.EqualFold(ag.Name, "caller") || !plan.IsValidSHA256(ag.SHA256) || strings.ContainsRune(ag.FrontmatterName, 0) {
+				return nil, fmt.Errorf("saved plan target %q has invalid agent %q", target.Name, ag.Name)
+			}
+			foldedAgent := strings.ToLower(ag.Name)
+			if seenAgents[foldedAgent] {
+				return nil, fmt.Errorf("saved plan target %q has duplicate agent %q", target.Name, ag.Name)
+			}
+			seenAgents[foldedAgent] = true
+			if strings.TrimSpace(ag.Definition) == "" || strings.ContainsRune(ag.Definition, 0) || filepath.IsAbs(ag.Definition) {
+				return nil, fmt.Errorf("saved plan target %q agent %q has invalid definition", target.Name, ag.Name)
+			}
+			if !filepath.IsAbs(ag.RealPath) || strings.ContainsRune(ag.RealPath, 0) {
+				return nil, fmt.Errorf("saved plan target %q agent %q has invalid realPath", target.Name, ag.Name)
+			}
+			if err := plan.ValidateAgentAllow(ag.Allow); err != nil {
+				return nil, fmt.Errorf("saved plan target %q agent %q allow: %w", target.Name, ag.Name, err)
+			}
+			if ag.PinnedSHA256 != "" && (!plan.IsValidSHA256(ag.PinnedSHA256) || ag.PinnedSHA256 != ag.SHA256) {
+				return nil, fmt.Errorf("saved plan target %q agent %q has invalid pinnedSha256", target.Name, ag.Name)
 			}
 		}
 	}

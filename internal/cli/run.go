@@ -52,6 +52,7 @@ type previewPlugin struct {
 	Missing        bool     `json:"missing,omitempty"`
 	IncludedSkills []string `json:"includedSkills"`
 	LeftOutSkills  []string `json:"leftOutSkills"`
+	IncludedAgents []string `json:"includedAgents"`
 	LeftOutAgents  []string `json:"leftOutAgents"`
 	Loaded         bool     `json:"loaded"`
 }
@@ -77,6 +78,16 @@ type previewSkill struct {
 	SHA256          string   `json:"sha256"`
 	PinnedSHA256    string   `json:"pinnedSha256,omitempty"`
 	Blocked         bool     `json:"blocked,omitempty"`
+}
+
+type previewAgent struct {
+	Name            string   `json:"name"`
+	FrontmatterName string   `json:"frontmatterName,omitempty"`
+	Definition      string   `json:"definition"`
+	RealPath        string   `json:"realPath"`
+	Allow           []string `json:"allow"`
+	SHA256          string   `json:"sha256"`
+	PinnedSHA256    string   `json:"pinnedSha256,omitempty"`
 }
 
 type previewCase struct {
@@ -125,6 +136,7 @@ type previewTarget struct {
 	Effort             string                 `json:"effort,omitempty"`
 	TurnLimit          string                 `json:"turnLimit,omitempty"`
 	Skills             []previewSkill         `json:"skills,omitempty"`
+	Agents             []previewAgent         `json:"agents,omitempty"`
 	Sources            map[string]plan.Source `json:"sources"`
 	Harness            *adapter.Version       `json:"harness"`
 	Program            string                 `json:"program"`
@@ -171,7 +183,10 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 	if err != nil {
 		return nil, planError(err)
 	}
-	if err := p.Select(c.cases, c.targets, c.skills); err != nil {
+	if err := p.Select(c.cases, c.targets, c.skills, c.agents); err != nil {
+		return nil, planError(err)
+	}
+	if err := p.ValidateActors(); err != nil {
 		return nil, planError(err)
 	}
 	if len(p.Cases) > maxPreviewPairings/len(p.Targets) {
@@ -257,7 +272,25 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 				})
 			}
 		}
+		for _, ag := range t.Agents {
+			target.Agents = append(target.Agents, previewAgent{
+				Name:            ag.Name,
+				FrontmatterName: ag.FrontmatterName,
+				Definition:      ag.Definition,
+				RealPath:        ag.RealPath,
+				Allow:           slices.Clone(ag.Allow),
+				SHA256:          ag.SHA256,
+				PinnedSHA256:    ag.PinnedSHA256,
+			})
+		}
 		if spec, ok := builtIn(t.Adapter); ok {
+			if len(t.Agents) > 0 {
+				preview.Blockers = append(preview.Blockers, previewBlocker{
+					Target: t.Name,
+					Field:  "agents",
+					Reason: fmt.Sprintf("target %q defines agents, which built-in adapter %q doesn't stage yet", t.Name, t.Adapter),
+				})
+			}
 			if e := checkBuiltInTarget(t, spec); e != nil {
 				return nil, e
 			}
@@ -435,21 +468,22 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 				}
 			}
 			for _, pl := range rawCase.PluginInfos {
-				inc, leftSkills, leftAgents := pl.MatchTarget(t.Skills)
+				incSkills, leftSkills, incAgents, leftAgents := pl.MatchTarget(t.Skills, t.Agents)
 				pair.Plugins = append(pair.Plugins, previewPlugin{
 					Entry:          pl.Entry,
 					Name:           pl.Name,
 					Path:           pl.Path,
 					Missing:        pl.Missing,
-					IncludedSkills: inc,
+					IncludedSkills: incSkills,
 					LeftOutSkills:  leftSkills,
+					IncludedAgents: incAgents,
 					LeftOutAgents:  leftAgents,
 					Loaded:         false,
 				})
-				if len(inc) == 0 {
-					reason := fmt.Sprintf("target %q lists no skill from plugin %q (%s); EvalSpan never loads plugins directly", t.Name, pl.Name, pl.Entry)
+				if len(incSkills) == 0 && len(incAgents) == 0 {
+					reason := fmt.Sprintf("target %q lists no skill or agent from plugin %q (%s); EvalSpan never loads plugins directly", t.Name, pl.Name, pl.Entry)
 					if pl.Missing {
-						reason = fmt.Sprintf("plugin %q wasn't found and target %q lists no skill from it; EvalSpan never loads plugins directly", pl.Entry, t.Name)
+						reason = fmt.Sprintf("plugin %q wasn't found and target %q lists no skill or agent from it; EvalSpan never loads plugins directly", pl.Entry, t.Name)
 					}
 					preview.Blockers = append(preview.Blockers, previewBlocker{
 						Case:   cs.Case,
@@ -594,7 +628,7 @@ func planError(err error) *Error {
 }
 
 func previewCommand(c commandContext) int {
-	pr, e := prepare(c, "evalspan preview PLAN [--case SUITE:ID]... [--target NAME]... [--skill NAME]...")
+	pr, e := prepare(c, "evalspan preview PLAN [--case SUITE:ID]... [--target NAME]... [--skill NAME]... [--agent NAME]...")
 	if e != nil {
 		return c.fail(e)
 	}
@@ -607,7 +641,7 @@ func previewCommand(c commandContext) int {
 }
 
 func runCommand(c commandContext) int {
-	pr, e := prepare(c, "evalspan run PLAN [--case SUITE:ID]... [--target NAME]... [--skill NAME]...")
+	pr, e := prepare(c, "evalspan run PLAN [--case SUITE:ID]... [--target NAME]... [--skill NAME]... [--agent NAME]...")
 	if e != nil {
 		return c.fail(e)
 	}
@@ -800,7 +834,7 @@ func formatPreview(p previewData) string {
 		}
 		if len(t.Sources) > 0 {
 			var parts []string
-			for _, field := range []string{"adapter", "model", "effort", "skills"} {
+			for _, field := range []string{"adapter", "model", "effort", "skills", "agents"} {
 				if src, ok := t.Sources[field]; ok {
 					parts = append(parts, fmt.Sprintf("%s (%s)", field, src))
 				}
@@ -825,6 +859,15 @@ func formatPreview(p previewData) string {
 				fmt.Fprintf(&b, "    files left out: %s\n", terminalText(strings.Join(sk.LeftOut, ", ")))
 			} else {
 				b.WriteString("    files left out: none\n")
+			}
+		}
+		for _, ag := range t.Agents {
+			fmt.Fprintf(&b, "  agent %s (%s)\n", terminalText(ag.Name), terminalText(ag.Definition))
+			fmt.Fprintf(&b, "    allow: %s\n", terminalText(orNone(ag.Allow)))
+			if ag.PinnedSHA256 != "" {
+				fmt.Fprintf(&b, "    sha256: %s (matches pin)\n", ag.SHA256)
+			} else {
+				fmt.Fprintf(&b, "    sha256: %s\n", ag.SHA256)
 			}
 		}
 		fmt.Fprintf(&b, "  harness: %s %s\n", terminalText(t.Harness.Name), terminalText(t.Harness.Version))
@@ -899,6 +942,9 @@ func formatPreview(p previewData) string {
 		for _, ch := range cs.Checks {
 			info := ch.Info()
 			meta := []string{info.Type, info.Category}
+			if info.Actor != "" {
+				meta = append(meta, "actor "+info.Actor)
+			}
 			if info.Weight != 1 {
 				meta = append(meta, "weight "+formatFloat(info.Weight))
 			}
@@ -924,10 +970,11 @@ func formatPreview(p previewData) string {
 				fmt.Fprintf(&b, "  %s on %s: %d trial(s)\n", terminalText(pair.Case), terminalText(pair.Target), pair.Trials)
 			}
 			for _, pl := range pair.Plugins {
-				fmt.Fprintf(&b, "    plugin %s (%s, never loaded): included skills: %s; left-out skills: %s; left-out agents: %s\n",
+				fmt.Fprintf(&b, "    plugin %s (%s, never loaded): included skills: %s; left-out skills: %s; included agents: %s; left-out agents: %s\n",
 					terminalText(pl.Name), terminalText(pl.Entry),
 					terminalText(orNone(pl.IncludedSkills)),
 					terminalText(orNone(pl.LeftOutSkills)),
+					terminalText(orNone(pl.IncludedAgents)),
 					terminalText(orNone(pl.LeftOutAgents)))
 			}
 		}
@@ -1025,6 +1072,9 @@ func formatResult(r batch.Result) string {
 			}
 			for _, f := range t.Findings {
 				meta := []string{f.Category}
+				if f.Actor != "" {
+					meta = append(meta, "actor "+f.Actor)
+				}
 				if f.Weight != nil && *f.Weight != 1 {
 					meta = append(meta, "weight "+formatFloat(*f.Weight))
 				}
@@ -1046,7 +1096,15 @@ func formatResult(r batch.Result) string {
 					if ref.Tool != nil {
 						reqLabel += " (" + terminalText(*ref.Tool) + ")"
 					}
-					fmt.Fprintf(&b, "    %s: %s\n", reqLabel, terminalText(ref.Enforcement))
+					by := ""
+					if ref.Agent != nil {
+						by = " (by " + terminalText(*ref.Agent)
+						if ref.Actor != nil && *ref.Actor != *ref.Agent {
+							by += " [" + terminalText(*ref.Actor) + "]"
+						}
+						by += ")"
+					}
+					fmt.Fprintf(&b, "    %s: %s%s\n", reqLabel, terminalText(ref.Enforcement), by)
 				}
 			}
 			fmt.Fprintf(&b, "  trial: %s\n", t.Status)

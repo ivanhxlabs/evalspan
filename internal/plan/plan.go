@@ -14,6 +14,7 @@ import (
 	"syscall"
 
 	"github.com/ivanhxlabs/evalspan/internal/check"
+	"github.com/ivanhxlabs/evalspan/internal/events"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
 
@@ -46,7 +47,7 @@ type defaultsEntry struct {
 	Model        *string                `json:"model"`
 	Effort       *string                `json:"effort"`
 	Skills       *map[string]skillEntry `json:"skills"`
-	Agents       json.RawMessage        `json:"agents" built:"no"`
+	Agents       *map[string]agentEntry `json:"agents"`
 	ContextFiles json.RawMessage        `json:"contextFiles" built:"no"`
 	TurnLimit    json.RawMessage        `json:"turnLimit"`
 }
@@ -69,7 +70,7 @@ type targetEntry struct {
 	Model        *string                `json:"model"`
 	Effort       *string                `json:"effort"`
 	Skills       *map[string]skillEntry `json:"skills"`
-	Agents       json.RawMessage        `json:"agents" built:"no"`
+	Agents       *map[string]agentEntry `json:"agents"`
 	ContextFiles json.RawMessage        `json:"contextFiles" built:"no"`
 	TurnLimit    *string                `json:"turnLimit"`
 }
@@ -85,6 +86,7 @@ type Plan struct {
 
 	allSuitePaths    []string
 	allSkillPaths    []string
+	allAgentPaths    []string
 	suiteExtraDenied map[string][]string
 }
 
@@ -98,6 +100,10 @@ func (p *Plan) SuiteExtraPaths(suitePath string) []string {
 
 func (p *Plan) SkillPaths() []string {
 	return p.allSkillPaths
+}
+
+func (p *Plan) AgentPaths() []string {
+	return p.allAgentPaths
 }
 
 type SuiteSource struct {
@@ -131,6 +137,7 @@ type Target struct {
 	Effort    string            `json:"effort"`
 	TurnLimit string            `json:"turnLimit,omitempty"`
 	Skills    []Skill           `json:"skills,omitempty"`
+	Agents    []Agent           `json:"agents,omitempty"`
 	Sources   map[string]Source `json:"sources"`
 }
 
@@ -165,19 +172,36 @@ func (p *Plan) TimeoutSource(c Case) Source {
 	return SourceDefault
 }
 
-func (p *Plan) Select(cases, targets, skills []string) error {
+func (p *Plan) Select(cases, targets, skills, agents []string) error {
 	hasTargetSkills := false
+	hasTargetAgents := false
 	for _, t := range p.Targets {
 		if len(t.Skills) > 0 {
 			hasTargetSkills = true
-			break
+		}
+		if len(t.Agents) > 0 {
+			hasTargetAgents = true
 		}
 	}
 	hasCaseSkills := false
+	hasCaseAgents := false
 	for _, c := range p.Cases {
 		if c.SkillName != "" || len(c.PluginInfos) > 0 {
 			hasCaseSkills = true
-			break
+		}
+		for _, ch := range c.Checks {
+			if ch.Info().Actor != "" {
+				hasCaseAgents = true
+				break
+			}
+		}
+		if !hasCaseAgents {
+			for _, pl := range c.PluginInfos {
+				if len(pl.Agents) > 0 {
+					hasCaseAgents = true
+					break
+				}
+			}
 		}
 	}
 	if len(cases) > 0 {
@@ -223,6 +247,32 @@ func (p *Plan) Select(cases, targets, skills []string) error {
 			}
 		}
 	}
+	if len(agents) > 0 {
+		if !hasTargetAgents && !hasCaseAgents {
+			p.Cases = nil
+			p.Targets = nil
+		} else {
+			wantsCaller := slices.Contains(agents, events.Caller)
+			if hasTargetAgents && (!wantsCaller || !hasCaseAgents) {
+				var selected []Target
+				for _, t := range p.Targets {
+					if targetMatchesAgent(t, agents) {
+						selected = append(selected, t)
+					}
+				}
+				p.Targets = selected
+			}
+			if hasCaseAgents {
+				var selected []Case
+				for _, c := range p.Cases {
+					if caseMatchesAgent(c, p.Targets, agents) {
+						selected = append(selected, c)
+					}
+				}
+				p.Cases = selected
+			}
+		}
+	}
 	usedSuites := map[string]bool{}
 	for _, c := range p.Cases {
 		usedSuites[c.Suite] = true
@@ -245,9 +295,70 @@ func (p *Plan) Select(cases, targets, skills []string) error {
 		if len(skills) > 0 {
 			filters = append(filters, "--skill "+strings.Join(skills, ", "))
 		}
+		if len(agents) > 0 {
+			filters = append(filters, "--agent "+strings.Join(agents, ", "))
+		}
 		return &Error{Code: "selection_empty", Message: fmt.Sprintf("plan %s: no case-target pairing matched %s", p.Path, strings.Join(filters, " and "))}
 	}
 	return nil
+}
+
+func (p *Plan) ValidateActors() error {
+	for _, t := range p.Targets {
+		defined := make(map[string]bool, len(t.Agents))
+		for _, ag := range t.Agents {
+			defined[ag.Name] = true
+		}
+		for _, c := range p.Cases {
+			for _, ch := range c.Checks {
+				actor := ch.Info().Actor
+				if actor == "" || actor == events.Caller {
+					continue
+				}
+				if !defined[actor] {
+					return &Error{
+						Code:  "plan_invalid",
+						Field: "actor",
+						Message: fmt.Sprintf("plan %s: case %s check %q names actor %q, which isn't defined under \"agents\" on target %q",
+							p.Path, c.Ref(), ch.Info().Name, actor, t.Name),
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func targetMatchesAgent(t Target, wanted []string) bool {
+	for _, a := range t.Agents {
+		if slices.Contains(wanted, a.Name) || (a.FrontmatterName != "" && slices.Contains(wanted, a.FrontmatterName)) {
+			return true
+		}
+	}
+	return false
+}
+
+func caseMatchesAgent(c Case, targets []Target, wanted []string) bool {
+	for _, ch := range c.Checks {
+		if actor := ch.Info().Actor; actor != "" && slices.Contains(wanted, actor) {
+			return true
+		}
+	}
+	for _, pl := range c.PluginInfos {
+		for _, pa := range pl.Agents {
+			if slices.Contains(wanted, pa.Name) {
+				return true
+			}
+			for _, t := range targets {
+				for _, a := range t.Agents {
+					if os.SameFile(pa.fileInfo, a.info) && (slices.Contains(wanted, a.Name) || (a.FrontmatterName != "" && slices.Contains(wanted, a.FrontmatterName))) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
 }
 
 func targetMatchesSkill(t Target, wanted []string) bool {
@@ -472,6 +583,8 @@ func Read(path string, getenv func(string) string) (*Plan, error) {
 
 	var defaultSkills []Skill
 	hasDefaultSkills := false
+	var defaultAgents []Agent
+	hasDefaultAgents := false
 	if f.Defaults != nil {
 		if f.Defaults.TurnLimit != nil {
 			return fail(`"turnLimit" isn't allowed in "defaults"; set it on each target instead`)
@@ -498,6 +611,14 @@ func Read(path string, getenv func(string) string) (*Plan, error) {
 				return nil, err
 			}
 			hasDefaultSkills = true
+		}
+		if f.Defaults.Agents != nil {
+			var err error
+			defaultAgents, err = resolveAgentsMap(path, dir, "defaults", f.Defaults.Agents, protected, p.PrivateFiles, privateFiles)
+			if err != nil {
+				return nil, err
+			}
+			hasDefaultAgents = true
 		}
 	}
 	foldedTargets := map[string]string{}
@@ -528,6 +649,17 @@ func Read(path string, getenv func(string) string) (*Plan, error) {
 			target.Skills = slices.Clone(defaultSkills)
 			target.Sources["skills"] = SourceDefaults
 		}
+		if entry.Agents != nil {
+			agents, err := resolveAgentsMap(path, dir, fmt.Sprintf("target %q", name), entry.Agents, protected, p.PrivateFiles, privateFiles)
+			if err != nil {
+				return nil, err
+			}
+			target.Agents = agents
+			target.Sources["agents"] = SourceTarget
+		} else if hasDefaultAgents {
+			target.Agents = slices.Clone(defaultAgents)
+			target.Sources["agents"] = SourceDefaults
+		}
 		p.Targets = append(p.Targets, target)
 	}
 	recordSkillPath := func(skills []Skill) {
@@ -537,11 +669,23 @@ func Read(path string, getenv func(string) string) (*Plan, error) {
 			}
 		}
 	}
+	recordAgentPath := func(agents []Agent) {
+		for _, a := range agents {
+			if a.RealPath != "" && !slices.Contains(p.allAgentPaths, a.RealPath) {
+				p.allAgentPaths = append(p.allAgentPaths, a.RealPath)
+			}
+		}
+	}
 	recordSkillPath(defaultSkills)
+	recordAgentPath(defaultAgents)
 	for _, t := range p.Targets {
 		recordSkillPath(t.Skills)
+		recordAgentPath(t.Agents)
 	}
 	if err := checkSkillInputs(p.Cases, p.allSkillPaths); err != nil {
+		return fail("%v", err)
+	}
+	if err := checkAgentInputs(p.Cases, p.allAgentPaths); err != nil {
 		return fail("%v", err)
 	}
 	return p, nil

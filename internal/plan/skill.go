@@ -70,7 +70,7 @@ type Plugin struct {
 	RealPath string        `json:"-"`
 	Missing  bool          `json:"missing,omitempty"`
 	Skills   []PluginSkill `json:"skills"`
-	Agents   []string      `json:"agents"`
+	Agents   []PluginAgent `json:"agents"`
 }
 
 type PluginSkill struct {
@@ -555,19 +555,19 @@ func (r sourceReader) inspectPlugin(caseDir, entry string) (Plugin, error) {
 	realDir, err := home.RealPath(caseDir + "/" + entry)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return Plugin{Entry: entry, Name: base, Missing: true, Skills: []PluginSkill{}, Agents: []string{}}, nil
+			return Plugin{Entry: entry, Name: base, Missing: true, Skills: []PluginSkill{}, Agents: []PluginAgent{}}, nil
 		}
 		return Plugin{}, fmt.Errorf("plugin %q can't be resolved: %w", entry, err)
 	}
 	info, err := os.Lstat(realDir)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return Plugin{Entry: entry, Name: base, Missing: true, Skills: []PluginSkill{}, Agents: []string{}}, nil
+			return Plugin{Entry: entry, Name: base, Missing: true, Skills: []PluginSkill{}, Agents: []PluginAgent{}}, nil
 		}
 		return Plugin{}, fmt.Errorf("plugin %q can't be inspected: %w", entry, err)
 	}
 	if !info.IsDir() {
-		return Plugin{Entry: entry, Name: base, Missing: true, Skills: []PluginSkill{}, Agents: []string{}}, nil
+		return Plugin{Entry: entry, Name: base, Missing: true, Skills: []PluginSkill{}, Agents: []PluginAgent{}}, nil
 	}
 	manifest, err := r.readPluginManifest(realDir)
 	if err != nil {
@@ -875,14 +875,25 @@ func (r sourceReader) readPluginAgent(resolved, filename string) (string, error)
 	return name, nil
 }
 
-func (r sourceReader) discoverPluginAgents(realDir string, manifest pluginManifest) ([]string, error) {
-	out := []string{}
+func (r sourceReader) discoverPluginAgents(realDir string, manifest pluginManifest) ([]PluginAgent, error) {
+	out := []PluginAgent{}
 	seen := map[string]bool{}
-	add := func(name string) {
-		if !seen[name] {
-			seen[name] = true
-			out = append(out, name)
+	seenFiles := directorySet{}
+	add := func(name, relPath string, info os.FileInfo) {
+		if seenFiles.contains(info) || seen[name] {
+			return
 		}
+		seenFiles.add(info)
+		seen[name] = true
+		out = append(out, PluginAgent{Name: name, RelPath: relPath, fileInfo: info})
+	}
+	sortAgents := func() {
+		slices.SortFunc(out, func(a, b PluginAgent) int {
+			if c := strings.Compare(a.Name, b.Name); c != 0 {
+				return c
+			}
+			return strings.Compare(a.RelPath, b.RelPath)
+		})
 	}
 	if manifest.agentsSet {
 		for _, raw := range manifest.agents {
@@ -908,15 +919,19 @@ func (r sourceReader) discoverPluginAgents(realDir string, manifest pluginManife
 			if err != nil {
 				return nil, fmt.Errorf(`.claude-plugin/plugin.json: "agents" %q: %w`, raw, err)
 			}
-			add(name)
+			rel, err := filepath.Rel(realDir, resolved)
+			if err != nil {
+				return nil, fmt.Errorf(`.claude-plugin/plugin.json: "agents" %q: %w`, raw, err)
+			}
+			add(name, filepath.ToSlash(rel), info)
 		}
-		slices.Sort(out)
+		sortAgents()
 		return out, nil
 	}
 	agentsDir, err := withinFolder(realDir, "agents", "plugin")
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return []string{}, nil
+			return []PluginAgent{}, nil
 		}
 		return nil, err
 	}
@@ -935,42 +950,68 @@ func (r sourceReader) discoverPluginAgents(realDir string, manifest pluginManife
 		if err != nil {
 			return err
 		}
+		info, err := os.Lstat(resolved)
+		if err != nil {
+			return fmt.Errorf("%s: %w", filepath.ToSlash(rel), err)
+		}
+		if !info.Mode().IsRegular() {
+			return nil
+		}
 		name, err := r.readPluginAgent(resolved, d.Name())
 		if err != nil {
 			return fmt.Errorf("%s: %w", filepath.ToSlash(rel), err)
 		}
-		add(name)
+		resolvedRel, err := filepath.Rel(realDir, resolved)
+		if err != nil {
+			return fmt.Errorf("%s: %w", filepath.ToSlash(rel), err)
+		}
+		add(name, filepath.ToSlash(resolvedRel), info)
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	slices.Sort(out)
+	sortAgents()
 	return out, nil
 }
 
-func (p Plugin) MatchTarget(skills []Skill) (included, leftOutSkills, leftOutAgents []string) {
-	included = []string{}
+func (p Plugin) MatchTarget(skills []Skill, agents []Agent) (includedSkills, leftOutSkills, includedAgents, leftOutAgents []string) {
+	includedSkills = []string{}
 	leftOutSkills = []string{}
-	leftOutAgents = slices.Clone(p.Agents)
-	if leftOutAgents == nil {
-		leftOutAgents = []string{}
-	}
+	includedAgents = []string{}
+	leftOutAgents = []string{}
 	if p.Missing || p.RealPath == "" {
-		return included, leftOutSkills, leftOutAgents
+		for _, pa := range p.Agents {
+			leftOutAgents = append(leftOutAgents, pa.Name)
+		}
+		slices.Sort(leftOutAgents)
+		return includedSkills, leftOutSkills, includedAgents, leftOutAgents
 	}
-	staged := make(directorySet, len(skills))
+	stagedSkills := make(directorySet, len(skills))
 	for _, s := range skills {
-		staged.add(s.dirInfo)
+		stagedSkills.add(s.dirInfo)
 	}
 	for _, ps := range p.Skills {
-		if staged.contains(ps.dirInfo) {
-			included = append(included, ps.Name)
+		if stagedSkills.contains(ps.dirInfo) {
+			includedSkills = append(includedSkills, ps.Name)
 		} else {
 			leftOutSkills = append(leftOutSkills, ps.Name)
 		}
 	}
-	slices.Sort(included)
+	stagedAgents := make(directorySet, len(agents))
+	for _, a := range agents {
+		stagedAgents.add(a.info)
+	}
+	for _, pa := range p.Agents {
+		if stagedAgents.contains(pa.fileInfo) {
+			includedAgents = append(includedAgents, pa.Name)
+		} else {
+			leftOutAgents = append(leftOutAgents, pa.Name)
+		}
+	}
+	slices.Sort(includedSkills)
 	slices.Sort(leftOutSkills)
-	return included, leftOutSkills, leftOutAgents
+	slices.Sort(includedAgents)
+	slices.Sort(leftOutAgents)
+	return includedSkills, leftOutSkills, includedAgents, leftOutAgents
 }

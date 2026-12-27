@@ -11,9 +11,9 @@ import (
 const usage = `Usage: evalspan [--json 1] COMMAND
 
 Run:
-  preview PLAN [--case SUITE:ID]... [--target NAME]... [--skill NAME]...
+  preview PLAN [--case SUITE:ID]... [--target NAME]... [--skill NAME]... [--agent NAME]...
                                         Show offline what a plan would run
-  run PLAN [--case SUITE:ID]... [--target NAME]... [--skill NAME]...
+  run PLAN [--case SUITE:ID]... [--target NAME]... [--skill NAME]... [--agent NAME]...
                                         Show the preview, ask you to confirm, then run it
 
 Read:
@@ -48,6 +48,7 @@ type commandLine struct {
 	cases       []string
 	targets     []string
 	skills      []string
+	agents      []string
 	words       []string
 	passthrough []string
 	parseErr    *Error
@@ -103,9 +104,12 @@ func Main(args []string, env Env) (code int) {
 		if len(req.skills) > 0 {
 			return out.failure("", usageError("invalid_flag", "--skill is only supported by preview and run"))
 		}
+		if len(req.agents) > 0 {
+			return out.failure("", usageError("invalid_flag", "--agent is only supported by preview and run"))
+		}
 	}
 	action = strings.Replace(name, " ", ".", 1)
-	return cmd(commandContext{env: env, out: out, action: action, args: args, passthrough: req.passthrough, cases: req.cases, targets: req.targets, skills: req.skills})
+	return cmd(commandContext{env: env, out: out, action: action, args: args, passthrough: req.passthrough, cases: req.cases, targets: req.targets, skills: req.skills, agents: req.agents})
 }
 
 var commands = map[string]func(commandContext) int{
@@ -129,6 +133,7 @@ type commandContext struct {
 	cases       []string
 	targets     []string
 	skills      []string
+	agents      []string
 }
 
 func (c commandContext) fail(e *Error) int { return c.out.failure(c.action, e) }
@@ -178,6 +183,11 @@ func parse(args []string) commandLine {
 			val, ok := flagValue(args, &i, "--skill", setErr)
 			if ok {
 				req.skills = append(req.skills, val)
+			}
+		case arg == "--agent" || strings.HasPrefix(arg, "--agent="):
+			val, ok := flagValue(args, &i, "--agent", setErr)
+			if ok {
+				req.agents = append(req.agents, val)
 			}
 		case arg == "--help" || arg == "-h":
 			req.help = true

@@ -12,6 +12,8 @@ import (
 
 	"github.com/dlclark/regexp2/v2"
 	"github.com/dlclark/regexp2/v2/syntax"
+
+	"github.com/ivanhxlabs/evalspan/internal/events"
 )
 
 const (
@@ -49,6 +51,7 @@ func (t Target) MarshalJSON() ([]byte, error) {
 
 type RegexOptions struct {
 	Name, Category string
+	Actor          string
 	Weight         float64
 	Arm            string
 	Pattern        string
@@ -58,7 +61,7 @@ type RegexOptions struct {
 }
 
 func NewRegex(o RegexOptions) (Regex, error) {
-	r := Regex{Base: Base{Name: o.Name, Type: "regex", Category: o.Category, Weight: o.Weight, Arm: o.Arm}, Target: o.Target, Pattern: o.Pattern, Flags: o.Flags, Match: o.Match}
+	r := Regex{Base: Base{Name: o.Name, Type: "regex", Category: o.Category, Actor: o.Actor, Weight: o.Weight, Arm: o.Arm}, Target: o.Target, Pattern: o.Pattern, Flags: o.Flags, Match: o.Match}
 	match := o.Match
 	if r.Target.File != "" {
 		if err := CheckRelative(r.Target.File, false); err != nil {
@@ -103,6 +106,9 @@ func (r Regex) subject() string {
 	}
 	if r.Target.File != "" {
 		return "the file " + r.Target.File
+	}
+	if r.Actor != "" {
+		return "the final answer by " + r.Actor
 	}
 	return "the final answer"
 }
@@ -195,15 +201,164 @@ func (r Regex) Decide(ev Evidence) Decision {
 	if r.Target.File != "" {
 		return r.decideFile(ev)
 	}
+	if r.Actor != "" && !ev.HasCapability(Agents) {
+		return Decision{Outcome: Inconclusive, Seen: "no agents capability", Reason: `the adapter doesn't claim the agents capability, which "actor" needs`}
+	}
 	if !ev.HasCapability(Answer) {
 		return Decision{Outcome: Inconclusive, Seen: "no answer capability", Reason: "the adapter doesn't claim the answer capability, so the final answer can't decide this check"}
+	}
+	if r.Actor != "" && r.Actor != events.Caller {
+		return r.decideActorMessages(ev)
 	}
 	if ev.Answer == nil {
 		return Decision{Outcome: Inconclusive, Seen: "no final answer", Reason: "no final answer was reported, so the pattern couldn't be looked for"}
 	}
 	d := r.decideText(*ev.Answer, ev)
-	d.Seen = "the final answer: " + excerpt(*ev.Answer)
+	if r.Actor == events.Caller {
+		d.Seen = "the final answer by caller: " + excerpt(*ev.Answer)
+	} else {
+		d.Seen = "the final answer: " + excerpt(*ev.Answer)
+	}
 	return d
+}
+
+func (r Regex) decideActorMessages(ev Evidence) Decision {
+	copies := ev.Agents.VerifiedCopies(r.Actor)
+	if len(copies) == 0 {
+		if hasUnv, reason := ev.Agents.HasUnverifiedPossible(r.Actor); hasUnv {
+			return Decision{Outcome: Inconclusive, Seen: "no verified " + r.Actor + " final answer", Reason: reason}
+		}
+		for _, msg := range ev.Messages {
+			if msg.Final != nil && !*msg.Final {
+				continue
+			}
+			if st, reason := ev.Agents.Match(msg.Agent, r.Actor); st == actorUncertain {
+				return Decision{Outcome: Inconclusive, Seen: "no verified " + r.Actor + " final answer", Reason: reason}
+			}
+		}
+		return Decision{
+			Outcome: Inconclusive,
+			Seen:    fmt.Sprintf("agent %q never ran", r.Actor),
+			Reason:  fmt.Sprintf("agent %q never ran during the trial, so it has no final answer", r.Actor),
+		}
+	}
+
+	type copyAnswer struct {
+		id     string
+		text   *string
+		reason string
+	}
+	answers := make(map[string]*copyAnswer, len(copies))
+	for _, id := range copies {
+		answers[id] = &copyAnswer{id: id}
+	}
+	var uncertainReasons []string
+	seenReason := map[string]bool{}
+	addReason := func(reason string) {
+		if reason != "" && !seenReason[reason] {
+			seenReason[reason] = true
+			uncertainReasons = append(uncertainReasons, reason)
+		}
+	}
+	for _, msg := range ev.Messages {
+		st, reason := ev.Agents.Match(msg.Agent, r.Actor)
+		if st == actorNo {
+			continue
+		}
+		if st == actorUncertain {
+			if msg.Final == nil || *msg.Final {
+				addReason(reason)
+			}
+			continue
+		}
+		ca := answers[*msg.Agent]
+		if msg.Final == nil {
+			ca.text = nil
+			ca.reason = fmt.Sprintf("agent %q omitted whether a message was final", ca.id)
+			continue
+		}
+		if !*msg.Final {
+			continue
+		}
+		if ca.reason != "" {
+			continue
+		}
+		if msg.Text == nil {
+			ca.text = nil
+			ca.reason = fmt.Sprintf("agent %q emitted a final message without text", ca.id)
+			continue
+		}
+		if ca.text != nil && *ca.text != *msg.Text {
+			ca.text = nil
+			ca.reason = fmt.Sprintf("agent %q reported conflicting final answers", ca.id)
+			continue
+		}
+		t := *msg.Text
+		ca.text = &t
+	}
+
+	deadline := time.Now().Add(regexTotalTime - r.preparation)
+	totalMatches := 0
+	complete := len(uncertainReasons) == 0
+	var seenParts []string
+	for _, id := range copies {
+		ca := answers[id]
+		if ca.reason != "" {
+			complete = false
+			addReason(ca.reason)
+			seenParts = append(seenParts, id+": unknown")
+			continue
+		}
+		if ca.text == nil {
+			complete = false
+			addReason(fmt.Sprintf("agent %q reported no final answer", id))
+			seenParts = append(seenParts, id+": no final answer")
+			continue
+		}
+		seenParts = append(seenParts, id+": "+excerpt(*ca.text))
+		re := *r.compiled
+		n, err := countMatches(&re, *ca.text, r.Match == "contains", 0, deadline)
+		if err != nil {
+			return Decision{Outcome: GraderError, Seen: fmt.Sprintf("the final answer by %s: %s", r.Actor, strings.Join(seenParts, "; ")), Reason: err.Error()}
+		}
+		totalMatches += n
+	}
+	seen := fmt.Sprintf("the final answer by %s: %s", r.Actor, strings.Join(seenParts, "; "))
+	in := " in " + r.subject()
+	switch r.Match {
+	case "contains":
+		if totalMatches > 0 {
+			return Decision{Outcome: Passed, Seen: seen, Reason: "the pattern was found" + in}
+		}
+		if !complete {
+			return Decision{Outcome: Inconclusive, Seen: seen, Reason: strings.Join(uncertainReasons, "; ")}
+		}
+		n := 0
+		return Decision{Outcome: Failed, Matches: &n, Seen: seen, Reason: "the pattern wasn't found" + in}
+	case "not_contains":
+		if totalMatches > 0 {
+			n := totalMatches
+			return Decision{Outcome: Failed, Matches: &n, Seen: seen, Reason: fmt.Sprintf("the pattern was found %d times%s, and it must not appear", totalMatches, in)}
+		}
+		if !complete {
+			return Decision{Outcome: Inconclusive, Seen: seen, Reason: strings.Join(uncertainReasons, "; ")}
+		}
+		n := 0
+		return Decision{Outcome: Passed, Matches: &n, Seen: seen, Reason: "the pattern wasn't found" + in + ", as required"}
+	default:
+		if totalMatches > r.count {
+			n := totalMatches
+			return Decision{Outcome: Failed, Matches: &n, Seen: seen, Reason: fmt.Sprintf("the pattern was found %d times%s, and exactly %d were required", totalMatches, in, r.count)}
+		}
+		if !complete {
+			return Decision{Outcome: Inconclusive, Seen: seen, Reason: strings.Join(uncertainReasons, "; ")}
+		}
+		n := totalMatches
+		if totalMatches == r.count {
+			return Decision{Outcome: Passed, Matches: &n, Seen: seen, Reason: fmt.Sprintf("the pattern was found %d times%s, and exactly %d were required", totalMatches, in, r.count)}
+		}
+		return Decision{Outcome: Failed, Matches: &n, Seen: seen, Reason: fmt.Sprintf("the pattern was found %d times%s, and exactly %d were required", totalMatches, in, r.count)}
+	}
 }
 
 func (r Regex) decideTrace(ev Evidence) Decision {

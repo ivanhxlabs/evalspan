@@ -30,6 +30,7 @@ type savedCheck struct {
 	Name       string            `json:"name"`
 	Type       string            `json:"type"`
 	Category   string            `json:"category"`
+	Actor      string            `json:"actor,omitempty" added:"140"`
 	Expected   string            `json:"expected" added:"129"`
 	Weight     float64           `json:"weight,omitempty"`
 	Arm        string            `json:"arm,omitempty" added:"132"`

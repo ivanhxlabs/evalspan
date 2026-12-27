@@ -77,6 +77,7 @@ type request struct {
 	Effort        string              `json:"effort,omitempty"`
 	Tools         []string            `json:"tools"`
 	Skills        []trial.StagedSkill `json:"skills,omitempty"`
+	Agents        []trial.StagedAgent `json:"agents,omitempty"`
 	Workspace     string              `json:"workspace"`
 	Home          string              `json:"home"`
 	HarnessOutput string              `json:"harnessOutput"`
@@ -141,6 +142,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 
 	var setupOutput trial.SetupOutput
 	var stagedSkills []trial.StagedSkill
+	var stagedAgents []trial.StagedAgent
 	skillsSubdir := trial.DefaultSkillsSubdir
 	if l.Target.Adapter == codexcli.Name {
 		skillsSubdir = trial.CodexSkillsSubdir
@@ -158,11 +160,17 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		if len(l.Target.Skills) > 0 {
 			stagedSkills, setupErr = folders.StageSkills(l.Target.Skills, skillsSubdir)
 		}
+		if setupErr == nil && len(l.Target.Agents) > 0 {
+			stagedAgents, setupErr = folders.StageAgents(l.Target.Agents)
+		}
 		if setupErr == nil {
 			setupOutput, setupErr = folders.RunSetup(parent, l.Case.Setup, o.getenv)
 		}
 		if setupErr == nil && l.BuiltIn != nil && l.Case.Setup != nil {
 			setupErr = folders.VerifyStagedSkills(l.Target.Skills, skillsSubdir)
+		}
+		if setupErr == nil && l.BuiltIn != nil && l.Case.Setup != nil {
+			setupErr = folders.VerifyStagedAgents(l.Target.Agents)
 		}
 	}
 	var notes []string
@@ -215,6 +223,9 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	if snapErr == nil {
 		snapErr = folders.VerifyStagedSkills(l.Target.Skills, skillsSubdir)
 	}
+	if snapErr == nil {
+		snapErr = folders.VerifyStagedAgents(l.Target.Agents)
+	}
 	if snapErr != nil {
 		cerr := closePrep()
 		if err := parent.Err(); err != nil {
@@ -260,7 +271,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		timeout = time.Duration(*l.Case.TimeoutSeconds) * time.Second
 	}
 	if l.BuiltIn != nil {
-		output, _, startErr := o.startEvidence(attempt, l, folders, stagedSkills, n)
+		output, _, startErr := o.startEvidence(attempt, l, folders, stagedSkills, stagedAgents, n)
 		if startErr != nil {
 			runErr = startErr
 		} else {
@@ -274,7 +285,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 			problems = append(problems, fmt.Sprintf("adapter %q failed: %v", l.Target.Adapter, closeErr))
 		}
 	} else {
-		output, req, err := o.startEvidence(attempt, l, folders, stagedSkills, n)
+		output, req, err := o.startEvidence(attempt, l, folders, stagedSkills, stagedAgents, n)
 		if err != nil {
 			return t, err
 		}
@@ -330,9 +341,10 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		problems = append(problems, fmt.Sprintf("adapter %q broke the event contract: %v", l.Target.Adapter, readErr))
 	}
 	t.AdapterFailed = len(problems) != 0
+	agentIdx := check.IndexAgents(summary.Agents, summary.Requests)
 	refusals := []Refusal{}
 	if !t.AdapterFailed {
-		refusals = collectRefusals(summary)
+		refusals = collectRefusals(summary, agentIdx)
 		if summary.Settings != nil {
 			t.InvokedSkills = summary.Settings.InvokedSkills
 		}
@@ -401,6 +413,8 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 			},
 		},
 		Answer:   t.Answer,
+		Messages: summary.Messages,
+		Agents:   agentIdx,
 		Trace:    trace,
 		TraceErr: traceErr,
 		Requests: summary.Requests,
@@ -448,14 +462,14 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	})
 }
 
-func (o *Owner) startEvidence(attempt *home.Folder, l Launch, folders *trial.Folders, skills []trial.StagedSkill, n int) (*os.File, []byte, error) {
+func (o *Owner) startEvidence(attempt *home.Folder, l Launch, folders *trial.Folders, skills []trial.StagedSkill, agents []trial.StagedAgent, n int) (*os.File, []byte, error) {
 	output, err := attempt.CreateFile("harness-output")
 	if err != nil {
 		return nil, nil, err
 	}
 	req, err := json.Marshal(request{
 		Contract: adapter.ContractVersion, Batch: o.ID, Case: l.Case.Ref(), Trial: l.Trial, Attempt: n,
-		Prompt: l.Case.Prompt, Model: l.Target.Model, Effort: l.Target.Effort, Tools: []string{}, Skills: skills, Workspace: folders.Workspace,
+		Prompt: l.Case.Prompt, Model: l.Target.Model, Effort: l.Target.Effort, Tools: []string{}, Skills: skills, Agents: agents, Workspace: folders.Workspace,
 		Home: folders.Home, HarnessOutput: attempt.Path("harness-output"),
 	})
 	if err == nil {
@@ -472,8 +486,8 @@ func (o *Owner) decideAll(t Trial, l Launch, decide func(check.Check) check.Deci
 	for _, c := range l.Case.Checks {
 		info := c.Info()
 		d := decide(c)
-		f := Finding{Check: info.Name, Type: info.Type, Category: info.Category, Weight: &info.Weight, Arm: info.Arm, Expected: info.Expected, Reads: c.Reads(),
-			Outcome: d.Outcome, Reason: d.Reason, Matches: d.Matches, Seen: d.Seen}
+		f := Finding{Check: info.Name, Type: info.Type, Category: info.Category, Actor: info.Actor, Weight: &info.Weight, Arm: info.Arm, Expected: info.Expected, Reads: c.Reads(),
+			Outcome: d.Outcome, Reason: d.Reason, Matches: d.Matches, Seen: d.Seen, Requests: d.Requests}
 		if tool, ok := c.(check.ToolUsed); ok {
 			f.setActivation(tool.Tool, tool.Min, tool.Max)
 		}
@@ -530,7 +544,7 @@ func attemptCoverage(summary events.Summary) (bool, string) {
 	}
 }
 
-func collectRefusals(summary events.Summary) []Refusal {
+func collectRefusals(summary events.Summary, agents check.AgentIndex) []Refusal {
 	byID := map[string]events.Request{}
 	for _, req := range summary.Requests {
 		if req.ID != nil {
@@ -540,7 +554,7 @@ func collectRefusals(summary events.Summary) []Refusal {
 	out := []Refusal{}
 	seen := map[string]bool{}
 	for _, ref := range summary.Refusals {
-		var tool *string
+		var tool, agent, actor *string
 		if ref.Request != nil {
 			if seen[*ref.Request] {
 				continue
@@ -552,9 +566,15 @@ func collectRefusals(summary events.Summary) []Refusal {
 				} else if req.Tool != nil && strings.TrimSpace(*req.Tool) != "" {
 					tool = req.Tool
 				}
+				if req.Agent != nil && strings.TrimSpace(*req.Agent) != "" {
+					agent = req.Agent
+				}
+				if resolved := agents.ActorFor(req.Agent); resolved != "" {
+					actor = &resolved
+				}
 			}
 		}
-		out = append(out, Refusal{Request: ref.Request, Tool: tool, Enforcement: "refused by harness"})
+		out = append(out, Refusal{Request: ref.Request, Tool: tool, Agent: agent, Actor: actor, Enforcement: "refused by harness"})
 	}
 	return out
 }
