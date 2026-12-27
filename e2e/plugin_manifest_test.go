@@ -10,6 +10,8 @@ import (
 
 type manifestPluginPreview struct {
 	Pairings []struct {
+		Case    string `json:"case"`
+		Target  string `json:"target"`
 		Plugins []struct {
 			Entry          string   `json:"entry"`
 			Name           string   `json:"name"`
@@ -24,6 +26,10 @@ type manifestPluginPreview struct {
 		Target string `json:"target"`
 		Field  string `json:"field"`
 	} `json:"blockers"`
+}
+
+func writePluginCase(s *sandbox, rel, name, pluginEntry string) {
+	s.writeFile(rel, "schema_version: \"1.1\"\nname: "+name+"\nruns: 1\nplugins:\n  - "+pluginEntry+"\nexecution:\n  prompt: Answer Veloria.\ngraders:\n  - name: names-capital\n    type: regex\n    pattern: Port Amsel\n", 0o600)
 }
 
 func TestPluginEvalsManifestCustomSkillsDiscovery(t *testing.T) {
@@ -44,18 +50,7 @@ func TestPluginEvalsManifestCustomSkillsDiscovery(t *testing.T) {
 	if err := os.Symlink("../skills/alpha", filepath.Join(s.dir, "plugins/custom/extra-skills/link-alpha")); err != nil {
 		t.Fatal(err)
 	}
-	s.writeFile("evals/custom/case.yaml", `schema_version: "1.1"
-name: custom-skills-case
-runs: 1
-plugins:
-  - ../../plugins/custom
-execution:
-  prompt: Answer Veloria.
-graders:
-  - name: names-capital
-    type: regex
-    pattern: Port Amsel
-`, 0o600)
+	writePluginCase(s, "evals/custom/case.yaml", "custom-skills-case", "../../plugins/custom")
 
 	recordedPath := filepath.Join(s.dir, "recorded-custom-skills.json")
 	replay := s.newReplayAdapter("replay", nil, "", 0)
@@ -96,8 +91,14 @@ graders:
 		t.Fatalf("plain preview = exit %d:\n%s", plain.exit, plain.stdout)
 	}
 
-	if env, res := s.runJSON("preview", noSkillsPlan, "--skill", "beta"); res.exit != 0 || !env.OK {
-		t.Fatalf("--skill beta failed: %+v", res)
+	envBeta, resBeta := s.runJSON("preview", noSkillsPlan, "--skill", "beta")
+	if resBeta.exit != 0 || !envBeta.OK {
+		t.Fatalf("--skill beta failed: %+v", resBeta)
+	}
+	var pBetaFilter manifestPluginPreview
+	decodeData(t, envBeta, &pBetaFilter)
+	if len(pBetaFilter.Pairings) != 1 || pBetaFilter.Pairings[0].Case != "pe:custom-skills-case" || pBetaFilter.Pairings[0].Target != "main" || !slices.Equal(pBetaFilter.Pairings[0].Plugins[0].LeftOutSkills, []string{"alpha", "beta", "direct-one"}) {
+		t.Fatalf("--skill beta preview = %+v", pBetaFilter)
 	}
 	envNested, resNested := s.runJSON("preview", noSkillsPlan, "--skill", "nested-hidden")
 	expectError(t, envNested, resNested, 2, "selection_empty")
@@ -133,21 +134,28 @@ graders:
 		t.Fatalf("unexpected staged SKILL.md = %q", got[0].Files["SKILL.md"])
 	}
 
+	betaPlan := makePlan("beta.json", `, "skills": {"beta": {"path": "plugins/custom/extra-skills/beta"}}`)
+	if ran := s.runAnswering("y\n", "--json", "1", "run", betaPlan); ran.exit != 0 || replay.runs() != 2 {
+		t.Fatalf("parent-folder custom skill run: exit %d, runs %d\n%s%s", ran.exit, replay.runs(), ran.stdout, ran.stderr)
+	}
+	got = readRecordedSkills(t, recordedPath)
+	if len(got) != 1 || got[0].Name != "beta" || !strings.Contains(got[0].Files["SKILL.md"], "Beta body") {
+		t.Fatalf("beta staged skills = %+v", got)
+	}
+
+	aliasPlan := makePlan("alias.json", `, "skills": {"alias": {"path": "plugins/custom/alias-alpha"}}`)
+	if ran := s.runAnswering("y\n", "--json", "1", "run", aliasPlan); ran.exit != 0 || replay.runs() != 3 {
+		t.Fatalf("symlink skill run: exit %d, runs %d\n%s%s", ran.exit, replay.runs(), ran.stdout, ran.stderr)
+	}
+	got = readRecordedSkills(t, recordedPath)
+	if len(got) != 1 || got[0].Name != "alias" || !strings.Contains(got[0].Files["SKILL.md"], "Alpha body.") {
+		t.Fatalf("alias staged skills = %+v", got)
+	}
+
 	s.writeFile("plugins/rootdot/.claude-plugin/plugin.json", `{"name":"dot-plugin","skills":"."}`, 0o600)
 	s.writeFile("plugins/rootdot/SKILL.md", "Root dot skill without frontmatter.\n", 0o600)
 	s.writeFile("plugins/rootdot/sub/SKILL.md", "---\nname: sub-hidden\n---\nHidden.\n", 0o600)
-	s.writeFile("evals/rootdot/case.yaml", `schema_version: "1.1"
-name: rootdot-case
-runs: 1
-plugins:
-  - ../../plugins/rootdot
-execution:
-  prompt: Answer Veloria.
-graders:
-  - name: names-capital
-    type: regex
-    pattern: Port Amsel
-`, 0o600)
+	writePluginCase(s, "evals/rootdot/case.yaml", "rootdot-case", "../../plugins/rootdot")
 	dotPlan := s.writePlan("rootdot.json", `{
   "version": 1,
   "suites": {"pe": {"format": "plugin-evals", "file": "evals/rootdot/case.yaml"}},
@@ -164,6 +172,13 @@ graders:
 		if !slices.Equal(plDot.IncludedSkills, []string{"dot-plugin"}) || len(plDot.LeftOutSkills) != 0 {
 			t.Fatalf("skills=%s plugin = %+v", dotDecl, plDot)
 		}
+	}
+	if ran := s.runAnswering("y\n", "--json", "1", "run", dotPlan); ran.exit != 0 || replay.runs() != 4 {
+		t.Fatalf("dot skill run: exit %d, runs %d\n%s%s", ran.exit, replay.runs(), ran.stdout, ran.stderr)
+	}
+	got = readRecordedSkills(t, recordedPath)
+	if len(got) != 1 || len(got[0].Files) != 1 || !strings.Contains(got[0].Files["SKILL.md"], "Root dot skill") {
+		t.Fatalf("dot staged skills = %+v", got)
 	}
 
 	if err := os.Remove(filepath.Join(s.dir, "plugins/rootdot/SKILL.md")); err != nil {
@@ -189,30 +204,8 @@ func TestPluginEvalsRootSkillFallback(t *testing.T) {
 	s.writeFile("plugins/solo/SKILL.md", "Solo root skill without frontmatter.\n", 0o600)
 	s.writeFile("plugins/solo/nested/SKILL.md", "---\nname: nested-skip\n---\nNested.\n", 0o600)
 	s.writeFile("plugins/bare/SKILL.md", "Bare root skill without manifest.\n", 0o600)
-	s.writeFile("evals/solo/case.yaml", `schema_version: "1.1"
-name: solo-case
-runs: 1
-plugins:
-  - ../../plugins/solo
-execution:
-  prompt: Answer Veloria.
-graders:
-  - name: names-capital
-    type: regex
-    pattern: Port Amsel
-`, 0o600)
-	s.writeFile("evals/bare/case.yaml", `schema_version: "1.1"
-name: bare-case
-runs: 1
-plugins:
-  - ../../plugins/bare
-execution:
-  prompt: Answer Veloria.
-graders:
-  - name: names-capital
-    type: regex
-    pattern: Port Amsel
-`, 0o600)
+	writePluginCase(s, "evals/solo/case.yaml", "solo-case", "../../plugins/solo")
+	writePluginCase(s, "evals/bare/case.yaml", "bare-case", "../../plugins/bare")
 
 	recordedPath := filepath.Join(s.dir, "recorded-root-skill.json")
 	replay := s.newReplayAdapter("replay", nil, "", 0)
@@ -287,18 +280,7 @@ func TestPluginEvalsManifestCustomAgentsDiscovery(t *testing.T) {
 	s.writeFile("plugins/agents/custom-agents/reviewer.md", "---\nname: custom-reviewer\n---\nReview.\n", 0o600)
 	s.writeFile("plugins/agents/custom-agents/fallback.md", "No frontmatter name.\n", 0o600)
 	s.writeFile("plugins/agents/custom-agents/dup.md", "---\nname: custom-reviewer\n---\nDuplicate name.\n", 0o600)
-	s.writeFile("evals/agents/case.yaml", `schema_version: "1.1"
-name: custom-agents-case
-runs: 1
-plugins:
-  - ../../plugins/agents
-execution:
-  prompt: Answer Veloria.
-graders:
-  - name: names-capital
-    type: regex
-    pattern: Port Amsel
-`, 0o600)
+	writePluginCase(s, "evals/agents/case.yaml", "custom-agents-case", "../../plugins/agents")
 
 	replay := s.newReplayAdapter("replay", nil, "", 0)
 	replay.register("replay")
@@ -379,18 +361,7 @@ func TestPluginEvalsManifestInvalidPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s.writeFile("evals/strict/case.yaml", `schema_version: "1.1"
-name: strict-manifest-case
-runs: 1
-plugins:
-  - ../../plugins/strict
-execution:
-  prompt: Answer Veloria.
-graders:
-  - name: names-capital
-    type: regex
-    pattern: Port Amsel
-`, 0o600)
+	writePluginCase(s, "evals/strict/case.yaml", "strict-manifest-case", "../../plugins/strict")
 	replay := s.newReplayAdapter("replay", nil, "", 0)
 	replay.register("replay")
 	planPath := s.writePlan("strict.json", `{
@@ -406,60 +377,62 @@ graders:
 	}{
 		{"missing skills path", `{"skills":"./does-not-exist"}`, "./does-not-exist"},
 		{"missing agents path", `{"agents":"./custom/missing.md"}`, "./custom/missing.md"},
-		{"skills missing ./ prefix", `{"skills":"extra"}`, "extra"},
-		{"skills absolute path", `{"skills":"/tmp"}`, "/tmp"},
-		{"agents missing ./ prefix", `{"agents":"custom/good.md"}`, "custom/good.md"},
-		{"agents dot", `{"agents":"."}`, `"."`},
-		{"agents dot slash", `{"agents":"./"}`, `"./"`},
-		{"skills parent traversal", `{"skills":"./../outside"}`, "./../outside"},
-		{"skills inner parent traversal", `{"skills":"./extra/../extra"}`, "./extra/../extra"},
-		{"agents parent traversal", `{"agents":"./../outside/escape-agent.md"}`, "./../outside/escape-agent.md"},
-		{"skills double slash", `{"skills":"./extra//good"}`, "./extra//good"},
-		{"skills inner dot", `{"skills":"./extra/./good"}`, "./extra/./good"},
-		{"skills double trailing slash", `{"skills":"./extra//"}`, "./extra//"},
-		{"skills leading double slash", `{"skills":".//extra"}`, ".//extra"},
-		{"skills dot-slash-dot", `{"skills":"./."}`, "./."},
-		{"skills dot-slash-dot-slash", `{"skills":"././"}`, "././"},
-		{"agents double slash", `{"agents":"./custom//good.md"}`, "./custom//good.md"},
-		{"agents inner dot", `{"agents":"./custom/./good.md"}`, "./custom/./good.md"},
-		{"skills backslash", `{"skills":"./extra\\good"}`, ""},
-		{"agents backslash", `{"agents":"./custom\\good.md"}`, ""},
-		{"skills NUL byte", `{"skills":"./extra\u0000"}`, ""},
-		{"agents NUL byte", `{"agents":"./custom/good\u0000.md"}`, ""},
-		{"skills escaping symlink", `{"skills":"./escape-skill-link"}`, "./escape-skill-link"},
-		{"skills child escaping symlink", `{"skills":"./with-escape-child"}`, ""},
-		{"agents escaping symlink", `{"agents":"./escape-agent-link.md"}`, "./escape-agent-link.md"},
-		{"skills null", `{"skills":null}`, ""},
-		{"skills number", `{"skills":123}`, ""},
-		{"skills bool", `{"skills":true}`, ""},
-		{"skills object", `{"skills":{}}`, ""},
-		{"skills array with null", `{"skills":[null]}`, ""},
-		{"skills array with number", `{"skills":[123]}`, ""},
-		{"agents null", `{"agents":null}`, ""},
-		{"agents number", `{"agents":42}`, ""},
-		{"agents array with null", `{"agents":[null]}`, ""},
-		{"skills empty string", `{"skills":""}`, ""},
-		{"skills array empty string", `{"skills":[""]}`, ""},
-		{"agents empty string", `{"agents":""}`, ""},
-		{"agents array empty string", `{"agents":[""]}`, ""},
-		{"skills regular file", `{"skills":"./README.md"}`, "./README.md"},
-		{"agents directory", `{"agents":"./custom"}`, "./custom"},
-		{"agents directory named .md", `{"agents":"./custom/dir.md"}`, "./custom/dir.md"},
-		{"agents non-md file", `{"agents":"./custom/note.txt"}`, "./custom/note.txt"},
-		{"skills sign-in file", `{"skills":"./signin-skill"}`, ""},
-		{"agents sign-in file", `{"agents":"./custom/signin-agent.md"}`, ""},
-		{"skills malformed frontmatter", `{"skills":"./bad-fm"}`, ""},
-		{"agents malformed frontmatter", `{"agents":"./custom/bad-fm.md"}`, ""},
-		{"agents blank stem without frontmatter", `{"agents":"./custom/.md"}`, "./custom/.md"},
-		{"duplicate manifest key", `{"skills":"./extra","skills":"./extra"}`, ""},
+		{"skills missing ./ prefix", `{"skills":"extra"}`, `must start with "./"`},
+		{"skills absolute path", `{"skills":"/tmp"}`, `must start with "./"`},
+		{"agents missing ./ prefix", `{"agents":"custom/good.md"}`, `must start with "./"`},
+		{"agents dot", `{"agents":"."}`, `must start with "./"`},
+		{"agents dot slash", `{"agents":"./"}`, "is empty"},
+		{"skills parent traversal", `{"skills":"./../outside"}`, ".. segment"},
+		{"skills inner parent traversal", `{"skills":"./extra/../extra"}`, ".. segment"},
+		{"agents parent traversal", `{"agents":"./../outside/escape-agent.md"}`, ".. segment"},
+		{"skills double slash", `{"skills":"./extra//good"}`, "clean relative path"},
+		{"skills inner dot", `{"skills":"./extra/./good"}`, "clean relative path"},
+		{"skills double trailing slash", `{"skills":"./extra//"}`, "clean relative path"},
+		{"skills leading double slash", `{"skills":".//extra"}`, "is absolute"},
+		{"skills dot-slash-dot", `{"skills":"./."}`, "clean relative path"},
+		{"skills dot-slash-dot-slash", `{"skills":"././"}`, "clean relative path"},
+		{"agents double slash", `{"agents":"./custom//good.md"}`, "clean relative path"},
+		{"agents inner dot", `{"agents":"./custom/./good.md"}`, "clean relative path"},
+		{"skills backslash", `{"skills":"./extra\\good"}`, "backslash"},
+		{"agents backslash", `{"agents":"./custom\\good.md"}`, "backslash"},
+		{"skills NUL byte", `{"skills":"./extra\u0000"}`, "NUL character"},
+		{"agents NUL byte", `{"agents":"./custom/good\u0000.md"}`, "NUL character"},
+		{"skills escaping symlink", `{"skills":"./escape-skill-link"}`, "leaves the plugin's folder"},
+		{"skills child escaping symlink", `{"skills":"./with-escape-child"}`, "leaves the plugin's folder"},
+		{"agents escaping symlink", `{"agents":"./escape-agent-link.md"}`, "leaves the plugin's folder"},
+		{"skills null", `{"skills":null}`, "not null"},
+		{"skills number", `{"skills":123}`, "not number"},
+		{"skills bool", `{"skills":true}`, "not bool"},
+		{"skills object", `{"skills":{}}`, "not object"},
+		{"skills array with null", `{"skills":[null]}`, "not null"},
+		{"skills array with number", `{"skills":[123]}`, "not number"},
+		{"agents null", `{"agents":null}`, "not null"},
+		{"agents number", `{"agents":42}`, "not number"},
+		{"agents array with null", `{"agents":[null]}`, "not null"},
+		{"skills empty string", `{"skills":""}`, "path is empty"},
+		{"skills array empty string", `{"skills":[""]}`, "path is empty"},
+		{"agents empty string", `{"agents":""}`, "path is empty"},
+		{"agents array empty string", `{"agents":[""]}`, "path is empty"},
+		{"skills regular file", `{"skills":"./README.md"}`, "must be a folder"},
+		{"agents directory", `{"agents":"./custom"}`, "must be a .md file"},
+		{"agents directory named .md", `{"agents":"./custom/dir.md"}`, "must be a regular file"},
+		{"agents non-md file", `{"agents":"./custom/note.txt"}`, "must be a .md file"},
+		{"skills sign-in file", `{"skills":"./signin-skill"}`, "refusing to read a sign-in file"},
+		{"agents sign-in file", `{"agents":"./custom/signin-agent.md"}`, "refusing to read a sign-in file"},
+		{"skills malformed frontmatter", `{"skills":"./bad-fm/"}`, "bad-fm/SKILL.md:"},
+		{"agents malformed frontmatter", `{"agents":"./custom/bad-fm.md"}`, "./custom/bad-fm.md"},
+		{"agents blank stem without frontmatter", `{"agents":"./custom/.md"}`, "blank name"},
+		{"duplicate manifest key", `{"skills":"./extra","skills":"./extra"}`, `duplicate key "skills"`},
 	}
 	for _, tc := range cases {
-		s.writeFile("plugins/strict/.claude-plugin/plugin.json", tc.manifest, 0o600)
-		env, res := s.runJSON("preview", planPath)
-		expectError(t, env, res, 2, "case_invalid")
-		if tc.wantMention != "" && !strings.Contains(env.Error.Message, tc.wantMention) {
-			t.Errorf("%s: error message %q does not mention %q", tc.name, env.Error.Message, tc.wantMention)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			s.writeFile("plugins/strict/.claude-plugin/plugin.json", tc.manifest, 0o600)
+			env, res := s.runJSON("preview", planPath)
+			expectError(t, env, res, 2, "case_invalid")
+			if !strings.Contains(env.Error.Message, tc.wantMention) {
+				t.Errorf("%s: error message %q does not mention %q", tc.name, env.Error.Message, tc.wantMention)
+			}
+		})
 	}
 
 	s.writeFile("plugins/strict/.claude-plugin/plugin.json", `{"name":"strict-ok","skills":"./extra/","agents":["./custom/good.md","./custom/named/.md"]}`, 0o600)
