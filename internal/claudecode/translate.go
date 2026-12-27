@@ -6,20 +6,26 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
+	"slices"
 	"strings"
 	"unicode"
 
 	"github.com/ivanhxlabs/evalspan/internal/events"
 	"github.com/ivanhxlabs/evalspan/internal/harness"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
+	"github.com/ivanhxlabs/evalspan/internal/trial"
 	"github.com/ivanhxlabs/evalspan/internal/usage"
 )
 
 type translator struct {
 	out            io.Writer
 	harnessVersion string
+	prompt         string
+	promptOmitted  bool
 	effort         string
 	deniedReads    []string
+	stagedSkills   []trial.StagedSkill
 	err            error
 
 	init           map[string]json.RawMessage
@@ -179,7 +185,15 @@ func newTranslator(harnessVersion string, req harness.Request, out io.Writer) ha
 	if denied == nil {
 		denied = DeniedReads(req)
 	}
-	t := &translator{out: out, harnessVersion: harnessVersion, effort: req.Effort, deniedReads: denied}
+	t := &translator{
+		out:            out,
+		harnessVersion: harnessVersion,
+		prompt:         req.Prompt,
+		promptOmitted:  req.PromptOmitted,
+		effort:         req.Effort,
+		deniedReads:    denied,
+		stagedSkills:   slices.Clone(req.Skills),
+	}
 	t.start()
 	return t
 }
@@ -457,12 +471,23 @@ func (t *translator) Line(raw []byte) {
 func (t *translator) sendSettings() {
 	s := map[string]any{"type": "settings"}
 	var missing []string
-	for _, key := range []string{"tools", "skills", "permissionMode", "invokedSkills"} {
+	for _, key := range []string{"tools", "skills", "permissionMode"} {
 		if value := t.init[key]; value != nil && string(value) != "null" {
 			s[key] = value
 		} else {
 			missing = append(missing, key)
 		}
+	}
+	if value := t.init["invokedSkills"]; value != nil && string(value) != "null" {
+		s["invokedSkills"] = value
+	} else if !t.promptOmitted {
+		if invoked, ok := detectPromptInvokedSkills(t.prompt, t.init["skills"], t.stagedSkills); ok {
+			s["invokedSkills"] = invoked
+		} else {
+			missing = append(missing, "invokedSkills")
+		}
+	} else {
+		missing = append(missing, "invokedSkills")
 	}
 	if t.model != "" && t.modelConflict == nil {
 		s["model"] = t.model
@@ -481,6 +506,51 @@ func (t *translator) sendSettings() {
 		s["missing"] = missing
 	}
 	t.emit(s)
+}
+
+func detectPromptInvokedSkills(prompt string, rawInitSkills json.RawMessage, staged []trial.StagedSkill) ([]string, bool) {
+	if len(staged) == 0 || len(rawInitSkills) == 0 || string(rawInitSkills) == "null" {
+		return nil, false
+	}
+	var initSkills []string
+	if err := strictjson.Decode(rawInitSkills, &initSkills); err != nil {
+		return nil, false
+	}
+	trimmed := strings.TrimLeftFunc(prompt, unicode.IsSpace)
+	if !strings.HasPrefix(trimmed, "/") {
+		return []string{}, true
+	}
+	fields := strings.Fields(trimmed)
+	if len(fields) == 0 {
+		return []string{}, true
+	}
+	cmd := strings.TrimPrefix(fields[0], "/")
+	if cmd == "" {
+		return []string{}, true
+	}
+	for _, sk := range staged {
+		canonical := sk.FrontmatterName
+		if canonical == "" {
+			canonical = sk.Name
+		}
+		pluginName := ""
+		if sk.Dir != "" {
+			pluginName = filepath.Base(skillPluginDir(sk.Dir, ""))
+		}
+		var offered []string
+		for _, entry := range initSkills {
+			if entry == canonical || entry == "s:"+canonical || (pluginName != "" && entry == pluginName+":"+canonical) {
+				offered = append(offered, entry)
+			}
+		}
+		if len(offered) == 0 {
+			continue
+		}
+		if cmd == canonical || slices.Contains(offered, cmd) {
+			return []string{canonical}, true
+		}
+	}
+	return []string{}, true
 }
 
 func (t *translator) Finish(ctxErr, scanErr, waitErr error) error {

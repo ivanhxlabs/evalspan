@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/ivanhxlabs/evalspan/internal/fileio"
 	"github.com/ivanhxlabs/evalspan/internal/home"
@@ -135,6 +136,49 @@ func (in Input) checkProtected(info os.FileInfo) error {
 	return nil
 }
 
+func checkSkillInputs(cases []Case, skillPaths []string) error {
+	if len(skillPaths) == 0 {
+		return nil
+	}
+	type inputFile struct {
+		ref, entry string
+		info       os.FileInfo
+	}
+	byInode := map[uint64][]inputFile{}
+	for _, c := range cases {
+		for _, in := range c.Inputs {
+			for _, info := range in.previewed {
+				ino := info.Sys().(*syscall.Stat_t).Ino
+				byInode[ino] = append(byInode[ino], inputFile{c.Ref(), in.Entry, info})
+			}
+		}
+	}
+	if len(byInode) == 0 {
+		return nil
+	}
+	for _, dir := range skillPaths {
+		err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			for _, in := range byInode[info.Sys().(*syscall.Stat_t).Ino] {
+				if os.SameFile(info, in.info) {
+					return fmt.Errorf("case %s: input %q overlaps skill source %q; skill files must only be supplied through skills", in.ref, in.entry, path)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func readPrivate(dir, entry string) (string, error) {
 	if entry == "" || strings.ContainsRune(entry, 0) {
 		return "", fmt.Errorf("%q isn't a path", entry)
@@ -175,12 +219,20 @@ func privateInfos(private []string) [][]privateFile {
 }
 
 func (in Input) touches(private []string, files [][]privateFile) string {
+	seen := make([]os.FileInfo, 0, len(in.previewed))
+	for _, info := range in.previewed {
+		seen = append(seen, info)
+	}
+	return touchesPrivate(in.From, seen, private, files)
+}
+
+func touchesPrivate(realPath string, infos []os.FileInfo, private []string, files [][]privateFile) string {
 	for i, p := range private {
-		if overlaps(in.From, p) {
+		if overlaps(realPath, p) {
 			return p
 		}
 		for _, f := range files[i] {
-			for _, seen := range in.previewed {
+			for _, seen := range infos {
 				if os.SameFile(seen, f.info) {
 					return f.path
 				}

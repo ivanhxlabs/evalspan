@@ -42,13 +42,13 @@ type file struct {
 }
 
 type defaultsEntry struct {
-	Adapter      *string         `json:"adapter"`
-	Model        *string         `json:"model"`
-	Effort       *string         `json:"effort"`
-	Skills       json.RawMessage `json:"skills" built:"no"`
-	Agents       json.RawMessage `json:"agents" built:"no"`
-	ContextFiles json.RawMessage `json:"contextFiles" built:"no"`
-	TurnLimit    json.RawMessage `json:"turnLimit"`
+	Adapter      *string                `json:"adapter"`
+	Model        *string                `json:"model"`
+	Effort       *string                `json:"effort"`
+	Skills       *map[string]skillEntry `json:"skills"`
+	Agents       json.RawMessage        `json:"agents" built:"no"`
+	ContextFiles json.RawMessage        `json:"contextFiles" built:"no"`
+	TurnLimit    json.RawMessage        `json:"turnLimit"`
 }
 
 type policyEntry struct {
@@ -65,13 +65,13 @@ type suiteEntry struct {
 }
 
 type targetEntry struct {
-	Adapter      *string         `json:"adapter"`
-	Model        *string         `json:"model"`
-	Effort       *string         `json:"effort"`
-	Skills       json.RawMessage `json:"skills" built:"no"`
-	Agents       json.RawMessage `json:"agents" built:"no"`
-	ContextFiles json.RawMessage `json:"contextFiles" built:"no"`
-	TurnLimit    *string         `json:"turnLimit"`
+	Adapter      *string                `json:"adapter"`
+	Model        *string                `json:"model"`
+	Effort       *string                `json:"effort"`
+	Skills       *map[string]skillEntry `json:"skills"`
+	Agents       json.RawMessage        `json:"agents" built:"no"`
+	ContextFiles json.RawMessage        `json:"contextFiles" built:"no"`
+	TurnLimit    *string                `json:"turnLimit"`
 }
 
 type Plan struct {
@@ -84,6 +84,7 @@ type Plan struct {
 	PrivateFiles []string `json:"privateFiles"`
 
 	allSuitePaths    []string
+	allSkillPaths    []string
 	suiteExtraDenied map[string][]string
 }
 
@@ -93,6 +94,10 @@ func (p *Plan) SuitePaths() []string {
 
 func (p *Plan) SuiteExtraPaths(suitePath string) []string {
 	return p.suiteExtraDenied[suitePath]
+}
+
+func (p *Plan) SkillPaths() []string {
+	return p.allSkillPaths
 }
 
 type SuiteSource struct {
@@ -125,6 +130,7 @@ type Target struct {
 	Model     string            `json:"model"`
 	Effort    string            `json:"effort"`
 	TurnLimit string            `json:"turnLimit,omitempty"`
+	Skills    []Skill           `json:"skills,omitempty"`
 	Sources   map[string]Source `json:"sources"`
 }
 
@@ -159,24 +165,29 @@ func (p *Plan) TimeoutSource(c Case) Source {
 	return SourceDefault
 }
 
-func (p *Plan) Select(cases, targets []string) error {
+func (p *Plan) Select(cases, targets, skills []string) error {
+	hasTargetSkills := false
+	for _, t := range p.Targets {
+		if len(t.Skills) > 0 {
+			hasTargetSkills = true
+			break
+		}
+	}
+	hasCaseSkills := false
+	for _, c := range p.Cases {
+		if c.SkillName != "" || len(c.PluginInfos) > 0 {
+			hasCaseSkills = true
+			break
+		}
+	}
 	if len(cases) > 0 {
 		var selected []Case
-		usedSuites := map[string]bool{}
 		for _, c := range p.Cases {
 			if slices.Contains(cases, c.Ref()) {
 				selected = append(selected, c)
-				usedSuites[c.Suite] = true
 			}
 		}
 		p.Cases = selected
-		var suites []Suite
-		for _, s := range p.Suites {
-			if usedSuites[s.Alias] {
-				suites = append(suites, s)
-			}
-		}
-		p.Suites = suites
 	}
 	if len(targets) > 0 {
 		var selected []Target
@@ -187,23 +198,127 @@ func (p *Plan) Select(cases, targets []string) error {
 		}
 		p.Targets = selected
 	}
-	switch {
-	case len(p.Cases) == 0 && len(p.Targets) == 0:
-		return &Error{Code: "selection_empty", Message: fmt.Sprintf("plan %s: no case matched --case %s and no target matched --target %s", p.Path, strings.Join(cases, ", "), strings.Join(targets, ", "))}
-	case len(p.Cases) == 0:
-		return &Error{Code: "selection_empty", Message: fmt.Sprintf("plan %s: no case matched --case %s", p.Path, strings.Join(cases, ", "))}
-	case len(p.Targets) == 0:
-		return &Error{Code: "selection_empty", Message: fmt.Sprintf("plan %s: no target matched --target %s", p.Path, strings.Join(targets, ", "))}
+	if len(skills) > 0 {
+		if !hasTargetSkills && !hasCaseSkills {
+			p.Cases = nil
+			p.Targets = nil
+		} else {
+			if hasTargetSkills {
+				var selected []Target
+				for _, t := range p.Targets {
+					if targetMatchesSkill(t, skills) {
+						selected = append(selected, t)
+					}
+				}
+				p.Targets = selected
+			}
+			if hasCaseSkills {
+				var selected []Case
+				for _, c := range p.Cases {
+					if caseMatchesSkill(c, p.Targets, skills) {
+						selected = append(selected, c)
+					}
+				}
+				p.Cases = selected
+			}
+		}
+	}
+	usedSuites := map[string]bool{}
+	for _, c := range p.Cases {
+		usedSuites[c.Suite] = true
+	}
+	var keptSuites []Suite
+	for _, s := range p.Suites {
+		if usedSuites[s.Alias] {
+			keptSuites = append(keptSuites, s)
+		}
+	}
+	p.Suites = keptSuites
+	if len(p.Cases) == 0 || len(p.Targets) == 0 {
+		var filters []string
+		if len(cases) > 0 {
+			filters = append(filters, "--case "+strings.Join(cases, ", "))
+		}
+		if len(targets) > 0 {
+			filters = append(filters, "--target "+strings.Join(targets, ", "))
+		}
+		if len(skills) > 0 {
+			filters = append(filters, "--skill "+strings.Join(skills, ", "))
+		}
+		return &Error{Code: "selection_empty", Message: fmt.Sprintf("plan %s: no case-target pairing matched %s", p.Path, strings.Join(filters, " and "))}
 	}
 	return nil
 }
 
-func Read(path string) (*Plan, error) {
+func targetMatchesSkill(t Target, wanted []string) bool {
+	for _, s := range t.Skills {
+		if slices.Contains(wanted, s.Name) || (s.FrontmatterName != "" && slices.Contains(wanted, s.FrontmatterName)) {
+			return true
+		}
+	}
+	return false
+}
+
+func caseMatchesSkill(c Case, targets []Target, wanted []string) bool {
+	if c.SkillName != "" && slices.Contains(wanted, c.SkillName) {
+		return true
+	}
+	for _, pl := range c.PluginInfos {
+		for _, ps := range pl.Skills {
+			if slices.Contains(wanted, ps.Name) {
+				return true
+			}
+			for _, t := range targets {
+				for _, s := range t.Skills {
+					if ps.RealPath == s.RealPath && (slices.Contains(wanted, s.Name) || (s.FrontmatterName != "" && slices.Contains(wanted, s.FrontmatterName))) {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+type sourceReader struct {
+	signIns []os.FileInfo
+}
+
+func signInFiles(getenv func(string) string) ([]os.FileInfo, error) {
+	home := getenv("HOME")
+	var files []os.FileInfo
+	for _, source := range []struct{ dir, file string }{
+		{home, ".codex/auth.json"}, {getenv("CODEX_HOME"), "auth.json"},
+		{home, ".pi/agent/auth.json"}, {getenv("PI_CODING_AGENT_DIR"), "auth.json"},
+		{home, ".claude/.credentials.json"}, {getenv("CLAUDE_CONFIG_DIR"), ".credentials.json"},
+		{home, ".claude.json"}, {home, "Library/Keychains/login.keychain-db"},
+	} {
+		if source.dir == "" {
+			continue
+		}
+		info, err := os.Stat(source.dir + "/" + source.file)
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) || errors.Is(err, syscall.ELOOP) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("can't check sign-in file identity: %w", err)
+		}
+		files = append(files, info)
+	}
+	return files, nil
+}
+
+func Read(path string, getenv func(string) string) (*Plan, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
 	}
-	data, planInfo, err := readRegular(abs)
+	signIns, err := signInFiles(getenv)
+	if err != nil {
+		return nil, &Error{Code: "plan_unreadable", Message: err.Error()}
+	}
+	reader := sourceReader{signIns: signIns}
+	data, planInfo, err := reader.readRegular(abs)
 	if err != nil {
 		return nil, &Error{Code: "plan_unreadable", Message: fmt.Sprintf("can't read the plan %s: %v", path, err)}
 	}
@@ -253,7 +368,7 @@ func Read(path string) (*Plan, error) {
 		}
 	}
 
-	protected := []os.FileInfo{planInfo}
+	protected := append([]os.FileInfo{planInfo}, signIns...)
 	folded := map[string]string{}
 	for _, alias := range slices.Sorted(maps.Keys(*f.Suites)) {
 		entry := (*f.Suites)[alias]
@@ -285,7 +400,7 @@ func Read(path string) (*Plan, error) {
 		var cases []Case
 		var suite Suite
 		if *entry.Format == "evalspan" {
-			source, suiteInfo, err := readRegular(suitePath)
+			source, suiteInfo, err := reader.readRegular(suitePath)
 			if err != nil {
 				return nil, &Error{Code: "case_unreadable", Message: fmt.Sprintf("plan %s: can't read suite %q at %s: %v", path, alias, *entry.File, err)}
 			}
@@ -307,7 +422,7 @@ func Read(path string) (*Plan, error) {
 			var suiteProtected []os.FileInfo
 			var extraDenied []string
 			var err error
-			cases, sources, suiteProtected, extraDenied, err = readPluginEvalsSuite(alias, *entry.File, suitePath, dir)
+			cases, sources, suiteProtected, extraDenied, err = reader.readPluginEvalsSuite(alias, *entry.File, suitePath, dir)
 			if err != nil {
 				var pe *Error
 				if errors.As(err, &pe) {
@@ -341,6 +456,9 @@ func Read(path string) (*Plan, error) {
 
 	privateFiles := privateInfos(p.PrivateFiles)
 	for _, c := range p.Cases {
+		if c.Setup != nil && reader.isSignIn(c.Setup.info) {
+			return fail("case %s: setup script is a sign-in file", c.Ref())
+		}
 		for i := range c.Inputs {
 			if err := c.Inputs[i].protect(protected); err != nil {
 				return fail("case %s: %v", c.Ref(), err)
@@ -352,6 +470,8 @@ func Read(path string) (*Plan, error) {
 		}
 	}
 
+	var defaultSkills []Skill
+	hasDefaultSkills := false
 	if f.Defaults != nil {
 		if f.Defaults.TurnLimit != nil {
 			return fail(`"turnLimit" isn't allowed in "defaults"; set it on each target instead`)
@@ -371,12 +491,25 @@ func Read(path string) (*Plan, error) {
 				return fail(`defaults: %q can't be blank`, check.name)
 			}
 		}
+		if f.Defaults.Skills != nil {
+			var err error
+			defaultSkills, err = resolveSkillsMap(path, dir, "defaults", f.Defaults.Skills, protected, p.PrivateFiles, privateFiles)
+			if err != nil {
+				return nil, err
+			}
+			hasDefaultSkills = true
+		}
 	}
+	foldedTargets := map[string]string{}
 	for _, name := range slices.Sorted(maps.Keys(*f.Targets)) {
 		entry := (*f.Targets)[name]
 		if !ValidName(name) {
 			return fail("target name %q must be letters, digits, hyphens and underscores", name)
 		}
+		if other, ok := foldedTargets[strings.ToLower(name)]; ok {
+			return fail("target names %q and %q differ only in case", other, name)
+		}
+		foldedTargets[strings.ToLower(name)] = name
 		if field := unbuilt(entry); field != "" {
 			return notBuilt(field, fmt.Sprintf(" on target %q", name))
 		}
@@ -384,7 +517,32 @@ func Read(path string) (*Plan, error) {
 		if err != nil {
 			return fail("%v", err)
 		}
+		if entry.Skills != nil {
+			skills, err := resolveSkillsMap(path, dir, fmt.Sprintf("target %q", name), entry.Skills, protected, p.PrivateFiles, privateFiles)
+			if err != nil {
+				return nil, err
+			}
+			target.Skills = skills
+			target.Sources["skills"] = SourceTarget
+		} else if hasDefaultSkills {
+			target.Skills = slices.Clone(defaultSkills)
+			target.Sources["skills"] = SourceDefaults
+		}
 		p.Targets = append(p.Targets, target)
+	}
+	recordSkillPath := func(skills []Skill) {
+		for _, s := range skills {
+			if s.RealPath != "" && !slices.Contains(p.allSkillPaths, s.RealPath) {
+				p.allSkillPaths = append(p.allSkillPaths, s.RealPath)
+			}
+		}
+	}
+	recordSkillPath(defaultSkills)
+	for _, t := range p.Targets {
+		recordSkillPath(t.Skills)
+	}
+	if err := checkSkillInputs(p.Cases, p.allSkillPaths); err != nil {
+		return fail("%v", err)
 	}
 	return p, nil
 }
@@ -503,7 +661,11 @@ func place(cases []Case, destinations *map[string]string) error {
 	return nil
 }
 
-func readRegular(path string) ([]byte, os.FileInfo, error) {
+func (r sourceReader) isSignIn(info os.FileInfo) bool {
+	return slices.ContainsFunc(r.signIns, func(auth os.FileInfo) bool { return os.SameFile(info, auth) })
+}
+
+func (r sourceReader) readRegular(path string) ([]byte, os.FileInfo, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) //nolint:gosec // G304: the plan or suite the maintainer named.
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -518,6 +680,9 @@ func readRegular(path string) ([]byte, os.FileInfo, error) {
 	}
 	if !info.Mode().IsRegular() {
 		return nil, nil, errors.New("not a regular file")
+	}
+	if r.isSignIn(info) {
+		return nil, nil, errors.New("refusing to read a sign-in file")
 	}
 	data, err := io.ReadAll(f)
 	return data, info, err

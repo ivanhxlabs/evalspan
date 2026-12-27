@@ -12,7 +12,7 @@ import (
 
 const Name = "codex-cli"
 
-const AdapterVersion = "0.1.0"
+const AdapterVersion = "0.1.1"
 
 const telemetryResultBytes = 1 << 20
 
@@ -121,7 +121,7 @@ func prelaunch(req harness.Request, stream harness.Stream) ([]string, func() err
 	}
 	stop := func() error {
 		err := r.stop()
-		tr.telemetry, tr.telemetryErr = r.starts, r.err
+		tr.telemetry, tr.invocations, tr.telemetryErr = r.starts, r.invocations, r.err
 		return err
 	}
 	return []string{`otel.exporter={otlp-http={endpoint="` + r.endpoint() + `",protocol="json"}}`}, stop, nil

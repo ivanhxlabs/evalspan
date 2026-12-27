@@ -51,7 +51,7 @@ type Launch struct {
 	Trial        int
 }
 
-type BuiltIn func(ctx context.Context, c plan.Case, folders *trial.Folders) (*PreparedBuiltIn, error)
+type BuiltIn func(ctx context.Context, c plan.Case, folders *trial.Folders, skills []trial.StagedSkill) (*PreparedBuiltIn, error)
 
 type PreparedBuiltIn struct {
 	Spec        harness.Spec
@@ -67,18 +67,19 @@ type PreparedBuiltIn struct {
 var ErrProcessGroupLive = errors.New("processes remain after forced termination")
 
 type request struct {
-	Contract      int      `json:"contract"`
-	Batch         string   `json:"batch"`
-	Case          string   `json:"case"`
-	Trial         int      `json:"trial"`
-	Attempt       int      `json:"attempt"`
-	Prompt        string   `json:"prompt"`
-	Model         string   `json:"model"`
-	Effort        string   `json:"effort,omitempty"`
-	Tools         []string `json:"tools"`
-	Workspace     string   `json:"workspace"`
-	Home          string   `json:"home"`
-	HarnessOutput string   `json:"harnessOutput"`
+	Contract      int                 `json:"contract"`
+	Batch         string              `json:"batch"`
+	Case          string              `json:"case"`
+	Trial         int                 `json:"trial"`
+	Attempt       int                 `json:"attempt"`
+	Prompt        string              `json:"prompt"`
+	Model         string              `json:"model"`
+	Effort        string              `json:"effort,omitempty"`
+	Tools         []string            `json:"tools"`
+	Skills        []trial.StagedSkill `json:"skills,omitempty"`
+	Workspace     string              `json:"workspace"`
+	Home          string              `json:"home"`
+	HarnessOutput string              `json:"harnessOutput"`
 }
 
 type setupRecord struct {
@@ -139,6 +140,11 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	}
 
 	var setupOutput trial.SetupOutput
+	var stagedSkills []trial.StagedSkill
+	skillsSubdir := trial.DefaultSkillsSubdir
+	if l.Target.Adapter == codexcli.Name {
+		skillsSubdir = trial.CodexSkillsSubdir
+	}
 	folders, setupErr := trial.Build(l.Case, o.getenv)
 	if setupErr == nil {
 		defer func() {
@@ -149,7 +155,15 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 				err = errors.Join(err, cleanupErr)
 			}
 		}()
-		setupOutput, setupErr = folders.RunSetup(parent, l.Case.Setup, o.getenv)
+		if len(l.Target.Skills) > 0 {
+			stagedSkills, setupErr = folders.StageSkills(l.Target.Skills, skillsSubdir)
+		}
+		if setupErr == nil {
+			setupOutput, setupErr = folders.RunSetup(parent, l.Case.Setup, o.getenv)
+		}
+		if setupErr == nil && l.BuiltIn != nil && l.Case.Setup != nil {
+			setupErr = folders.VerifyStagedSkills(l.Target.Skills, skillsSubdir)
+		}
 	}
 	var notes []string
 	if l.Case.Setup != nil {
@@ -186,7 +200,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	}()
 	if l.BuiltIn != nil {
 		var prepErr error
-		prep, prepErr = l.BuiltIn(parent, l.Case, folders)
+		prep, prepErr = l.BuiltIn(parent, l.Case, folders, stagedSkills)
 		if err := parent.Err(); err != nil {
 			return t, errors.Join(err, prepErr)
 		}
@@ -198,6 +212,9 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		}
 	}
 	snapshot, snapErr := folders.Snapshot()
+	if snapErr == nil {
+		snapErr = folders.VerifyStagedSkills(l.Target.Skills, skillsSubdir)
+	}
 	if snapErr != nil {
 		cerr := closePrep()
 		if err := parent.Err(); err != nil {
@@ -243,13 +260,13 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		timeout = time.Duration(*l.Case.TimeoutSeconds) * time.Second
 	}
 	if l.BuiltIn != nil {
-		output, _, startErr := o.startEvidence(attempt, l, folders, n)
+		output, _, startErr := o.startEvidence(attempt, l, folders, stagedSkills, n)
 		if startErr != nil {
 			runErr = startErr
 		} else {
 			ctx, cancel := context.WithTimeout(parent, timeout)
 			defer cancel()
-			problems, runErr = o.runBuiltInSubprocess(ctx, attempt, output, l, folders, prep, n, timeout, captured, stderr, &record)
+			problems, runErr = o.runBuiltInSubprocess(ctx, attempt, output, l, folders, stagedSkills, prep, n, timeout, captured, stderr, &record)
 			runErr = errors.Join(runErr, output.Close())
 		}
 		closeErr = closePrep()
@@ -257,7 +274,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 			problems = append(problems, fmt.Sprintf("adapter %q failed: %v", l.Target.Adapter, closeErr))
 		}
 	} else {
-		output, req, err := o.startEvidence(attempt, l, folders, n)
+		output, req, err := o.startEvidence(attempt, l, folders, stagedSkills, n)
 		if err != nil {
 			return t, err
 		}
@@ -431,14 +448,14 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	})
 }
 
-func (o *Owner) startEvidence(attempt *home.Folder, l Launch, folders *trial.Folders, n int) (*os.File, []byte, error) {
+func (o *Owner) startEvidence(attempt *home.Folder, l Launch, folders *trial.Folders, skills []trial.StagedSkill, n int) (*os.File, []byte, error) {
 	output, err := attempt.CreateFile("harness-output")
 	if err != nil {
 		return nil, nil, err
 	}
 	req, err := json.Marshal(request{
 		Contract: adapter.ContractVersion, Batch: o.ID, Case: l.Case.Ref(), Trial: l.Trial, Attempt: n,
-		Prompt: l.Case.Prompt, Model: l.Target.Model, Effort: l.Target.Effort, Tools: []string{}, Workspace: folders.Workspace,
+		Prompt: l.Case.Prompt, Model: l.Target.Model, Effort: l.Target.Effort, Tools: []string{}, Skills: skills, Workspace: folders.Workspace,
 		Home: folders.Home, HarnessOutput: attempt.Path("harness-output"),
 	})
 	if err == nil {
@@ -568,7 +585,7 @@ func readTrace(attempt *home.Folder) (*string, error) {
 	return &s, nil
 }
 
-func (o *Owner) runBuiltInSubprocess(ctx context.Context, attempt *home.Folder, output *os.File, l Launch, folders *trial.Folders, prep *PreparedBuiltIn, n int, timeout time.Duration, captured, stderr *capture.Buffer, record *launchRecord) ([]string, error) {
+func (o *Owner) runBuiltInSubprocess(ctx context.Context, attempt *home.Folder, output *os.File, l Launch, folders *trial.Folders, skills []trial.StagedSkill, prep *PreparedBuiltIn, n int, timeout time.Duration, captured, stderr *capture.Buffer, record *launchRecord) ([]string, error) {
 	contract := adapter.ContractVersion
 	caseRef := l.Case.Ref()
 	trialNum := l.Trial
@@ -607,6 +624,10 @@ func (o *Owner) runBuiltInSubprocess(ctx context.Context, attempt *home.Folder, 
 	if len(prep.Denied) > 0 {
 		denied := slices.Clone(prep.Denied)
 		wire.Denied = &denied
+	}
+	if len(skills) > 0 {
+		staged := slices.Clone(skills)
+		wire.Skills = &staged
 	}
 	stdinBytes, err := json.Marshal(wire)
 	if err != nil {

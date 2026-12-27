@@ -31,6 +31,7 @@ type Spec struct {
 	PrivateTempVar                      string
 	Warning                             string
 	Shell                               *Shell
+	SkillGrant                          string
 	ValidateModel                       func(string) error
 	CheckModel                          func(model string, probe func(...string) ([]byte, error)) error
 	StatusArgs                          func(string) []string
@@ -78,6 +79,7 @@ var allowedEnv = []string{
 
 type Request struct {
 	Prompt              string
+	PromptOmitted       bool
 	Model               string
 	Effort              string
 	Env                 map[string]string
@@ -92,6 +94,7 @@ type Request struct {
 	Extra               []string
 	Denied              []string
 	VerbatimDeniedReads []string
+	Skills              []trial.StagedSkill
 	PrivateTemp         string
 	RealHome            string
 }

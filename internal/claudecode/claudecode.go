@@ -2,6 +2,7 @@ package claudecode
 
 import (
 	"errors"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
@@ -11,7 +12,7 @@ import (
 )
 
 const Name = "claude-code"
-const AdapterVersion = "0.1.1"
+const AdapterVersion = "0.1.2"
 
 var Spec = harness.Spec{
 	Name: Name, AdapterVersion: AdapterVersion, Label: "Claude Code", Binary: "claude",
@@ -21,8 +22,9 @@ var Spec = harness.Spec{
 	Environment: []string{"CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "DISABLE_AUTOUPDATER=1"},
 	StatusArgs:  func(string) []string { return []string{"auth", "status", "--json"} }, ParseStatus: parseStatus,
 	Args: args, NewStream: newTranslator, LaunchCheck: launchCheck, AlsoDenied: sharedTemps,
-	Shell:   &harness.Shell{Grant: "Bash, Read, Grep, Glob, Edit and Write in Claude Code's sandbox", Warning: "Claude Code's sandbox covers shell commands only; its file tools are limited by permission rules instead. Both stop accidents, not attacks."},
-	Warning: "Claude Code tells the model which paths it can't read; whether that changes its behavior wasn't measured.",
+	Shell:      &harness.Shell{Grant: "Bash, Read, Grep, Glob, Edit and Write in Claude Code's sandbox", Warning: "Claude Code's sandbox covers shell commands only; its file tools are limited by permission rules instead. Both stop accidents, not attacks."},
+	SkillGrant: "Bash, Read, Grep, Glob, Edit, Write and Skill in Claude Code's sandbox",
+	Warning:    "Claude Code tells the model which paths it can't read; whether that changes its behavior wasn't measured.",
 }
 
 func signInLinks() []string {
@@ -52,9 +54,49 @@ func parseStatus(_ string, data []byte) (harness.SignIn, error) {
 	return s, nil
 }
 
+func skillPluginDir(skillDir, trialRoot string) string {
+	dir := filepath.Clean(skillDir)
+	parent := filepath.Dir(dir)
+	if filepath.Base(parent) == "skills" {
+		grandparent := filepath.Dir(parent)
+		if trialRoot != "" && parent == filepath.Join(filepath.Clean(trialRoot), "s", "skills") {
+			return grandparent
+		}
+		if trialRoot == "" && grandparent != parent && grandparent != "/" {
+			return grandparent
+		}
+	}
+	return parent
+}
+
+func skillPluginDirs(req harness.Request) []string {
+	root := req.TrialRoot
+	if req.Folders != nil {
+		root = req.Folders.Root
+	}
+	var dirs []string
+	for _, s := range req.Skills {
+		if s.Dir == "" {
+			continue
+		}
+		pluginDir := skillPluginDir(s.Dir, root)
+		if !slices.Contains(dirs, pluginDir) {
+			dirs = append(dirs, pluginDir)
+		}
+	}
+	return dirs
+}
+
 func args(req harness.Request) ([]string, string) {
-	args := []string{"-p", "--output-format", "stream-json", "--verbose", "--model", req.Model, "--tools", strings.Join(slices.Concat(Tools, req.Extra), ","),
+	tools := slices.Concat(Tools, req.Extra)
+	if len(req.Skills) > 0 && !slices.Contains(tools, "Skill") {
+		tools = append(tools, "Skill")
+	}
+	args := []string{"-p", "--output-format", "stream-json", "--verbose", "--model", req.Model, "--tools", strings.Join(tools, ","),
 		"--setting-sources", "", "--strict-mcp-config", "--no-session-persistence", "--permission-mode", "dontAsk", "--settings", settings(req)}
+	for _, dir := range skillPluginDirs(req) {
+		args = append(args, "--plugin-dir", dir)
+	}
 	if req.Effort != "" {
 		args = append(args, "--effort", req.Effort)
 	}

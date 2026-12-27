@@ -37,7 +37,7 @@ type nativeCase struct {
 	Tags            *[]string          `json:"tags"`
 	Files           *[]string          `json:"files"`
 	Setup           *string            `json:"setup"`
-	SkillName       json.RawMessage    `json:"skill_name" built:"no"`
+	SkillName       *string            `json:"skill_name"`
 	AppendSystem    json.RawMessage    `json:"append_system_prompt" built:"no"`
 	AllowedTools    json.RawMessage    `json:"allowed_tools" built:"no"`
 	DisallowedTools json.RawMessage    `json:"disallowed_tools" built:"no"`
@@ -87,6 +87,7 @@ type Case struct {
 	Description        string            `json:"description,omitempty"`
 	ExpectedOutcome    string            `json:"expectedOutcome,omitempty"`
 	Tags               []string          `json:"tags,omitempty"`
+	SkillName          string            `json:"skillName,omitempty"`
 	Prompt             string            `json:"prompt"`
 	PinnedModel        string            `json:"pinnedModel,omitempty"`
 	Runs               int               `json:"runs"`
@@ -96,6 +97,7 @@ type Case struct {
 	TimeoutSeconds     *int              `json:"timeoutSeconds,omitempty"`
 	TimeoutSet         bool              `json:"-"`
 	Plugins            []string          `json:"plugins,omitempty"`
+	PluginInfos        []Plugin          `json:"-"`
 	AllowedTools       *[]string         `json:"allowedTools,omitempty"`
 	DisallowedTools    []string          `json:"disallowedTools,omitempty"`
 	AppendSystemPrompt string            `json:"appendSystemPrompt,omitempty"`
@@ -222,6 +224,12 @@ func readSuite(alias, where, dir string, data []byte) ([]Case, error) {
 		c := Case{Suite: alias, ID: *nc.ID, Prompt: *nc.Prompt, Runs: runs, RunsSet: runsSet, Inputs: []Input{}}
 		if nc.Name != nil {
 			c.Name = *nc.Name
+		}
+		if nc.SkillName != nil {
+			if !validCaseName(*nc.SkillName) {
+				return fail(`%s: "skill_name" must be nonblank`, at)
+			}
+			c.SkillName = *nc.SkillName
 		}
 		if nc.Files != nil {
 			for _, entry := range *nc.Files {
@@ -505,25 +513,7 @@ func jsonName(f reflect.StructField) string {
 }
 
 func within(dir, entry string) (string, error) {
-	if err := check.CheckRelative(entry, false); err != nil {
-		return "", err
-	}
-	full := filepath.Join(dir, filepath.FromSlash(entry))
-	real, err := filepath.EvalSymlinks(full)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return "", fmt.Errorf("%q: %w", entry, os.ErrNotExist)
-		}
-		return "", fmt.Errorf("%q can't be read: %w", entry, err)
-	}
-	realDir, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		return "", err
-	}
-	if rel, err := filepath.Rel(realDir, real); err != nil || !filepath.IsLocal(rel) {
-		return "", fmt.Errorf("%q leaves the suite's folder through a link", entry)
-	}
-	return real, nil
+	return withinFolder(dir, entry, "suite")
 }
 
 func overlaps(a, b string) bool {

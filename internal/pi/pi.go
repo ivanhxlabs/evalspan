@@ -13,7 +13,7 @@ import (
 )
 
 const Name = "pi"
-const AdapterVersion = "0.1.0"
+const AdapterVersion = "0.1.1"
 
 var Spec = harness.Spec{
 	Name: Name, AdapterVersion: AdapterVersion, Label: "Pi", Binary: "pi",
@@ -21,6 +21,7 @@ var Spec = harness.Spec{
 	Links:         []string{".pi/agent/auth.json"},
 	Environment:   []string{"PI_OFFLINE=1", "PI_SKIP_VERSION_CHECK=1", "NODE_USE_ENV_PROXY=1"},
 	Warning:       "Pi has no sandbox and can't deny reads. Undeclared commands can use your sign-in, and a script that reads a protected file without naming it can go unnoticed. Pi may repeat the requested model instead of identifying the model that answered. Prompts with leading whitespace appear in Pi's command line.",
+	SkillGrant:    "read in Pi (no sandbox; required by Pi to offer staged skills)",
 	ValidateModel: validateModel, CheckModel: checkModel, StatusArgs: statusArgs, ParseStatus: parseStatus,
 	Args: args, NewStream: newTranslator,
 }
@@ -37,7 +38,9 @@ func validateModel(model string) error {
 	return nil
 }
 
-var isolated = []string{"--offline", "--no-session", "--no-approve", "--no-skills", "--no-extensions", "--no-context-files", "--no-mcp", "--no-prompt-templates", "--no-themes", "--no-tools"}
+var isolatedBase = []string{"--offline", "--no-session", "--no-approve", "--no-skills", "--no-extensions", "--no-context-files", "--no-mcp", "--no-prompt-templates", "--no-themes"}
+
+var isolated = append(slices.Clone(isolatedBase), "--no-tools")
 
 func checkModel(model string, probe func(...string) ([]byte, error)) error {
 	provider, id, _ := strings.Cut(model, "/")
@@ -66,7 +69,16 @@ func checkModel(model string, probe func(...string) ([]byte, error)) error {
 
 func args(req harness.Request) ([]string, string) {
 	provider, model, _ := strings.Cut(req.Model, "/")
-	args := append([]string{"-p", "--mode", "json", "--provider", provider, "--model", model}, isolated...)
+	args := []string{"-p", "--mode", "json", "--provider", provider, "--model", model}
+	if len(req.Skills) > 0 {
+		args = append(args, isolatedBase...)
+		args = append(args, "--tools", "read")
+		for _, s := range req.Skills {
+			args = append(args, "--skill", s.Dir)
+		}
+	} else {
+		args = append(args, isolated...)
+	}
 	if req.Effort != "" {
 		args = append(args, "--thinking", req.Effort)
 	}

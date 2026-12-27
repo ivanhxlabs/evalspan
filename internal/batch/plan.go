@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -47,7 +48,20 @@ type savedTarget struct {
 	Model     string                 `json:"model"`
 	Effort    string                 `json:"effort" added:"122"`
 	TurnLimit *string                `json:"turnLimit,omitempty" added:"132" nullable:"no"`
+	Skills    []savedSkill           `json:"skills,omitempty" added:"133"`
 	Sources   map[string]plan.Source `json:"sources" added:"131"`
+}
+
+type savedSkill struct {
+	Name            string   `json:"name"`
+	FrontmatterName string   `json:"frontmatterName,omitempty"`
+	Path            string   `json:"path"`
+	RealPath        string   `json:"realPath"`
+	Use             string   `json:"use,omitempty"`
+	Included        []string `json:"included"`
+	LeftOut         []string `json:"leftOut"`
+	SHA256          string   `json:"sha256"`
+	PinnedSHA256    string   `json:"pinnedSha256,omitempty"`
 }
 
 type savedInput struct {
@@ -72,6 +86,7 @@ type savedCase struct {
 	Description        string          `json:"description,omitempty" added:"132"`
 	ExpectedOutcome    string          `json:"expectedOutcome,omitempty" added:"132"`
 	Tags               []string        `json:"tags,omitempty" added:"132"`
+	SkillName          string          `json:"skillName,omitempty" added:"133"`
 	Prompt             string          `json:"prompt"`
 	PinnedModel        string          `json:"pinnedModel,omitempty" added:"132"`
 	Runs               int             `json:"runs"`
@@ -133,6 +148,45 @@ func readSavedPlan(folder *home.Folder) (*savedPlan, error) {
 	for _, target := range saved.Targets {
 		if target.TurnLimit != nil && *target.TurnLimit != "use-time-limit" {
 			return nil, fmt.Errorf("saved plan target %q has invalid turnLimit", target.Name)
+		}
+		seenSkills := make(map[string]bool, len(target.Skills))
+		for _, skill := range target.Skills {
+			if !plan.ValidName(skill.Name) || !plan.IsValidSHA256(skill.SHA256) || strings.ContainsRune(skill.FrontmatterName, 0) {
+				return nil, fmt.Errorf("saved plan target %q has invalid skill %q", target.Name, skill.Name)
+			}
+			foldedSkill := strings.ToLower(skill.Name)
+			if seenSkills[foldedSkill] {
+				return nil, fmt.Errorf("saved plan target %q has duplicate skill %q", target.Name, skill.Name)
+			}
+			seenSkills[foldedSkill] = true
+			if skill.Use != "" && skill.Use != "discovery" && skill.Use != "explicit" {
+				return nil, fmt.Errorf("saved plan target %q skill %q has invalid use %q", target.Name, skill.Name, skill.Use)
+			}
+			if strings.TrimSpace(skill.Path) == "" || strings.ContainsRune(skill.Path, 0) || filepath.IsAbs(skill.Path) {
+				return nil, fmt.Errorf("saved plan target %q skill %q has invalid path", target.Name, skill.Name)
+			}
+			if !filepath.IsAbs(skill.RealPath) || strings.ContainsRune(skill.RealPath, 0) {
+				return nil, fmt.Errorf("saved plan target %q skill %q has invalid realPath", target.Name, skill.Name)
+			}
+			if err := plan.ValidateSkillFiles(skill.Included); err != nil {
+				return nil, fmt.Errorf("saved plan target %q skill %q included files: %w", target.Name, skill.Name, err)
+			}
+			seenExact := make(map[string]bool, len(skill.Included)+len(skill.LeftOut))
+			for _, rel := range skill.Included {
+				seenExact[rel] = true
+			}
+			for _, rel := range skill.LeftOut {
+				if err := check.CheckRelative(rel, false); err != nil {
+					return nil, fmt.Errorf("saved plan target %q skill %q has invalid leftOut file %q", target.Name, skill.Name, rel)
+				}
+				if seenExact[rel] {
+					return nil, fmt.Errorf("saved plan target %q skill %q has duplicate leftOut file %q", target.Name, skill.Name, rel)
+				}
+				seenExact[rel] = true
+			}
+			if skill.PinnedSHA256 != "" && (!plan.IsValidSHA256(skill.PinnedSHA256) || skill.PinnedSHA256 != skill.SHA256) {
+				return nil, fmt.Errorf("saved plan target %q skill %q has invalid pinnedSha256", target.Name, skill.Name)
+			}
 		}
 	}
 	if len(saved.Cases) == 0 {

@@ -75,7 +75,7 @@ type pluginPromptFrontmatter struct {
 	Env                *map[string]string `json:"env"`
 }
 
-func readPluginEvalsSuite(alias, relFile, suitePath, planDir string) ([]Case, []SuiteSource, []os.FileInfo, []string, error) {
+func (r sourceReader) readPluginEvalsSuite(alias, relFile, suitePath, planDir string) ([]Case, []SuiteSource, []os.FileInfo, []string, error) {
 	info, err := os.Stat(suitePath)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -103,7 +103,7 @@ func readPluginEvalsSuite(alias, relFile, suitePath, planDir string) ([]Case, []
 		return nil, nil, nil, nil, err
 	}
 	if isCase {
-		c, sources, protected, extraDenied, err := readPluginEvalsCase(alias, relFile, suitePath, "")
+		c, sources, protected, extraDenied, err := r.readPluginEvalsCase(alias, relFile, suitePath, "")
 		if err != nil {
 			return nil, nil, nil, nil, err
 		}
@@ -127,7 +127,7 @@ func readPluginEvalsSuite(alias, relFile, suitePath, planDir string) ([]Case, []
 	for _, relDir := range caseDirs {
 		dir := filepath.Join(suitePath, filepath.FromSlash(relDir))
 		where := path.Join(filepath.ToSlash(relFile), relDir)
-		c, sources, protected, _, err := readPluginEvalsCase(alias, where, dir, relDir)
+		c, sources, protected, _, err := r.readPluginEvalsCase(alias, where, dir, relDir)
 		if err != nil {
 			return nil, nil, nil, nil, err
 		}
@@ -296,7 +296,7 @@ func isSameOrAncestor(dir, target string) bool {
 	return err == nil && (rel == "." || filepath.IsLocal(rel))
 }
 
-func readPluginEvalsCase(alias, where, caseDir, sourcePrefix string) (Case, []SuiteSource, []os.FileInfo, []string, error) {
+func (r sourceReader) readPluginEvalsCase(alias, where, caseDir, sourcePrefix string) (Case, []SuiteSource, []os.FileInfo, []string, error) {
 	fail := func(format string, args ...any) (Case, []SuiteSource, []os.FileInfo, []string, error) {
 		return Case{}, nil, nil, nil, &Error{Code: "case_invalid", Message: where + ": " + fmt.Sprintf(format, args...)}
 	}
@@ -321,7 +321,7 @@ func readPluginEvalsCase(alias, where, caseDir, sourcePrefix string) (Case, []Su
 			}
 			return nil, &Error{Code: code, Message: fmt.Sprintf("%s: %v", where, err)}
 		}
-		data, info, err := readRegular(resolved)
+		data, info, err := r.readRegular(resolved)
 		if err != nil {
 			return nil, &Error{Code: "case_unreadable", Message: fmt.Sprintf("%s: can't read %s: %v", where, rel, err)}
 		}
@@ -561,6 +561,14 @@ func readPluginEvalsCase(alias, where, caseDir, sourcePrefix string) (Case, []Su
 		return fail(`%s needs at least one check in "graders"`, at)
 	}
 
+	var pluginInfos []Plugin
+	for _, entry := range plugins {
+		pl, err := r.inspectPlugin(caseDir, entry)
+		if err != nil {
+			return fail("%s: %v", at, err)
+		}
+		pluginInfos = append(pluginInfos, pl)
+	}
 	c := Case{
 		Suite:              alias,
 		Key:                effectiveName,
@@ -577,6 +585,7 @@ func readPluginEvalsCase(alias, where, caseDir, sourcePrefix string) (Case, []Su
 		TimeoutSeconds:     &timeoutVal,
 		TimeoutSet:         timeoutSet,
 		Plugins:            plugins,
+		PluginInfos:        pluginInfos,
 		AllowedTools:       allowedTools,
 		DisallowedTools:    disallowedTools,
 		AppendSystemPrompt: appendSystem,
@@ -598,9 +607,6 @@ func collectCaseBlockers(c Case) []CaseBlocker {
 	var blockers []CaseBlocker
 	add := func(field, reason string) {
 		blockers = append(blockers, CaseBlocker{Field: field, Reason: reason})
-	}
-	if len(c.Plugins) > 0 {
-		add("plugins", `case field "plugins" isn't applied in this EvalSpan yet`)
 	}
 	if c.AllowedTools != nil {
 		add("allowed_tools", `case field "allowed_tools" isn't applied in this EvalSpan yet`)
@@ -737,7 +743,17 @@ func validateCaseMetadata(schemaVersion, name *string, requireName bool, runs *i
 	if err := checkNonBlankList(tags, "tags"); err != nil {
 		return err
 	}
-	return checkNonBlankList(plugins, "plugins")
+	if err := checkNonBlankList(plugins, "plugins"); err != nil {
+		return err
+	}
+	if plugins != nil {
+		for _, p := range *plugins {
+			if filepath.IsAbs(p) {
+				return fmt.Errorf(`"plugins" path %q must be relative to the case`, p)
+			}
+		}
+	}
+	return nil
 }
 
 func validateExecutionFields(prefix string, model *string, maxTurns, timeoutSeconds *int, allowedTools, disallowedTools *[]string, env *map[string]string) error {

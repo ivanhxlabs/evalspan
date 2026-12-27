@@ -38,24 +38,51 @@ type previewData struct {
 const maxPreviewPairings = 100_000
 
 type previewBlocker struct {
-	Case   string `json:"case"`
+	Case   string `json:"case,omitempty"`
 	Target string `json:"target,omitempty"`
+	Skill  string `json:"skill,omitempty"`
 	Field  string `json:"field"`
 	Reason string `json:"reason"`
 }
 
+type previewPlugin struct {
+	Entry          string   `json:"entry"`
+	Name           string   `json:"name"`
+	Path           string   `json:"path,omitempty"`
+	Missing        bool     `json:"missing,omitempty"`
+	IncludedSkills []string `json:"includedSkills"`
+	LeftOutSkills  []string `json:"leftOutSkills"`
+	LeftOutAgents  []string `json:"leftOutAgents"`
+	Loaded         bool     `json:"loaded"`
+}
+
 type previewPairing struct {
-	Target          string `json:"target"`
-	Case            string `json:"case"`
-	Trials          int    `json:"trials"`
-	Model           string `json:"model,omitempty"`
-	PinnedModel     string `json:"pinnedModel,omitempty"`
-	PinnedModelNote string `json:"pinnedModelNote,omitempty"`
+	Target          string          `json:"target"`
+	Case            string          `json:"case"`
+	Trials          int             `json:"trials"`
+	Model           string          `json:"model,omitempty"`
+	PinnedModel     string          `json:"pinnedModel,omitempty"`
+	PinnedModelNote string          `json:"pinnedModelNote,omitempty"`
+	Plugins         []previewPlugin `json:"plugins,omitempty"`
+}
+
+type previewSkill struct {
+	Name            string   `json:"name"`
+	FrontmatterName string   `json:"frontmatterName,omitempty"`
+	Path            string   `json:"path"`
+	RealPath        string   `json:"realPath"`
+	Use             string   `json:"use,omitempty"`
+	Included        []string `json:"included"`
+	LeftOut         []string `json:"leftOut"`
+	SHA256          string   `json:"sha256"`
+	PinnedSHA256    string   `json:"pinnedSha256,omitempty"`
+	Blocked         bool     `json:"blocked,omitempty"`
 }
 
 type previewCase struct {
 	Case               string             `json:"case"`
 	Name               string             `json:"name,omitempty"`
+	SkillName          string             `json:"skillName,omitempty"`
 	Prompt             string             `json:"prompt"`
 	PinnedModel        string             `json:"pinnedModel,omitempty"`
 	Trials             int                `json:"trials"`
@@ -97,6 +124,7 @@ type previewTarget struct {
 	Model              string                 `json:"model"`
 	Effort             string                 `json:"effort,omitempty"`
 	TurnLimit          string                 `json:"turnLimit,omitempty"`
+	Skills             []previewSkill         `json:"skills,omitempty"`
 	Sources            map[string]plan.Source `json:"sources"`
 	Harness            *adapter.Version       `json:"harness"`
 	Program            string                 `json:"program"`
@@ -104,7 +132,7 @@ type previewTarget struct {
 	Warning            string                 `json:"warning,omitempty"`
 	Denies             bool                   `json:"deniesReads"`
 	CompatibilityCheck compat.PreviewStatus   `json:"compatibilityCheck"`
-	shell              *harness.Shell
+	ToolsGranted       string                 `json:"toolsGranted"`
 }
 
 type previewLaunches struct {
@@ -139,11 +167,11 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 		return nil, usageError("invalid_arguments", "usage: %s", usage)
 	}
 	path := c.args[0]
-	p, err := plan.Read(path)
+	p, err := plan.Read(path, c.env.Getenv)
 	if err != nil {
 		return nil, planError(err)
 	}
-	if err := p.Select(c.cases, c.targets); err != nil {
+	if err := p.Select(c.cases, c.targets, c.skills); err != nil {
 		return nil, planError(err)
 	}
 	if len(p.Cases) > maxPreviewPairings/len(p.Targets) {
@@ -207,6 +235,28 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 	}
 	for _, t := range p.Targets {
 		target := previewTarget{Name: t.Name, Adapter: t.Adapter, Model: t.Model, Effort: t.Effort, TurnLimit: t.TurnLimit, Sources: maps.Clone(t.Sources)}
+		for _, sk := range t.Skills {
+			target.Skills = append(target.Skills, previewSkill{
+				Name:            sk.Name,
+				FrontmatterName: sk.FrontmatterName,
+				Path:            sk.Path,
+				RealPath:        sk.RealPath,
+				Use:             sk.Use,
+				Included:        slices.Clone(sk.Included),
+				LeftOut:         slices.Clone(sk.LeftOut),
+				SHA256:          sk.SHA256,
+				PinnedSHA256:    sk.PinnedSHA256,
+				Blocked:         sk.BlockedReason != "",
+			})
+			if sk.BlockedReason != "" {
+				preview.Blockers = append(preview.Blockers, previewBlocker{
+					Target: t.Name,
+					Skill:  sk.Name,
+					Field:  "files",
+					Reason: sk.BlockedReason,
+				})
+			}
+		}
 		if spec, ok := builtIn(t.Adapter); ok {
 			if e := checkBuiltInTarget(t, spec); e != nil {
 				return nil, e
@@ -257,7 +307,11 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 			hVersion := desc.Harness
 			target.Harness = &hVersion
 			target.Program = installed.Program
-			target.shell = spec.Shell
+			if len(t.Skills) > 0 && spec.SkillGrant != "" {
+				target.ToolsGranted = spec.SkillGrant
+			} else if spec.Shell != nil {
+				target.ToolsGranted = spec.Shell.Grant
+			}
 			target.Warning = spec.Warning
 			if spec.Shell != nil {
 				target.Warning = strings.TrimSpace(spec.Shell.Warning + " " + spec.Warning)
@@ -322,6 +376,7 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 		previewed := previewCase{
 			Case:               cs.Ref(),
 			Name:               cs.Name,
+			SkillName:          cs.SkillName,
 			Prompt:             cs.Prompt,
 			PinnedModel:        cs.PinnedModel,
 			Trials:             p.TrialsFor(cs),
@@ -365,7 +420,8 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 	preview.Pairings = make([]previewPairing, 0, len(p.Cases)*len(p.Targets))
 	for _, t := range p.Targets {
 		_, isBuiltInTarget := prep.builtIn[t.Name]
-		for _, cs := range preview.Cases {
+		for i, cs := range preview.Cases {
+			rawCase := p.Cases[i]
 			pair := previewPairing{
 				Target: t.Name,
 				Case:   cs.Case,
@@ -376,6 +432,31 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 				pair.PinnedModel = cs.PinnedModel
 				if cs.PinnedModel != t.Model {
 					pair.PinnedModelNote = batch.PinnedModelDifferentNote
+				}
+			}
+			for _, pl := range rawCase.PluginInfos {
+				inc, leftSkills, leftAgents := pl.MatchTarget(t.Skills)
+				pair.Plugins = append(pair.Plugins, previewPlugin{
+					Entry:          pl.Entry,
+					Name:           pl.Name,
+					Path:           pl.Path,
+					Missing:        pl.Missing,
+					IncludedSkills: inc,
+					LeftOutSkills:  leftSkills,
+					LeftOutAgents:  leftAgents,
+					Loaded:         false,
+				})
+				if len(inc) == 0 {
+					reason := fmt.Sprintf("target %q lists no skill from plugin %q (%s); EvalSpan never loads plugins directly", t.Name, pl.Name, pl.Entry)
+					if pl.Missing {
+						reason = fmt.Sprintf("plugin %q wasn't found and target %q lists no skill from it; EvalSpan never loads plugins directly", pl.Entry, t.Name)
+					}
+					preview.Blockers = append(preview.Blockers, previewBlocker{
+						Case:   cs.Case,
+						Target: t.Name,
+						Field:  "plugins",
+						Reason: reason,
+					})
 				}
 			}
 			if cs.MaxTurns != nil && t.TurnLimit == "" {
@@ -467,18 +548,34 @@ func harnessError(t plan.Target, spec harness.Spec, err error) *Error {
 	return e
 }
 
+func blockerLabel(b previewBlocker, escape func(string) string) string {
+	switch {
+	case b.Case != "" && b.Target != "":
+		return "case " + escape(b.Case) + " on target " + escape(b.Target)
+	case b.Case != "":
+		return "case " + escape(b.Case)
+	case b.Target != "" && b.Skill != "":
+		return fmt.Sprintf("skill %q on target %s", escape(b.Skill), escape(b.Target))
+	case b.Skill != "":
+		return fmt.Sprintf("skill %q", escape(b.Skill))
+	default:
+		return "target " + escape(b.Target)
+	}
+}
+
 func blockedError(blockers []previewBlocker) *Error {
+	code := "launch_blocked"
 	parts := make([]string, 0, len(blockers))
 	for _, b := range blockers {
-		label := "case " + b.Case
-		if b.Target != "" {
-			label += " on target " + b.Target
+		if b.Case != "" {
+			code = "case_blocked"
 		}
+		label := blockerLabel(b, func(s string) string { return s })
 		parts = append(parts, fmt.Sprintf("%s is blocked by %q (%s)", label, b.Field, b.Reason))
 	}
 	return &Error{
 		Exit:    exitRefused,
-		Code:    "case_blocked",
+		Code:    code,
 		Message: "launch blocked: " + strings.Join(parts, "; "),
 		Details: map[string]any{"blockers": blockers},
 	}
@@ -497,7 +594,7 @@ func planError(err error) *Error {
 }
 
 func previewCommand(c commandContext) int {
-	pr, e := prepare(c, "evalspan preview PLAN [--case SUITE:ID]... [--target NAME]...")
+	pr, e := prepare(c, "evalspan preview PLAN [--case SUITE:ID]... [--target NAME]... [--skill NAME]...")
 	if e != nil {
 		return c.fail(e)
 	}
@@ -510,7 +607,7 @@ func previewCommand(c commandContext) int {
 }
 
 func runCommand(c commandContext) int {
-	pr, e := prepare(c, "evalspan run PLAN [--case SUITE:ID]... [--target NAME]...")
+	pr, e := prepare(c, "evalspan run PLAN [--case SUITE:ID]... [--target NAME]... [--skill NAME]...")
 	if e != nil {
 		return c.fail(e)
 	}
@@ -587,9 +684,9 @@ func runCommand(c commandContext) int {
 }
 
 func prepareBuiltIn(h *harness.Harness, t plan.Target, confirmed harness.SignIn, deniedPaths []string) batch.BuiltIn {
-	return func(ctx context.Context, cs plan.Case, folders *trial.Folders) (*batch.PreparedBuiltIn, error) {
+	return func(ctx context.Context, cs plan.Case, folders *trial.Folders, skills []trial.StagedSkill) (*batch.PreparedBuiltIn, error) {
 		session, err := h.Prepare(ctx, harness.Request{Prompt: cs.Prompt, Model: t.Model, Effort: t.Effort, Env: cs.Env,
-			Folders: folders, Denied: deniedPaths})
+			Folders: folders, Denied: deniedPaths, Skills: skills})
 		if err != nil {
 			if p, ok := errors.AsType[*harness.Problem](err); ok {
 				if p.Code == harness.LiveGroupErrorCode {
@@ -703,13 +800,31 @@ func formatPreview(p previewData) string {
 		}
 		if len(t.Sources) > 0 {
 			var parts []string
-			for _, field := range []string{"adapter", "model", "effort"} {
+			for _, field := range []string{"adapter", "model", "effort", "skills"} {
 				if src, ok := t.Sources[field]; ok {
 					parts = append(parts, fmt.Sprintf("%s (%s)", field, src))
 				}
 			}
 			if len(parts) > 0 {
 				fmt.Fprintf(&b, "  sources: %s\n", strings.Join(parts, ", "))
+			}
+		}
+		for _, sk := range t.Skills {
+			meta := sk.Path
+			if sk.Use != "" {
+				meta += ", use " + sk.Use
+			}
+			fmt.Fprintf(&b, "  skill %s (%s)\n", terminalText(sk.Name), terminalText(meta))
+			if sk.PinnedSHA256 != "" {
+				fmt.Fprintf(&b, "    sha256: %s (matches pin)\n", sk.SHA256)
+			} else {
+				fmt.Fprintf(&b, "    sha256: %s\n", sk.SHA256)
+			}
+			fmt.Fprintf(&b, "    files included: %s\n", terminalText(strings.Join(sk.Included, ", ")))
+			if len(sk.LeftOut) > 0 {
+				fmt.Fprintf(&b, "    files left out: %s\n", terminalText(strings.Join(sk.LeftOut, ", ")))
+			} else {
+				b.WriteString("    files left out: none\n")
 			}
 		}
 		fmt.Fprintf(&b, "  harness: %s %s\n", terminalText(t.Harness.Name), terminalText(t.Harness.Version))
@@ -740,6 +855,9 @@ func formatPreview(p previewData) string {
 			source = "from " + string(cs.TrialsSource)
 		}
 		fmt.Fprintf(&b, "Case %s, %d trial(s) per target (%s)\n", terminalText(title), cs.Trials, source)
+		if cs.SkillName != "" {
+			fmt.Fprintf(&b, "  skill: %s\n", terminalText(cs.SkillName))
+		}
 		fmt.Fprintf(&b, "  prompt: %s\n", terminalText(cs.Prompt))
 		if cs.PinnedModel != "" {
 			fmt.Fprintf(&b, "  pinned model: %s\n", terminalText(cs.PinnedModel))
@@ -805,29 +923,33 @@ func formatPreview(p previewData) string {
 			} else {
 				fmt.Fprintf(&b, "  %s on %s: %d trial(s)\n", terminalText(pair.Case), terminalText(pair.Target), pair.Trials)
 			}
+			for _, pl := range pair.Plugins {
+				fmt.Fprintf(&b, "    plugin %s (%s, never loaded): included skills: %s; left-out skills: %s; left-out agents: %s\n",
+					terminalText(pl.Name), terminalText(pl.Entry),
+					terminalText(orNone(pl.IncludedSkills)),
+					terminalText(orNone(pl.LeftOutSkills)),
+					terminalText(orNone(pl.LeftOutAgents)))
+			}
 		}
 	}
 	if len(p.Blockers) > 0 {
 		b.WriteString("\nBlockers:\n")
 		for _, blk := range p.Blockers {
-			if blk.Target != "" {
-				fmt.Fprintf(&b, "  %s on %s: %s (%s)\n", terminalText(blk.Case), terminalText(blk.Target), terminalText(blk.Field), terminalText(blk.Reason))
-			} else {
-				fmt.Fprintf(&b, "  %s: %s (%s)\n", terminalText(blk.Case), terminalText(blk.Field), terminalText(blk.Reason))
-			}
+			fmt.Fprintf(&b, "  %s: %s (%s)\n", blockerLabel(blk, terminalText), terminalText(blk.Field), terminalText(blk.Reason))
 		}
 	}
 	fmt.Fprintf(&b, "\nLaunches: %d trial(s), %d judge vote(s), %d in total\n", p.Launches.Trials, p.Launches.Judge, p.Launches.Total)
 	var grantDescriptions []string
 	shellTargets := map[string][]string{}
 	for _, target := range p.Targets {
-		if target.shell == nil {
+		grant := target.ToolsGranted
+		if grant == "" {
 			continue
 		}
-		if _, seen := shellTargets[target.shell.Grant]; !seen {
-			grantDescriptions = append(grantDescriptions, target.shell.Grant)
+		if _, seen := shellTargets[grant]; !seen {
+			grantDescriptions = append(grantDescriptions, grant)
 		}
-		shellTargets[target.shell.Grant] = append(shellTargets[target.shell.Grant], terminalText(target.Name))
+		shellTargets[grant] = append(shellTargets[grant], terminalText(target.Name))
 	}
 	if len(grantDescriptions) == 0 {
 		b.WriteString("Tools granted: none\n")
