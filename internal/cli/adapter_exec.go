@@ -152,6 +152,7 @@ func adapterExecTranslate(spec harness.Spec, env Env) int {
 	}
 	req := harness.Request{
 		Prompt:              prompt,
+		PromptOmitted:       wire.Prompt == nil,
 		Effort:              effort,
 		VerbatimDeniedReads: deniedReads,
 		Skills:              skills,

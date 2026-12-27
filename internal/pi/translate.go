@@ -35,16 +35,16 @@ type translator struct {
 }
 
 type message struct {
-	Role                  string            `json:"role"`
-	Provider              string            `json:"provider"`
-	Model                 string            `json:"model"`
-	ResponseModel         string            `json:"responseModel"`
-	ThinkingLevel         string            `json:"thinkingLevel"`
-	ProviderThinkingLevel string            `json:"providerThinkingLevel"`
-	StopReason            string            `json:"stopReason"`
-	Content               json.RawMessage   `json:"content"`
-	Sections              map[string]string `json:"sections"`
-	Usage                 *messageUsage     `json:"usage"`
+	Role                  string                     `json:"role"`
+	Provider              string                     `json:"provider"`
+	Model                 string                     `json:"model"`
+	ResponseModel         string                     `json:"responseModel"`
+	ThinkingLevel         string                     `json:"thinkingLevel"`
+	ProviderThinkingLevel string                     `json:"providerThinkingLevel"`
+	StopReason            string                     `json:"stopReason"`
+	Content               json.RawMessage            `json:"content"`
+	Sections              map[string]json.RawMessage `json:"sections"`
+	Usage                 *messageUsage              `json:"usage"`
 }
 
 func (m message) reportedModel() string {
@@ -301,8 +301,12 @@ func (t *translator) observeSkillContext(m message) error {
 		if t.sawSkillsSection || m.Sections == nil {
 			return nil
 		}
-		sec, ok := m.Sections["skills"]
-		if !ok || !strings.Contains(sec, "<available_skills>") {
+		rawSec, ok := m.Sections["skills"]
+		if !ok {
+			return nil
+		}
+		var sec string
+		if err := json.Unmarshal(rawSec, &sec); err != nil || !strings.Contains(sec, "<available_skills>") {
 			return nil
 		}
 		t.sawSkillsSection = true
@@ -329,6 +333,10 @@ func (t *translator) observeSkillContext(m message) error {
 func (t *translator) matchesKnownSkill(name, location string) bool {
 	if len(t.stagedSkills) > 0 {
 		for _, s := range t.stagedSkills {
+			nameMatches := name == s.Name || (s.FrontmatterName != "" && name == s.FrontmatterName)
+			if !nameMatches {
+				continue
+			}
 			want := filepath.Join(s.Dir, "SKILL.md")
 			if sameSkillLocation(location, want) {
 				return true
@@ -395,8 +403,38 @@ type piInvokedSkill struct {
 	name, location string
 }
 
+func parsePiSkillExpansion(text string) (piInvokedSkill, bool) {
+	rest, found := strings.CutPrefix(text, `<skill name="`)
+	if !found {
+		return piInvokedSkill{}, false
+	}
+	name, rest, found := strings.Cut(rest, `" location="`)
+	if !found || strings.TrimSpace(name) == "" {
+		return piInvokedSkill{}, false
+	}
+	location, rest, found := strings.Cut(rest, "\">\nReferences are relative to ")
+	if !found || strings.TrimSpace(location) == "" {
+		return piInvokedSkill{}, false
+	}
+	if !strings.Contains(rest, "\n</skill>") {
+		return piInvokedSkill{}, false
+	}
+	return piInvokedSkill{name: name, location: location}, true
+}
+
 func parsePiPromptInvokedSkills(content json.RawMessage) ([]piInvokedSkill, error) {
-	if len(content) == 0 || string(content) == "null" {
+	trimmed := strings.TrimSpace(string(content))
+	if trimmed == "" || trimmed == "null" {
+		return nil, nil
+	}
+	if strings.HasPrefix(trimmed, `"`) {
+		var text string
+		if err := json.Unmarshal(content, &text); err != nil {
+			return nil, errors.New("invalid Pi user message content")
+		}
+		if sk, ok := parsePiSkillExpansion(text); ok {
+			return []piInvokedSkill{sk}, nil
+		}
 		return nil, nil
 	}
 	var parts []struct {
@@ -411,23 +449,9 @@ func parsePiPromptInvokedSkills(content json.RawMessage) ([]piInvokedSkill, erro
 		if p.Type != "text" || p.Text == nil {
 			continue
 		}
-		text := *p.Text
-		rest, found := strings.CutPrefix(text, `<skill name="`)
-		if !found {
-			continue
+		if sk, ok := parsePiSkillExpansion(*p.Text); ok {
+			out = append(out, sk)
 		}
-		name, rest, found := strings.Cut(rest, `" location="`)
-		if !found || strings.TrimSpace(name) == "" {
-			continue
-		}
-		location, rest, found := strings.Cut(rest, "\">\nReferences are relative to ")
-		if !found || strings.TrimSpace(location) == "" {
-			continue
-		}
-		if !strings.Contains(rest, "\n</skill>") {
-			continue
-		}
-		out = append(out, piInvokedSkill{name: name, location: location})
 	}
 	return out, nil
 }

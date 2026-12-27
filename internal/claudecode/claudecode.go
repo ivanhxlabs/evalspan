@@ -12,7 +12,7 @@ import (
 )
 
 const Name = "claude-code"
-const AdapterVersion = "0.1.1"
+const AdapterVersion = "0.1.2"
 
 var Spec = harness.Spec{
 	Name: Name, AdapterVersion: AdapterVersion, Label: "Claude Code", Binary: "claude",
@@ -54,17 +54,32 @@ func parseStatus(_ string, data []byte) (harness.SignIn, error) {
 	return s, nil
 }
 
+func skillPluginDir(skillDir, trialRoot string) string {
+	dir := filepath.Clean(skillDir)
+	parent := filepath.Dir(dir)
+	if filepath.Base(parent) == "skills" {
+		grandparent := filepath.Dir(parent)
+		if trialRoot != "" && parent == filepath.Join(filepath.Clean(trialRoot), "s", "skills") {
+			return grandparent
+		}
+		if trialRoot == "" && grandparent != parent && grandparent != "/" {
+			return grandparent
+		}
+	}
+	return parent
+}
+
 func skillPluginDirs(req harness.Request) []string {
+	root := req.TrialRoot
+	if req.Folders != nil {
+		root = req.Folders.Root
+	}
 	var dirs []string
 	for _, s := range req.Skills {
 		if s.Dir == "" {
 			continue
 		}
-		parent := filepath.Dir(s.Dir)
-		pluginDir := parent
-		if filepath.Base(parent) == "skills" && req.TrialRoot != "" && parent == filepath.Join(req.TrialRoot, "s", "skills") {
-			pluginDir = filepath.Dir(parent)
-		}
+		pluginDir := skillPluginDir(s.Dir, root)
 		if !slices.Contains(dirs, pluginDir) {
 			dirs = append(dirs, pluginDir)
 		}

@@ -13,7 +13,7 @@ import (
 )
 
 const Name = "pi"
-const AdapterVersion = "0.1.0"
+const AdapterVersion = "0.1.1"
 
 var Spec = harness.Spec{
 	Name: Name, AdapterVersion: AdapterVersion, Label: "Pi", Binary: "pi",

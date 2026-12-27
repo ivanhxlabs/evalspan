@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
+	"syscall"
 
 	"github.com/ivanhxlabs/evalspan/internal/fileio"
 	"github.com/ivanhxlabs/evalspan/internal/plan"
@@ -112,6 +114,17 @@ func (f *Folders) VerifyStagedSkills(skills []plan.Skill, subdir string) error {
 			return err
 		}
 	}
+	if subdir == CodexSkillsSubdir {
+		agentsRoot, err := f.home.OpenRoot(".agents")
+		if err != nil {
+			return fmt.Errorf("verify staged skills parent: %w", err)
+		}
+		agentsPath := filepath.Join(f.Home, ".agents")
+		parentErr := verifyOnlyEntries(agentsPath, agentsRoot, []string{"skills"}, "staged skills parent")
+		if err := errors.Join(parentErr, agentsRoot.Close()); err != nil {
+			return err
+		}
+	}
 	baseRoot, err := f.root.OpenRoot(subdir)
 	if err != nil {
 		return fmt.Errorf("verify staged skills: %w", err)
@@ -167,13 +180,26 @@ func verifyOneStagedSkill(skillPath string, skillRoot *os.Root, expected plan.Sk
 	if err := fileio.VerifyDirectory(skillPath, skillRoot); err != nil {
 		return fmt.Errorf("staged skill %q: %w", expected.Name, err)
 	}
+	allowedDirs := map[string]bool{".": true}
+	for _, rel := range expected.Included {
+		parts := strings.Split(rel, "/")
+		for i := 1; i < len(parts); i++ {
+			allowedDirs[strings.Join(parts[:i], "/")] = true
+		}
+	}
 	var found []plan.SkillFile
 	var foundRels []string
 	err := fs.WalkDir(skillRoot.FS(), ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if p == "." || d.IsDir() {
+		if p == "." {
+			return nil
+		}
+		if d.IsDir() {
+			if !allowedDirs[p] {
+				return fmt.Errorf("staged skill %q holds unexpected folder %q", expected.Name, p)
+			}
 			return nil
 		}
 		if !d.Type().IsRegular() {
@@ -187,6 +213,9 @@ func verifyOneStagedSkill(skillPath string, skillRoot *os.Root, expected plan.Sk
 		info, err := file.Stat()
 		if err != nil {
 			return err
+		}
+		if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Nlink != 1 {
+			return fmt.Errorf("staged skill %q file %q must have exactly one hard link", expected.Name, p)
 		}
 		data, err := io.ReadAll(io.LimitReader(file, fileio.MaxWorkspaceFileSize+1))
 		if err != nil {

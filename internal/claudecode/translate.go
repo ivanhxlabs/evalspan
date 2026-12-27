@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"slices"
 	"strings"
 	"unicode"
@@ -21,6 +22,7 @@ type translator struct {
 	out            io.Writer
 	harnessVersion string
 	prompt         string
+	promptOmitted  bool
 	effort         string
 	deniedReads    []string
 	stagedSkills   []trial.StagedSkill
@@ -187,6 +189,7 @@ func newTranslator(harnessVersion string, req harness.Request, out io.Writer) ha
 		out:            out,
 		harnessVersion: harnessVersion,
 		prompt:         req.Prompt,
+		promptOmitted:  req.PromptOmitted,
 		effort:         req.Effort,
 		deniedReads:    denied,
 		stagedSkills:   slices.Clone(req.Skills),
@@ -477,8 +480,12 @@ func (t *translator) sendSettings() {
 	}
 	if value := t.init["invokedSkills"]; value != nil && string(value) != "null" {
 		s["invokedSkills"] = value
-	} else if invoked, ok := detectPromptInvokedSkills(t.prompt, t.init["skills"], t.stagedSkills); ok {
-		s["invokedSkills"] = invoked
+	} else if !t.promptOmitted {
+		if invoked, ok := detectPromptInvokedSkills(t.prompt, t.init["skills"], t.stagedSkills); ok {
+			s["invokedSkills"] = invoked
+		} else {
+			missing = append(missing, "invokedSkills")
+		}
 	} else {
 		missing = append(missing, "invokedSkills")
 	}
@@ -522,27 +529,24 @@ func detectPromptInvokedSkills(prompt string, rawInitSkills json.RawMessage, sta
 		return []string{}, true
 	}
 	for _, sk := range staged {
-		names := []string{sk.Name}
-		if sk.FrontmatterName != "" && sk.FrontmatterName != sk.Name {
-			names = append(names, sk.FrontmatterName)
+		canonical := sk.FrontmatterName
+		if canonical == "" {
+			canonical = sk.Name
+		}
+		pluginName := ""
+		if sk.Dir != "" {
+			pluginName = filepath.Base(skillPluginDir(sk.Dir, ""))
 		}
 		var offered []string
 		for _, entry := range initSkills {
-			for _, n := range names {
-				if entry == n || strings.HasSuffix(entry, ":"+n) {
-					offered = append(offered, entry)
-					break
-				}
+			if entry == canonical || entry == "s:"+canonical || (pluginName != "" && entry == pluginName+":"+canonical) {
+				offered = append(offered, entry)
 			}
 		}
 		if len(offered) == 0 {
 			continue
 		}
-		if slices.Contains(names, cmd) || slices.Contains(offered, cmd) {
-			canonical := sk.FrontmatterName
-			if canonical == "" {
-				canonical = sk.Name
-			}
+		if cmd == canonical || slices.Contains(offered, cmd) {
 			return []string{canonical}, true
 		}
 	}

@@ -12,7 +12,7 @@ import (
 
 const Name = "codex-cli"
 
-const AdapterVersion = "0.1.0"
+const AdapterVersion = "0.1.1"
 
 const telemetryResultBytes = 1 << 20
 

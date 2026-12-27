@@ -162,15 +162,19 @@ func readSavedPlan(folder *home.Folder) (*savedPlan, error) {
 			if skill.Use != "" && skill.Use != "discovery" && skill.Use != "explicit" {
 				return nil, fmt.Errorf("saved plan target %q skill %q has invalid use %q", target.Name, skill.Name, skill.Use)
 			}
-			if strings.TrimSpace(skill.Path) == "" || strings.ContainsRune(skill.Path, 0) {
+			if strings.TrimSpace(skill.Path) == "" || strings.ContainsRune(skill.Path, 0) || filepath.IsAbs(skill.Path) {
 				return nil, fmt.Errorf("saved plan target %q skill %q has invalid path", target.Name, skill.Name)
 			}
 			if !filepath.IsAbs(skill.RealPath) || strings.ContainsRune(skill.RealPath, 0) {
 				return nil, fmt.Errorf("saved plan target %q skill %q has invalid realPath", target.Name, skill.Name)
 			}
 			seenFiles := make(map[string]bool, len(skill.Included))
+			seenExact := make(map[string]bool, len(skill.Included))
 			hasEntry := false
 			for _, rel := range skill.Included {
+				if strings.ContainsAny(rel, "*?[]") {
+					return nil, fmt.Errorf("saved plan target %q skill %q has invalid included file %q", target.Name, skill.Name, rel)
+				}
 				if err := check.CheckRelative(rel, false); err != nil {
 					return nil, fmt.Errorf("saved plan target %q skill %q has invalid included file %q", target.Name, skill.Name, rel)
 				}
@@ -179,6 +183,7 @@ func readSavedPlan(folder *home.Folder) (*savedPlan, error) {
 					return nil, fmt.Errorf("saved plan target %q skill %q has duplicate included file %q", target.Name, skill.Name, rel)
 				}
 				seenFiles[low] = true
+				seenExact[rel] = true
 				if rel == "SKILL.md" {
 					hasEntry = true
 				}
@@ -186,10 +191,15 @@ func readSavedPlan(folder *home.Folder) (*savedPlan, error) {
 			if !hasEntry {
 				return nil, fmt.Errorf("saved plan target %q skill %q is missing SKILL.md in included files", target.Name, skill.Name)
 			}
+			seenLeftOut := make(map[string]bool, len(skill.LeftOut))
 			for _, rel := range skill.LeftOut {
 				if err := check.CheckRelative(rel, false); err != nil {
 					return nil, fmt.Errorf("saved plan target %q skill %q has invalid leftOut file %q", target.Name, skill.Name, rel)
 				}
+				if seenExact[rel] || seenLeftOut[rel] {
+					return nil, fmt.Errorf("saved plan target %q skill %q has duplicate leftOut file %q", target.Name, skill.Name, rel)
+				}
+				seenLeftOut[rel] = true
 			}
 			if skill.PinnedSHA256 != "" && (!plan.IsValidSHA256(skill.PinnedSHA256) || skill.PinnedSHA256 != skill.SHA256) {
 				return nil, fmt.Errorf("saved plan target %q skill %q has invalid pinnedSha256", target.Name, skill.Name)

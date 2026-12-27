@@ -1473,3 +1473,398 @@ esac
 		}
 	})
 }
+
+func TestSkillBlastRadiusFixes(t *testing.T) {
+	t.Parallel()
+
+	t.Run("claude launchCheck and direct adapter-exec pass matching plugin dir", func(t *testing.T) {
+		s := newSandbox(t)
+		bin := filepath.Join(s.dir, "bin")
+		argvLog := filepath.Join(s.dir, "claude-argv.log")
+		s.env["TMPDIR"] = neutralTemp(t)
+		s.env["PATH"] = bin + ":/usr/bin:/bin"
+		s.writeHome(".claude/cred.json", "cred")
+		s.writeFile("bin/claude", `#!/bin/sh
+case "$1" in
+--version) echo "2.1.356 (Claude Code)"; exit 0 ;;
+auth) echo '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"pro","apiProvider":"firstParty"}'; exit 0 ;;
+esac
+kind="trial"
+if [ -n "${ANTHROPIC_BASE_URL:-}" ]; then
+  kind="launch-check"
+fi
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "--plugin-dir" ]; then
+    printf '%s %s\n' "$kind" "$a" >> '`+argvLog+`'
+  fi
+  prev="$a"
+done
+if [ "$kind" = "launch-check" ]; then
+  exit 1
+fi
+echo '{"type":"system","subtype":"init","tools":["Bash","Skill"],"skills":["s:alpha"],"permissionMode":"dontAsk"}'
+echo '{"type":"assistant","message":{"id":"m1","model":"claude-veloria-1","content":[{"type":"text","text":"Port Amsel"}]}}'
+echo '{"type":"result","is_error":false,"result":"Port Amsel","terminal_reason":"completed","usage":{"input_tokens":1,"output_tokens":1}}'
+`, 0o700)
+		writeSampleSkill(s, "skills/alpha")
+		suiteFile := s.writeSuite("evals/geo.json", oneCaseSuite)
+		planPath := s.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "`+suiteFile+`"}},
+  "targets": {"cc": {"adapter": "claude-code", "model": "claude-veloria-1", "skills": {"alpha": {"path": "skills/alpha", "files": []}}}}
+}`)
+		runRes := s.runAnswering("y\n", "--json", "1", "run", planPath)
+		if runRes.exit != 3 {
+			t.Fatalf("expected launch-check failure exit 3, got %d\n%s\n%s", runRes.exit, runRes.stdout, runRes.stderr)
+		}
+
+		trialRoot := filepath.Join(s.dir, "direct-trial")
+		skillDir := filepath.Join(trialRoot, "s", "skills", "alpha")
+		wsDir := filepath.Join(trialRoot, "work")
+		homeDir := filepath.Join(trialRoot, "home")
+		s.writeFile("direct-trial/s/skills/alpha/SKILL.md", "---\nname: alpha\n---\nBody.\n", 0o600)
+		for _, dir := range []string{wsDir, homeDir} {
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		hout := filepath.Join(s.dir, "direct-harness-out")
+		wire := map[string]any{
+			"contract":      1,
+			"batch":         "b-20261227-000000-00000000",
+			"case":          "geo:1",
+			"trial":         1,
+			"attempt":       1,
+			"prompt":        "hi",
+			"model":         "claude-veloria-1",
+			"tools":         []string{},
+			"workspace":     wsDir,
+			"home":          homeDir,
+			"harnessOutput": hout,
+			"skills":        []map[string]any{{"name": "alpha", "path": skillDir, "files": []string{"SKILL.md"}, "sha256": strings.Repeat("a", 64)}},
+		}
+		directRes := s.runWithStdin(asJSON(wire), "adapter-exec", "claude-code", "run")
+		if directRes.exit != 0 {
+			t.Fatalf("direct adapter-exec: exit %d\n%s\n%s", directRes.exit, directRes.stdout, directRes.stderr)
+		}
+
+		badWire := maps.Clone(wire)
+		badWire["skills"] = []map[string]any{{"name": "alpha", "path": skillDir + "/", "files": []string{"SKILL.md"}, "sha256": strings.Repeat("a", 64)}}
+		badRes := s.runWithStdin(asJSON(badWire), "adapter-exec", "claude-code", "run")
+		if badRes.exit != 2 {
+			t.Fatalf("trailing slash skill dir: exit %d, want 2\n%s", badRes.exit, badRes.stderr)
+		}
+
+		logged, err := os.ReadFile(argvLog)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.TrimSpace(string(logged)), "\n")
+		if len(lines) != 2 {
+			t.Fatalf("expected 2 --plugin-dir log lines, got %d:\n%s", len(lines), string(logged))
+		}
+		if !strings.HasPrefix(lines[0], "launch-check ") || !strings.HasSuffix(lines[0], "/s") || strings.HasSuffix(lines[0], "/s/skills") {
+			t.Errorf("launch-check received wrong --plugin-dir: %q", lines[0])
+		}
+		wantDirect := "trial " + filepath.Join(trialRoot, "s")
+		if lines[1] != wantDirect {
+			t.Errorf("direct adapter-exec received %q, want %q", lines[1], wantDirect)
+		}
+	})
+
+	t.Run("skill filter stays monotonic when combined with case or target", func(t *testing.T) {
+		s := newSandbox(t)
+		replay := s.newReplayAdapter("replay", nil, "", 0)
+		replay.register("replay")
+		writeSampleSkill(s, "skills/alpha")
+		suiteFile := s.writeSuite("evals/mixed.json", `{
+  "version": 1,
+  "evals": [
+    {"id": 1, "skill_name": "alpha", "prompt": "Tagged", "checks": [{"name": "ok", "type": "regex", "pattern": "ok"}]},
+    {"id": 2, "prompt": "Untagged", "checks": [{"name": "ok", "type": "regex", "pattern": "ok"}]}
+  ]
+}`)
+		planPath := s.writePlan("mixed.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "`+suiteFile+`"}},
+  "targets": {
+    "with-alpha": {"adapter": "replay", "model": "replay-model-1", "skills": {"alpha": {"path": "skills/alpha", "files": []}}},
+    "no-skills": {"adapter": "replay", "model": "replay-model-1", "skills": {}}
+  }
+}`)
+		env, res := s.runJSON("preview", "--skill", "alpha", planPath)
+		if res.exit != 0 {
+			t.Fatalf("--skill alpha: exit %d\n%s", res.exit, res.stderr)
+		}
+		var prev struct {
+			Pairings []struct {
+				Case   string `json:"case"`
+				Target string `json:"target"`
+			} `json:"pairings"`
+		}
+		decodeData(t, env, &prev)
+		if len(prev.Pairings) != 1 || prev.Pairings[0].Case != "geo:1" || prev.Pairings[0].Target != "with-alpha" {
+			t.Fatalf("--skill alpha pairings = %+v", prev.Pairings)
+		}
+
+		for _, args := range [][]string{
+			{"preview", "--skill", "alpha", "--case", "geo:2", planPath},
+			{"preview", "--skill", "alpha", "--target", "no-skills", planPath},
+		} {
+			envErr, resErr := s.runJSON(args...)
+			if resErr.exit != 2 || envErr.Error == nil || envErr.Error.Code != "selection_empty" {
+				t.Errorf("%v: exit=%d err=%+v, want exit 2 selection_empty", args, resErr.exit, envErr.Error)
+			}
+		}
+
+		if _, resOK := s.runJSON("preview", "--skill", "alpha", "--case", "geo:1", "--target", "with-alpha", planPath); resOK.exit != 0 {
+			t.Fatalf("matching combination failed: exit %d\n%s", resOK.exit, resOK.stderr)
+		}
+	})
+
+	t.Run("case-colliding targets and skill subfolder prefixes fail at preview", func(t *testing.T) {
+		s := newSandbox(t)
+		replay := s.newReplayAdapter("replay", nil, "", 0)
+		replay.setRun(answerEvents("The capital of Veloria is Port Amsel."), "ok", 0)
+		replay.register("replay")
+		s.writeFile("skills/sub/SKILL.md", "---\nname: sub\n---\nBody.\n", 0o600)
+		s.writeFile("skills/sub/Refs/a.md", "a\n", 0o600)
+		s.writeFile("skills/sub/Refs/b.md", "b\n", 0o600)
+		suiteFile := s.writeSuite("evals/geo.json", oneCaseSuite)
+
+		badTargets := s.writePlan("bad-targets.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "`+suiteFile+`"}},
+  "targets": {
+    "Alpha": {"adapter": "replay", "model": "replay-model-1", "skills": {"sub": {"path": "skills/sub", "files": []}}},
+    "alpha": {"adapter": "replay", "model": "replay-model-1", "skills": {"sub": {"path": "skills/sub", "files": []}}}
+  }
+}`)
+		if env, res := s.runJSON("preview", badTargets); res.exit != 2 || env.Error == nil || env.Error.Code != "plan_invalid" {
+			t.Fatalf("case-colliding targets: exit=%d err=%+v", res.exit, env.Error)
+		}
+
+		badSubdirs := s.writePlan("bad-subdirs.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "`+suiteFile+`"}},
+  "targets": {"t": {"adapter": "replay", "model": "replay-model-1", "skills": {"sub": {"path": "skills/sub", "files": ["Refs/a.md", "refs/b.md"]}}}}
+}`)
+		if env, res := s.runJSON("preview", badSubdirs); res.exit != 2 || env.Error == nil || env.Error.Code != "plan_invalid" {
+			t.Fatalf("case-colliding skill subdirs: exit=%d err=%+v", res.exit, env.Error)
+		}
+
+		goodPlan := s.writePlan("good-subdirs.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "`+suiteFile+`"}},
+  "targets": {"t": {"adapter": "replay", "model": "replay-model-1", "skills": {"sub": {"path": "skills/sub", "files": ["Refs/a.md", "Refs/b.md"]}}}}
+}`)
+		if res := s.runAnswering("y\n", "--json", "1", "run", goodPlan); res.exit != 0 {
+			t.Fatalf("exact-cased subdirs control failed: exit %d\n%s\n%s", res.exit, res.stdout, res.stderr)
+		}
+	})
+
+	t.Run("claude and pi translate strict invokedSkills and string user content controls", func(t *testing.T) {
+		s := newSandbox(t)
+		validPin := strings.Repeat("a", 64)
+		skillDir := filepath.Join(s.dir, "s", "skills", "alpha")
+		s.writeFile("s/skills/alpha/SKILL.md", "---\nname: beta\n---\nBody.\n", 0o600)
+
+		ccRaw := s.writeFile("cc-beta.jsonl", strings.Join([]string{
+			`{"type":"system","subtype":"init","tools":["Skill"],"skills":["s:beta"],"permissionMode":"dontAsk"}`,
+			`{"type":"assistant","message":{"id":"m1","model":"claude-veloria-1","content":[{"type":"text","text":"Port Amsel"}]}}`,
+			`{"type":"result","is_error":false,"result":"Port Amsel","terminal_reason":"completed","usage":{"input_tokens":1,"output_tokens":1}}`,
+		}, "\n")+"\n", 0o600)
+		skillsPayload := []map[string]any{{"name": "alpha", "frontmatterName": "beta", "path": skillDir, "files": []string{"SKILL.md"}, "sha256": validPin}}
+
+		resKey := s.runWithStdin(asJSON(map[string]any{"contract": 1, "harnessVersion": "2.1.356", "harnessOutput": ccRaw, "prompt": "/alpha hi", "skills": skillsPayload}), "adapter-exec", "claude-code", "translate")
+		if resKey.exit != 0 || !strings.Contains(resKey.stdout, `"invokedSkills":[]`) {
+			t.Fatalf("claude /alpha should not match frontmatter beta:\n%s", resKey.stdout)
+		}
+		resFM := s.runWithStdin(asJSON(map[string]any{"contract": 1, "harnessVersion": "2.1.356", "harnessOutput": ccRaw, "prompt": "/beta hi", "skills": skillsPayload}), "adapter-exec", "claude-code", "translate")
+		if resFM.exit != 0 || !strings.Contains(resFM.stdout, `"invokedSkills":["beta"]`) {
+			t.Fatalf("claude /beta control failed:\n%s", resFM.stdout)
+		}
+		resNoPrompt := s.runWithStdin(asJSON(map[string]any{"contract": 1, "harnessVersion": "2.1.356", "harnessOutput": ccRaw, "skills": skillsPayload}), "adapter-exec", "claude-code", "translate")
+		if resNoPrompt.exit != 0 || strings.Contains(resNoPrompt.stdout, `"invokedSkills":[`) || !strings.Contains(resNoPrompt.stdout, `"invokedSkills"`) {
+			t.Fatalf("claude translate without prompt should keep invokedSkills in missing:\n%s", resNoPrompt.stdout)
+		}
+
+		ccOtherPlug := s.writeFile("cc-other.jsonl", strings.Join([]string{
+			`{"type":"system","subtype":"init","tools":["Skill"],"skills":["other:beta"],"permissionMode":"dontAsk"}`,
+			`{"type":"assistant","message":{"id":"m1","model":"claude-veloria-1","content":[{"type":"text","text":"Port Amsel"}]}}`,
+			`{"type":"result","is_error":false,"result":"Port Amsel","terminal_reason":"completed","usage":{"input_tokens":1,"output_tokens":1}}`,
+		}, "\n")+"\n", 0o600)
+		resOther := s.runWithStdin(asJSON(map[string]any{"contract": 1, "harnessVersion": "2.1.356", "harnessOutput": ccOtherPlug, "prompt": "/beta hi", "skills": skillsPayload}), "adapter-exec", "claude-code", "translate")
+		if resOther.exit != 0 || !strings.Contains(resOther.stdout, `"invokedSkills":[]`) {
+			t.Fatalf("claude other-plugin namespace should not match staged skill:\n%s", resOther.stdout)
+		}
+
+		piStringUser := s.writeFile("pi-str-user.jsonl", strings.Join([]string{
+			`{"type":"message_end","message":{"role":"system","sections":{"extra":{"nested":1}}}}`,
+			`{"type":"message_end","message":{"role":"user","content":"What is the capital?"}}`,
+			`{"type":"message_end","message":{"role":"assistant","provider":"openai","model":"gpt-6.2-sol","stopReason":"stop","content":[{"type":"text","text":"Port Amsel"}],"usage":{"input":1,"output":1,"cost":{"total":0,"totalFromProvider":true}}}}`,
+			`{"type":"agent_end","messages":[{"role":"assistant","provider":"openai","model":"gpt-6.2-sol","stopReason":"stop","content":[{"type":"text","text":"Port Amsel"}],"usage":{"input":1,"output":1,"cost":{"total":0,"totalFromProvider":true}}}]}`,
+			`{"type":"agent_settled","aborted":false}`,
+		}, "\n")+"\n", 0o600)
+		resPiStr := s.runWithStdin(asJSON(map[string]any{"contract": 1, "harnessVersion": "1.12.0", "harnessOutput": piStringUser}), "adapter-exec", "pi", "translate")
+		if resPiStr.exit != 0 || !strings.Contains(resPiStr.stdout, `"status":"completed"`) {
+			t.Fatalf("pi string user content should succeed:\n%s%s", resPiStr.stdout, resPiStr.stderr)
+		}
+
+		piBadUser := s.writeFile("pi-bad-user.jsonl", strings.Join([]string{
+			`{"type":"message_end","message":{"role":"user","content":123}}`,
+			`{"type":"message_end","message":{"role":"assistant","provider":"openai","model":"gpt-6.2-sol","stopReason":"stop","content":[{"type":"text","text":"Port Amsel"}],"usage":{"input":1,"output":1,"cost":{"total":0,"totalFromProvider":true}}}}`,
+			`{"type":"agent_end","messages":[{"role":"assistant","provider":"openai","model":"gpt-6.2-sol","stopReason":"stop","content":[{"type":"text","text":"Port Amsel"}],"usage":{"input":1,"output":1,"cost":{"total":0,"totalFromProvider":true}}}]}`,
+			`{"type":"agent_settled","aborted":false}`,
+		}, "\n")+"\n", 0o600)
+		resPiBad := s.runWithStdin(asJSON(map[string]any{"contract": 1, "harnessVersion": "1.12.0", "harnessOutput": piBadUser}), "adapter-exec", "pi", "translate")
+		if !strings.Contains(resPiBad.stdout, `"status":"failed"`) {
+			t.Fatalf("pi numeric user content should fail:\n%s", resPiBad.stdout)
+		}
+
+		piSpoofName := s.writeFile("pi-spoof-name.jsonl", strings.Join([]string{
+			`{"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"<skill name=\"spoof\" location=\"` + filepath.ToSlash(filepath.Join(skillDir, "SKILL.md")) + `\">\nReferences are relative to ` + filepath.ToSlash(skillDir) + `.\n\nbody\n</skill>\n\nhi"}]}}`,
+			`{"type":"message_end","message":{"role":"assistant","provider":"openai","model":"gpt-6.2-sol","stopReason":"stop","content":[{"type":"text","text":"Port Amsel"}],"usage":{"input":1,"output":1,"cost":{"total":0,"totalFromProvider":true}}}}`,
+			`{"type":"agent_end","messages":[{"role":"assistant","provider":"openai","model":"gpt-6.2-sol","stopReason":"stop","content":[{"type":"text","text":"Port Amsel"}],"usage":{"input":1,"output":1,"cost":{"total":0,"totalFromProvider":true}}}]}`,
+			`{"type":"agent_settled","aborted":false}`,
+		}, "\n")+"\n", 0o600)
+		resPiSpoof := s.runWithStdin(asJSON(map[string]any{"contract": 1, "harnessVersion": "1.12.0", "harnessOutput": piSpoofName, "skills": skillsPayload}), "adapter-exec", "pi", "translate")
+		if resPiSpoof.exit != 0 || !strings.Contains(resPiSpoof.stdout, `"invokedSkills":[]`) {
+			t.Fatalf("pi accepted mismatched skill name at staged location:\n%s", resPiSpoof.stdout)
+		}
+
+		piGoodName := s.writeFile("pi-good-name.jsonl", strings.ReplaceAll(strings.Join([]string{
+			`{"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"<skill name=\"beta\" location=\"` + filepath.ToSlash(filepath.Join(skillDir, "SKILL.md")) + `\">\nReferences are relative to ` + filepath.ToSlash(skillDir) + `.\n\nbody\n</skill>\n\nhi"}]}}`,
+			`{"type":"message_end","message":{"role":"assistant","provider":"openai","model":"gpt-6.2-sol","stopReason":"stop","content":[{"type":"text","text":"Port Amsel"}],"usage":{"input":1,"output":1,"cost":{"total":0,"totalFromProvider":true}}}}`,
+			`{"type":"agent_end","messages":[{"role":"assistant","provider":"openai","model":"gpt-6.2-sol","stopReason":"stop","content":[{"type":"text","text":"Port Amsel"}],"usage":{"input":1,"output":1,"cost":{"total":0,"totalFromProvider":true}}}]}`,
+			`{"type":"agent_settled","aborted":false}`,
+		}, "\n")+"\n", "", ""), 0o600)
+		resPiGood := s.runWithStdin(asJSON(map[string]any{"contract": 1, "harnessVersion": "1.12.0", "harnessOutput": piGoodName, "skills": skillsPayload}), "adapter-exec", "pi", "translate")
+		if resPiGood.exit != 0 || !strings.Contains(resPiGood.stdout, `"invokedSkills":["beta"]`) {
+			t.Fatalf("pi matching frontmatter name control failed:\n%s", resPiGood.stdout)
+		}
+	})
+
+	t.Run("codex read-back rejects symlinked agents parent, empty subdir, and hardlink", func(t *testing.T) {
+		s := newSandbox(t)
+		bin := filepath.Join(s.dir, "bin")
+		launches := filepath.Join(s.dir, "codex-launches.log")
+		s.env["TMPDIR"] = neutralTemp(t)
+		s.env["PATH"] = bin + ":/usr/bin:/bin"
+		s.writeHome(".codex/auth.json", `{}`)
+		s.writeFile("bin/codex", `#!/bin/sh
+case "$1" in
+--version) echo "codex-cli 0.177.4"; exit 0 ;;
+login) echo "Logged in using ChatGPT" >&2; exit 0 ;;
+esac
+echo launched >> '`+launches+`'
+echo '{"type":"thread.started","thread_id":"t1"}'
+echo '{"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"The capital of Veloria is Port Amsel."}}'
+echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
+`, 0o700)
+		writeSampleSkill(s, "skills/alpha")
+
+		for _, tc := range []struct {
+			name   string
+			script string
+		}{
+			{"relative symlink agents", "#!/bin/sh\nmv \"$HOME/.agents\" \"$PWD/hijacked\"\nln -s ../work/hijacked \"$HOME/.agents\"\n"},
+			{"empty injected subdir", "#!/bin/sh\nmkdir \"$HOME/.agents/skills/alpha/injected\"\n"},
+			{"hard-linked skill file", "#!/bin/sh\nln \"$HOME/.agents/skills/alpha/SKILL.md\" \"$PWD/linked.md\"\n"},
+		} {
+			scriptRel := "cx-" + strings.ReplaceAll(tc.name, " ", "-") + ".sh"
+			s.writeFile("evals/"+scriptRel, tc.script, 0o700)
+			suiteFile := s.writeSuite("evals/"+scriptRel+".json", `{
+  "version": 1,
+  "evals": [{"id": 1, "prompt": "Hi", "setup": "`+scriptRel+`", "checks": [{"name": "ok", "type": "regex", "pattern": "Port Amsel"}]}]
+}`)
+			planPath := s.writePlan("plan-"+scriptRel+".json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "`+suiteFile+`"}},
+  "targets": {"cx": {"adapter": "codex-cli", "model": "gpt-6.2-sol", "skills": {"alpha": {"path": "skills/alpha", "files": []}}}}
+}`)
+			res := s.runAnswering("y\n", "--json", "1", "run", planPath)
+			if res.exit != 3 {
+				t.Fatalf("%s: exit %d, want 3\n%s\n%s", tc.name, res.exit, res.stdout, res.stderr)
+			}
+			r := decodeResult(t, res.stdout)
+			if len(r.Evaluations) != 1 || len(r.Evaluations[0].Trials) != 1 || r.Evaluations[0].Trials[0].Status != "setup error" {
+				t.Fatalf("%s: unexpected result: %+v", tc.name, r)
+			}
+		}
+		if _, err := os.Stat(launches); !os.IsNotExist(err) {
+			t.Fatalf("tampered codex trials launched codex")
+		}
+
+		s.writeFile("evals/cx-clean.sh", "#!/bin/sh\ntrue\n", 0o700)
+		cleanSuite := s.writeSuite("evals/cx-clean.json", `{
+  "version": 1,
+  "evals": [{"id": 1, "prompt": "Hi", "setup": "cx-clean.sh", "checks": [{"name": "ok", "type": "regex", "pattern": "Port Amsel"}]}]
+}`)
+		cleanPlan := s.writePlan("plan-cx-clean.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "`+cleanSuite+`"}},
+  "targets": {"cx": {"adapter": "codex-cli", "model": "gpt-6.2-sol", "skills": {"alpha": {"path": "skills/alpha", "files": []}}}}
+}`)
+		cleanRes := s.runAnswering("y\n", "--json", "1", "run", cleanPlan)
+		if cleanRes.exit != 0 {
+			t.Fatalf("clean codex control failed: exit %d\n%s\n%s", cleanRes.exit, cleanRes.stdout, cleanRes.stderr)
+		}
+		if _, err := os.Stat(launches); err != nil {
+			t.Fatalf("clean codex control did not launch codex: %v", err)
+		}
+	})
+
+	t.Run("built-in adapter versions bumped and wire skills require SKILL.md", func(t *testing.T) {
+		s := newSandbox(t)
+		bin := filepath.Join(s.dir, "bin")
+		s.env["PATH"] = bin + ":/usr/bin:/bin"
+		s.writeFile("bin/claude", "#!/bin/sh\necho '2.1.356 (Claude Code)'\n", 0o700)
+		s.writeFile("bin/pi", "#!/bin/sh\necho '1.12.0'\n", 0o700)
+		s.writeFile("bin/codex", "#!/bin/sh\necho 'codex-cli 0.177.4'\n", 0o700)
+		for adapterName, wantVer := range map[string]string{
+			"claude-code": "0.1.2",
+			"pi":          "0.1.1",
+			"codex-cli":   "0.1.1",
+		} {
+			res := s.run("adapter-exec", adapterName, "describe")
+			if res.exit != 0 {
+				t.Fatalf("%s describe: exit %d %s", adapterName, res.exit, res.stderr)
+			}
+			var desc struct {
+				Adapter struct {
+					Version string `json:"version"`
+				} `json:"adapter"`
+			}
+			if err := json.Unmarshal([]byte(res.stdout), &desc); err != nil {
+				t.Fatalf("%s decode: %v", adapterName, err)
+			}
+			if desc.Adapter.Version != wantVer {
+				t.Errorf("%s adapter version = %q, want %q", adapterName, desc.Adapter.Version, wantVer)
+			}
+		}
+
+		raw := s.writeFile("dummy.jsonl", "", 0o600)
+		validPin := strings.Repeat("a", 64)
+		skillDir := filepath.Join(s.dir, "staged", "alpha")
+		for _, tc := range []struct {
+			name  string
+			files []string
+		}{
+			{"missing SKILL.md", []string{"notes.md"}},
+			{"glob pattern", []string{"SKILL.md", "refs/*.md"}},
+		} {
+			req := map[string]any{
+				"contract":       1,
+				"harnessVersion": "2.1.356",
+				"harnessOutput":  raw,
+				"skills":         []map[string]any{{"name": "alpha", "path": skillDir, "files": tc.files, "sha256": validPin}},
+			}
+			res := s.runWithStdin(asJSON(req), "adapter-exec", "claude-code", "translate")
+			if res.exit != 2 {
+				t.Errorf("%s: exit %d, want 2 (%s)", tc.name, res.exit, res.stderr)
+			}
+		}
+	})
+}

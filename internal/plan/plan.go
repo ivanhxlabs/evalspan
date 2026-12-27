@@ -166,6 +166,20 @@ func (p *Plan) TimeoutSource(c Case) Source {
 }
 
 func (p *Plan) Select(cases, targets, skills []string) error {
+	hasTargetSkills := false
+	for _, t := range p.Targets {
+		if len(t.Skills) > 0 {
+			hasTargetSkills = true
+			break
+		}
+	}
+	hasCaseSkills := false
+	for _, c := range p.Cases {
+		if c.SkillName != "" || len(c.PluginInfos) > 0 {
+			hasCaseSkills = true
+			break
+		}
+	}
 	if len(cases) > 0 {
 		var selected []Case
 		for _, c := range p.Cases {
@@ -185,20 +199,6 @@ func (p *Plan) Select(cases, targets, skills []string) error {
 		p.Targets = selected
 	}
 	if len(skills) > 0 {
-		hasTargetSkills := false
-		for _, t := range p.Targets {
-			if len(t.Skills) > 0 {
-				hasTargetSkills = true
-				break
-			}
-		}
-		hasCaseSkills := false
-		for _, c := range p.Cases {
-			if c.SkillName != "" || len(c.PluginInfos) > 0 {
-				hasCaseSkills = true
-				break
-			}
-		}
 		if !hasTargetSkills && !hasCaseSkills {
 			p.Cases = nil
 			p.Targets = nil
@@ -466,11 +466,16 @@ func Read(path string) (*Plan, error) {
 			hasDefaultSkills = true
 		}
 	}
+	foldedTargets := map[string]string{}
 	for _, name := range slices.Sorted(maps.Keys(*f.Targets)) {
 		entry := (*f.Targets)[name]
 		if !ValidName(name) {
 			return fail("target name %q must be letters, digits, hyphens and underscores", name)
 		}
+		if other, ok := foldedTargets[strings.ToLower(name)]; ok {
+			return fail("target names %q and %q differ only in case", other, name)
+		}
+		foldedTargets[strings.ToLower(name)] = name
 		if field := unbuilt(entry); field != "" {
 			return notBuilt(field, fmt.Sprintf(" on target %q", name))
 		}

@@ -184,6 +184,7 @@ func resolveSkill(planPath, planDir, where, name string, entry skillEntry, prote
 	filesSet := entry.Files != nil
 	if filesSet {
 		seenFolded := map[string]string{strings.ToLower(skillEntryPoint): skillEntryPoint}
+		seenDirs := map[string]string{}
 		for _, item := range *entry.Files {
 			if strings.ContainsAny(item, "*?[]") {
 				return fail(`patterns aren't allowed in "files" (%q); list each file explicitly`, item)
@@ -197,6 +198,21 @@ func resolveSkill(planPath, planDir, where, name string, entry skillEntry, prote
 			low := strings.ToLower(item)
 			if other, ok := seenFolded[low]; ok {
 				return fail(`"files" lists %q and %q, which collide`, other, item)
+			}
+			if other, ok := seenDirs[low]; ok {
+				return fail(`"files" lists %q and folder %q, which collide`, item, other)
+			}
+			parts := strings.Split(item, "/")
+			for i := 1; i < len(parts); i++ {
+				prefix := strings.Join(parts[:i], "/")
+				prefixLow := strings.ToLower(prefix)
+				if other, ok := seenFolded[prefixLow]; ok {
+					return fail(`"files" lists %q and folder %q, which collide`, other, prefix)
+				}
+				if other, ok := seenDirs[prefixLow]; ok && other != prefix {
+					return fail(`"files" uses folders %q and %q, which differ only in case`, other, prefix)
+				}
+				seenDirs[prefixLow] = prefix
 			}
 			seenFolded[low] = item
 			listed = append(listed, item)
@@ -331,6 +347,8 @@ func listLeftOutSkillFiles(realDir string, included []string) ([]string, error) 
 	for _, rel := range included {
 		incSet[rel] = true
 	}
+	onDiskExact := map[string]bool{}
+	onDiskFolded := map[string]string{}
 	leftOut := []string{}
 	err := filepath.WalkDir(realDir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -344,6 +362,11 @@ func listLeftOutSkillFiles(realDir string, included []string) ([]string, error) 
 			return err
 		}
 		rel = filepath.ToSlash(rel)
+		onDiskExact[rel] = true
+		low := strings.ToLower(rel)
+		if _, exists := onDiskFolded[low]; !exists {
+			onDiskFolded[low] = rel
+		}
 		if !incSet[rel] {
 			leftOut = append(leftOut, rel)
 		}
@@ -351,6 +374,13 @@ func listLeftOutSkillFiles(realDir string, included []string) ([]string, error) 
 	})
 	if err != nil {
 		return nil, err
+	}
+	for _, rel := range included {
+		if !onDiskExact[rel] {
+			if actual, ok := onDiskFolded[strings.ToLower(rel)]; ok && actual != rel {
+				return nil, fmt.Errorf("file %q does not match on-disk case %q", rel, actual)
+			}
+		}
 	}
 	slices.Sort(leftOut)
 	return leftOut, nil

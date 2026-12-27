@@ -79,6 +79,7 @@ var allowedEnv = []string{
 
 type Request struct {
 	Prompt              string
+	PromptOmitted       bool
 	Model               string
 	Effort              string
 	Env                 map[string]string

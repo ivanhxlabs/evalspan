@@ -398,13 +398,16 @@ func validateWireSkills(skills *[]trial.StagedSkill, kind string) error {
 		if !plan.ValidName(s.Name) {
 			return fmt.Errorf("%s request contains invalid skill name %q", kind, s.Name)
 		}
+		if strings.ContainsRune(s.FrontmatterName, 0) {
+			return fmt.Errorf("%s request skill %q frontmatterName contains a NUL byte", kind, s.Name)
+		}
 		low := strings.ToLower(s.Name)
 		if prev, dup := seenNames[low]; dup {
 			return fmt.Errorf("%s request has colliding skill names %q and %q", kind, prev, s.Name)
 		}
 		seenNames[low] = s.Name
-		if strings.ContainsRune(s.Dir, 0) || !filepath.IsAbs(s.Dir) {
-			return fmt.Errorf("%s request skill %q path must be a valid absolute path", kind, s.Name)
+		if strings.ContainsRune(s.Dir, 0) || !filepath.IsAbs(s.Dir) || filepath.Clean(s.Dir) != s.Dir {
+			return fmt.Errorf("%s request skill %q path must be a clean absolute path", kind, s.Name)
 		}
 		if s.Use != "" && s.Use != "discovery" && s.Use != "explicit" {
 			return fmt.Errorf("%s request skill %q has invalid use %q", kind, s.Name, s.Use)
@@ -413,7 +416,11 @@ func validateWireSkills(skills *[]trial.StagedSkill, kind string) error {
 			return fmt.Errorf("%s request skill %q has no files", kind, s.Name)
 		}
 		seenFiles := map[string]bool{}
+		hasEntry := false
 		for _, f := range s.Files {
+			if strings.ContainsAny(f, "*?[]") {
+				return fmt.Errorf("%s request skill %q file %q contains a glob pattern", kind, s.Name, f)
+			}
 			if err := check.CheckRelative(f, false); err != nil {
 				return fmt.Errorf("%s request skill %q file %w", kind, s.Name, err)
 			}
@@ -422,6 +429,12 @@ func validateWireSkills(skills *[]trial.StagedSkill, kind string) error {
 				return fmt.Errorf("%s request skill %q lists colliding file %q", kind, s.Name, f)
 			}
 			seenFiles[fLow] = true
+			if f == "SKILL.md" {
+				hasEntry = true
+			}
+		}
+		if !hasEntry {
+			return fmt.Errorf("%s request skill %q is missing SKILL.md", kind, s.Name)
 		}
 		if !plan.IsValidSHA256(s.SHA256) {
 			return fmt.Errorf("%s request skill %q has invalid sha256", kind, s.Name)

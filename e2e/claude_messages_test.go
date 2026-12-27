@@ -1207,8 +1207,8 @@ func TestClaudeCodeCallerMessagesHardening(t *testing.T) {
 		}
 		startAdapter, _ := tr.rawLines[0]["adapter"].(map[string]any)
 		startVersion, _ := startAdapter["version"].(string)
-		if desc.Adapter.Version != "0.1.1" || startVersion != "0.1.1" {
-			t.Fatalf("adapter version describe=%q start=%q, want 0.1.1", desc.Adapter.Version, startVersion)
+		if desc.Adapter.Version != "0.1.2" || startVersion != "0.1.2" {
+			t.Fatalf("adapter version describe=%q start=%q, want 0.1.2", desc.Adapter.Version, startVersion)
 		}
 	})
 }
