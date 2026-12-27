@@ -252,11 +252,20 @@ func (p *Plan) Select(cases, targets, skills, agents []string) error {
 			p.Cases = nil
 			p.Targets = nil
 		} else {
-			wantsCaller := slices.Contains(agents, events.Caller)
-			if hasTargetAgents && (!wantsCaller || !hasCaseAgents) {
+			var namedAgents []string
+			for _, a := range agents {
+				if a != events.Caller {
+					namedAgents = append(namedAgents, a)
+				}
+			}
+			if hasTargetAgents && (len(namedAgents) > 0 || !hasCaseAgents) {
+				matchAgainst := agents
+				if len(namedAgents) > 0 {
+					matchAgainst = namedAgents
+				}
 				var selected []Target
 				for _, t := range p.Targets {
-					if targetMatchesAgent(t, agents) {
+					if targetMatchesAgent(t, matchAgainst) {
 						selected = append(selected, t)
 					}
 				}
@@ -329,9 +338,16 @@ func (p *Plan) ValidateActors() error {
 	return nil
 }
 
+func targetAgentMatches(a Agent, wanted []string) bool {
+	if slices.Contains(wanted, a.Name) {
+		return true
+	}
+	return a.FrontmatterName != "" && !strings.EqualFold(a.FrontmatterName, events.Caller) && slices.Contains(wanted, a.FrontmatterName)
+}
+
 func targetMatchesAgent(t Target, wanted []string) bool {
 	for _, a := range t.Agents {
-		if slices.Contains(wanted, a.Name) || (a.FrontmatterName != "" && slices.Contains(wanted, a.FrontmatterName)) {
+		if targetAgentMatches(a, wanted) {
 			return true
 		}
 	}
@@ -340,8 +356,19 @@ func targetMatchesAgent(t Target, wanted []string) bool {
 
 func caseMatchesAgent(c Case, targets []Target, wanted []string) bool {
 	for _, ch := range c.Checks {
-		if actor := ch.Info().Actor; actor != "" && slices.Contains(wanted, actor) {
+		actor := ch.Info().Actor
+		if actor == "" {
+			continue
+		}
+		if slices.Contains(wanted, actor) {
 			return true
+		}
+		for _, t := range targets {
+			for _, a := range t.Agents {
+				if a.Name == actor && targetAgentMatches(a, wanted) {
+					return true
+				}
+			}
 		}
 	}
 	for _, pl := range c.PluginInfos {
@@ -351,7 +378,7 @@ func caseMatchesAgent(c Case, targets []Target, wanted []string) bool {
 			}
 			for _, t := range targets {
 				for _, a := range t.Agents {
-					if os.SameFile(pa.fileInfo, a.info) && (slices.Contains(wanted, a.Name) || (a.FrontmatterName != "" && slices.Contains(wanted, a.FrontmatterName))) {
+					if os.SameFile(pa.fileInfo, a.info) && targetAgentMatches(a, wanted) {
 						return true
 					}
 				}

@@ -877,14 +877,12 @@ func (r sourceReader) readPluginAgent(resolved, filename string) (string, error)
 
 func (r sourceReader) discoverPluginAgents(realDir string, manifest pluginManifest) ([]PluginAgent, error) {
 	out := []PluginAgent{}
-	seen := map[string]bool{}
 	seenFiles := directorySet{}
 	add := func(name, relPath string, info os.FileInfo) {
-		if seenFiles.contains(info) || seen[name] {
+		if seenFiles.contains(info) {
 			return
 		}
 		seenFiles.add(info)
-		seen[name] = true
 		out = append(out, PluginAgent{Name: name, RelPath: relPath, fileInfo: info})
 	}
 	sortAgents := func() {
@@ -985,6 +983,7 @@ func (p Plugin) MatchTarget(skills []Skill, agents []Agent) (includedSkills, lef
 			leftOutAgents = append(leftOutAgents, pa.Name)
 		}
 		slices.Sort(leftOutAgents)
+		leftOutAgents = slices.Compact(leftOutAgents)
 		return includedSkills, leftOutSkills, includedAgents, leftOutAgents
 	}
 	stagedSkills := make(directorySet, len(skills))
@@ -1013,5 +1012,7 @@ func (p Plugin) MatchTarget(skills []Skill, agents []Agent) (includedSkills, lef
 	slices.Sort(leftOutSkills)
 	slices.Sort(includedAgents)
 	slices.Sort(leftOutAgents)
+	includedAgents = slices.Compact(includedAgents)
+	leftOutAgents = slices.Compact(leftOutAgents)
 	return includedSkills, leftOutSkills, includedAgents, leftOutAgents
 }

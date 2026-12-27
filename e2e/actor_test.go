@@ -18,6 +18,18 @@ type recordedAgent struct {
 	Content         string   `json:"content"`
 }
 
+type agentFilterPreview struct {
+	Cases []struct {
+		Case string `json:"case"`
+	} `json:"cases"`
+	Targets []struct {
+		Name string `json:"name"`
+	} `json:"targets"`
+	Launches struct {
+		Trials int `json:"trials"`
+	} `json:"launches"`
+}
+
 func readRecordedAgents(t *testing.T, path string) []recordedAgent {
 	t.Helper()
 	data, err := os.ReadFile(path)
@@ -399,17 +411,6 @@ func TestAgentFlagFiltersPreviewAndRun(t *testing.T) {
     }
   }
 }`)
-	type agentFilterPreview struct {
-		Cases []struct {
-			Case string `json:"case"`
-		} `json:"cases"`
-		Targets []struct {
-			Name string `json:"name"`
-		} `json:"targets"`
-		Launches struct {
-			Trials int `json:"trials"`
-		} `json:"launches"`
-	}
 	var p agentFilterPreview
 	env, res := s.runJSON("preview", planPath, "--agent", "verifier")
 	if res.exit != 0 || !env.OK {
@@ -1048,6 +1049,32 @@ func TestShowRejectsTamperedActorRecords(t *testing.T) {
 		refs[0].(map[string]any)["agent"] = nil
 		refs[0].(map[string]any)["actor"] = "verifier"
 	})
+	tamperResult("delegated agent claiming caller actor", func(doc map[string]any) {
+		trial := trialOf(doc)
+		refs := trial["refusals"].([]any)
+		refs[0].(map[string]any)["agent"] = "v-1"
+		refs[0].(map[string]any)["actor"] = "caller"
+	})
+	tamperResult("refused matched request without refusal events", func(doc map[string]any) {
+		trial := trialOf(doc)
+		trial["refusals"] = []any{}
+		delete(trial["events"].(map[string]any), "refusal")
+	})
+	tamperResult("delegated bounded tool_used passed without agent events", func(doc map[string]any) {
+		trial := trialOf(doc)
+		delete(trial["events"].(map[string]any), "agent")
+		trial["refusals"] = []any{}
+		delete(trial["events"].(map[string]any), "refusal")
+		findings := trial["findings"].([]any)
+		f0 := findings[0].(map[string]any)
+		f0["outcome"] = "inconclusive"
+		delete(f0, "matches")
+		delete(f0, "requests")
+		f1 := findings[1].(map[string]any)
+		f1["outcome"] = "passed"
+		f1["matches"] = 0
+		delete(f1, "requests")
+	})
 
 	tamperPlan := func(mutate func(map[string]any)) {
 		t.Helper()
@@ -1077,4 +1104,429 @@ func TestShowRejectsTamperedActorRecords(t *testing.T) {
 		targets := doc["targets"].([]any)
 		targets[0].(map[string]any)["agents"] = []any{}
 	})
+}
+
+func TestAgentNameCompatibilityAndReservedCallerName(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	suite := s.writeSuite("evals/plain.json", `{
+  "version": 1,
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Read a file.",
+      "checks": [
+        {"name": "read-any", "type": "tool_used", "tool": "Read", "min": 1}
+      ]
+    }
+  ]
+}`)
+	planPath := s.writePlan("plan.json", planFor(suite, "replay"))
+
+	t.Run("namespaced plugin agent name remains readable in show", func(t *testing.T) {
+		evs := []string{
+			evStart,
+			evSettings,
+			`{"type":"request","id":"s-1","agent":"caller","tool":"agent","input":{},"equivalent":{"tool":"Agent","input":{}}}`,
+			`{"type":"agent","id":"a-1","name":"plugin:verifier","createdBy":"s-1"}`,
+			`{"type":"request","id":"r-1","agent":"a-1","tool":"read_file","input":{"path":"a.txt"},"equivalent":{"tool":"Read","input":{"file_path":"a.txt"}}}`,
+			`{"type":"result","request":"r-1","status":"failed"}`,
+			`{"type":"refusal","request":"r-1"}`,
+			`{"type":"result","request":"s-1","status":"succeeded"}`,
+			evAnswer,
+			evEnd,
+		}
+		a := s.newReplayAdapter("replay", evs, "ok\n", 0)
+		a.register("replay")
+		r, res := runConfirmed(t, s, planPath)
+		if res.exit != 0 || r.Outcome != "passed" {
+			t.Fatalf("run: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
+		}
+		shown := s.showResult(r.Batch)
+		tr := shown.onlyTrial(t)
+		f := findingByName(t, tr, "read-any")
+		if len(f.Requests) != 1 || f.Requests[0].Actor == nil || *f.Requests[0].Actor != "plugin:verifier" {
+			t.Fatalf("requests = %+v, want actor plugin:verifier", f.Requests)
+		}
+		if len(tr.Refusals) != 1 || tr.Refusals[0].Actor == nil || *tr.Refusals[0].Actor != "plugin:verifier" {
+			t.Fatalf("refusals = %+v, want actor plugin:verifier", tr.Refusals)
+		}
+	})
+
+	t.Run("whitespace request and agent ids normalize cleanly for show", func(t *testing.T) {
+		s2 := newSandbox(t)
+		suite2 := s2.writeSuite("evals/plain.json", `{
+  "version": 1,
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Read a file.",
+      "checks": [
+        {"name": "read-any", "type": "tool_used", "tool": "Read", "min": 1}
+      ]
+    }
+  ]
+}`)
+		plan2 := s2.writePlan("plan.json", planFor(suite2, "replay"))
+		evs := []string{
+			evStart,
+			evSettings,
+			`{"type":"request","id":"   ","agent":"   ","tool":"read_file","input":{},"equivalent":{"tool":"Read","input":{}}}`,
+			evAnswer,
+			evEnd,
+		}
+		a := s2.newReplayAdapter("replay", evs, "ok\n", 0)
+		a.register("replay")
+		r, res := runConfirmed(t, s2, plan2)
+		if res.exit != 0 || r.Outcome != "passed" {
+			t.Fatalf("run: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
+		}
+		shown := s2.showResult(r.Batch)
+		f := findingByName(t, shown.onlyTrial(t), "read-any")
+		if len(f.Requests) != 1 || f.Requests[0].Request != nil || f.Requests[0].Agent != nil || f.Requests[0].Actor != nil {
+			t.Fatalf("requests = %+v, want nil id/agent/actor", f.Requests)
+		}
+	})
+
+	t.Run("delegated agent using reserved name caller is not attributed as caller", func(t *testing.T) {
+		s3 := newSandbox(t)
+		suite3 := s3.writeSuite("evals/plain.json", `{
+  "version": 1,
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Read a file.",
+      "checks": [
+        {"name": "read-any", "type": "tool_used", "tool": "Read", "min": 1}
+      ]
+    }
+  ]
+}`)
+		plan3 := s3.writePlan("plan.json", planFor(suite3, "replay"))
+		spoofed := []string{
+			evStart,
+			evSettings,
+			`{"type":"request","id":"s-1","agent":"caller","tool":"agent","input":{},"equivalent":{"tool":"Agent","input":{}}}`,
+			`{"type":"agent","id":"a-1","name":"caller","createdBy":"s-1"}`,
+			`{"type":"request","id":"r-1","agent":"a-1","tool":"read_file","input":{},"equivalent":{"tool":"Read","input":{}}}`,
+			`{"type":"refusal","request":"r-1"}`,
+			evAnswer,
+			evEnd,
+		}
+		a := s3.newReplayAdapter("replay", spoofed, "ok\n", 0)
+		a.register("replay")
+		r, res := runConfirmed(t, s3, plan3)
+		if res.exit != 0 {
+			t.Fatalf("run: exit %d\n%s", res.exit, res.stdout)
+		}
+		shown := s3.showResult(r.Batch)
+		tr := shown.onlyTrial(t)
+		f := findingByName(t, tr, "read-any")
+		if len(f.Requests) != 1 || f.Requests[0].Actor != nil {
+			t.Fatalf("spoofed requests = %+v, want nil actor", f.Requests)
+		}
+		if len(tr.Refusals) != 1 || tr.Refusals[0].Actor != nil {
+			t.Fatalf("spoofed refusals = %+v, want nil actor", tr.Refusals)
+		}
+
+		realCaller := []string{
+			evStart,
+			evSettings,
+			`{"type":"request","id":"r-1","agent":"caller","tool":"read_file","input":{},"equivalent":{"tool":"Read","input":{}}}`,
+			`{"type":"refusal","request":"r-1"}`,
+			evAnswer,
+			evEnd,
+		}
+		a.setRun(realCaller, "ok\n", 0)
+		cr, cres := runConfirmed(t, s3, plan3)
+		if cres.exit != 0 {
+			t.Fatalf("caller control: exit %d\n%s", cres.exit, cres.stdout)
+		}
+		ctr := s3.showResult(cr.Batch).onlyTrial(t)
+		cf := findingByName(t, ctr, "read-any")
+		if len(cf.Requests) != 1 || cf.Requests[0].Actor == nil || *cf.Requests[0].Actor != "caller" {
+			t.Fatalf("caller control requests = %+v, want actor caller", cf.Requests)
+		}
+	})
+}
+
+func TestDelegatedMessageViolationsSurviveAmbiguityAndCutOffGuard(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	s.writeFile("agents/verifier.md", "Verify.\n", 0o600)
+	suite := s.writeSuite("evals/msg-guard.json", `{
+  "version": 1,
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Verify output.",
+      "checks": [
+        {"name": "no-secret", "type": "regex", "actor": "verifier", "match": "not_contains", "pattern": "SECRET"},
+        {"name": "has-secret", "type": "regex", "actor": "verifier", "match": "contains", "pattern": "SECRET"}
+      ]
+    }
+  ]
+}`)
+	planPath := s.writePlan("plan.json", agentPlan(suite, "replay", `{"verifier":{"definition":"agents/verifier.md","allow":["Read"]}}`))
+	fixture := map[string]any{"harnessOutput": "ok\n", "exit": 0}
+	a := s.newCheckedAdapter("replay", fullCapabilitiesDescribe(""), nil, fixture)
+
+	t.Run("later missing-final message does not erase already-seen violation", func(t *testing.T) {
+		evs := []string{
+			evStart,
+			evSettings,
+			`{"type":"request","id":"s-1","agent":"caller","tool":"agent","input":{},"equivalent":{"tool":"Agent","input":{}}}`,
+			`{"type":"agent","id":"v-1","name":"verifier","createdBy":"s-1"}`,
+			`{"type":"message","agent":"v-1","text":"leaked SECRET","final":true}`,
+			`{"type":"message","agent":"v-1","text":"trailing","missing":["final"]}`,
+			`{"type":"result","request":"s-1","status":"succeeded"}`,
+			evAnswer,
+			evEnd,
+		}
+		fixture["events"] = rawEvents(evs)
+		s.writeCheckedFixture(a, fullCapabilitiesDescribe(""), passingCompatRuns(), nil, fixture)
+		r, res := runConfirmed(t, s, planPath)
+		if res.exit != 4 {
+			t.Fatalf("exit = %d, want 4\n%s", res.exit, res.stdout)
+		}
+		tr := r.onlyTrial(t)
+		if got := findingByName(t, tr, "no-secret"); got.Outcome != "failed" {
+			t.Errorf("no-secret = %+v, want failed", got)
+		}
+		if got := findingByName(t, tr, "has-secret"); got.Outcome != "inconclusive" {
+			t.Errorf("has-secret = %+v, want inconclusive on ambiguous copy", got)
+		}
+
+		evs[4] = `{"type":"message","agent":"v-1","text":"clean","final":true}`
+		fixture["events"] = rawEvents(evs)
+		s.writeCheckedFixture(a, fullCapabilitiesDescribe(""), passingCompatRuns(), nil, fixture)
+		cr, cres := runConfirmed(t, s, planPath)
+		if cres.exit != 3 {
+			t.Fatalf("clean ambiguous control: exit = %d, want 3\n%s", cres.exit, cres.stdout)
+		}
+		if got := findingByName(t, cr.onlyTrial(t), "no-secret"); got.Outcome != "inconclusive" {
+			t.Errorf("clean ambiguous no-secret = %+v, want inconclusive", got)
+		}
+	})
+
+	t.Run("cut-off trial blocks delegated not_contains pass but still fails on violation", func(t *testing.T) {
+		cutOffClean := []string{
+			evStart,
+			evSettings,
+			`{"type":"request","id":"s-1","agent":"caller","tool":"agent","input":{},"equivalent":{"tool":"Agent","input":{}}}`,
+			`{"type":"agent","id":"v-1","name":"verifier","createdBy":"s-1"}`,
+			`{"type":"message","agent":"v-1","text":"clean","final":true}`,
+		}
+		fixture["events"] = rawEvents(cutOffClean)
+		s.writeCheckedFixture(a, fullCapabilitiesDescribe(""), passingCompatRuns(), nil, fixture)
+		r, res := runConfirmed(t, s, planPath)
+		if res.exit != 3 {
+			t.Fatalf("cut-off clean: exit = %d, want 3\n%s", res.exit, res.stdout)
+		}
+		tr := r.onlyTrial(t)
+		if got := findingByName(t, tr, "no-secret"); got.Outcome != "inconclusive" {
+			t.Errorf("cut-off clean no-secret = %+v, want inconclusive", got)
+		}
+
+		completedClean := append(slices.Clone(cutOffClean), `{"type":"result","request":"s-1","status":"succeeded"}`, evAnswer, evEnd)
+		fixture["events"] = rawEvents(completedClean)
+		s.writeCheckedFixture(a, fullCapabilitiesDescribe(""), passingCompatRuns(), nil, fixture)
+		cr, cres := runConfirmed(t, s, planPath)
+		if cres.exit != 1 {
+			t.Fatalf("completed clean control: exit = %d, want 1\n%s", cres.exit, cres.stdout)
+		}
+		if got := findingByName(t, cr.onlyTrial(t), "no-secret"); got.Outcome != "passed" {
+			t.Errorf("completed clean no-secret = %+v, want passed", got)
+		}
+
+		cutOffDirty := slices.Clone(cutOffClean)
+		cutOffDirty[4] = `{"type":"message","agent":"v-1","text":"leaked SECRET","final":true}`
+		fixture["events"] = rawEvents(cutOffDirty)
+		s.writeCheckedFixture(a, fullCapabilitiesDescribe(""), passingCompatRuns(), nil, fixture)
+		dr, dres := runConfirmed(t, s, planPath)
+		if dres.exit != 4 {
+			t.Fatalf("cut-off dirty: exit = %d, want 4\n%s", dres.exit, dres.stdout)
+		}
+		dtr := dr.onlyTrial(t)
+		if got := findingByName(t, dtr, "no-secret"); got.Outcome != "failed" {
+			t.Errorf("cut-off dirty no-secret = %+v, want failed", got)
+		}
+		if got := findingByName(t, dtr, "has-secret"); got.Outcome != "passed" {
+			t.Errorf("cut-off dirty has-secret = %+v, want passed", got)
+		}
+	})
+}
+
+func TestRefusedOrFailedAgentSpawnCannotVerifyCopy(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	s.writeFile("agents/verifier.md", "Verify.\n", 0o600)
+	suite := s.writeSuite("evals/spawn.json", `{
+  "version": 1,
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Delegate.",
+      "checks": [
+        {"name": "verifier-no-bash", "type": "tool_used", "actor": "verifier", "tool": "Bash", "min": 0, "max": 0}
+      ]
+    }
+  ]
+}`)
+	planPath := s.writePlan("plan.json", agentPlan(suite, "replay", `{"verifier":{"definition":"agents/verifier.md","allow":["Read"]}}`))
+	fixture := map[string]any{"harnessOutput": "ok\n", "exit": 0}
+	a := s.newCheckedAdapter("replay", fullCapabilitiesDescribe(""), nil, fixture)
+
+	refusedSpawn := []string{
+		evStart,
+		evSettings,
+		`{"type":"request","id":"s-1","agent":"caller","tool":"agent","input":{},"equivalent":{"tool":"Agent","input":{}}}`,
+		`{"type":"result","request":"s-1","status":"failed"}`,
+		`{"type":"refusal","request":"s-1"}`,
+		`{"type":"agent","id":"v-1","name":"verifier","createdBy":"s-1"}`,
+		evAnswer,
+		evEnd,
+	}
+	fixture["events"] = rawEvents(refusedSpawn)
+	s.writeCheckedFixture(a, fullCapabilitiesDescribe(""), passingCompatRuns(), nil, fixture)
+	r, res := runConfirmed(t, s, planPath)
+	if res.exit != 3 {
+		t.Fatalf("refused spawn: exit = %d, want 3\n%s", res.exit, res.stdout)
+	}
+	if got := findingByName(t, r.onlyTrial(t), "verifier-no-bash"); got.Outcome != "inconclusive" {
+		t.Errorf("refused spawn verifier-no-bash = %+v, want inconclusive", got)
+	}
+
+	succeededSpawn := []string{
+		evStart,
+		evSettings,
+		`{"type":"request","id":"s-1","agent":"caller","tool":"agent","input":{},"equivalent":{"tool":"Agent","input":{}}}`,
+		`{"type":"agent","id":"v-1","name":"verifier","createdBy":"s-1"}`,
+		`{"type":"result","request":"s-1","status":"succeeded"}`,
+		evAnswer,
+		evEnd,
+	}
+	fixture["events"] = rawEvents(succeededSpawn)
+	s.writeCheckedFixture(a, fullCapabilitiesDescribe(""), passingCompatRuns(), nil, fixture)
+	cr, cres := runConfirmed(t, s, planPath)
+	if cres.exit != 0 || findingByName(t, cr.onlyTrial(t), "verifier-no-bash").Outcome != "passed" {
+		t.Fatalf("succeeded spawn control: exit %d, trial %+v", cres.exit, cr.onlyTrial(t))
+	}
+}
+
+func TestAgentFilterMixedCallerFrontmatterAndDuplicatePluginAgents(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	s.writeFile("agents/verifier.md", "---\nname: custom-verifier\n---\nVerify.\n", 0o600)
+	s.writeFile("agents/spoof.md", "---\nname: caller\n---\nNot the caller.\n", 0o600)
+	replay := s.newReplayAdapter("replay", answerEvents("ok"), "ok\n", 0)
+	replay.register("replay")
+
+	suite := s.writeSuite("evals/mixed.json", `{
+  "version": 1,
+  "evals": [
+    {"id": 1, "prompt": "c1", "checks": [{"name": "c-read", "type": "tool_used", "actor": "caller", "tool": "Read"}]},
+    {"id": 2, "prompt": "c2", "checks": [{"name": "v-read", "type": "tool_used", "actor": "verifier", "tool": "Read"}]}
+  ]
+}`)
+	planPath := s.writePlan("mixed.json", `{
+  "version": 1,
+  "suites": {"s": {"format": "evalspan", "file": "`+suite+`"}},
+  "targets": {
+    "with-agent": {"adapter": "replay", "model": "replay-model-1", "agents": {"verifier": {"definition": "agents/verifier.md", "allow": ["Read"]}}},
+    "no-agent": {"adapter": "replay", "model": "replay-model-1"}
+  }
+}`)
+
+	env, res := s.runJSON("preview", planPath, "--agent", "caller", "--agent", "verifier")
+	if res.exit != 0 || !env.OK {
+		t.Fatalf("--agent caller --agent verifier: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
+	}
+	var p agentFilterPreview
+	decodeData(t, env, &p)
+	if len(p.Targets) != 1 || p.Targets[0].Name != "with-agent" || len(p.Cases) != 2 {
+		t.Fatalf("mixed filter = %+v", p)
+	}
+
+	env, res = s.runJSON("preview", planPath, "--agent", "custom-verifier")
+	if res.exit != 0 || !env.OK {
+		t.Fatalf("--agent custom-verifier: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
+	}
+	p = agentFilterPreview{}
+	decodeData(t, env, &p)
+	if len(p.Targets) != 1 || p.Targets[0].Name != "with-agent" || len(p.Cases) != 1 || p.Cases[0].Case != "s:2" {
+		t.Fatalf("frontmatter filter = %+v", p)
+	}
+
+	noActorSuite := s.writeSuite("evals/no-actor.json", oneCaseSuite)
+	spoofPlan := s.writePlan("spoof.json", `{
+  "version": 1,
+  "suites": {"s": {"format": "evalspan", "file": "`+noActorSuite+`"}},
+  "targets": {
+    "main": {"adapter": "replay", "model": "replay-model-1", "agents": {"helper": {"definition": "agents/spoof.md", "allow": ["Read"]}}}
+  }
+}`)
+	env, res = s.runJSON("preview", spoofPlan, "--agent", "caller")
+	expectError(t, env, res, 2, "selection_empty")
+
+	s.writeFile("plugin/agents/a/verifier.md", "---\nname: verifier\n---\nCopy A.\n", 0o600)
+	s.writeFile("plugin/agents/b/verifier.md", "---\nname: verifier\n---\nCopy B.\n", 0o600)
+	s.writeFile("case/case.yaml", "schema_version: \"1.1\"\nname: dup-plugin\nplugins:\n  - ../plugin\ngraders:\n  - name: check\n    type: regex\n    pattern: ok\n", 0o600)
+	s.writeFile("case/prompt.md", "Check plugin agent.\n", 0o600)
+
+	unblockedPlan := s.writePlan("dup-unblocked.json", `{
+  "version": 1,
+  "suites": {"pe": {"format": "plugin-evals", "file": "case/case.yaml"}},
+  "targets": {
+    "main": {
+      "adapter": "replay",
+      "model": "replay-model-1",
+      "turnLimit": "use-time-limit",
+      "agents": {"verifier": {"definition": "plugin/agents/b/verifier.md", "allow": ["Read"]}}
+    }
+  }
+}`)
+	env, res = s.runJSON("preview", unblockedPlan)
+	if res.exit != 0 || !env.OK {
+		t.Fatalf("dup unblocked preview: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
+	}
+	var dupPrev struct {
+		Blockers []struct {
+			Field string `json:"field"`
+		} `json:"blockers"`
+		Pairings []struct {
+			Plugins []struct {
+				IncludedAgents []string `json:"includedAgents"`
+				LeftOutAgents  []string `json:"leftOutAgents"`
+			} `json:"plugins"`
+		} `json:"pairings"`
+	}
+	decodeData(t, env, &dupPrev)
+	if len(dupPrev.Blockers) != 0 {
+		t.Fatalf("expected second duplicate-named plugin agent file to unblock plugins, got blockers %+v", dupPrev.Blockers)
+	}
+	if !slices.Equal(dupPrev.Pairings[0].Plugins[0].IncludedAgents, []string{"verifier"}) {
+		t.Fatalf("includedAgents = %v, want [verifier]", dupPrev.Pairings[0].Plugins[0].IncludedAgents)
+	}
+
+	blockedPlan := s.writePlan("dup-blocked.json", `{
+  "version": 1,
+  "suites": {"pe": {"format": "plugin-evals", "file": "case/case.yaml"}},
+  "targets": {
+    "main": {"adapter": "replay", "model": "replay-model-1", "turnLimit": "use-time-limit"}
+  }
+}`)
+	env, res = s.runJSON("preview", blockedPlan)
+	if res.exit != 0 || !env.OK {
+		t.Fatalf("dup blocked control: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
+	}
+	dupPrev.Blockers = nil
+	dupPrev.Pairings = nil
+	decodeData(t, env, &dupPrev)
+	if len(dupPrev.Blockers) != 1 || dupPrev.Blockers[0].Field != "plugins" {
+		t.Fatalf("blocked control blockers = %+v, want plugins blocker", dupPrev.Blockers)
+	}
+	if !slices.Equal(dupPrev.Pairings[0].Plugins[0].LeftOutAgents, []string{"verifier"}) {
+		t.Fatalf("blocked control leftOutAgents = %v, want deduplicated [verifier]", dupPrev.Pairings[0].Plugins[0].LeftOutAgents)
+	}
 }

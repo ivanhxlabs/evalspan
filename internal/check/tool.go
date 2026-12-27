@@ -187,7 +187,7 @@ type matchedReq struct {
 }
 
 func optionalString(s string) *string {
-	if s == "" {
+	if strings.TrimSpace(s) == "" {
 		return nil
 	}
 	return &s

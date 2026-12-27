@@ -38,7 +38,7 @@ type AgentIndex struct {
 	missingIDAny   bool
 }
 
-func IndexAgents(agents []events.Agent, requests []events.Request) AgentIndex {
+func IndexAgents(agents []events.Agent, requests []events.Request, results ResultIndex) AgentIndex {
 	idx := AgentIndex{
 		byID:           make(map[string]agentRecord, len(agents)),
 		verifiedCopies: make(map[string][]string),
@@ -56,7 +56,7 @@ func IndexAgents(agents []events.Agent, requests []events.Request) AgentIndex {
 			name = strings.TrimSpace(*ag.Name)
 		}
 		if ag.ID == nil || strings.TrimSpace(*ag.ID) == "" {
-			if name != "" {
+			if name != "" && !strings.EqualFold(name, events.Caller) && !strings.ContainsRune(name, 0) {
 				idx.missingIDFor[name] = true
 			} else {
 				idx.missingIDAny = true
@@ -69,16 +69,27 @@ func IndexAgents(agents []events.Agent, requests []events.Request) AgentIndex {
 			createdBy = strings.TrimSpace(*ag.CreatedBy)
 		}
 		rec := agentRecord{id: id, name: name, createdBy: createdBy}
+		spawnRes := results.linked[createdBy]
 		switch {
 		case id == events.Caller:
 			rec.name = ""
 			rec.reason = `agent event used reserved id "caller"`
 		case name == "":
 			rec.reason = fmt.Sprintf("agent %q omitted its name", id)
+		case strings.EqualFold(name, events.Caller):
+			rec.name = ""
+			rec.reason = fmt.Sprintf("agent %q used reserved name %q", id, name)
+		case strings.ContainsRune(name, 0):
+			rec.name = ""
+			rec.reason = fmt.Sprintf("agent %q name contains a NUL byte", id)
 		case createdBy == "":
 			rec.reason = fmt.Sprintf("agent %q (%s) omitted its createdBy link", id, name)
 		case agentReqs[createdBy] == 0 || agentReqs[createdBy] >= ag.Seq:
 			rec.reason = fmt.Sprintf("agent %q (%s) createdBy %q does not link to an earlier Agent request", id, name, createdBy)
+		case spawnRes.refused:
+			rec.reason = fmt.Sprintf("agent %q (%s) createdBy %q was refused by the harness", id, name, createdBy)
+		case spawnRes.failed:
+			rec.reason = fmt.Sprintf("agent %q (%s) createdBy %q failed", id, name, createdBy)
 		default:
 			rec.verified = true
 		}

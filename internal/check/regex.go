@@ -244,9 +244,10 @@ func (r Regex) decideActorMessages(ev Evidence) Decision {
 	}
 
 	type copyAnswer struct {
-		id     string
-		text   *string
-		reason string
+		id         string
+		text       *string
+		seenFinals []string
+		reason     string
 	}
 	answers := make(map[string]*copyAnswer, len(copies))
 	for _, id := range copies {
@@ -274,31 +275,54 @@ func (r Regex) decideActorMessages(ev Evidence) Decision {
 		ca := answers[*msg.Agent]
 		if msg.Final == nil {
 			ca.text = nil
-			ca.reason = fmt.Sprintf("agent %q omitted whether a message was final", ca.id)
+			if ca.reason == "" {
+				ca.reason = fmt.Sprintf("agent %q omitted whether a message was final", ca.id)
+			}
 			continue
 		}
 		if !*msg.Final {
 			continue
 		}
+		if msg.Text == nil {
+			ca.text = nil
+			if ca.reason == "" {
+				ca.reason = fmt.Sprintf("agent %q emitted a final message without text", ca.id)
+			}
+			continue
+		}
+		t := *msg.Text
+		duplicate := false
+		for _, prev := range ca.seenFinals {
+			if prev == t {
+				duplicate = true
+				break
+			}
+		}
+		if !duplicate {
+			ca.seenFinals = append(ca.seenFinals, t)
+		}
 		if ca.reason != "" {
 			continue
 		}
-		if msg.Text == nil {
-			ca.text = nil
-			ca.reason = fmt.Sprintf("agent %q emitted a final message without text", ca.id)
-			continue
-		}
-		if ca.text != nil && *ca.text != *msg.Text {
+		if ca.text != nil && *ca.text != t {
 			ca.text = nil
 			ca.reason = fmt.Sprintf("agent %q reported conflicting final answers", ca.id)
 			continue
 		}
-		t := *msg.Text
 		ca.text = &t
 	}
 
+	if !ev.AttemptComplete {
+		reason := ev.AttemptIncompleteReason
+		if reason == "" {
+			reason = "attempt output was not captured to completion"
+		}
+		addReason(reason)
+	}
+
 	deadline := time.Now().Add(regexTotalTime - r.preparation)
-	totalMatches := 0
+	confirmedMatches := 0
+	maxSeenMatches := 0
 	complete := len(uncertainReasons) == 0
 	var seenParts []string
 	for _, id := range copies {
@@ -306,7 +330,23 @@ func (r Regex) decideActorMessages(ev Evidence) Decision {
 		if ca.reason != "" {
 			complete = false
 			addReason(ca.reason)
-			seenParts = append(seenParts, id+": undecided")
+			if len(ca.seenFinals) > 0 {
+				seenParts = append(seenParts, id+": "+excerpt(ca.seenFinals[0])+" (undecided)")
+			} else {
+				seenParts = append(seenParts, id+": undecided")
+			}
+			copyMax := 0
+			for _, txt := range ca.seenFinals {
+				re := *r.compiled
+				n, err := countMatches(&re, txt, r.Match == "contains", 0, deadline)
+				if err != nil {
+					return Decision{Outcome: GraderError, Seen: fmt.Sprintf("the final answer by %s: %s", r.Actor, strings.Join(seenParts, "; ")), Reason: err.Error()}
+				}
+				if n > copyMax {
+					copyMax = n
+				}
+			}
+			maxSeenMatches += copyMax
 			continue
 		}
 		if ca.text == nil {
@@ -321,13 +361,14 @@ func (r Regex) decideActorMessages(ev Evidence) Decision {
 		if err != nil {
 			return Decision{Outcome: GraderError, Seen: fmt.Sprintf("the final answer by %s: %s", r.Actor, strings.Join(seenParts, "; ")), Reason: err.Error()}
 		}
-		totalMatches += n
+		confirmedMatches += n
+		maxSeenMatches += n
 	}
 	seen := fmt.Sprintf("the final answer by %s: %s", r.Actor, strings.Join(seenParts, "; "))
 	in := " in " + r.subject()
 	switch r.Match {
 	case "contains":
-		if totalMatches > 0 {
+		if confirmedMatches > 0 {
 			return Decision{Outcome: Passed, Seen: seen, Reason: "the pattern was found" + in}
 		}
 		if !complete {
@@ -336,9 +377,9 @@ func (r Regex) decideActorMessages(ev Evidence) Decision {
 		n := 0
 		return Decision{Outcome: Failed, Matches: &n, Seen: seen, Reason: "the pattern wasn't found" + in}
 	case "not_contains":
-		if totalMatches > 0 {
-			n := totalMatches
-			return Decision{Outcome: Failed, Matches: &n, Seen: seen, Reason: fmt.Sprintf("the pattern was found %d times%s, and it must not appear", totalMatches, in)}
+		if maxSeenMatches > 0 {
+			n := maxSeenMatches
+			return Decision{Outcome: Failed, Matches: &n, Seen: seen, Reason: fmt.Sprintf("the pattern was found %d times%s, and it must not appear", maxSeenMatches, in)}
 		}
 		if !complete {
 			return Decision{Outcome: Inconclusive, Seen: seen, Reason: strings.Join(uncertainReasons, "; ")}
@@ -346,18 +387,18 @@ func (r Regex) decideActorMessages(ev Evidence) Decision {
 		n := 0
 		return Decision{Outcome: Passed, Matches: &n, Seen: seen, Reason: "the pattern wasn't found" + in + ", as required"}
 	default:
-		if totalMatches > r.count {
-			n := totalMatches
-			return Decision{Outcome: Failed, Matches: &n, Seen: seen, Reason: fmt.Sprintf("the pattern was found %d times%s, and exactly %d were required", totalMatches, in, r.count)}
+		if maxSeenMatches > r.count {
+			n := maxSeenMatches
+			return Decision{Outcome: Failed, Matches: &n, Seen: seen, Reason: fmt.Sprintf("the pattern was found %d times%s, and exactly %d were required", maxSeenMatches, in, r.count)}
 		}
 		if !complete {
 			return Decision{Outcome: Inconclusive, Seen: seen, Reason: strings.Join(uncertainReasons, "; ")}
 		}
-		n := totalMatches
-		if totalMatches == r.count {
-			return Decision{Outcome: Passed, Matches: &n, Seen: seen, Reason: fmt.Sprintf("the pattern was found %d times%s, and exactly %d were required", totalMatches, in, r.count)}
+		n := confirmedMatches
+		if confirmedMatches == r.count {
+			return Decision{Outcome: Passed, Matches: &n, Seen: seen, Reason: fmt.Sprintf("the pattern was found %d times%s, and exactly %d were required", confirmedMatches, in, r.count)}
 		}
-		return Decision{Outcome: Failed, Matches: &n, Seen: seen, Reason: fmt.Sprintf("the pattern was found %d times%s, and exactly %d were required", totalMatches, in, r.count)}
+		return Decision{Outcome: Failed, Matches: &n, Seen: seen, Reason: fmt.Sprintf("the pattern was found %d times%s, and exactly %d were required", confirmedMatches, in, r.count)}
 	}
 }
 

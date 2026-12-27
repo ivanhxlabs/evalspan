@@ -341,7 +341,8 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		problems = append(problems, fmt.Sprintf("adapter %q broke the event contract: %v", l.Target.Adapter, readErr))
 	}
 	t.AdapterFailed = len(problems) != 0
-	agentIdx := check.IndexAgents(summary.Agents, summary.Requests)
+	resultIdx := check.IndexResults(summary.Results, summary.Refusals)
+	agentIdx := check.IndexAgents(summary.Agents, summary.Requests, resultIdx)
 	refusals := []Refusal{}
 	if !t.AdapterFailed {
 		refusals = collectRefusals(summary, agentIdx)
@@ -412,13 +413,15 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 				return compat.CoverageForTool(l.Target.Adapter, l.Compat, trialIdentity, tool)
 			},
 		},
-		Answer:   t.Answer,
-		Messages: summary.Messages,
-		Agents:   agentIdx,
-		Trace:    trace,
-		TraceErr: traceErr,
-		Requests: summary.Requests,
-		Results:  check.IndexResults(summary.Results, summary.Refusals),
+		AttemptComplete:         attemptCovOK,
+		AttemptIncompleteReason: attemptCovReason,
+		Answer:                  t.Answer,
+		Messages:                summary.Messages,
+		Agents:                  agentIdx,
+		Trace:                   trace,
+		TraceErr:                traceErr,
+		Requests:                summary.Requests,
+		Results:                 resultIdx,
 	}
 	var listErr error
 	if snapshot == nil {

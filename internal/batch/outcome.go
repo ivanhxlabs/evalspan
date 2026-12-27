@@ -601,9 +601,12 @@ func (t Trial) supports(f Finding) bool {
 			if t.Answer == nil {
 				return f.Outcome == check.Inconclusive
 			}
-		} else if t.Events["message"] == 0 {
+		} else if t.Events["message"] == 0 || t.Events["agent"] == 0 {
 			return f.Outcome == check.Inconclusive
 		}
+	}
+	if f.Type == "tool_order" && f.Actor != "" && f.Actor != events.Caller && t.Events["agent"] == 0 && f.Outcome == check.Passed {
+		return false
 	}
 	if f.Reads == check.Files && t.Created == nil {
 		return f.Outcome == check.GraderError || t.Status == SetAside && f.Outcome == check.Inconclusive
@@ -824,6 +827,11 @@ func (r *Result) validate(id string, folder *home.Folder) error {
 					if f.Actor != savedCh.Actor {
 						return fmt.Errorf("check %q actor %q at trial %d does not match saved plan %q", f.Check, f.Actor, recorded, savedCh.Actor)
 					}
+					if f.Type == "tool_used" && f.Actor != "" && f.Actor != events.Caller && t.Events["agent"] == 0 && f.Outcome == check.Passed {
+						if savedCh.Min != nil && (*savedCh.Min > 0 || savedCh.Max != nil) {
+							return fmt.Errorf("delegated tool_used check %q cannot pass without agent events at trial %d", f.Check, recorded)
+						}
+					}
 				}
 				if f.Actor != "" && (f.Type == "file_exists" || f.Reads == check.Files || f.Reads == check.Trace) {
 					return fmt.Errorf("invalid actor on check %q at trial %d", f.Check, recorded)
@@ -831,16 +839,25 @@ func (r *Result) validate(id string, folder *home.Folder) error {
 				if f.Actor != "" && f.Actor != events.Caller && !plan.ValidName(f.Actor) {
 					return fmt.Errorf("invalid actor %q on check %q at trial %d", f.Actor, f.Check, recorded)
 				}
+				if f.Requests != nil && f.Type != "tool_used" && f.Type != "tool_order" {
+					return fmt.Errorf("unexpected requests on check %q at trial %d", f.Check, recorded)
+				}
 				if len(f.Requests) > 0 {
-					if f.Type != "tool_used" && f.Type != "tool_order" {
-						return fmt.Errorf("unexpected requests on check %q at trial %d", f.Check, recorded)
-					}
 					if f.Type == "tool_used" && f.Matches != nil && len(f.Requests) != *f.Matches {
 						return fmt.Errorf("requests count does not match matches on check %q at trial %d", f.Check, recorded)
+					}
+					if f.Type == "tool_used" && len(f.Requests) > t.Events["request"] {
+						return fmt.Errorf("requests count exceeds request events on check %q at trial %d", f.Check, recorded)
+					}
+					if f.Type == "tool_order" && (len(f.Requests) > 2 || t.Events["request"] == 0) {
+						return fmt.Errorf("invalid tool_order requests on check %q at trial %d", f.Check, recorded)
 					}
 					for _, mr := range f.Requests {
 						if strings.TrimSpace(mr.Tool) == "" || (mr.Request != nil && strings.TrimSpace(*mr.Request) == "") {
 							return fmt.Errorf("invalid matched request on check %q at trial %d", f.Check, recorded)
+						}
+						if mr.Refused && t.Events["refusal"] == 0 {
+							return fmt.Errorf("refused matched request without refusal events on check %q at trial %d", f.Check, recorded)
 						}
 						if err := validateAgentActor(mr.Agent, mr.Actor, t.Events["agent"]); err != nil {
 							return fmt.Errorf("invalid matched request on check %q at trial %d: %w", f.Check, recorded, err)
@@ -1041,7 +1058,7 @@ func validateAgentActor(agent, actor *string, agentEvents int) error {
 	if actor == nil {
 		return nil
 	}
-	if *actor != events.Caller && !plan.ValidName(*actor) {
+	if strings.TrimSpace(*actor) == "" || strings.ContainsRune(*actor, 0) {
 		return fmt.Errorf("invalid actor %q", *actor)
 	}
 	if agent == nil {
@@ -1053,7 +1070,10 @@ func validateAgentActor(agent, actor *string, agentEvents int) error {
 		}
 		return nil
 	}
-	if *actor != events.Caller && agentEvents == 0 {
+	if strings.EqualFold(*actor, events.Caller) {
+		return fmt.Errorf("delegated agent %q cannot resolve to actor %q", *agent, *actor)
+	}
+	if agentEvents == 0 {
 		return errors.New("delegated actor without agent events")
 	}
 	return nil
