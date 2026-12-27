@@ -44,10 +44,10 @@ func IndexAgents(agents []events.Agent, requests []events.Request) AgentIndex {
 		verifiedCopies: make(map[string][]string),
 		missingIDFor:   make(map[string]bool),
 	}
-	agentReqs := make(map[string]bool)
+	agentReqs := make(map[string]int)
 	for _, req := range requests {
 		if req.ID != nil && *req.ID != "" && req.EquivalentTool != nil && *req.EquivalentTool == "Agent" {
-			agentReqs[*req.ID] = true
+			agentReqs[*req.ID] = req.Seq
 		}
 	}
 	for _, ag := range agents {
@@ -77,8 +77,8 @@ func IndexAgents(agents []events.Agent, requests []events.Request) AgentIndex {
 			rec.reason = fmt.Sprintf("agent %q omitted its name", id)
 		case createdBy == "":
 			rec.reason = fmt.Sprintf("agent %q (%s) omitted its createdBy link", id, name)
-		case !agentReqs[createdBy]:
-			rec.reason = fmt.Sprintf("agent %q (%s) createdBy %q does not link to an Agent request", id, name, createdBy)
+		case agentReqs[createdBy] == 0 || agentReqs[createdBy] >= ag.Seq:
+			rec.reason = fmt.Sprintf("agent %q (%s) createdBy %q does not link to an earlier Agent request", id, name, createdBy)
 		default:
 			rec.verified = true
 		}

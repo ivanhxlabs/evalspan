@@ -687,6 +687,7 @@ func TestAgentThatNeverRanCannotPassAbsenceCheck(t *testing.T) {
       "checks": [
         {"name": "verifier-no-bash", "type": "tool_used", "actor": "verifier", "tool": "Bash", "min": 0, "max": 0},
         {"name": "verifier-at-most-one", "type": "tool_used", "actor": "verifier", "tool": "Bash", "min": 0, "max": 1},
+        {"name": "verifier-unbounded", "type": "tool_used", "actor": "verifier", "tool": "Bash", "min": 0},
         {"name": "verifier-no-error", "type": "regex", "actor": "verifier", "match": "not_contains", "pattern": "ERROR"},
         {"name": "verifier-must-read", "type": "tool_used", "actor": "verifier", "tool": "Read", "min": 1},
         {"name": "caller-no-bash", "type": "tool_used", "actor": "caller", "tool": "Bash", "min": 0, "max": 0}
@@ -715,6 +716,9 @@ func TestAgentThatNeverRanCannotPassAbsenceCheck(t *testing.T) {
 		if got := findingByName(t, tr, name); got.Outcome != "inconclusive" {
 			t.Errorf("%s = %+v, want inconclusive when verifier never ran", name, got)
 		}
+	}
+	if got := findingByName(t, tr, "verifier-unbounded"); got.Outcome != "passed" {
+		t.Errorf("verifier-unbounded = %+v, want passed when no max is set", got)
 	}
 	if got := findingByName(t, tr, "verifier-must-read"); got.Outcome != "failed" {
 		t.Errorf("verifier-must-read = %+v, want failed", got)
@@ -851,6 +855,26 @@ func TestRemovingOneResultOrAgentLinkChangesOnlyDependentFindings(t *testing.T) 
 	t.Run("remove one agent createdBy link", func(t *testing.T) {
 		evs := baseEvents()
 		evs[5] = `{"type":"agent","id":"v-1","name":"verifier","missing":["createdBy"]}`
+		fixture["events"] = rawEvents(evs)
+		s.writeCheckedFixture(a, fullCapabilitiesDescribe(""), passingCompatRuns(), nil, fixture)
+		r, res := runConfirmed(t, s, planPath)
+		if res.exit != 3 {
+			t.Fatalf("exit = %d, want 3\n%s", res.exit, res.stdout)
+		}
+		assertOutcomes(t, r.onlyTrial(t), map[string]string{
+			"caller-answer":     "passed",
+			"verifier-answer":   "inconclusive",
+			"any-read":          "passed",
+			"caller-read":       "passed",
+			"verifier-read-ok":  "inconclusive",
+			"verifier-read-any": "inconclusive",
+			"reviewer-grep-ok":  "passed",
+		})
+	})
+
+	t.Run("agent event before its createdBy Agent request is unverified", func(t *testing.T) {
+		evs := baseEvents()
+		evs[4], evs[5] = evs[5], evs[4]
 		fixture["events"] = rawEvents(evs)
 		s.writeCheckedFixture(a, fullCapabilitiesDescribe(""), passingCompatRuns(), nil, fixture)
 		r, res := runConfirmed(t, s, planPath)

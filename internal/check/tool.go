@@ -424,7 +424,7 @@ func (t ToolUsed) Decide(ev Evidence) Decision {
 		}
 	}
 	if t.Actor != "" && t.Actor != events.Caller && len(ev.Agents.VerifiedCopies(t.Actor)) == 0 {
-		if t.Min == 0 {
+		if t.Min == 0 && t.Max != nil {
 			var reasons []string
 			if uncertain > 0 {
 				reasons = append(reasons, strings.Join(uncertainReasons, "; "))
@@ -443,7 +443,7 @@ func (t ToolUsed) Decide(ev Evidence) Decision {
 				Reason:  strings.Join(reasons, "; "),
 			}
 		}
-		if covOK && uncertain == 0 {
+		if t.Min > 0 && covOK && uncertain == 0 {
 			n := 0
 			return Decision{
 				Outcome: Failed,
