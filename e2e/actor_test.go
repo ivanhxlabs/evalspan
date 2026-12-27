@@ -640,15 +640,19 @@ func TestMultipleAgentCopiesCountedTogetherAndReported(t *testing.T) {
 	tr := r.onlyTrial(t)
 	reads := findingByName(t, tr, "verifier-reads")
 	if reads.Matches == nil || *reads.Matches != 2 || len(reads.Requests) != 2 ||
-		reads.Requests[0].Request != "r-1" || reads.Requests[0].Agent != "v-1" || reads.Requests[0].Actor != "verifier" ||
-		reads.Requests[1].Request != "r-2" || reads.Requests[1].Agent != "v-2" || reads.Requests[1].Actor != "verifier" {
+		reads.Requests[0].Request == nil || *reads.Requests[0].Request != "r-1" ||
+		reads.Requests[0].Agent == nil || *reads.Requests[0].Agent != "v-1" ||
+		reads.Requests[0].Actor == nil || *reads.Requests[0].Actor != "verifier" ||
+		reads.Requests[1].Request == nil || *reads.Requests[1].Request != "r-2" ||
+		reads.Requests[1].Agent == nil || *reads.Requests[1].Agent != "v-2" ||
+		reads.Requests[1].Actor == nil || *reads.Requests[1].Actor != "verifier" {
 		t.Errorf("verifier-reads = %+v", reads)
 	}
 	if !strings.Contains(reads.Seen, "v-1") || !strings.Contains(reads.Seen, "v-2") {
 		t.Errorf("verifier-reads seen lacks copy IDs: %q", reads.Seen)
 	}
 	order := findingByName(t, tr, "verifier-order")
-	if len(order.Requests) != 2 || order.Requests[0].Agent != "v-1" || order.Requests[1].Agent != "v-2" {
+	if len(order.Requests) != 2 || order.Requests[0].Agent == nil || *order.Requests[0].Agent != "v-1" || order.Requests[1].Agent == nil || *order.Requests[1].Agent != "v-2" {
 		t.Errorf("verifier-order = %+v", order)
 	}
 	msgs := findingByName(t, tr, "verifier-msgs")
@@ -951,4 +955,131 @@ func TestToolAgentNeedsDelegationAndDefaultActorBehavior(t *testing.T) {
 	if res3.exit != 0 || r3.Outcome != "passed" {
 		t.Fatalf("full control: exit %d, outcome %q\n%s", res3.exit, r3.Outcome, res3.stdout)
 	}
+}
+
+func TestShowRejectsTamperedActorRecords(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	s.writeFile("agents/verifier.md", "Verify.\n", 0o600)
+	suite := s.writeSuite("evals/tamper-show.json", `{
+  "version": 1,
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Delegate.",
+      "checks": [
+        {"name": "verifier-read", "type": "tool_used", "actor": "verifier", "tool": "Read", "min": 1},
+        {"name": "verifier-no-bash", "type": "tool_used", "actor": "verifier", "tool": "Bash", "min": 0, "max": 0}
+      ]
+    }
+  ]
+}`)
+	evs := []string{
+		evStart,
+		evSettings,
+		`{"type":"request","id":"s-1","agent":"caller","tool":"agent","input":{"name":"verifier"},"equivalent":{"tool":"Agent","input":{"name":"verifier"}}}`,
+		`{"type":"agent","id":"v-1","name":"verifier","createdBy":"s-1"}`,
+		`{"type":"request","id":"r-1","agent":"v-1","tool":"read_file","input":{"path":"a.txt"},"equivalent":{"tool":"Read","input":{"file_path":"a.txt"}}}`,
+		`{"type":"result","request":"r-1","status":"succeeded"}`,
+		`{"type":"request","id":"r-2","agent":"v-1","tool":"bash","input":{"cmd":"deploy"},"equivalent":{"tool":"Bash","input":{"command":"deploy"}}}`,
+		`{"type":"result","request":"r-2","status":"failed"}`,
+		`{"type":"refusal","request":"r-2"}`,
+		`{"type":"result","request":"s-1","status":"succeeded"}`,
+		evAnswer,
+		evEnd,
+	}
+	s.newCheckedAdapter("replay", fullCapabilitiesDescribe(""), nil, map[string]any{"events": rawEvents(evs), "harnessOutput": "ok\n", "exit": 0})
+	planPath := s.writePlan("plan.json", agentPlan(suite, "replay", `{"verifier":{"definition":"agents/verifier.md","allow":["Read"]}}`))
+	r, res := runConfirmed(t, s, planPath)
+	if res.exit != 1 {
+		t.Fatalf("run: exit %d, want 1\n%s", res.exit, res.stdout)
+	}
+	batchDir := r.Folder
+	origResult, err := os.ReadFile(filepath.Join(batchDir, "result.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	origPlan, err := os.ReadFile(filepath.Join(batchDir, "plan.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	restore := func() {
+		if err := os.WriteFile(filepath.Join(batchDir, "result.json"), origResult, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(batchDir, "plan.json"), origPlan, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if shown := s.showResult(r.Batch); shown.Outcome != "failed" {
+		t.Fatalf("control show = %+v", shown)
+	}
+
+	tamperResult := func(name string, mutate func(map[string]any)) {
+		t.Helper()
+		defer restore()
+		var doc map[string]any
+		if err := json.Unmarshal(origResult, &doc); err != nil {
+			t.Fatal(err)
+		}
+		mutate(doc)
+		data, err := json.MarshalIndent(doc, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(batchDir, "result.json"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		env, out := s.runJSON("show", r.Batch)
+		expectError(t, env, out, 6, "batch_unreadable")
+		_ = name
+	}
+
+	tamperResult("empty matched request object", func(doc map[string]any) {
+		trial := trialOf(doc)
+		findings := trial["findings"].([]any)
+		f0 := findings[0].(map[string]any)
+		f0["requests"] = []any{map[string]any{}}
+	})
+	tamperResult("blank refusal agent", func(doc map[string]any) {
+		trial := trialOf(doc)
+		refs := trial["refusals"].([]any)
+		refs[0].(map[string]any)["agent"] = " "
+	})
+	tamperResult("refusal actor without agent", func(doc map[string]any) {
+		trial := trialOf(doc)
+		refs := trial["refusals"].([]any)
+		refs[0].(map[string]any)["agent"] = nil
+		refs[0].(map[string]any)["actor"] = "verifier"
+	})
+
+	tamperPlan := func(mutate func(map[string]any)) {
+		t.Helper()
+		defer restore()
+		var doc map[string]any
+		if err := json.Unmarshal(origPlan, &doc); err != nil {
+			t.Fatal(err)
+		}
+		mutate(doc)
+		data, err := json.MarshalIndent(doc, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(batchDir, "plan.json"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		env, out := s.runJSON("show", r.Batch)
+		expectError(t, env, out, 6, "batch_unreadable")
+	}
+
+	tamperPlan(func(doc map[string]any) {
+		cases := doc["cases"].([]any)
+		checks := cases[0].(map[string]any)["checks"].([]any)
+		checks[0].(map[string]any)["actor"] = "bad actor!"
+	})
+	tamperPlan(func(doc map[string]any) {
+		targets := doc["targets"].([]any)
+		targets[0].(map[string]any)["agents"] = []any{}
+	})
 }

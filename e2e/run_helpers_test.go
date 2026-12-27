@@ -223,11 +223,11 @@ func (s *sandbox) runBuiltIn(planPath string) (confirmedOutput, builtInTrial) {
 }
 
 type resultMatchedRequest struct {
-	Request string `json:"request"`
-	Agent   string `json:"agent"`
-	Actor   string `json:"actor"`
-	Tool    string `json:"tool"`
-	Refused bool   `json:"refused"`
+	Request *string `json:"request"`
+	Agent   *string `json:"agent"`
+	Actor   *string `json:"actor"`
+	Tool    string  `json:"tool"`
+	Refused bool    `json:"refused"`
 }
 
 type resultFinding struct {

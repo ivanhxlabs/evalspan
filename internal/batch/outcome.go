@@ -325,8 +325,8 @@ type Trial struct {
 type Refusal struct {
 	Request     *string `json:"request"`
 	Tool        *string `json:"tool"`
-	Agent       *string `json:"agent,omitempty" added:"140"`
-	Actor       *string `json:"actor,omitempty" added:"140"`
+	Agent       *string `json:"agent" added:"140"`
+	Actor       *string `json:"actor" added:"140"`
 	Enforcement string  `json:"enforcement"`
 }
 
@@ -793,6 +793,9 @@ func (r *Result) validate(id string, folder *home.Folder) error {
 					if strings.TrimSpace(ref.Enforcement) == "" {
 						return fmt.Errorf("invalid refusal at trial %d", recorded)
 					}
+					if err := validateAgentActor(ref.Agent, ref.Actor, t.Events["agent"]); err != nil {
+						return fmt.Errorf("invalid refusal at trial %d: %w", recorded, err)
+					}
 				}
 			}
 			checks := map[string]bool{}
@@ -825,8 +828,24 @@ func (r *Result) validate(id string, folder *home.Folder) error {
 				if f.Actor != "" && (f.Type == "file_exists" || f.Reads == check.Files || f.Reads == check.Trace) {
 					return fmt.Errorf("invalid actor on check %q at trial %d", f.Check, recorded)
 				}
-				if len(f.Requests) > 0 && f.Type != "tool_used" && f.Type != "tool_order" {
-					return fmt.Errorf("unexpected requests on check %q at trial %d", f.Check, recorded)
+				if f.Actor != "" && f.Actor != events.Caller && !plan.ValidName(f.Actor) {
+					return fmt.Errorf("invalid actor %q on check %q at trial %d", f.Actor, f.Check, recorded)
+				}
+				if len(f.Requests) > 0 {
+					if f.Type != "tool_used" && f.Type != "tool_order" {
+						return fmt.Errorf("unexpected requests on check %q at trial %d", f.Check, recorded)
+					}
+					if f.Type == "tool_used" && f.Matches != nil && len(f.Requests) != *f.Matches {
+						return fmt.Errorf("requests count does not match matches on check %q at trial %d", f.Check, recorded)
+					}
+					for _, mr := range f.Requests {
+						if strings.TrimSpace(mr.Tool) == "" || (mr.Request != nil && strings.TrimSpace(*mr.Request) == "") {
+							return fmt.Errorf("invalid matched request on check %q at trial %d", f.Check, recorded)
+						}
+						if err := validateAgentActor(mr.Agent, mr.Actor, t.Events["agent"]); err != nil {
+							return fmt.Errorf("invalid matched request on check %q at trial %d: %w", f.Check, recorded, err)
+						}
+					}
 				}
 				if f.Activation != nil && (f.Type != "tool_used" || f.Category != "activation") {
 					return fmt.Errorf("invalid activation polarity at trial %d", recorded)
@@ -1013,6 +1032,31 @@ func (r *Result) deriveLegacySuites(evalPlanned []int, evalRecordedBySuite []map
 		return nil, fmt.Errorf(`evaluation %q has missing trials across multiple suites without saved "suites" or plan.json`, e.Target)
 	}
 	return evalSuites, nil
+}
+
+func validateAgentActor(agent, actor *string, agentEvents int) error {
+	if agent != nil && strings.TrimSpace(*agent) == "" {
+		return errors.New("blank agent")
+	}
+	if actor == nil {
+		return nil
+	}
+	if *actor != events.Caller && !plan.ValidName(*actor) {
+		return fmt.Errorf("invalid actor %q", *actor)
+	}
+	if agent == nil {
+		return errors.New("actor without agent")
+	}
+	if *agent == events.Caller {
+		if *actor != events.Caller {
+			return fmt.Errorf("caller agent cannot resolve to actor %q", *actor)
+		}
+		return nil
+	}
+	if *actor != events.Caller && agentEvents == 0 {
+		return errors.New("delegated actor without agent events")
+	}
+	return nil
 }
 
 func validPathList(names []string) bool {

@@ -186,11 +186,18 @@ type matchedReq struct {
 	reason    string
 }
 
+func optionalString(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
+}
+
 func (mr matchedReq) toPublic() MatchedRequest {
 	return MatchedRequest{
-		Request: mr.reqID,
-		Agent:   mr.agentID,
-		Actor:   mr.actor,
+		Request: optionalString(mr.reqID),
+		Agent:   optionalString(mr.agentID),
+		Actor:   optionalString(mr.actor),
 		Tool:    mr.tool,
 		Refused: mr.refused,
 	}
@@ -482,14 +489,14 @@ func (t ToolUsed) Decide(ev Evidence) Decision {
 }
 
 func formatMatchedRequest(m MatchedRequest) string {
-	label := m.Request
-	if label == "" {
-		label = "request"
+	label := "request"
+	if m.Request != nil && *m.Request != "" {
+		label = *m.Request
 	}
-	if m.Agent != "" {
-		label += " by " + m.Agent
-		if m.Actor != "" && m.Actor != m.Agent {
-			label += " (" + m.Actor + ")"
+	if m.Agent != nil && *m.Agent != "" {
+		label += " by " + *m.Agent
+		if m.Actor != nil && *m.Actor != "" && *m.Actor != *m.Agent {
+			label += " (" + *m.Actor + ")"
 		}
 	}
 	if m.Refused {

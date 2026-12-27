@@ -8,11 +8,11 @@ import (
 )
 
 type MatchedRequest struct {
-	Request string `json:"request,omitempty"`
-	Agent   string `json:"agent,omitempty"`
-	Actor   string `json:"actor,omitempty"`
-	Tool    string `json:"tool,omitempty"`
-	Refused bool   `json:"refused,omitempty"`
+	Request *string `json:"request"`
+	Agent   *string `json:"agent"`
+	Actor   *string `json:"actor"`
+	Tool    string  `json:"tool"`
+	Refused bool    `json:"refused"`
 }
 
 type actorMatch int

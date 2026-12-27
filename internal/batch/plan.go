@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/ivanhxlabs/evalspan/internal/check"
+	"github.com/ivanhxlabs/evalspan/internal/events"
 	"github.com/ivanhxlabs/evalspan/internal/home"
 	"github.com/ivanhxlabs/evalspan/internal/plan"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
@@ -156,7 +157,8 @@ func readSavedPlan(folder *home.Folder) (*savedPlan, error) {
 	if len(saved.Targets) == 0 {
 		return nil, errors.New(`saved plan "targets" must not be empty`)
 	}
-	for _, target := range saved.Targets {
+	targetAgents := make([]map[string]bool, len(saved.Targets))
+	for i, target := range saved.Targets {
 		if target.TurnLimit != nil && *target.TurnLimit != "use-time-limit" {
 			return nil, fmt.Errorf("saved plan target %q has invalid turnLimit", target.Name)
 		}
@@ -200,8 +202,9 @@ func readSavedPlan(folder *home.Folder) (*savedPlan, error) {
 			}
 		}
 		seenAgents := make(map[string]bool, len(target.Agents))
+		definedAgents := make(map[string]bool, len(target.Agents))
 		for _, ag := range target.Agents {
-			if !plan.ValidName(ag.Name) || strings.EqualFold(ag.Name, "caller") || !plan.IsValidSHA256(ag.SHA256) || strings.ContainsRune(ag.FrontmatterName, 0) {
+			if !plan.ValidName(ag.Name) || strings.EqualFold(ag.Name, events.Caller) || !plan.IsValidSHA256(ag.SHA256) || strings.ContainsRune(ag.FrontmatterName, 0) {
 				return nil, fmt.Errorf("saved plan target %q has invalid agent %q", target.Name, ag.Name)
 			}
 			foldedAgent := strings.ToLower(ag.Name)
@@ -209,6 +212,7 @@ func readSavedPlan(folder *home.Folder) (*savedPlan, error) {
 				return nil, fmt.Errorf("saved plan target %q has duplicate agent %q", target.Name, ag.Name)
 			}
 			seenAgents[foldedAgent] = true
+			definedAgents[ag.Name] = true
 			if strings.TrimSpace(ag.Definition) == "" || strings.ContainsRune(ag.Definition, 0) || filepath.IsAbs(ag.Definition) {
 				return nil, fmt.Errorf("saved plan target %q agent %q has invalid definition", target.Name, ag.Name)
 			}
@@ -222,6 +226,7 @@ func readSavedPlan(folder *home.Folder) (*savedPlan, error) {
 				return nil, fmt.Errorf("saved plan target %q agent %q has invalid pinnedSha256", target.Name, ag.Name)
 			}
 		}
+		targetAgents[i] = definedAgents
 	}
 	if len(saved.Cases) == 0 {
 		return nil, errors.New(`saved plan "cases" must not be empty`)
@@ -283,6 +288,9 @@ func readSavedPlan(folder *home.Folder) (*savedPlan, error) {
 			if ch.Arm != "" && !check.ValidArm(ch.Arm) {
 				return nil, fmt.Errorf("saved plan case %q check %q has invalid arm %q", ref, ch.Name, ch.Arm)
 			}
+			if err := validateSavedCheckActor(ref, ch, saved.Targets, targetAgents); err != nil {
+				return nil, err
+			}
 			checks[ch.Name] = ch
 		}
 		cases[ref] = checks
@@ -307,4 +315,27 @@ func readSavedPlan(folder *home.Folder) (*savedPlan, error) {
 		totalTrials:  totalTrials,
 		emptySuite:   emptySuite,
 	}, nil
+}
+
+func validateSavedCheckActor(caseRef string, ch savedCheck, targets []savedTarget, targetAgents []map[string]bool) error {
+	if ch.Actor == "" {
+		return nil
+	}
+	if ch.Actor != events.Caller && !plan.ValidName(ch.Actor) {
+		return fmt.Errorf("saved plan case %q check %q has invalid actor %q", caseRef, ch.Name, ch.Actor)
+	}
+	if ch.Type == "file_exists" {
+		return fmt.Errorf("saved plan case %q check %q has actor on file_exists check", caseRef, ch.Name)
+	}
+	if ch.Type == "regex" && len(ch.Target) > 0 && string(bytes.TrimSpace(ch.Target)) != `"last_message"` {
+		return fmt.Errorf("saved plan case %q check %q has actor on non-last_message regex check", caseRef, ch.Name)
+	}
+	if ch.Actor != events.Caller {
+		for i, target := range targets {
+			if !targetAgents[i][ch.Actor] {
+				return fmt.Errorf("saved plan case %q check %q names actor %q not defined on target %q", caseRef, ch.Name, ch.Actor, target.Name)
+			}
+		}
+	}
+	return nil
 }
