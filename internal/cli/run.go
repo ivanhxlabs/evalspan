@@ -943,7 +943,7 @@ func formatPreview(p previewData) string {
 			info := ch.Info()
 			meta := []string{info.Type, info.Category}
 			if info.Actor != "" {
-				meta = append(meta, "actor "+info.Actor)
+				meta = append(meta, "actor "+terminalText(info.Actor))
 			}
 			if info.Weight != 1 {
 				meta = append(meta, "weight "+formatFloat(info.Weight))
@@ -1073,7 +1073,7 @@ func formatResult(r batch.Result) string {
 			for _, f := range t.Findings {
 				meta := []string{f.Category}
 				if f.Actor != "" {
-					meta = append(meta, "actor "+f.Actor)
+					meta = append(meta, "actor "+terminalText(f.Actor))
 				}
 				if f.Weight != nil && *f.Weight != 1 {
 					meta = append(meta, "weight "+formatFloat(*f.Weight))
