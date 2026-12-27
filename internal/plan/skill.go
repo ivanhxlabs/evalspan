@@ -281,7 +281,7 @@ func resolveSkill(planPath, planDir, where, name string, entry skillEntry, prote
 	if !filesSet && len(leftOut) > 0 {
 		blockedReason = fmt.Sprintf(`skill %q has other files (%s) and "files" is missing; list the files to include or write "files": []`, name, strings.Join(leftOut, ", "))
 	}
-	fmName, err := extractSkillFrontmatterName(stagedFiles[0].data)
+	fmName, err := extractFrontmatterName(stagedFiles[0].data)
 	if err != nil {
 		return fail("%s: %v", skillEntryPoint, err)
 	}
@@ -503,7 +503,7 @@ func (s Skill) ArchiveSources() []SuiteSource {
 	return out
 }
 
-func extractSkillFrontmatterName(data []byte) (string, error) {
+func extractFrontmatterName(data []byte) (string, error) {
 	if !utf8.Valid(data) {
 		return "", errors.New("not valid UTF-8")
 	}
@@ -714,7 +714,7 @@ func (r sourceReader) readPluginSkill(realDir, realSkillDir, fallback string) (P
 	if err != nil {
 		return PluginSkill{}, false, err
 	}
-	name, err := extractSkillFrontmatterName(data)
+	name, err := extractFrontmatterName(data)
 	if err != nil {
 		return PluginSkill{}, false, err
 	}
@@ -859,7 +859,7 @@ func (r sourceReader) readPluginAgent(resolved, filename string) (string, error)
 	if err != nil {
 		return "", err
 	}
-	name, err := extractSkillFrontmatterName(data)
+	name, err := extractFrontmatterName(data)
 	if err != nil {
 		return "", err
 	}

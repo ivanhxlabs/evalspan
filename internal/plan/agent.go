@@ -193,7 +193,7 @@ func resolveAgent(planPath, planDir, where, name string, entry agentEntry, prote
 				planPath, where, name, fingerprint, pinned),
 		}
 	}
-	fmName, err := extractSkillFrontmatterName(data)
+	fmName, err := extractFrontmatterName(data)
 	if err != nil {
 		return fail("definition %q: %v", *entry.Definition, err)
 	}

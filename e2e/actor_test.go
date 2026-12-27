@@ -399,7 +399,7 @@ func TestAgentFlagFiltersPreviewAndRun(t *testing.T) {
     }
   }
 }`)
-	var p struct {
+	type agentFilterPreview struct {
 		Cases []struct {
 			Case string `json:"case"`
 		} `json:"cases"`
@@ -410,6 +410,7 @@ func TestAgentFlagFiltersPreviewAndRun(t *testing.T) {
 			Trials int `json:"trials"`
 		} `json:"launches"`
 	}
+	var p agentFilterPreview
 	env, res := s.runJSON("preview", planPath, "--agent", "verifier")
 	if res.exit != 0 || !env.OK {
 		t.Fatalf("preview --agent verifier: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
@@ -423,17 +424,7 @@ func TestAgentFlagFiltersPreviewAndRun(t *testing.T) {
 	if res.exit != 0 || !env.OK {
 		t.Fatalf("preview --agent reviewer: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
 	}
-	p = struct {
-		Cases []struct {
-			Case string `json:"case"`
-		} `json:"cases"`
-		Targets []struct {
-			Name string `json:"name"`
-		} `json:"targets"`
-		Launches struct {
-			Trials int `json:"trials"`
-		} `json:"launches"`
-	}{}
+	p = agentFilterPreview{}
 	decodeData(t, env, &p)
 	if len(p.Cases) != 1 || p.Cases[0].Case != "s:2" || len(p.Targets) != 1 || p.Targets[0].Name != "both" || p.Launches.Trials != 1 {
 		t.Fatalf("--agent reviewer preview = %+v", p)
@@ -443,17 +434,7 @@ func TestAgentFlagFiltersPreviewAndRun(t *testing.T) {
 	if res.exit != 0 || !env.OK {
 		t.Fatalf("preview --agent verifier --target only-verifier: exit %d\n%s", res.exit, res.stdout)
 	}
-	p = struct {
-		Cases []struct {
-			Case string `json:"case"`
-		} `json:"cases"`
-		Targets []struct {
-			Name string `json:"name"`
-		} `json:"targets"`
-		Launches struct {
-			Trials int `json:"trials"`
-		} `json:"launches"`
-	}{}
+	p = agentFilterPreview{}
 	decodeData(t, env, &p)
 	if len(p.Cases) != 1 || p.Cases[0].Case != "s:1" || len(p.Targets) != 1 || p.Targets[0].Name != "only-verifier" {
 		t.Fatalf("--agent + --target preview = %+v", p)
@@ -463,17 +444,7 @@ func TestAgentFlagFiltersPreviewAndRun(t *testing.T) {
 	if res.exit != 0 || !env.OK {
 		t.Fatalf("preview repeated --agent: exit %d\n%s", res.exit, res.stdout)
 	}
-	p = struct {
-		Cases []struct {
-			Case string `json:"case"`
-		} `json:"cases"`
-		Targets []struct {
-			Name string `json:"name"`
-		} `json:"targets"`
-		Launches struct {
-			Trials int `json:"trials"`
-		} `json:"launches"`
-	}{}
+	p = agentFilterPreview{}
 	decodeData(t, env, &p)
 	if len(p.Cases) != 2 || len(p.Targets) != 1 || p.Launches.Trials != 2 {
 		t.Fatalf("repeated --agent preview = %+v", p)

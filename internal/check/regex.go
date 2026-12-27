@@ -306,7 +306,7 @@ func (r Regex) decideActorMessages(ev Evidence) Decision {
 		if ca.reason != "" {
 			complete = false
 			addReason(ca.reason)
-			seenParts = append(seenParts, id+": unknown")
+			seenParts = append(seenParts, id+": undecided")
 			continue
 		}
 		if ca.text == nil {
