@@ -1885,10 +1885,14 @@ func formatInputEntries(inputs []savedInput) string {
 	}
 	parts := make([]string, 0, len(inputs))
 	for _, in := range inputs {
+		kind := "file"
+		if in.Dir {
+			kind = "folder"
+		}
 		if in.To != in.Entry {
-			parts = append(parts, fmt.Sprintf("%q->%q", in.Entry, in.To))
+			parts = append(parts, fmt.Sprintf("%q->%q (%s)", in.Entry, in.To, kind))
 		} else {
-			parts = append(parts, fmt.Sprintf("%q", in.Entry))
+			parts = append(parts, fmt.Sprintf("%q (%s)", in.Entry, kind))
 		}
 	}
 	return strings.Join(parts, ", ")

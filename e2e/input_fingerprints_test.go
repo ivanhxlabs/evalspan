@@ -557,11 +557,12 @@ func TestSavedPlanRejectsNullOrInvalidInputSetupSHA256(t *testing.T) {
 func TestCompareDetectsEditedInputsAndSetupScripts(t *testing.T) {
 	t.Parallel()
 	type editCase struct {
-		name      string
-		plugin    bool
-		wantField string
-		wantName  string
-		mutate    func(t *testing.T, s *sandbox)
+		name        string
+		plugin      bool
+		wantField   string
+		wantName    string
+		wantSubstrs []string
+		mutate      func(t *testing.T, s *sandbox)
 	}
 	cases := []editCase{
 		{
@@ -570,6 +571,19 @@ func TestCompareDetectsEditedInputsAndSetupScripts(t *testing.T) {
 			wantName:  "other.txt",
 			mutate: func(t *testing.T, s *sandbox) {
 				s.writeFile("evals/other.txt", "other edited\n", 0o600)
+			},
+		},
+		{
+			name:        "single-file input replaced by folder at same path",
+			wantField:   "inputs",
+			wantName:    "other.txt",
+			wantSubstrs: []string{"(file)", "(folder)"},
+			mutate: func(t *testing.T, s *sandbox) {
+				p := filepath.Join(s.dir, "evals/other.txt")
+				if err := os.Remove(p); err != nil {
+					t.Fatal(err)
+				}
+				s.writeFile("evals/other.txt/nested.txt", "nested\n", 0o600)
 			},
 		},
 		{
@@ -678,10 +692,23 @@ graders:
 			if !strings.Contains(reasons, tc.wantName) {
 				t.Errorf("exclusion reason %q does not name %q", reasons, tc.wantName)
 			}
+			for _, sub := range tc.wantSubstrs {
+				if !strings.Contains(reasons, sub) {
+					t.Errorf("exclusion reason %q missing %q", reasons, sub)
+				}
+			}
 			foundFact := false
 			for _, ch := range controlled.Changed {
 				if ch.Field == tc.wantField && strings.Contains(ch.Summary, tc.wantName) {
-					foundFact = true
+					allMatch := true
+					for _, sub := range tc.wantSubstrs {
+						if !strings.Contains(ch.Summary, sub) {
+							allMatch = false
+						}
+					}
+					if allMatch {
+						foundFact = true
+					}
 				}
 			}
 			if !foundFact {
