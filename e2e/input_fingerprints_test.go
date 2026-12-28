@@ -181,21 +181,22 @@ func TestProtectedAndPrivateInputsAndSetupRejectedWithoutReading(t *testing.T) {
 		target     string
 		linkMode   string
 		wantCode   string
+		wantSubstr string
 		unreadable bool
 	}
 	cases := []testCase{
-		{name: "input hardlink to unreadable sign-in", kind: "input", target: "signin", linkMode: "hardlink", wantCode: "plan_invalid", unreadable: true},
-		{name: "setup hardlink to unreadable sign-in", kind: "setup", target: "signin", linkMode: "hardlink", wantCode: "plan_invalid", unreadable: true},
-		{name: "input symlink to sign-in", kind: "input", target: "signin", linkMode: "symlink", wantCode: "case_invalid", unreadable: true},
-		{name: "setup symlink to sign-in", kind: "setup", target: "signin", linkMode: "symlink", wantCode: "case_invalid", unreadable: true},
-		{name: "setup direct to suite file", kind: "setup", target: "suite", linkMode: "direct", wantCode: "plan_invalid"},
-		{name: "setup symlink to suite file", kind: "setup", target: "suite", linkMode: "symlink", wantCode: "plan_invalid"},
-		{name: "setup hardlink to plan file", kind: "setup", target: "plan", linkMode: "hardlink", wantCode: "plan_invalid"},
-		{name: "input direct to unreadable private file", kind: "input", target: "private", linkMode: "direct", wantCode: "case_needs_private_file", unreadable: true},
-		{name: "setup direct to unreadable private file", kind: "setup", target: "private", linkMode: "direct", wantCode: "case_needs_private_file", unreadable: true},
-		{name: "setup hardlink to unreadable private file", kind: "setup", target: "private", linkMode: "hardlink", wantCode: "case_needs_private_file", unreadable: true},
-		{name: "plugin scaffold_script direct to unreadable private file", kind: "plugin_setup", target: "private", linkMode: "direct", wantCode: "case_needs_private_file", unreadable: true},
-		{name: "plugin scaffold_script direct to case.yaml", kind: "plugin_setup", target: "suite", linkMode: "direct", wantCode: "plan_invalid"},
+		{name: "input hardlink to unreadable sign-in", kind: "input", target: "signin", linkMode: "hardlink", wantCode: "plan_invalid", wantSubstr: "must never see", unreadable: true},
+		{name: "setup hardlink to unreadable sign-in", kind: "setup", target: "signin", linkMode: "hardlink", wantCode: "plan_invalid", wantSubstr: "sign-in", unreadable: true},
+		{name: "input symlink to sign-in", kind: "input", target: "signin", linkMode: "symlink", wantCode: "case_invalid", wantSubstr: "leaves the suite", unreadable: true},
+		{name: "setup symlink to sign-in", kind: "setup", target: "signin", linkMode: "symlink", wantCode: "case_invalid", wantSubstr: "leaves the suite", unreadable: true},
+		{name: "setup direct to suite file", kind: "setup", target: "suite", linkMode: "direct", wantCode: "plan_invalid", wantSubstr: "must never see"},
+		{name: "setup symlink to suite file", kind: "setup", target: "suite", linkMode: "symlink", wantCode: "plan_invalid", wantSubstr: "must never see"},
+		{name: "setup hardlink to plan file", kind: "setup", target: "plan", linkMode: "hardlink", wantCode: "plan_invalid", wantSubstr: "must never see"},
+		{name: "input direct to unreadable private file", kind: "input", target: "private", linkMode: "direct", wantCode: "case_needs_private_file", wantSubstr: "private", unreadable: true},
+		{name: "setup direct to unreadable private file", kind: "setup", target: "private", linkMode: "direct", wantCode: "case_needs_private_file", wantSubstr: "private", unreadable: true},
+		{name: "setup hardlink to unreadable private file", kind: "setup", target: "private", linkMode: "hardlink", wantCode: "case_needs_private_file", wantSubstr: "private", unreadable: true},
+		{name: "plugin scaffold_script direct to unreadable private file", kind: "plugin_setup", target: "private", linkMode: "direct", wantCode: "case_needs_private_file", wantSubstr: "private", unreadable: true},
+		{name: "plugin scaffold_script direct to case.yaml", kind: "plugin_setup", target: "suite", linkMode: "direct", wantCode: "plan_invalid", wantSubstr: "must never see"},
 	}
 
 	for _, tc := range cases {
@@ -203,7 +204,7 @@ func TestProtectedAndPrivateInputsAndSetupRejectedWithoutReading(t *testing.T) {
 			t.Parallel()
 			s, _, planPath := workspaceSetup(t)
 			signInPath := s.writeHome(".claude.json", `{"token":"invented"}`)
-			privatePath := s.writeFile("evals/secret.txt", "invented-private-answer\n", 0o600)
+			privatePath := s.writeFile("evals/private-answers.txt", "invented-private-answer\n", 0o600)
 			if tc.unreadable {
 				if err := os.Chmod(signInPath, 0o000); err != nil {
 					t.Fatal(err)
@@ -261,6 +262,25 @@ graders:
 				}
 				env, res := s.runJSON("preview", planPath)
 				expectError(t, env, res, 2, tc.wantCode)
+				if strings.Contains(strings.ToLower(env.Error.Message), "permission denied") || !strings.Contains(env.Error.Message, tc.wantSubstr) {
+					t.Errorf("unexpected error message %q (want %q and no permission denied)", env.Error.Message, tc.wantSubstr)
+				}
+				s.writeFile("plugin-cases/one/ok.sh", "echo ok\n", 0o600)
+				s.writeFile("plugin-cases/one/case.yaml", `schema_version: "1.1"
+name: plugin-one
+execution:
+  prompt: "Say Port Amsel."
+context:
+  scaffold_script: "ok.sh"
+graders:
+  - name: names-capital
+    type: regex
+    pattern: "Port Amsel"
+`, 0o600)
+				okData, _ := previewFingerprints(t, s, planPath)
+				if okData.Cases[0].Setup == nil || !sha256HexPattern.MatchString(okData.Cases[0].Setup.SHA256) {
+					t.Errorf("control plugin setup preview failed: %+v", okData.Cases[0].Setup)
+				}
 				return
 			}
 
@@ -268,7 +288,7 @@ graders:
   "version": 1,
   "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
   "targets": {"main": {"adapter": "replay", "model": "replay-model-1"}},
-  "policy": {"privateFiles": ["evals/secret.txt"]}
+  "policy": {"privateFiles": ["evals/private-answers.txt"]}
 }`)
 			entry := "candidate-entry"
 			candidatePath := filepath.Join(s.dir, "evals", entry)
@@ -297,7 +317,7 @@ graders:
 				}
 			case "private":
 				if tc.linkMode == "direct" {
-					entry = "secret.txt"
+					entry = "private-answers.txt"
 				} else {
 					if err := os.Link(privatePath, candidatePath); err != nil {
 						t.Fatal(err)
@@ -313,6 +333,9 @@ graders:
 
 			env, res := s.runJSON("preview", planPath)
 			expectError(t, env, res, 2, tc.wantCode)
+			if strings.Contains(strings.ToLower(env.Error.Message), "permission denied") || !strings.Contains(env.Error.Message, tc.wantSubstr) {
+				t.Errorf("unexpected error message %q (want %q and no permission denied)", env.Error.Message, tc.wantSubstr)
+			}
 
 			if tc.kind == "setup" {
 				s.writeFile("evals/ok.sh", "echo ok\n", 0o600)
