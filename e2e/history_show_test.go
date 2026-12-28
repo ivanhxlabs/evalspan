@@ -723,6 +723,15 @@ func TestShowFiltersAloneAndTogetherIncludingTagAndChange(t *testing.T) {
 			t.Errorf("--agent verifier matched unexpected check %q", f.Check)
 		}
 	}
+	dCaller, _ := query("--agent", "caller")
+	if len(dCaller.Findings) != 4 {
+		t.Errorf("--agent caller = %d findings, want 4 (all last_message checks): %+v", len(dCaller.Findings), dCaller.Findings)
+	}
+	for _, f := range dCaller.Findings {
+		if f.Check == "verifier-read" {
+			t.Errorf("--agent caller matched delegated verifier-read check: %+v", f)
+		}
+	}
 
 	dTag, _ := query("--tag", "smoke")
 	if len(dTag.Findings) != 4 {
@@ -787,6 +796,8 @@ func TestShowFiltersAloneAndTogetherIncludingTagAndChange(t *testing.T) {
 	expectError(t, badOutcomeEnv, badOutcomeRes, 2, "invalid_flag")
 	badStatusEnv, badStatusRes := s.runJSON("show", ran.Batch, "--status", "bogus")
 	expectError(t, badStatusEnv, badStatusRes, 2, "invalid_flag")
+	badChangeEnv, badChangeRes := s.runJSON("show", ran.Batch, "--change", "bogus")
+	expectError(t, badChangeEnv, badChangeRes, 2, "invalid_flag")
 	skillOnShowEnv, skillOnShowRes := s.runJSON("show", ran.Batch, "--skill", "anything")
 	expectError(t, skillOnShowEnv, skillOnShowRes, 2, "invalid_flag")
 }
@@ -914,6 +925,53 @@ func TestShowPaginationDefaultLimit50BoundsAndTwoFindingsWithoutTrial(t *testing
 
 	badCurEnv, badCurRes := s.runJSON("show", ran.Batch, "--cursor", "not-valid-base64!")
 	expectError(t, badCurEnv, badCurRes, 2, "cursor_invalid")
+
+	incompleteCur := base64.RawURLEncoding.EncodeToString([]byte(`{"v":1,"a":"show","w":"batch","h":"deadbeef","o":0,"l":50}`))
+	incCurEnv, incCurRes := s.runJSON("show", ran.Batch, "--cursor", incompleteCur)
+	expectError(t, incCurEnv, incCurRes, 2, "cursor_invalid")
+
+	batchWithLimEnv, batchWithLimRes := s.runJSON("show", ran.Batch, "--limit", "2", "--cursor", p1.NextCursor)
+	if batchWithLimRes.exit != 0 || !batchWithLimEnv.OK {
+		t.Fatalf("continue batch cursor with --limit 2: exit %d\n%s", batchWithLimRes.exit, batchWithLimRes.stdout)
+	}
+	var bwl struct {
+		Kind        string `json:"kind"`
+		Batch       string `json:"batch"`
+		Evaluations []struct {
+			Trials []struct {
+				Findings []struct {
+					Check string `json:"check"`
+				} `json:"findings"`
+			} `json:"trials"`
+		} `json:"evaluations"`
+	}
+	decodeData(t, batchWithLimEnv, &bwl)
+	if bwl.Kind != "" || bwl.Batch != ran.Batch || len(bwl.Evaluations) != 1 || len(bwl.Evaluations[0].Trials[0].Findings) != 2 || bwl.Evaluations[0].Trials[0].Findings[0].Check != "check-51" {
+		t.Fatalf("continuing batch cursor with --limit switched view or dropped findings: %s", batchWithLimRes.stdout)
+	}
+	bwlPage := decodePage(t, batchWithLimEnv)
+	if bwlPage.NextCursor == "" {
+		t.Fatalf("expected nextCursor after 52/55 findings")
+	}
+	bwlNextEnv, bwlNextRes := s.runJSON("show", ran.Batch, "--cursor", bwlPage.NextCursor)
+	if bwlNextRes.exit != 0 || !bwlNextEnv.OK {
+		t.Fatalf("page 3 from batch cursor: exit %d\n%s", bwlNextRes.exit, bwlNextRes.stdout)
+	}
+	var bwlNext struct {
+		Kind        string `json:"kind"`
+		Batch       string `json:"batch"`
+		Evaluations []struct {
+			Trials []struct {
+				Findings []struct {
+					Check string `json:"check"`
+				} `json:"findings"`
+			} `json:"trials"`
+		} `json:"evaluations"`
+	}
+	decodeData(t, bwlNextEnv, &bwlNext)
+	if bwlNext.Kind != "" || len(bwlNext.Evaluations) != 1 || len(bwlNext.Evaluations[0].Trials[0].Findings) != 2 || bwlNext.Evaluations[0].Trials[0].Findings[0].Check != "check-53" {
+		t.Fatalf("page 3 batch view = %s", bwlNextRes.stdout)
+	}
 
 	mismatchFilterEnv, mismatchFilterRes := s.runJSON("show", ran.Batch, "--outcome", "passed", "--cursor", twoP.NextCursor)
 	expectError(t, mismatchFilterEnv, mismatchFilterRes, 2, "cursor_invalid")

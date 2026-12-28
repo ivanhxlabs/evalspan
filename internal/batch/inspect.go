@@ -636,3 +636,22 @@ func ValidTrialStatus(v string) bool {
 func ValidTrialStatuses() []string {
 	return slices.Clone(validTrialStatuses)
 }
+
+var validChangeKinds = []string{
+	"skill-revision",
+	"agent-definition",
+	"model",
+	"harness",
+	"skill-availability",
+	"all-skills-availability",
+	"context-delivery",
+	"full-configuration",
+}
+
+func ValidChange(v string) bool {
+	return slices.Contains(validChangeKinds, v)
+}
+
+func ValidChanges() []string {
+	return slices.Clone(validChangeKinds)
+}

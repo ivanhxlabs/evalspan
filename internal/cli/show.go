@@ -10,6 +10,7 @@ import (
 
 	"github.com/ivanhxlabs/evalspan/internal/batch"
 	"github.com/ivanhxlabs/evalspan/internal/check"
+	"github.com/ivanhxlabs/evalspan/internal/events"
 	"github.com/ivanhxlabs/evalspan/internal/home"
 	trialusage "github.com/ivanhxlabs/evalspan/internal/usage"
 )
@@ -78,6 +79,11 @@ func (f showFilters) validate() *Error {
 			return usageError("invalid_flag", "unknown --status %q; use %s", st, strings.Join(batch.ValidTrialStatuses(), ", "))
 		}
 	}
+	for _, ch := range f.Changes {
+		if !batch.ValidChange(ch) {
+			return usageError("invalid_flag", "unknown --change %q; use %s", ch, strings.Join(batch.ValidChanges(), ", "))
+		}
+	}
 	return nil
 }
 
@@ -135,6 +141,9 @@ func matchesAgentFilter(wanted []string, target string, fn batch.Finding, aliase
 		}
 	}
 	if fn.Actor != "" && slices.Contains(canonical, fn.Actor) {
+		return true
+	}
+	if fn.Actor == "" && fn.Reads == check.Answer && slices.Contains(canonical, events.Caller) {
 		return true
 	}
 	for _, mr := range fn.Requests {
@@ -296,13 +305,13 @@ func showCommand(c commandContext) int {
 	}
 
 	wantsFindingsView := filters.active() || c.limit != nil
-	if !wantsFindingsView && c.cursor != "" {
+	if c.cursor != "" {
 		cur, curErr := decodeCursor(c.cursor)
 		if curErr != nil {
 			return c.fail(curErr)
 		}
-		if cur.View == "findings" {
-			wantsFindingsView = true
+		if !filters.active() {
+			wantsFindingsView = cur.View == "findings"
 		}
 	}
 

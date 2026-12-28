@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
@@ -40,7 +41,7 @@ func decodeCursor(token string) (pageCursor, *Error) {
 		return pageCursor{}, invalidCursor("cursor isn't valid")
 	}
 	var cur pageCursor
-	if err := strictjson.Decode(raw, &cur); err != nil {
+	if err := strictjson.DecodeRecord(raw, &cur); err != nil {
 		return pageCursor{}, invalidCursor("cursor isn't valid")
 	}
 	if cur.Version != cursorVersion || cur.Offset < 0 || cur.Limit < minPageLimit || cur.Limit > maxPageLimit || cur.Action == "" || cur.View == "" || cur.Snapshot == "" {
@@ -76,6 +77,9 @@ func resolvePage(action, scope, defaultView, filtersHash, snapshot string, total
 	}
 	if cur.Action != action || cur.Scope != scope {
 		return "", 0, 0, invalidCursor("cursor is for a different command or ID")
+	}
+	if cur.View != defaultView {
+		return "", 0, 0, invalidCursor("cursor is for a different view")
 	}
 	if cur.Filters != filtersHash {
 		return "", 0, 0, invalidCursor("cursor doesn't match the requested filters")
@@ -120,7 +124,7 @@ func buildPageInfo(action, scope, view, filtersHash, snapshot string, offset, li
 	return info, nil
 }
 
-func formatPageFooter(b interface{ WriteString(string) (int, error) }, p *PageInfo) {
+func formatPageFooter(b *strings.Builder, p *PageInfo) {
 	if p == nil || p.NextCursor == "" {
 		return
 	}
