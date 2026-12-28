@@ -334,6 +334,22 @@ func TestClaudeCodeToolStrictDecoding(t *testing.T) {
 		{"result permission_denials null", []string{reqLine, resLine, `{"type":"result","is_error":false,"result":"Port Amsel","permission_denials":null}`}, "permission_denials"},
 		{"result permission_denials unknown id", []string{reqLine, resLine, `{"type":"result","is_error":false,"result":"Port Amsel","permission_denials":[{"tool_use_id":"toolu_missing"}]}`}, "unknown tool_use_id"},
 		{"result subagent_stats negative", []string{reqLine, resLine, `{"type":"result","is_error":false,"result":"Port Amsel","subagent_stats":{"started_in_background":-1}}`}, "started_in_background"},
+		{"result subagent_stats null", []string{reqLine, resLine, `{"type":"result","is_error":false,"result":"Port Amsel","subagent_stats":null}`}, "subagent_stats"},
+		{"result subagent_stats started_in_background null", []string{reqLine, resLine, `{"type":"result","is_error":false,"result":"Port Amsel","subagent_stats":{"started_in_background":null}}`}, "started_in_background"},
+		{"run_in_background non-bool", []string{`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_bg","name":"Agent","input":{"run_in_background":"true"}}]}}`, endLine}, "run_in_background"},
+		{"run_in_background null", []string{`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_bg","name":"Agent","input":{"run_in_background":null}}]}}`, endLine}, "run_in_background"},
+		{"tool_result_meta null", []string{reqLine, `{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"ok"}]},"tool_result_meta":null}`, endLine}, "tool_result_meta"},
+		{"tool_result_meta permission_decision null", []string{reqLine, `{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"ok"}]},"tool_result_meta":[{"id":"toolu_1","permission_decision":null}]}`, endLine}, "permission_decision"},
+		{"tool_result_meta decision null", []string{reqLine, `{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"ok"}]},"tool_result_meta":[{"id":"toolu_1","permission_decision":{"decision":null}}]}`, endLine}, "decision"},
+		{"tool_use_result non-bool isAsync", []string{reqLine, `{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"ok"}]},"tool_use_result":{"isAsync":"true"}}`, endLine}, "isAsync"},
+		{"tool_use_result null status", []string{reqLine, `{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"ok"}]},"tool_use_result":{"status":null}}`, endLine}, "status"},
+		{"task_started null task_type", []string{`{"type":"system","subtype":"task_started","task_type":null,"is_backgrounded":true}`, endLine}, "task_type"},
+		{"task_started null subagent_type", []string{`{"type":"system","subtype":"task_started","subagent_type":null,"is_backgrounded":true}`, endLine}, "subagent_type"},
+		{"background_tasks_changed null tasks", []string{`{"type":"system","subtype":"background_tasks_changed","tasks":null}`, endLine}, "tasks"},
+		{"background_tasks_changed null entry", []string{`{"type":"system","subtype":"background_tasks_changed","tasks":[null]}`, endLine}, "tasks[0]"},
+		{"background_tasks_changed null task_type", []string{`{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_type":null}]}`, endLine}, "task_type"},
+		{"server_tool_result malformed content type", []string{`{"type":"assistant","message":{"content":[{"type":"server_tool_use","id":"srv_1","name":"web_search","input":{"query":"x"}},{"type":"web_search_tool_result","tool_use_id":"srv_1","content":{"type":123}}]}}`, endLine}, "content.type"},
+		{"server_tool_result null content type", []string{`{"type":"assistant","message":{"content":[{"type":"server_tool_use","id":"srv_1","name":"web_search","input":{"query":"x"}},{"type":"web_search_tool_result","tool_use_id":"srv_1","content":{"type":null}}]}}`, endLine}, "content.type"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -347,6 +363,18 @@ func TestClaudeCodeToolStrictDecoding(t *testing.T) {
 	control := translateClaudeTools(t, reqLine, resLine, endLine)
 	if control.out.exit != 0 || control.end == nil || control.end.Status != "completed" || !control.end.Captured || len(control.requests) != 1 || len(control.results) != 1 {
 		t.Fatalf("valid control: exit=%d end=%+v reqs=%+v res=%+v", control.out.exit, control.end, control.requests, control.results)
+	}
+
+	exactCase := translateClaudeTools(t,
+		`{"type":"assistant","message":{"content":[{"type":"server_tool_use","id":"srv_1","name":"web_search","input":{"query":"x"}},{"type":"web_search_tool_result","tool_use_id":"srv_1","content":{"TYPE":"web_search_tool_result_error"}}]}}`,
+		`{"type":"system","subtype":"background_tasks_changed","tasks":[{"TASK_TYPE":"local_agent","SUBAGENT_TYPE":"verifier"}]}`,
+		reqLine,
+		`{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"ok"}]},"tool_use_result":{"ISASYNC":true,"STATUS":"async_launched"}}`,
+		endLine,
+	)
+	if exactCase.out.exit != 0 || exactCase.end == nil || exactCase.end.Status != "completed" || len(exactCase.blindSpots) != 0 ||
+		len(exactCase.results) != 2 || exactCase.results[0].Status != "succeeded" {
+		t.Fatalf("case-variant keys must not match exact-case fields: exit=%d end=%+v bs=%v res=%+v", exactCase.out.exit, exactCase.end, exactCase.blindSpots, exactCase.results)
 	}
 }
 
