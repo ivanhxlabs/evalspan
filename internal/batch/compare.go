@@ -284,12 +284,12 @@ type sideCaseData struct {
 	setAside       int
 	setAsideTrials []Trial
 	target         *savedTarget
-	savedCase *savedCase
-	tags      []string
-	caseName  string
-	trialIDs  []string
-	hasPlan   bool
-	drift     settingsDrift
+	savedCase      *savedCase
+	tags           []string
+	caseName       string
+	trialIDs       []string
+	hasPlan        bool
+	drift          settingsDrift
 }
 
 type settingsDrift struct {
@@ -648,8 +648,8 @@ func compareSources(baseSrc, candSrc compareSource, opts CompareOptions) (Compar
 	var comparePairs []stats.CompareCaseInput
 	var baseCaseInputs []stats.CaseInput
 	var candCaseInputs []stats.CaseInput
-	var baseUsageSamples []stats.UsageSample
-	var candUsageSamples []stats.UsageSample
+	var baseTrialUsage []stats.TrialUsage
+	var candTrialUsage []stats.TrialUsage
 	var baseActivation *ActivationSummary
 	var candActivation *ActivationSummary
 
@@ -760,8 +760,8 @@ func compareSources(baseSrc, candSrc compareSource, opts CompareOptions) (Compar
 		comparePairs = append(comparePairs, pairInput)
 		baseCaseInputs = append(baseCaseInputs, pairInput.Baseline)
 		candCaseInputs = append(candCaseInputs, pairInput.Candidate)
-		baseUsageSamples = append(baseUsageSamples, usageSamplesForSide(bSide, baseDurations)...)
-		candUsageSamples = append(candUsageSamples, usageSamplesForSide(cSide, candDurations)...)
+		baseTrialUsage = append(baseTrialUsage, trialUsageForSide(bSide, baseDurations)...)
+		candTrialUsage = append(candTrialUsage, trialUsageForSide(cSide, candDurations)...)
 		mergeActivationSummary(&baseActivation, summarizeCompareActivation(bSide, comparedCheckSet))
 		mergeActivationSummary(&candActivation, summarizeCompareActivation(cSide, comparedCheckSet))
 
@@ -802,7 +802,7 @@ func compareSources(baseSrc, candSrc compareSource, opts CompareOptions) (Compar
 		Candidate:         candSuiteStats,
 		Delta:             stats.ComputeSuiteComparisonDelta(comparePairs, baseSuiteStats, candSuiteStats),
 		Tags:              stats.ComputeTagComparisons(comparePairs),
-		Usage:             stats.ComputeUsageComparison(baseUsageSamples, candUsageSamples),
+		Usage:             stats.ComputeUsageComparison(baseTrialUsage, candTrialUsage),
 		Activation:        buildActivationComparison(baseActivation, candActivation),
 		SingleTrialNotice: stats.CompareSingleTrialNotice(comparePairs),
 	}

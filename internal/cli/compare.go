@@ -201,10 +201,7 @@ func writeCheckDiffs(b *strings.Builder, heading string, diffs []batch.CheckDiff
 
 func formatSignedDelta(v *float64, reason *string) string {
 	if v == nil {
-		if reason != nil && *reason != "" {
-			return "n/a (" + terminalText(*reason) + ")"
-		}
-		return "n/a"
+		return formatNA(reason)
 	}
 	if *v > 0 {
 		return "+" + formatRate(*v)
@@ -215,23 +212,16 @@ func formatSignedDelta(v *float64, reason *string) string {
 	return "0"
 }
 
-func formatStability(label, reason *string) string {
+func formatStability(label *stats.StabilityLabel, reason *string) string {
 	if label != nil {
-		return *label
+		return string(*label)
 	}
-	if reason != nil && *reason != "" {
-		return "n/a (" + terminalText(*reason) + ")"
-	}
-	return "n/a"
+	return formatNA(reason)
 }
 
 func formatUsageMetric(name string, m stats.UsageMetricDelta, unit string) string {
 	if m.Delta == nil {
-		reason := "unknown"
-		if m.UnknownReason != nil && *m.UnknownReason != "" {
-			reason = terminalText(*m.UnknownReason)
-		}
-		return fmt.Sprintf("%s: n/a (%s)", name, reason)
+		return fmt.Sprintf("%s: %s", name, formatNA(m.UnknownReason))
 	}
 	formatVal := func(v float64) string {
 		if unit == "$" {

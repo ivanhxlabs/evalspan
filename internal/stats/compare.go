@@ -1,7 +1,5 @@
 package stats
 
-import "slices"
-
 type ReliabilityDelta struct {
 	K              *int     `json:"k"`
 	PassRate       *float64 `json:"passRate"`
@@ -16,7 +14,7 @@ type CaseComparisonStatistics struct {
 	Baseline                ReliabilityStats `json:"baseline"`
 	Candidate               ReliabilityStats `json:"candidate"`
 	Delta                   ReliabilityDelta `json:"delta"`
-	BaselineStability       *string          `json:"baselineStability"`
+	BaselineStability       *StabilityLabel  `json:"baselineStability"`
 	BaselineStabilityReason *string          `json:"baselineStabilityReason"`
 }
 
@@ -61,21 +59,25 @@ type CompareCaseInput struct {
 	Candidate CaseInput
 }
 
-func BaselineStability(b CaseInput) (*string, *string) {
+func stabilityPtr(s StabilityLabel) *StabilityLabel {
+	return &s
+}
+
+func BaselineStability(b CaseInput) (*StabilityLabel, *string) {
 	if b.PassedTrials > 0 && b.FailedTrials > 0 {
-		return StrPtr(StabilityFlaky), nil
+		return stabilityPtr(StabilityFlaky), nil
 	}
 	decided := b.DecidedTrials()
 	if decided == 0 {
-		return nil, StrPtr(NoDecidedTrialsReason)
+		return nil, strPtr(NoDecidedTrialsReason)
 	}
 	if decided < 2 {
-		return nil, StrPtr(NeedsTwoTrialsReason)
+		return nil, strPtr(NeedsTwoTrialsReason)
 	}
 	if b.UndecidedTrials > 0 {
-		return nil, StrPtr(UndecidedBaselineReason)
+		return nil, strPtr(UndecidedBaselineReason)
 	}
-	return StrPtr(StabilityStable), nil
+	return stabilityPtr(StabilityStable), nil
 }
 
 func ComputeCaseComparison(in CompareCaseInput) CaseComparisonStatistics {
@@ -87,18 +89,18 @@ func ComputeCaseComparison(in CompareCaseInput) CaseComparisonStatistics {
 		d := NormalizeZero(*cand.PassRate - *base.PassRate)
 		delta.PassRate = &d
 	} else {
-		delta.PassRateReason = StrPtr(MissingSideTrialsReason)
+		delta.PassRateReason = strPtr(MissingSideTrialsReason)
 	}
 
 	baseN := in.Baseline.DecidedTrials()
 	candN := in.Candidate.DecidedTrials()
 	switch {
 	case baseN == 0 || candN == 0:
-		delta.PassAllReason = StrPtr(MissingSideTrialsReason)
-		delta.PassAnyReason = StrPtr(MissingSideTrialsReason)
+		delta.PassAllReason = strPtr(MissingSideTrialsReason)
+		delta.PassAnyReason = strPtr(MissingSideTrialsReason)
 	case baseN < 2 || candN < 2:
-		delta.PassAllReason = StrPtr(NeedsTwoTrialsReason)
-		delta.PassAnyReason = StrPtr(NeedsTwoTrialsReason)
+		delta.PassAllReason = strPtr(NeedsTwoTrialsReason)
+		delta.PassAnyReason = strPtr(NeedsTwoTrialsReason)
 	default:
 		k := min(baseN, candN)
 		delta.K = &k
@@ -121,10 +123,10 @@ func ComputeCaseComparison(in CompareCaseInput) CaseComparisonStatistics {
 func ComputeSuiteComparisonDelta(pairs []CompareCaseInput, base, cand SuiteSummaryStats) SuiteComparisonDelta {
 	delta := SuiteComparisonDelta{}
 	if len(pairs) == 0 {
-		delta.PassRateReason = StrPtr(NoComparedCasesReason)
-		delta.PassAllReason = StrPtr(NoComparedCasesReason)
-		delta.PassAnyReason = StrPtr(NoComparedCasesReason)
-		delta.ConsistencyReason = StrPtr(NoComparedCasesReason)
+		delta.PassRateReason = strPtr(NoComparedCasesReason)
+		delta.PassAllReason = strPtr(NoComparedCasesReason)
+		delta.PassAnyReason = strPtr(NoComparedCasesReason)
+		delta.ConsistencyReason = strPtr(NoComparedCasesReason)
 		return delta
 	}
 
@@ -146,15 +148,15 @@ func ComputeSuiteComparisonDelta(pairs []CompareCaseInput, base, cand SuiteSumma
 	}
 
 	if len(jointPairs) == 0 {
-		delta.PassRateReason = StrPtr(MissingSideTrialsReason)
-		delta.PassAllReason = StrPtr(MissingSideTrialsReason)
-		delta.PassAnyReason = StrPtr(MissingSideTrialsReason)
+		delta.PassRateReason = strPtr(MissingSideTrialsReason)
+		delta.PassAllReason = strPtr(MissingSideTrialsReason)
+		delta.PassAnyReason = strPtr(MissingSideTrialsReason)
 	} else {
 		dRate := NormalizeZero(sumPairedRate / float64(len(jointPairs)))
 		delta.PassRate = &dRate
 		if minJointN < 2 {
-			delta.PassAllReason = StrPtr(NeedsTwoTrialsReason)
-			delta.PassAnyReason = StrPtr(NeedsTwoTrialsReason)
+			delta.PassAllReason = strPtr(NeedsTwoTrialsReason)
+			delta.PassAnyReason = strPtr(NeedsTwoTrialsReason)
 		} else {
 			k := minJointN
 			delta.K = &k
@@ -184,34 +186,19 @@ func ComputeSuiteComparisonDelta(pairs []CompareCaseInput, base, cand SuiteSumma
 
 func consistencyDeltaReason(baseReason, candReason *string) *string {
 	if (baseReason != nil && *baseReason == NeedsTwoTrialsReason) || (candReason != nil && *candReason == NeedsTwoTrialsReason) {
-		return StrPtr(NeedsTwoTrialsReason)
+		return strPtr(NeedsTwoTrialsReason)
 	}
 	if baseReason != nil && *baseReason != "" {
-		return StrPtr(*baseReason)
+		return strPtr(*baseReason)
 	}
 	if candReason != nil && *candReason != "" {
-		return StrPtr(*candReason)
+		return strPtr(*candReason)
 	}
-	return StrPtr(MissingSideTrialsReason)
+	return strPtr(MissingSideTrialsReason)
 }
 
 func ComputeTagComparisons(pairs []CompareCaseInput) []TagComparisonStatistics {
-	tagOrder := []string{}
-	byTag := map[string][]CompareCaseInput{}
-	for _, p := range pairs {
-		seen := map[string]bool{}
-		for _, tag := range p.Tags {
-			if seen[tag] {
-				continue
-			}
-			seen[tag] = true
-			if _, ok := byTag[tag]; !ok {
-				tagOrder = append(tagOrder, tag)
-			}
-			byTag[tag] = append(byTag[tag], p)
-		}
-	}
-	slices.Sort(tagOrder)
+	tagOrder, byTag := groupByTag(pairs, func(p CompareCaseInput) []string { return p.Tags })
 	out := make([]TagComparisonStatistics, 0, len(tagOrder))
 	for _, tag := range tagOrder {
 		group := byTag[tag]
@@ -237,13 +224,13 @@ func ComputeTagComparisons(pairs []CompareCaseInput) []TagComparisonStatistics {
 func CompareSingleTrialNotice(pairs []CompareCaseInput) *string {
 	for _, p := range pairs {
 		if (p.Baseline.Trials > 0 && p.Baseline.DecidedTrials() < 2) || (p.Candidate.Trials > 0 && p.Candidate.DecidedTrials() < 2) {
-			return StrPtr(SingleTrialCompareNotice)
+			return strPtr(SingleTrialCompareNotice)
 		}
 	}
 	return nil
 }
 
-type UsageSample struct {
+type TrialUsage struct {
 	InputTokens     *float64
 	OutputTokens    *float64
 	WallTimeSeconds *float64
@@ -252,45 +239,45 @@ type UsageSample struct {
 	CostUnknown     *string
 }
 
-func ComputeUsageComparison(baseSamples, candSamples []UsageSample) UsageComparison {
+func ComputeUsageComparison(baseTrials, candTrials []TrialUsage) UsageComparison {
 	return UsageComparison{
-		InputTokens:     compareUsageScalar(baseSamples, candSamples, func(u UsageSample) *float64 { return u.InputTokens }, "input tokens were not reported on all compared trials", false),
-		OutputTokens:    compareUsageScalar(baseSamples, candSamples, func(u UsageSample) *float64 { return u.OutputTokens }, "output tokens were not reported on all compared trials", false),
-		WallTimeSeconds: compareUsageScalar(baseSamples, candSamples, func(u UsageSample) *float64 { return u.WallTimeSeconds }, "wall time was not recorded for all compared trials", false),
-		Cost:            compareUsageScalar(baseSamples, candSamples, func(u UsageSample) *float64 { return u.Cost }, "cost was not reported on all compared trials", true),
+		InputTokens:     compareUsageScalar(baseTrials, candTrials, func(u TrialUsage) *float64 { return u.InputTokens }, "input tokens were not reported on all compared trials", false),
+		OutputTokens:    compareUsageScalar(baseTrials, candTrials, func(u TrialUsage) *float64 { return u.OutputTokens }, "output tokens were not reported on all compared trials", false),
+		WallTimeSeconds: compareUsageScalar(baseTrials, candTrials, func(u TrialUsage) *float64 { return u.WallTimeSeconds }, "wall time was not recorded for all compared trials", false),
+		Cost:            compareUsageScalar(baseTrials, candTrials, func(u TrialUsage) *float64 { return u.Cost }, "cost was not reported on all compared trials", true),
 	}
 }
 
-func compareUsageScalar(baseSamples, candSamples []UsageSample, pick func(UsageSample) *float64, fallbackMissing string, trackEstimated bool) UsageMetricDelta {
+func compareUsageScalar(baseTrials, candTrials []TrialUsage, pick func(TrialUsage) *float64, fallbackMissing string, trackEstimated bool) UsageMetricDelta {
 	out := UsageMetricDelta{
-		BaselineTrials:  len(baseSamples),
-		CandidateTrials: len(candSamples),
+		BaselineTrials:  len(baseTrials),
+		CandidateTrials: len(candTrials),
 	}
-	if len(baseSamples) == 0 || len(candSamples) == 0 {
-		out.UnknownReason = StrPtr(NoComparedCasesReason)
+	if len(baseTrials) == 0 || len(candTrials) == 0 {
+		out.UnknownReason = strPtr(NoComparedCasesReason)
 		return out
 	}
 
-	sumSide := func(samples []UsageSample) (mean, total *float64, est *bool, missingReason string) {
+	sumSide := func(trials []TrialUsage) (mean, total *float64, est *bool, missingReason string) {
 		var sum float64
 		allKnown := true
 		anyTrue := false
 		anyNil := false
-		for _, s := range samples {
-			v := pick(s)
+		for _, tr := range trials {
+			v := pick(tr)
 			if v == nil || *v < 0 {
 				allKnown = false
-				if missingReason == "" && trackEstimated && s.CostUnknown != nil && *s.CostUnknown != "" {
-					missingReason = *s.CostUnknown
+				if missingReason == "" && trackEstimated && tr.CostUnknown != nil && *tr.CostUnknown != "" {
+					missingReason = *tr.CostUnknown
 				}
 				continue
 			}
 			sum += *v
 			if trackEstimated {
 				switch {
-				case s.Estimated == nil:
+				case tr.Estimated == nil:
 					anyNil = true
-				case *s.Estimated:
+				case *tr.Estimated:
 					anyTrue = true
 				}
 			}
@@ -302,7 +289,7 @@ func compareUsageScalar(baseSamples, candSamples []UsageSample, pick func(UsageS
 			return nil, nil, nil, missingReason
 		}
 		t := NormalizeZero(sum)
-		m := NormalizeZero(sum / float64(len(samples)))
+		m := NormalizeZero(sum / float64(len(trials)))
 		if trackEstimated {
 			if anyTrue {
 				v := true
@@ -315,8 +302,8 @@ func compareUsageScalar(baseSamples, candSamples []UsageSample, pick func(UsageS
 		return &m, &t, est, ""
 	}
 
-	bMean, bTotal, bEst, bMiss := sumSide(baseSamples)
-	cMean, cTotal, cEst, cMiss := sumSide(candSamples)
+	bMean, bTotal, bEst, bMiss := sumSide(baseTrials)
+	cMean, cTotal, cEst, cMiss := sumSide(candTrials)
 	out.Baseline = bMean
 	out.BaselineTotal = bTotal
 	out.Candidate = cMean
@@ -335,18 +322,18 @@ func compareUsageScalar(baseSamples, candSamples []UsageSample, pick func(UsageS
 	if bMean != nil && cMean != nil {
 		dm := NormalizeZero(*cMean - *bMean)
 		out.Delta = &dm
-		if len(baseSamples) == len(candSamples) {
+		if len(baseTrials) == len(candTrials) {
 			dt := NormalizeZero(*cTotal - *bTotal)
 			out.TotalDelta = &dt
 		}
 		return out
 	}
 	if bMiss != "" {
-		out.UnknownReason = StrPtr(bMiss)
+		out.UnknownReason = strPtr(bMiss)
 	} else if cMiss != "" {
-		out.UnknownReason = StrPtr(cMiss)
+		out.UnknownReason = strPtr(cMiss)
 	} else {
-		out.UnknownReason = StrPtr(fallbackMissing)
+		out.UnknownReason = strPtr(fallbackMissing)
 	}
 	return out
 }

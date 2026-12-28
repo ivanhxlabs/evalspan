@@ -167,6 +167,36 @@ type ActivationSummary struct {
 	FalseTriggerRate *float64 `json:"falseTriggerRate"`
 }
 
+func (a *ActivationSummary) recordFinding(f Finding) {
+	if f.Activation == nil {
+		return
+	}
+	switch f.Outcome {
+	case check.Passed:
+		if *f.Activation == check.ActivationPositive {
+			a.TruePositives++
+		} else {
+			a.TrueNegatives++
+		}
+	case check.Failed:
+		if *f.Activation == check.ActivationPositive {
+			if f.Matches != nil && *f.Matches >= f.activationMin {
+				a.TruePositives++
+			} else {
+				a.FalseNegatives++
+			}
+		} else {
+			a.FalsePositives++
+		}
+	case check.Inconclusive:
+		a.Inconclusive++
+	case check.GraderError:
+		a.GraderErrors++
+	case check.Ungraded:
+		a.Ungraded++
+	}
+}
+
 func (a *ActivationSummary) finish() {
 	tp, fn, tn, fp := a.TruePositives, a.FalseNegatives, a.TrueNegatives, a.FalsePositives
 	if tp+fp > 0 {
@@ -422,6 +452,7 @@ func summarizeTrials(trials []Trial, planned int) trialSummary {
 			}
 			if f.Activation != nil {
 				hasAct = true
+				act.recordFinding(f)
 			}
 			switch f.Outcome {
 			case check.Passed:
@@ -431,53 +462,26 @@ func summarizeTrials(trials []Trial, planned int) trialSummary {
 					c.PassedWeight += w
 					c.DecidedWeight += w
 				}
-				if f.Activation != nil {
-					if *f.Activation == check.ActivationPositive {
-						act.TruePositives++
-					} else {
-						act.TrueNegatives++
-					}
-				}
 			case check.Failed:
 				counts.Failed++
 				if c != nil {
 					c.Failed++
 					c.DecidedWeight += w
 				}
-				if f.Activation != nil {
-					if *f.Activation == check.ActivationPositive {
-						if *f.Matches >= f.activationMin {
-							act.TruePositives++
-						} else {
-							act.FalseNegatives++
-						}
-					} else {
-						act.FalsePositives++
-					}
-				}
 			case check.Inconclusive:
 				counts.Inconclusive++
 				if c != nil {
 					c.Inconclusive++
-				}
-				if f.Activation != nil {
-					act.Inconclusive++
 				}
 			case check.GraderError:
 				counts.GraderErrors++
 				if c != nil {
 					c.GraderErrors++
 				}
-				if f.Activation != nil {
-					act.GraderErrors++
-				}
 			case check.Ungraded:
 				counts.Ungraded++
 				if c != nil {
 					c.Ungraded++
-				}
-				if f.Activation != nil {
-					act.Ungraded++
 				}
 			}
 		}
@@ -1026,12 +1030,7 @@ func (r *Result) validate(id string, loadPlan func() (*savedPlan, error)) error 
 		if !hasSuites {
 			continue
 		}
-		bySuite := make(map[string][]Trial, len(e.Suites))
-		for _, t := range e.Trials {
-			if suite, ok := trialSuite(t.Case); ok {
-				bySuite[suite] = append(bySuite[suite], t)
-			}
-		}
+		bySuite := groupTrialsBySuite(e.Trials, len(e.Suites))
 		for j, got := range e.Suites {
 			saved := savedEvalSuites[i][j]
 			if saved.Suite != got.Suite || saved.Counts != got.Counts || !equalCategorySummaries(&saved.Categories, &got.Categories) || saved.AuthorizationFailed != got.AuthorizationFailed || !equalActivationSummary(saved.Activation, got.Activation) {

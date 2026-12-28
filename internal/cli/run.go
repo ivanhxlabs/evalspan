@@ -1203,14 +1203,18 @@ func batchSingleTrialNotice(evals []batch.Evaluation) string {
 	return ""
 }
 
-func formatMetricWithReason(v *float64, reason *string) string {
-	if v != nil {
-		return formatRate(*v)
-	}
+func formatNA(reason *string) string {
 	if reason != nil && *reason != "" {
 		return "n/a (" + terminalText(*reason) + ")"
 	}
 	return "n/a"
+}
+
+func formatMetricWithReason(v *float64, reason *string) string {
+	if v != nil {
+		return formatRate(*v)
+	}
+	return formatNA(reason)
 }
 
 func formatCI(ci *stats.CredibleInterval) string {

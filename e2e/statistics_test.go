@@ -35,64 +35,25 @@ type reliabilityStatsJSON struct {
 }
 
 type flatSuiteSummaryStatsJSON struct {
-	CaseCount         int                   `json:"caseCount"`
-	DecidedCaseCount  int                   `json:"decidedCaseCount"`
-	Trials            int                   `json:"trials"`
-	DecidedTrials     int                   `json:"decidedTrials"`
-	PassedTrials      int                   `json:"passedTrials"`
-	FailedTrials      int                   `json:"failedTrials"`
-	UndecidedTrials   int                   `json:"undecidedTrials"`
-	SetAsideTrials    int                   `json:"setAsideTrials"`
-	K                 *int                  `json:"k"`
-	PassRate          *float64              `json:"passRate"`
-	PassRateCI        *credibleIntervalJSON `json:"passRateCI"`
-	PassRateReason    *string               `json:"passRateReason"`
-	PassAll           *float64              `json:"passAll"`
-	PassAllReason     *string               `json:"passAllReason"`
-	PassAny           *float64              `json:"passAny"`
-	PassAnyReason     *string               `json:"passAnyReason"`
-	Consistency       *float64              `json:"consistency"`
-	ConsistencyReason *string               `json:"consistencyReason"`
+	CaseCount        int `json:"caseCount"`
+	DecidedCaseCount int `json:"decidedCaseCount"`
+	reliabilityStatsJSON
+	Consistency       *float64 `json:"consistency"`
+	ConsistencyReason *string  `json:"consistencyReason"`
 }
 
 type caseStatsJSON struct {
-	Case            string                `json:"case"`
-	CaseName        string                `json:"caseName"`
-	Tags            []string              `json:"tags"`
-	Trials          int                   `json:"trials"`
-	DecidedTrials   int                   `json:"decidedTrials"`
-	PassedTrials    int                   `json:"passedTrials"`
-	FailedTrials    int                   `json:"failedTrials"`
-	UndecidedTrials int                   `json:"undecidedTrials"`
-	SetAsideTrials  int                   `json:"setAsideTrials"`
-	K               *int                  `json:"k"`
-	PassRate        *float64              `json:"passRate"`
-	PassRateCI      *credibleIntervalJSON `json:"passRateCI"`
-	PassRateReason  *string               `json:"passRateReason"`
-	PassAll         *float64              `json:"passAll"`
-	PassAllReason   *string               `json:"passAllReason"`
-	PassAny         *float64              `json:"passAny"`
-	PassAnyReason   *string               `json:"passAnyReason"`
+	Case     string   `json:"case"`
+	CaseName string   `json:"caseName"`
+	Tags     []string `json:"tags"`
+	reliabilityStatsJSON
 }
 
 type tagStatsJSON struct {
-	Tag              string                `json:"tag"`
-	CaseCount        int                   `json:"caseCount"`
-	DecidedCaseCount int                   `json:"decidedCaseCount"`
-	Trials           int                   `json:"trials"`
-	DecidedTrials    int                   `json:"decidedTrials"`
-	PassedTrials     int                   `json:"passedTrials"`
-	FailedTrials     int                   `json:"failedTrials"`
-	UndecidedTrials  int                   `json:"undecidedTrials"`
-	SetAsideTrials   int                   `json:"setAsideTrials"`
-	K                *int                  `json:"k"`
-	PassRate         *float64              `json:"passRate"`
-	PassRateCI       *credibleIntervalJSON `json:"passRateCI"`
-	PassRateReason   *string               `json:"passRateReason"`
-	PassAll          *float64              `json:"passAll"`
-	PassAllReason    *string               `json:"passAllReason"`
-	PassAny          *float64              `json:"passAny"`
-	PassAnyReason    *string               `json:"passAnyReason"`
+	Tag              string `json:"tag"`
+	CaseCount        int    `json:"caseCount"`
+	DecidedCaseCount int    `json:"decidedCaseCount"`
+	reliabilityStatsJSON
 }
 
 type evaluationStatisticsJSON struct {

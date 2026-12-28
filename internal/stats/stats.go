@@ -5,19 +5,21 @@ import (
 	"slices"
 )
 
+type StabilityLabel string
+
 const (
-	NeedsTwoTrialsReason      = "needs at least 2 trials per case"
-	NoDecidedTrialsReason     = "no decided trials"
-	NeedTwoCasesReason        = "needs at least 2 cases with at least 2 decided trials each"
-	ZeroVarianceReason        = "zero variance across all trials"
-	UndecidedBaselineReason   = "baseline has undecided trials"
-	MissingSideTrialsReason   = "missing decided trials on baseline or candidate"
-	NoComparedCasesReason     = "no compared cases"
-	DirichletCategoricalLabel = "bayesian-dirichlet-categorical"
-	SingleTrialShowNotice     = "single-trial limits: passAll, passAny and consistency need at least 2 trials per case"
-	SingleTrialCompareNotice  = "single-trial limits: passAll, passAny, baseline stability and consistency need at least 2 trials per case"
-	StabilityStable           = "stable"
-	StabilityFlaky            = "flaky"
+	NeedsTwoTrialsReason                     = "needs at least 2 trials per case"
+	NoDecidedTrialsReason                    = "no decided trials"
+	NeedTwoCasesReason                       = "needs at least 2 cases with at least 2 decided trials each"
+	ZeroVarianceReason                       = "zero variance across all trials"
+	UndecidedBaselineReason                  = "baseline has undecided trials"
+	MissingSideTrialsReason                  = "missing decided trials on baseline or candidate"
+	NoComparedCasesReason                    = "no compared cases"
+	DirichletCategoricalLabel                = "bayesian-dirichlet-categorical"
+	SingleTrialShowNotice                    = "single-trial limits: passAll, passAny and consistency need at least 2 trials per case"
+	SingleTrialCompareNotice                 = "single-trial limits: passAll, passAny, baseline stability and consistency need at least 2 trials per case"
+	StabilityStable           StabilityLabel = "stable"
+	StabilityFlaky            StabilityLabel = "flaky"
 )
 
 type CredibleInterval struct {
@@ -88,10 +90,28 @@ func (c CaseInput) DecidedTrials() int {
 	return c.PassedTrials + c.FailedTrials
 }
 
+func groupByTag[T any](items []T, tagsOf func(T) []string) ([]string, map[string][]T) {
+	order := []string{}
+	byTag := map[string][]T{}
+	for _, item := range items {
+		seen := map[string]bool{}
+		for _, tag := range tagsOf(item) {
+			if seen[tag] {
+				continue
+			}
+			seen[tag] = true
+			if _, ok := byTag[tag]; !ok {
+				order = append(order, tag)
+			}
+			byTag[tag] = append(byTag[tag], item)
+		}
+	}
+	slices.Sort(order)
+	return order, byTag
+}
+
 func ComputeEvaluation(cases []CaseInput) EvaluationStatistics {
 	caseStats := make([]CaseStatistics, 0, len(cases))
-	tagOrder := []string{}
-	byTag := map[string][]CaseInput{}
 	hasSingleTrial := false
 
 	for _, c := range cases {
@@ -104,24 +124,12 @@ func ComputeEvaluation(cases []CaseInput) EvaluationStatistics {
 			Tags:             slices.Clone(c.Tags),
 			ReliabilityStats: ComputeCaseReliability(c),
 		})
-		seenTag := map[string]bool{}
-		for _, tag := range c.Tags {
-			if seenTag[tag] {
-				continue
-			}
-			seenTag[tag] = true
-			if _, ok := byTag[tag]; !ok {
-				tagOrder = append(tagOrder, tag)
-			}
-			byTag[tag] = append(byTag[tag], c)
-		}
 	}
 
-	slices.Sort(tagOrder)
+	tagOrder, byTag := groupByTag(cases, func(c CaseInput) []string { return c.Tags })
 	tagStats := make([]TagStatistics, 0, len(tagOrder))
 	for _, tag := range tagOrder {
-		group := byTag[tag]
-		agg := ComputeSuiteSummary(group)
+		agg := ComputeSuiteSummary(byTag[tag])
 		tagStats = append(tagStats, TagStatistics{
 			Tag:              tag,
 			CaseCount:        agg.CaseCount,
@@ -132,7 +140,7 @@ func ComputeEvaluation(cases []CaseInput) EvaluationStatistics {
 
 	var notice *string
 	if hasSingleTrial {
-		notice = StrPtr(SingleTrialShowNotice)
+		notice = strPtr(SingleTrialShowNotice)
 	}
 	return EvaluationStatistics{
 		Suite:             ComputeSuiteSummary(cases),
@@ -153,17 +161,17 @@ func ComputeCaseReliability(c CaseInput) ReliabilityStats {
 		SetAsideTrials:  c.SetAsideTrials,
 	}
 	if decided == 0 {
-		r.PassRateReason = StrPtr(NoDecidedTrialsReason)
-		r.PassAllReason = StrPtr(NoDecidedTrialsReason)
-		r.PassAnyReason = StrPtr(NoDecidedTrialsReason)
+		r.PassRateReason = strPtr(NoDecidedTrialsReason)
+		r.PassAllReason = strPtr(NoDecidedTrialsReason)
+		r.PassAnyReason = strPtr(NoDecidedTrialsReason)
 		return r
 	}
 	rate := NormalizeZero(float64(c.PassedTrials) / float64(decided))
 	r.PassRate = &rate
 	r.PassRateCI = BayesianCI95(c.PassedTrials, decided)
 	if decided < 2 {
-		r.PassAllReason = StrPtr(NeedsTwoTrialsReason)
-		r.PassAnyReason = StrPtr(NeedsTwoTrialsReason)
+		r.PassAllReason = strPtr(NeedsTwoTrialsReason)
+		r.PassAnyReason = strPtr(NeedsTwoTrialsReason)
 		return r
 	}
 	k := decided
@@ -199,10 +207,10 @@ func ComputeSuiteSummary(cases []CaseInput) SuiteSummaryStats {
 	out.DecidedCaseCount = len(decidedCases)
 
 	if out.DecidedTrials == 0 {
-		out.PassRateReason = StrPtr(NoDecidedTrialsReason)
-		out.PassAllReason = StrPtr(NoDecidedTrialsReason)
-		out.PassAnyReason = StrPtr(NoDecidedTrialsReason)
-		out.ConsistencyReason = StrPtr(NoDecidedTrialsReason)
+		out.PassRateReason = strPtr(NoDecidedTrialsReason)
+		out.PassAllReason = strPtr(NoDecidedTrialsReason)
+		out.PassAnyReason = strPtr(NoDecidedTrialsReason)
+		out.ConsistencyReason = strPtr(NoDecidedTrialsReason)
 		return out
 	}
 
@@ -211,9 +219,9 @@ func ComputeSuiteSummary(cases []CaseInput) SuiteSummaryStats {
 	out.PassRateCI = BayesianCI95(out.PassedTrials, out.DecidedTrials)
 
 	if minDecided < 2 {
-		out.PassAllReason = StrPtr(NeedsTwoTrialsReason)
-		out.PassAnyReason = StrPtr(NeedsTwoTrialsReason)
-		out.ConsistencyReason = StrPtr(NeedsTwoTrialsReason)
+		out.PassAllReason = strPtr(NeedsTwoTrialsReason)
+		out.PassAnyReason = strPtr(NeedsTwoTrialsReason)
+		out.ConsistencyReason = strPtr(NeedsTwoTrialsReason)
 		return out
 	}
 
@@ -259,15 +267,15 @@ func PassAny(decided, passed, k int) float64 {
 
 func ICC11(decidedCases []CaseInput) (*float64, *string) {
 	if len(decidedCases) == 0 {
-		return nil, StrPtr(NoDecidedTrialsReason)
+		return nil, strPtr(NoDecidedTrialsReason)
 	}
 	for _, c := range decidedCases {
 		if c.DecidedTrials() < 2 {
-			return nil, StrPtr(NeedsTwoTrialsReason)
+			return nil, strPtr(NeedsTwoTrialsReason)
 		}
 	}
 	if len(decidedCases) < 2 {
-		return nil, StrPtr(NeedTwoCasesReason)
+		return nil, strPtr(NeedTwoCasesReason)
 	}
 	g := float64(len(decidedCases))
 	var totalN, totalC, sumN2 float64
@@ -291,7 +299,7 @@ func ICC11(decidedCases []CaseInput) (*float64, *string) {
 	k0 := (totalN - sumN2/totalN) / (g - 1)
 	denom := msb + (k0-1)*msw
 	if denom == 0 {
-		return nil, StrPtr(ZeroVarianceReason)
+		return nil, strPtr(ZeroVarianceReason)
 	}
 	v := NormalizeZero((msb - msw) / denom)
 	return &v, nil
@@ -420,18 +428,11 @@ func NormalizeZero(v float64) float64 {
 	return v
 }
 
-func StrPtr(s string) *string {
+func strPtr(s string) *string {
 	return &s
 }
 
 func equalPtr[T comparable](a, b *T) bool {
-	if a == nil || b == nil {
-		return a == b
-	}
-	return *a == *b
-}
-
-func equalCI(a, b *CredibleInterval) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
@@ -447,7 +448,7 @@ func equalReliability(a, b ReliabilityStats) bool {
 		a.SetAsideTrials == b.SetAsideTrials &&
 		equalPtr(a.K, b.K) &&
 		equalPtr(a.PassRate, b.PassRate) &&
-		equalCI(a.PassRateCI, b.PassRateCI) &&
+		equalPtr(a.PassRateCI, b.PassRateCI) &&
 		equalPtr(a.PassRateReason, b.PassRateReason) &&
 		equalPtr(a.PassAll, b.PassAll) &&
 		equalPtr(a.PassAllReason, b.PassAllReason) &&

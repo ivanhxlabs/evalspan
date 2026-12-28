@@ -8,7 +8,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/ivanhxlabs/evalspan/internal/check"
 	"github.com/ivanhxlabs/evalspan/internal/home"
 	"github.com/ivanhxlabs/evalspan/internal/stats"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
@@ -94,45 +93,38 @@ func sideCaseInput(caseRef, caseName string, tags []string, side *sideCaseData, 
 		SetAsideTrials: side.setAside,
 	}
 	for _, ot := range side.countable {
-		switch classifyTrial(ot.trial, comparedChecks) {
-		case trialPassed:
-			in.PassedTrials++
-		case trialFailed:
-			in.FailedTrials++
-		default:
-			in.UndecidedTrials++
-		}
+		recordTrialDecision(&in, classifyTrial(ot.trial, comparedChecks))
 	}
 	return in
 }
 
-func usageSamplesForSide(side *sideCaseData, durations map[int]float64) []stats.UsageSample {
-	out := make([]stats.UsageSample, 0, len(side.countable))
+func trialUsageForSide(side *sideCaseData, durations map[int]float64) []stats.TrialUsage {
+	out := make([]stats.TrialUsage, 0, len(side.countable))
 	for _, ot := range side.countable {
 		t := ot.trial
-		sample := stats.UsageSample{CostUnknown: t.CostUnknown}
+		item := stats.TrialUsage{CostUnknown: t.CostUnknown}
 		if t.Usage != nil {
 			if t.Usage.InputTokens != nil {
 				v := float64(*t.Usage.InputTokens)
-				sample.InputTokens = &v
+				item.InputTokens = &v
 			}
 			if t.Usage.OutputTokens != nil {
 				v := float64(*t.Usage.OutputTokens)
-				sample.OutputTokens = &v
+				item.OutputTokens = &v
 			}
 			if t.Usage.Cost != nil {
 				v := *t.Usage.Cost
-				sample.Cost = &v
+				item.Cost = &v
 			}
-			sample.Estimated = t.Usage.Estimated
+			item.Estimated = t.Usage.Estimated
 		}
 		if t.Attempt != nil {
 			if d, ok := durations[*t.Attempt]; ok {
 				v := d
-				sample.WallTimeSeconds = &v
+				item.WallTimeSeconds = &v
 			}
 		}
-		out = append(out, sample)
+		out = append(out, item)
 	}
 	return out
 }
@@ -146,30 +138,7 @@ func summarizeCompareActivation(side *sideCaseData, comparedChecks map[string]bo
 				continue
 			}
 			hasAct = true
-			switch f.Outcome {
-			case check.Passed:
-				if *f.Activation == check.ActivationPositive {
-					act.TruePositives++
-				} else {
-					act.TrueNegatives++
-				}
-			case check.Failed:
-				if *f.Activation == check.ActivationPositive {
-					if f.Matches != nil && *f.Matches >= f.activationMin {
-						act.TruePositives++
-					} else {
-						act.FalseNegatives++
-					}
-				} else {
-					act.FalsePositives++
-				}
-			case check.Inconclusive:
-				act.Inconclusive++
-			case check.GraderError:
-				act.GraderErrors++
-			case check.Ungraded:
-				act.Ungraded++
-			}
+			act.recordFinding(f)
 		}
 	}
 	for _, t := range side.setAsideTrials {
