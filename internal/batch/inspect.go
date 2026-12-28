@@ -19,6 +19,7 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/codexcli"
 	"github.com/ivanhxlabs/evalspan/internal/events"
 	"github.com/ivanhxlabs/evalspan/internal/home"
+	"github.com/ivanhxlabs/evalspan/internal/plan"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
 
@@ -69,6 +70,8 @@ type SavedBatch struct {
 	GradesWarning string
 	CaseTags      map[string][]string
 	AgentAliases  map[string]map[string][]string
+	Comparisons   []ComparisonReport
+	savedPlan     *savedPlan
 	folder        *home.Folder
 }
 
@@ -148,6 +151,11 @@ func Open(h *home.Folder, batchID string) (*SavedBatch, error) {
 		return nil, fmt.Errorf("the grades of batch %s can't be read: %w", batchID, err)
 	}
 
+	comparisons, err := validateResultComparisons(batchID, folder, r, parsedPlan, grades)
+	if err != nil {
+		return nil, err
+	}
+
 	var caseTags map[string][]string
 	var agentAliases map[string]map[string][]string
 	if parsedPlan != nil {
@@ -185,6 +193,8 @@ func Open(h *home.Folder, batchID string) (*SavedBatch, error) {
 		GradesWarning: gradesWarning,
 		CaseTags:      caseTags,
 		AgentAliases:  agentAliases,
+		Comparisons:   comparisons,
+		savedPlan:     parsedPlan,
 		folder:        folder,
 	}, nil
 }
@@ -623,6 +633,20 @@ func readChangedFile(attemptDir *home.Folder, rel string) ([]byte, error) {
 	return readEvidenceFile(dir, parts[len(parts)-1])
 }
 
+type gradeKey struct {
+	target, caseRef, check string
+	trial, attempt         int
+	hasAttempt             bool
+}
+
+func gradeKeyFor(target, caseRef string, trial int, attempt *int, check string) gradeKey {
+	key := gradeKey{target: target, caseRef: caseRef, check: check, trial: trial, hasAttempt: attempt != nil}
+	if attempt != nil {
+		key.attempt = *attempt
+	}
+	return key
+}
+
 func readGrades(folder *home.Folder, result Result) ([]GradeRecord, []byte, string, error) {
 	data, err := folder.ReadFile("grades.jsonl")
 	if errors.Is(err, os.ErrNotExist) {
@@ -634,16 +658,11 @@ func readGrades(folder *home.Folder, result Result) ([]GradeRecord, []byte, stri
 	if len(data) == 0 {
 		return []GradeRecord{}, data, "", nil
 	}
-	type gradeKey struct {
-		target, caseRef string
-		trial           int
-		check           string
-	}
-	attempts := make(map[gradeKey]*int)
+	attempts := make(map[gradeKey]bool)
 	for _, e := range result.Evaluations {
 		for _, t := range e.Trials {
 			for _, f := range t.Findings {
-				attempts[gradeKey{e.Target, t.Case, t.Trial, f.Check}] = t.Attempt
+				attempts[gradeKeyFor(e.Target, t.Case, t.Trial, t.Attempt, f.Check)] = true
 			}
 		}
 	}
@@ -669,8 +688,7 @@ func readGrades(folder *home.Folder, result Result) ([]GradeRecord, []byte, stri
 		if err := validateGradeRecord(rec); err != nil {
 			return nil, nil, "", fmt.Errorf("grades.jsonl line %d: %w", i+1, err)
 		}
-		attempt, ok := attempts[gradeKey{rec.Target, rec.Case, rec.Trial, rec.Check}]
-		if !ok || !equalPtr(rec.Attempt, attempt) {
+		if !attempts[gradeKeyFor(rec.Target, rec.Case, rec.Trial, rec.Attempt, rec.Check)] {
 			return nil, nil, "", fmt.Errorf("grades.jsonl line %d: no matching finding and attempt for target %q, case %q, trial %d, check %q", i+1, rec.Target, rec.Case, rec.Trial, rec.Check)
 		}
 		records = append(records, rec)
@@ -737,21 +755,10 @@ func ValidTrialStatuses() []string {
 	return slices.Clone(validTrialStatuses)
 }
 
-var validChangeKinds = []string{
-	"skill-revision",
-	"agent-definition",
-	"model",
-	"harness",
-	"skill-availability",
-	"all-skills-availability",
-	"context-delivery",
-	"full-configuration",
-}
-
 func ValidChange(v string) bool {
-	return slices.Contains(validChangeKinds, v)
+	return plan.ValidChange(v)
 }
 
 func ValidChanges() []string {
-	return slices.Clone(validChangeKinds)
+	return plan.ValidChanges()
 }

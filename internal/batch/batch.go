@@ -306,6 +306,21 @@ func (o *Owner) Finish(evals []Evaluation, evalPlanned [][]SuitePlan) (Result, e
 	}
 	r := Result{Batch: o.ID, Folder: o.folder.Dir, Format: FormatVersion, Status: "finished", Evaluations: evals}
 	r.summarize(evalPlanned)
+	sp, err := readSavedPlan(o.folder)
+	if err != nil {
+		return r, err
+	}
+	if len(sp.comparisons) > 0 {
+		grades, _, _, err := readGrades(o.folder, r)
+		if err != nil {
+			return r, err
+		}
+		_, summaries, err := computeBatchComparisons(o.folder, r, sp, grades)
+		if err != nil {
+			return r, err
+		}
+		r.Comparisons = summaries
+	}
 	data, err := json.MarshalIndent(r, "", "  ")
 	if err != nil {
 		return r, err
@@ -384,7 +399,18 @@ func decodeAndValidateResult(id string, folder *home.Folder, data []byte) (Resul
 		}
 		return cachedPlan, planErr
 	}
-	return decodeAndValidateResultWithPlan(id, data, loadPlan)
+	r, err := decodeAndValidateResultWithPlan(id, data, loadPlan)
+	if err != nil {
+		return Result{}, err
+	}
+	sp, spErr := loadPlan()
+	if spErr != nil && !errors.Is(spErr, os.ErrNotExist) {
+		return Result{}, fmt.Errorf("invalid result of batch %s: %w", id, spErr)
+	}
+	if err := validateResultComparisonsSummary(id, r, sp); err != nil {
+		return Result{}, err
+	}
+	return r, nil
 }
 
 func decodeAndValidateResultWithPlan(id string, data []byte, loadPlan func() (*savedPlan, error)) (Result, error) {

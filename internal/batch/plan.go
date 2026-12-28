@@ -20,24 +20,28 @@ import (
 )
 
 type savedPlan struct {
-	checks       map[string]map[string]savedCheck
-	pinnedModels map[string]string
-	tags         map[string][]string
-	targets      []string
-	agentAliases map[string]map[string][]string
-	suites       []SuitePlan
-	suitePlanned map[string]int
-	totalTrials  int
-	emptySuite   string
+	checks        map[string]map[string]savedCheck
+	pinnedModels  map[string]string
+	tags          map[string][]string
+	targets       []string
+	targetsByName map[string]savedTarget
+	casesByRef    map[string]savedCase
+	comparisons   []plan.Comparison
+	agentAliases  map[string]map[string][]string
+	suites        []SuitePlan
+	suitePlanned  map[string]int
+	totalTrials   int
+	emptySuite    string
 }
 
 type savedPlanFile struct {
-	Path         string        `json:"path"`
-	Trials       *int          `json:"trials,omitempty" nullable:"no"`
-	Suites       []savedSuite  `json:"suites"`
-	Targets      []savedTarget `json:"targets"`
-	Cases        []savedCase   `json:"cases"`
-	PrivateFiles []string      `json:"privateFiles" added:"125"`
+	Path         string            `json:"path"`
+	Trials       *int              `json:"trials,omitempty" nullable:"no"`
+	Suites       []savedSuite      `json:"suites"`
+	Targets      []savedTarget     `json:"targets"`
+	Cases        []savedCase       `json:"cases"`
+	Comparisons  []plan.Comparison `json:"comparisons,omitempty" added:"162"`
+	PrivateFiles []string          `json:"privateFiles" added:"125"`
 }
 
 type savedSuite struct {
@@ -47,14 +51,15 @@ type savedSuite struct {
 }
 
 type savedTarget struct {
-	Name      string                 `json:"name"`
-	Adapter   string                 `json:"adapter"`
-	Model     string                 `json:"model"`
-	Effort    string                 `json:"effort" added:"122"`
-	TurnLimit *string                `json:"turnLimit,omitempty" added:"132" nullable:"no"`
-	Skills    []savedSkill           `json:"skills,omitempty" added:"133"`
-	Agents    []savedAgent           `json:"agents,omitempty" added:"140"`
-	Sources   map[string]plan.Source `json:"sources" added:"131"`
+	Name         string                 `json:"name"`
+	Adapter      string                 `json:"adapter"`
+	Model        string                 `json:"model"`
+	Effort       string                 `json:"effort" added:"122"`
+	TurnLimit    *string                `json:"turnLimit,omitempty" added:"132" nullable:"no"`
+	Skills       []savedSkill           `json:"skills,omitempty" added:"133"`
+	Agents       []savedAgent           `json:"agents,omitempty" added:"140"`
+	ContextFiles json.RawMessage        `json:"contextFiles,omitempty" added:"243"`
+	Sources      map[string]plan.Source `json:"sources" added:"131"`
 }
 
 type savedAgent struct {
@@ -113,6 +118,7 @@ type savedCase struct {
 	AppendSystemPrompt string          `json:"appendSystemPrompt,omitempty" added:"132"`
 	AddDirs            []string        `json:"addDirs,omitempty" added:"132"`
 	HistoryFile        string          `json:"historyFile,omitempty" added:"132"`
+	History            json.RawMessage `json:"history,omitempty" added:"135"`
 	Inputs             []savedInput    `json:"inputs" added:"129"`
 	Setup              json.RawMessage `json:"setup" added:"129"`
 	EnvNames           *[]string       `json:"env" added:"122"`
@@ -166,6 +172,7 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 	}
 	targetAgents := make([]map[string]bool, len(saved.Targets))
 	targetNames := make([]string, 0, len(saved.Targets))
+	targetsByName := make(map[string]savedTarget, len(saved.Targets))
 	agentAliases := make(map[string]map[string][]string, len(saved.Targets))
 	foldedTargets := make(map[string]bool, len(saved.Targets))
 	for i, target := range saved.Targets {
@@ -181,6 +188,14 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 		if target.TurnLimit != nil && *target.TurnLimit != "use-time-limit" {
 			return nil, fmt.Errorf("saved plan target %q has invalid turnLimit", target.Name)
 		}
+		if len(target.ContextFiles) > 0 {
+			files, err := decodeContextFiles(target.ContextFiles)
+			if err != nil {
+				return nil, fmt.Errorf(`saved plan target %q "contextFiles": %w`, target.Name, err)
+			}
+			target.ContextFiles = files
+		}
+		targetsByName[target.Name] = target
 		seenSkills := make(map[string]bool, len(target.Skills))
 		for _, skill := range target.Skills {
 			if !plan.ValidName(skill.Name) || !plan.IsValidSHA256(skill.SHA256) || strings.ContainsRune(skill.FrontmatterName, 0) {
@@ -274,6 +289,7 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 		foldedSuites[folded] = true
 	}
 	cases := make(map[string]map[string]savedCheck, len(saved.Cases))
+	casesByRef := make(map[string]savedCase, len(saved.Cases))
 	pinnedModels := make(map[string]string, len(saved.Cases))
 	tagsByCase := make(map[string][]string, len(saved.Cases))
 	suitePlanned := make(map[string]int, len(saved.Suites))
@@ -289,6 +305,14 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 		if err := validateSavedSetup(c.Setup); err != nil {
 			return nil, fmt.Errorf("saved plan case %q has invalid setup: %w", ref, err)
 		}
+		if len(c.History) > 0 {
+			history, err := decodeHistory(c.History)
+			if err != nil {
+				return nil, fmt.Errorf(`saved plan case %q "history": %w`, ref, err)
+			}
+			c.History = history
+		}
+		casesByRef[ref] = c
 		if c.Runs < 1 {
 			return nil, fmt.Errorf("saved plan case %q has invalid runs %d", ref, c.Runs)
 		}
@@ -348,16 +372,26 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 	for _, alias := range slices.Sorted(maps.Keys(suitePlanned)) {
 		suites = append(suites, SuitePlan{Suite: alias, PlannedTrials: suitePlanned[alias]})
 	}
+	knownTargets := make(map[string]bool, len(targetsByName))
+	for name := range targetsByName {
+		knownTargets[name] = true
+	}
+	if err := plan.ValidateComparisons(saved.Comparisons, knownTargets); err != nil {
+		return nil, fmt.Errorf("saved plan: %w", err)
+	}
 	return &savedPlan{
-		checks:       cases,
-		pinnedModels: pinnedModels,
-		tags:         tagsByCase,
-		targets:      targetNames,
-		agentAliases: agentAliases,
-		suites:       suites,
-		suitePlanned: suitePlanned,
-		totalTrials:  totalTrials,
-		emptySuite:   emptySuite,
+		checks:        cases,
+		pinnedModels:  pinnedModels,
+		tags:          tagsByCase,
+		targets:       targetNames,
+		targetsByName: targetsByName,
+		casesByRef:    casesByRef,
+		comparisons:   slices.Clone(saved.Comparisons),
+		agentAliases:  agentAliases,
+		suites:        suites,
+		suitePlanned:  suitePlanned,
+		totalTrials:   totalTrials,
+		emptySuite:    emptySuite,
 	}, nil
 }
 

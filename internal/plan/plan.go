@@ -35,7 +35,7 @@ type file struct {
 	Trials      *int                    `json:"trials"`
 	Defaults    *defaultsEntry          `json:"defaults"`
 	Judge       json.RawMessage         `json:"judge" built:"no"`
-	Comparisons json.RawMessage         `json:"comparisons" built:"no"`
+	Comparisons json.RawMessage         `json:"comparisons"`
 	Exceptions  json.RawMessage         `json:"exceptions" built:"no"`
 	Mappings    json.RawMessage         `json:"mappings" built:"no"`
 	Limits      json.RawMessage         `json:"limits" built:"no"`
@@ -76,13 +76,14 @@ type targetEntry struct {
 }
 
 type Plan struct {
-	Path         string   `json:"path"`
-	Source       []byte   `json:"-"`
-	Trials       *int     `json:"trials,omitempty"`
-	Suites       []Suite  `json:"suites"`
-	Targets      []Target `json:"targets"`
-	Cases        []Case   `json:"cases"`
-	PrivateFiles []string `json:"privateFiles"`
+	Path         string       `json:"path"`
+	Source       []byte       `json:"-"`
+	Trials       *int         `json:"trials,omitempty"`
+	Suites       []Suite      `json:"suites"`
+	Targets      []Target     `json:"targets"`
+	Cases        []Case       `json:"cases"`
+	Comparisons  []Comparison `json:"comparisons,omitempty"`
+	PrivateFiles []string     `json:"privateFiles"`
 
 	allSuitePaths    []string
 	allSkillPaths    []string
@@ -313,6 +314,19 @@ func (p *Plan) Select(cases, targets, skills, agents, tags []string) error {
 			filters = append(filters, "--tag "+strings.Join(tags, ", "))
 		}
 		return &Error{Code: "selection_empty", Message: fmt.Sprintf("plan %s: no case-target pairing matched %s", p.Path, strings.Join(filters, " and "))}
+	}
+	if len(p.Comparisons) > 0 {
+		keptTargets := make(map[string]bool, len(p.Targets))
+		for _, t := range p.Targets {
+			keptTargets[t.Name] = true
+		}
+		var keptComparisons []Comparison
+		for _, cmp := range p.Comparisons {
+			if keptTargets[cmp.Baseline] && keptTargets[cmp.Candidate] {
+				keptComparisons = append(keptComparisons, cmp)
+			}
+		}
+		p.Comparisons = keptComparisons
 	}
 	return nil
 }
@@ -702,6 +716,13 @@ func Read(path string, getenv func(string) string) (*Plan, error) {
 			target.Sources["agents"] = SourceDefaults
 		}
 		p.Targets = append(p.Targets, target)
+	}
+	if f.Comparisons != nil {
+		comparisons, err := resolveComparisons(path, f.Comparisons, p.Targets)
+		if err != nil {
+			return nil, err
+		}
+		p.Comparisons = comparisons
 	}
 	recordSkillPath := func(skills []Skill) {
 		for _, s := range skills {

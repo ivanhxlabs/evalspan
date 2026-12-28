@@ -37,7 +37,7 @@ type savedCheck struct {
 	Tool       string            `json:"tool,omitempty"`
 	Min        *int              `json:"min,omitempty" nullable:"no"`
 	Max        *int              `json:"max,omitempty" nullable:"no"`
-	InputMatch string            `json:"input_match,omitempty"`
+	InputMatch *string           `json:"input_match,omitempty" nullable:"no"`
 	Result     string            `json:"result,omitempty"`
 	Before     check.ToolMatcher `json:"before,omitempty"`
 	After      check.ToolMatcher `json:"after,omitempty"`

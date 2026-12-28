@@ -101,9 +101,6 @@ func (f showFilters) validate() *Error {
 }
 
 func (f showFilters) matches(saved *batch.SavedBatch, e batch.Evaluation, t batch.Trial, fn batch.Finding) bool {
-	if len(f.Changes) > 0 {
-		return false
-	}
 	if len(f.Cases) > 0 && !slices.Contains(f.Cases, t.Case) {
 		return false
 	}
@@ -308,13 +305,8 @@ func showCommand(c commandContext) int {
 		defer func() { _ = folder.Close() }()
 	}
 	saved, err := batch.Open(folder, parsed.BatchID)
-	switch {
-	case errors.Is(err, batch.ErrNotFound):
-		return c.fail(notFoundID(rawID))
-	case errors.Is(err, batch.ErrUnfinished):
-		return c.fail(invalid("batch_unfinished", "batch %s has no result yet", parsed.BatchID))
-	case err != nil:
-		return c.fail(showReadError(err, "%v", err))
+	if e := openBatchError(err, rawID, parsed.BatchID); e != nil {
+		return c.fail(e)
 	}
 	defer func() { _ = saved.Close() }()
 
@@ -413,7 +405,14 @@ func showFindings(c commandContext, saved *batch.SavedBatch, parsed batch.Parsed
 	var matched []scopedFinding
 	trialEvCache := map[string][]batch.EvidenceRef{}
 	var inventory [][]batch.EvidenceRef
+	var changed map[string]bool
+	if len(filters.Changes) > 0 {
+		changed = saved.ChangedFindings(filters.Changes)
+	}
 	for _, sf := range scoped {
+		if changed != nil && !changed[sf.finding.ID] {
+			continue
+		}
 		if !filters.matches(saved, sf.eval, sf.trial, sf.finding) {
 			continue
 		}
@@ -736,11 +735,7 @@ func formatShowBatch(full, paged batch.Result, page *PageInfo, warnings []string
 func formatFindingsView(fv findingsView, page *PageInfo, warnings []string) string {
 	var b strings.Builder
 	if len(fv.Findings) == 0 {
-		if fv.Filters != nil && len(fv.Filters.Changes) > 0 {
-			b.WriteString("No matching findings (comparisons aren't built yet, so --change matches nothing).\n")
-		} else {
-			b.WriteString("No matching findings.\n")
-		}
+		b.WriteString("No matching findings.\n")
 		formatWarnings(&b, warnings)
 		return b.String()
 	}
