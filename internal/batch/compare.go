@@ -105,11 +105,12 @@ type CheckDifference struct {
 }
 
 type ExcludedPair struct {
-	Case              string   `json:"case"`
-	Check             string   `json:"check,omitempty"`
-	BaselineTrialIDs  []string `json:"baselineTrialIds,omitempty"`
-	CandidateTrialIDs []string `json:"candidateTrialIds,omitempty"`
-	Reasons           []string `json:"reasons"`
+	Case                string   `json:"case"`
+	Check               string   `json:"check,omitempty"`
+	BaselineTrialIDs    []string `json:"baselineTrialIds,omitempty"`
+	CandidateTrialIDs   []string `json:"candidateTrialIds,omitempty"`
+	Reasons             []string `json:"reasons"`
+	controlledExclusion bool
 }
 
 type ComparedCase struct {
@@ -159,12 +160,22 @@ func (r ComparisonReport) Summary() ComparisonSummary {
 	}
 }
 
+func (r ComparisonReport) HasControlledExclusions() bool {
+	for _, ex := range r.Excluded {
+		if ex.controlledExclusion {
+			return true
+		}
+	}
+	return false
+}
+
 type compareSource struct {
-	batchID string
-	folder  *home.Folder
-	eval    Evaluation
-	plan    *savedPlan
-	grades  []GradeRecord
+	batchID       string
+	folder        *home.Folder
+	eval          Evaluation
+	plan          *savedPlan
+	grades        []GradeRecord
+	ignoreReviews bool
 }
 
 func Compare(base *SavedBatch, baseEvalID string, cand *SavedBatch, candEvalID string, opts CompareOptions) (ComparisonReport, error) {
@@ -196,8 +207,8 @@ func compareWithinBatch(folder *home.Folder, r Result, sp *savedPlan, grades []G
 		return ComparisonReport{}, fmt.Errorf("%w: target %q", ErrEvaluationNotFound, spec.Candidate)
 	}
 	return compareSources(
-		compareSource{batchID: r.Batch, folder: folder, eval: baseEval, plan: sp, grades: grades},
-		compareSource{batchID: r.Batch, folder: folder, eval: candEval, plan: sp, grades: grades},
+		compareSource{batchID: r.Batch, folder: folder, eval: baseEval, plan: sp, grades: grades, ignoreReviews: true},
+		compareSource{batchID: r.Batch, folder: folder, eval: candEval, plan: sp, grades: grades, ignoreReviews: true},
 		CompareOptions{Change: spec.Change},
 	)
 }
@@ -550,10 +561,11 @@ func compareSources(baseSrc, candSrc compareSource, opts CompareOptions) (Compar
 
 		if len(evalResult.excludeReasons) > 0 {
 			report.Excluded = append(report.Excluded, ExcludedPair{
-				Case:              caseRef,
-				BaselineTrialIDs:  slices.Clone(bSide.trialIDs),
-				CandidateTrialIDs: slices.Clone(cSide.trialIDs),
-				Reasons:           evalResult.excludeReasons,
+				Case:                caseRef,
+				BaselineTrialIDs:    slices.Clone(bSide.trialIDs),
+				CandidateTrialIDs:   slices.Clone(cSide.trialIDs),
+				Reasons:             evalResult.excludeReasons,
+				controlledExclusion: evalResult.controlledExclusion,
 			})
 			continue
 		}
@@ -608,12 +620,13 @@ func compareSources(baseSrc, candSrc compareSource, opts CompareOptions) (Compar
 }
 
 type casePairCheck struct {
-	changed         []ComparisonFact
-	fixed           []ComparisonFact
-	unverifiable    []string
-	disclosures     []string
-	caseDisclosures []string
-	excludeReasons  []string
+	changed             []ComparisonFact
+	fixed               []ComparisonFact
+	unverifiable        []string
+	disclosures         []string
+	caseDisclosures     []string
+	excludeReasons      []string
+	controlledExclusion bool
 }
 
 func evaluateCasePair(caseRef, change string, baseSrc, candSrc compareSource, bSide, cSide *sideCaseData) (casePairCheck, error) {
@@ -623,6 +636,10 @@ func evaluateCasePair(caseRef, change string, baseSrc, candSrc compareSource, bS
 		if !slices.Contains(res.excludeReasons, reason) {
 			res.excludeReasons = append(res.excludeReasons, reason)
 		}
+	}
+	addControlledExclusion := func(reason string) {
+		res.controlledExclusion = true
+		addExclusion(reason)
 	}
 
 	if !bSide.hasPlan || !cSide.hasPlan || bSide.savedCase == nil || cSide.savedCase == nil || bSide.target == nil || cSide.target == nil {
@@ -643,17 +660,17 @@ func evaluateCasePair(caseRef, change string, baseSrc, candSrc compareSource, bS
 		addExclusion("candidate has no countable trials for this case (all trials were set aside)")
 	}
 
-	checkModel(change, controlled, baseSrc, candSrc, bSide, cSide, &res, addExclusion)
-	checkHarnessAndAdapter(change, controlled, baseSrc, candSrc, bSide, cSide, &res, addExclusion)
-	checkEffort(change, controlled, bSide, cSide, &res, addExclusion)
-	checkToolsAndPermissions(change, controlled, bSide, cSide, &res, addExclusion)
-	checkTurnLimit(change, controlled, bSide, cSide, &res, addExclusion)
-	checkSkills(change, controlled, bSide, cSide, &res, addExclusion)
-	checkContextFiles(change, controlled, bSide, cSide, &res, addExclusion)
-	checkAgents(change, controlled, bSide, cSide, &res, addExclusion)
+	checkModel(change, controlled, baseSrc, candSrc, bSide, cSide, &res, addControlledExclusion)
+	checkHarnessAndAdapter(change, controlled, baseSrc, candSrc, bSide, cSide, &res, addControlledExclusion)
+	checkEffort(change, controlled, bSide, cSide, &res, addControlledExclusion)
+	checkToolsAndPermissions(change, controlled, bSide, cSide, &res, addControlledExclusion)
+	checkTurnLimit(change, controlled, bSide, cSide, &res, addControlledExclusion)
+	checkSkills(change, controlled, bSide, cSide, &res, addControlledExclusion)
+	checkContextFiles(change, controlled, bSide, cSide, &res, addControlledExclusion)
+	checkAgents(change, controlled, bSide, cSide, &res, addControlledExclusion)
 	checkDeniedReads(caseRef, bSide, cSide, &res)
-	checkHistory(caseRef, change, controlled, bSide, cSide, &res, addExclusion)
-	if err := checkCaseInputs(caseRef, controlled, bSide, cSide, &res, addExclusion); err != nil {
+	checkHistory(caseRef, change, controlled, bSide, cSide, &res, addControlledExclusion)
+	if err := checkCaseInputs(caseRef, controlled, bSide, cSide, &res, addExclusion, addControlledExclusion); err != nil {
 		return res, err
 	}
 
@@ -661,36 +678,64 @@ func evaluateCasePair(caseRef, change string, baseSrc, candSrc compareSource, bS
 }
 
 func checkModel(change string, controlled bool, baseSrc, candSrc compareSource, bSide, cSide *sideCaseData, res *casePairCheck, exclude func(string)) {
-	bModels, bMissing := collectReportedModels(bSide.countable)
-	cModels, cMissing := collectReportedModels(cSide.countable)
-	if bMissing > 0 {
-		if controlled {
-			exclude("baseline has a trial with no reported model; a trial with no reported model can't support a controlled comparison")
-		} else {
-			res.unverifiable = append(res.unverifiable, "baseline had a trial with no reported model")
+	checkSide := func(label string, trials []Trial) ([]string, int) {
+		var models []string
+		missingModel := 0
+		setupErrors := 0
+		adapterErrors := 0
+		for _, t := range trials {
+			switch {
+			case t.Status == SetupError:
+				setupErrors++
+				continue
+			case t.AdapterFailed || t.Status == AdapterError:
+				adapterErrors++
+				continue
+			case t.ReportedModel == nil || *t.ReportedModel == "":
+				missingModel++
+				continue
+			}
+			if !slices.Contains(models, *t.ReportedModel) {
+				models = append(models, *t.ReportedModel)
+			}
 		}
-	}
-	if cMissing > 0 {
-		if controlled {
-			exclude("candidate has a trial with no reported model; a trial with no reported model can't support a controlled comparison")
-		} else {
-			res.unverifiable = append(res.unverifiable, "candidate had a trial with no reported model")
+		slices.Sort(models)
+		if setupErrors > 0 {
+			msg := fmt.Sprintf("%s had %d trial(s) with a setup error", label, setupErrors)
+			if controlled {
+				exclude(msg + "; a setup-error trial can't support a controlled comparison")
+			} else {
+				res.unverifiable = append(res.unverifiable, msg)
+			}
 		}
-	}
-	if len(bModels) > 1 {
-		if controlled {
-			exclude(fmt.Sprintf("baseline reported multiple models (%s)", strings.Join(bModels, ", ")))
-		} else {
-			res.unverifiable = append(res.unverifiable, fmt.Sprintf("baseline reported multiple models (%s)", strings.Join(bModels, ", ")))
+		if adapterErrors > 0 {
+			msg := fmt.Sprintf("%s had %d trial(s) with an adapter error", label, adapterErrors)
+			if controlled {
+				exclude(msg + "; an adapter-error trial can't support a controlled comparison")
+			} else {
+				res.unverifiable = append(res.unverifiable, msg)
+			}
 		}
-	}
-	if len(cModels) > 1 {
-		if controlled {
-			exclude(fmt.Sprintf("candidate reported multiple models (%s)", strings.Join(cModels, ", ")))
-		} else {
-			res.unverifiable = append(res.unverifiable, fmt.Sprintf("candidate reported multiple models (%s)", strings.Join(cModels, ", ")))
+		if missingModel > 0 {
+			if controlled {
+				exclude(fmt.Sprintf("%s has a trial with no reported model; a trial with no reported model can't support a controlled comparison", label))
+			} else {
+				res.unverifiable = append(res.unverifiable, fmt.Sprintf("%s had a trial with no reported model", label))
+			}
 		}
+		if len(models) > 1 {
+			msg := fmt.Sprintf("%s reported multiple models (%s)", label, strings.Join(models, ", "))
+			if controlled {
+				exclude(msg)
+			} else {
+				res.unverifiable = append(res.unverifiable, msg)
+			}
+		}
+		return models, missingModel + setupErrors + adapterErrors
 	}
+
+	bModels, _ := checkSide("baseline", bSide.countable)
+	cModels, _ := checkSide("candidate", cSide.countable)
 
 	bModel := baseSrc.eval.Model
 	if len(bModels) == 1 {
@@ -702,15 +747,18 @@ func checkModel(change string, controlled bool, baseSrc, candSrc compareSource, 
 	}
 
 	if bModel != cModel || baseSrc.eval.Model != candSrc.eval.Model {
-		fact := ComparisonFact{
-			Field:     "model",
-			Summary:   fmt.Sprintf("model changed from %q to %q", bModel, cModel),
-			Baseline:  bModel,
-			Candidate: cModel,
+		summary := fmt.Sprintf("model changed from %q to %q", bModel, cModel)
+		if bModel == cModel {
+			summary = fmt.Sprintf("planned model changed from %q to %q (both reported %q)", baseSrc.eval.Model, candSrc.eval.Model, bModel)
 		}
-		res.changed = append(res.changed, fact)
+		res.changed = append(res.changed, ComparisonFact{
+			Field:     "model",
+			Summary:   summary,
+			Baseline:  baseSrc.eval.Model,
+			Candidate: candSrc.eval.Model,
+		})
 		if change != "model" && change != "full-configuration" {
-			exclude(fmt.Sprintf("model changed from %q to %q, which isn't allowed by %q", bModel, cModel, change))
+			exclude(fmt.Sprintf("%s, which isn't allowed by %q", summary, change))
 		}
 	} else if len(bModels) == 1 && len(cModels) == 1 {
 		res.fixed = append(res.fixed, ComparisonFact{
@@ -721,22 +769,6 @@ func checkModel(change string, controlled bool, baseSrc, candSrc compareSource, 
 		})
 		res.unverifiable = append(res.unverifiable, fmt.Sprintf("both evaluations reported model %q; the provider could have changed what is behind it", bModel))
 	}
-}
-
-func collectReportedModels(trials []Trial) ([]string, int) {
-	var models []string
-	missing := 0
-	for _, t := range trials {
-		if t.ReportedModel == nil || *t.ReportedModel == "" {
-			missing++
-			continue
-		}
-		if !slices.Contains(models, *t.ReportedModel) {
-			models = append(models, *t.ReportedModel)
-		}
-	}
-	slices.Sort(models)
-	return models, missing
 }
 
 func checkHarnessAndAdapter(change string, controlled bool, baseSrc, candSrc compareSource, bSide, cSide *sideCaseData, res *casePairCheck, exclude func(string)) {
@@ -763,7 +795,11 @@ func checkHarnessAndAdapter(change string, controlled bool, baseSrc, candSrc com
 	}
 
 	if !bEventsOK || !cEventsOK {
-		res.unverifiable = append(res.unverifiable, "adapter or harness versions from events.jsonl weren't available for all trials")
+		msg := "adapter or harness events.jsonl wasn't available for all trials, so observed settings can't be verified"
+		res.unverifiable = append(res.unverifiable, msg)
+		if controlled {
+			exclude(msg)
+		}
 		return
 	}
 	if !slices.Equal(bAdapters, cAdapters) {
@@ -797,7 +833,6 @@ func checkHarnessAndAdapter(change string, controlled bool, baseSrc, candSrc com
 			Candidate: cHarnesses[0],
 		})
 	}
-	_ = controlled
 }
 
 func collectVersions(obs []trialObservation) (adapters, harnesses []string, allRead bool) {
@@ -832,14 +867,19 @@ func checkEffort(change string, controlled bool, bSide, cSide *sideCaseData, res
 	cLabel := effortLabel(cPlanned, cObs)
 
 	if bPlanned != cPlanned || !slices.Equal(bObs, cObs) {
+		summary := fmt.Sprintf("effort changed from %q to %q", bLabel, cLabel)
+		if bLabel == cLabel {
+			summary = fmt.Sprintf("effort differed between planned/observed settings (baseline planned %q observed [%s]; candidate planned %q observed [%s])",
+				bPlanned, strings.Join(bObs, ", "), cPlanned, strings.Join(cObs, ", "))
+		}
 		res.changed = append(res.changed, ComparisonFact{
 			Field:     "effort",
-			Summary:   fmt.Sprintf("effort changed from %q to %q", bLabel, cLabel),
+			Summary:   summary,
 			Baseline:  bLabel,
 			Candidate: cLabel,
 		})
 		if controlled {
-			exclude(fmt.Sprintf("effort changed from %q to %q, which isn't allowed by %q", bLabel, cLabel, change))
+			exclude(fmt.Sprintf("%s, which isn't allowed by %q", summary, change))
 		}
 		return
 	}
@@ -856,8 +896,8 @@ func checkEffort(change string, controlled bool, bSide, cSide *sideCaseData, res
 func collectEffort(trials []Trial) []string {
 	var out []string
 	for _, t := range trials {
-		v := ""
-		if t.Effort != nil {
+		v := "not reported"
+		if t.Effort != nil && *t.Effort != "" {
 			v = *t.Effort
 		}
 		if !slices.Contains(out, v) {
@@ -869,22 +909,23 @@ func collectEffort(trials []Trial) []string {
 }
 
 func effortLabel(planned string, observed []string) string {
-	if len(observed) == 1 && observed[0] != "" {
+	if len(observed) == 1 && observed[0] != "not reported" {
 		return observed[0]
 	}
 	if planned != "" {
 		return planned
 	}
-	if len(observed) > 0 {
-		return strings.Join(observed, ", ")
+	if len(observed) == 1 && observed[0] == "not reported" {
+		return ""
 	}
-	return "default"
+	return strings.Join(observed, ", ")
 }
 
 func checkToolsAndPermissions(change string, controlled bool, bSide, cSide *sideCaseData, res *casePairCheck, exclude func(string)) {
 	bTools, bToolsKnown := collectObservedStringSets(bSide.obs, func(o trialObservation) *[]string { return o.tools })
 	cTools, cToolsKnown := collectObservedStringSets(cSide.obs, func(o trialObservation) *[]string { return o.tools })
-	if bToolsKnown && cToolsKnown {
+	switch {
+	case bToolsKnown && cToolsKnown:
 		if !slices.Equal(bTools, cTools) {
 			res.changed = append(res.changed, ComparisonFact{
 				Field:     "tools",
@@ -903,11 +944,20 @@ func checkToolsAndPermissions(change string, controlled bool, bSide, cSide *side
 				Candidate: cTools,
 			})
 		}
+	case bToolsKnown != cToolsKnown:
+		msg := "tools were reported on only one evaluation, so tool equality can't be verified"
+		res.unverifiable = append(res.unverifiable, msg)
+		if change != "harness" && change != "full-configuration" {
+			exclude(msg)
+		}
+	default:
+		res.unverifiable = append(res.unverifiable, "tools weren't reported on either evaluation")
 	}
 
 	bPerms, bPermsKnown := collectObservedStrings(bSide.obs, func(o trialObservation) *string { return o.permissionMode })
 	cPerms, cPermsKnown := collectObservedStrings(cSide.obs, func(o trialObservation) *string { return o.permissionMode })
-	if bPermsKnown && cPermsKnown {
+	switch {
+	case bPermsKnown && cPermsKnown:
 		if !slices.Equal(bPerms, cPerms) {
 			bStr, cStr := strings.Join(bPerms, ", "), strings.Join(cPerms, ", ")
 			res.changed = append(res.changed, ComparisonFact{
@@ -927,8 +977,15 @@ func checkToolsAndPermissions(change string, controlled bool, bSide, cSide *side
 				Candidate: cPerms[0],
 			})
 		}
+	case bPermsKnown != cPermsKnown:
+		msg := "permission mode was reported on only one evaluation, so permission mode equality can't be verified"
+		res.unverifiable = append(res.unverifiable, msg)
+		if change != "harness" && change != "full-configuration" {
+			exclude(msg)
+		}
+	default:
+		res.unverifiable = append(res.unverifiable, "permission mode wasn't reported on either evaluation")
 	}
-	_ = controlled
 }
 
 func collectObservedStringSets(obs []trialObservation, pick func(trialObservation) *[]string) ([]string, bool) {
@@ -1004,7 +1061,6 @@ func checkTurnLimit(change string, controlled bool, bSide, cSide *sideCaseData, 
 			exclude(fmt.Sprintf("turnLimit changed from %q to %q, which isn't allowed by %q", bVal, cVal, change))
 		}
 	}
-	_ = controlled
 }
 
 type skillSnapshot struct {
@@ -1064,7 +1120,27 @@ func checkSkills(change string, controlled bool, bSide, cSide *sideCaseData, res
 
 	bObsSkills, bObsKnown := collectObservedStringSets(bSide.obs, func(o trialObservation) *[]string { return o.skills })
 	cObsSkills, cObsKnown := collectObservedStringSets(cSide.obs, func(o trialObservation) *[]string { return o.skills })
+	if bObsKnown != cObsKnown {
+		msg := "observed skills were reported on only one evaluation"
+		res.unverifiable = append(res.unverifiable, msg)
+		if change != "full-configuration" && change != "context-delivery" && controlled {
+			exclude(msg)
+		}
+	}
 	obsDiff := bObsKnown && cObsKnown && !slices.Equal(bObsSkills, cObsSkills)
+	var obsAdded, obsRemoved []string
+	if obsDiff {
+		for _, s := range cObsSkills {
+			if !slices.Contains(bObsSkills, s) {
+				obsAdded = append(obsAdded, s)
+			}
+		}
+		for _, s := range bObsSkills {
+			if !slices.Contains(cObsSkills, s) {
+				obsRemoved = append(obsRemoved, s)
+			}
+		}
+	}
 
 	planDiff := len(added) > 0 || len(removed) > 0 || len(revised) > 0
 	if !planDiff && !obsDiff {
@@ -1094,7 +1170,7 @@ func checkSkills(change string, controlled bool, bSide, cSide *sideCaseData, res
 	if len(revised) > 0 {
 		parts = append(parts, "revised: "+strings.Join(revised, ", "))
 	}
-	if !planDiff && obsDiff {
+	if obsDiff {
 		parts = append(parts, fmt.Sprintf("observed skills changed from [%s] to [%s]", strings.Join(bObsSkills, ", "), strings.Join(cObsSkills, ", ")))
 	}
 	summary := "skills changed (" + strings.Join(parts, "; ") + ")"
@@ -1109,18 +1185,18 @@ func checkSkills(change string, controlled bool, bSide, cSide *sideCaseData, res
 	case "full-configuration", "context-delivery":
 		return
 	case "skill-revision":
-		if len(added) > 0 || len(removed) > 0 {
+		if len(added) > 0 || len(removed) > 0 || len(obsAdded) > 0 || len(obsRemoved) > 0 {
 			exclude(fmt.Sprintf("%s; adding or removing a skill isn't allowed by %q", summary, change))
 		}
 	case "skill-availability":
 		if len(revised) > 0 {
 			exclude(fmt.Sprintf("%s; revising an existing skill isn't allowed by %q", summary, change))
 		}
-		if len(added)+len(removed) > 1 {
+		if len(added)+len(removed) > 1 || (!planDiff && len(obsAdded)+len(obsRemoved) > 1) {
 			exclude(fmt.Sprintf("%s; changing more than one skill's availability isn't allowed by %q", summary, change))
 		}
 	case "all-skills-availability":
-		if len(bMap) > 0 && len(cMap) > 0 {
+		if (len(bMap) > 0 && len(cMap) > 0) || (!planDiff && len(bObsSkills) > 0 && len(cObsSkills) > 0) {
 			exclude(fmt.Sprintf("%s; %q requires all skills on one side and none on the other", summary, change))
 		}
 	default:
@@ -1138,16 +1214,28 @@ func sortedSkillSnapshots(m map[string]skillSnapshot) []skillSnapshot {
 	return out
 }
 
-func collectContextFiles(side *sideCaseData) (string, any, bool) {
+type contextFilesState struct {
+	plannedCanon    string
+	plannedVal      any
+	obsCanon        string
+	obsVal          any
+	obsInconsistent bool
+	eventsAllRead   bool
+}
+
+func collectContextFiles(side *sideCaseData) contextFilesState {
+	st := contextFilesState{eventsAllRead: len(side.obs) > 0}
 	if side.target != nil && !isBlankOrNullJSON(side.target.ContextFiles) {
 		if canon, val, err := canonicalizeJSON(side.target.ContextFiles); err == nil && canon != "[]" {
-			return canon, val, false
+			st.plannedCanon = canon
+			st.plannedVal = val
 		}
 	}
 	var seen []string
 	var firstVal any
 	for _, o := range side.obs {
 		if !o.eventsRead {
+			st.eventsAllRead = false
 			continue
 		}
 		v := o.contextFiles
@@ -1163,37 +1251,64 @@ func collectContextFiles(side *sideCaseData) (string, any, bool) {
 	}
 	if len(seen) > 1 {
 		slices.Sort(seen)
-		return strings.Join(seen, "|"), seen, true
+		st.obsCanon = strings.Join(seen, "|")
+		st.obsVal = seen
+		st.obsInconsistent = true
+	} else if len(seen) == 1 && seen[0] != "" {
+		st.obsCanon = seen[0]
+		st.obsVal = firstVal
 	}
-	if len(seen) == 1 && seen[0] != "" {
-		return seen[0], firstVal, false
+	return st
+}
+
+func (s contextFilesState) combinedCanon() string {
+	return s.plannedCanon + "\x00" + s.obsCanon
+}
+
+func (s contextFilesState) displayVal() any {
+	if s.obsVal != nil {
+		return s.obsVal
 	}
-	return "", nil, false
+	return s.plannedVal
+}
+
+func (s contextFilesState) displayText() string {
+	if s.obsCanon != "" {
+		return s.obsCanon
+	}
+	if s.plannedCanon != "" {
+		return s.plannedCanon
+	}
+	return "none"
 }
 
 func checkContextFiles(change string, controlled bool, bSide, cSide *sideCaseData, res *casePairCheck, exclude func(string)) {
-	bCanon, bVal, bInconsistent := collectContextFiles(bSide)
-	cCanon, cVal, cInconsistent := collectContextFiles(cSide)
-	if bInconsistent || cInconsistent {
-		summary := "contextFiles differed across trials of the same evaluation"
+	bSt := collectContextFiles(bSide)
+	cSt := collectContextFiles(cSide)
+	if bSt.obsInconsistent || cSt.obsInconsistent {
+		summary := fmt.Sprintf("contextFiles differed across trials of the same evaluation (baseline %s; candidate %s)", bSt.displayText(), cSt.displayText())
 		res.changed = append(res.changed, ComparisonFact{
 			Field:     "contextFiles",
 			Summary:   summary,
-			Baseline:  bVal,
-			Candidate: cVal,
+			Baseline:  bSt.displayVal(),
+			Candidate: cSt.displayVal(),
 		})
 		if change != "context-delivery" && change != "full-configuration" && controlled {
 			exclude(fmt.Sprintf("%s, which isn't allowed by %q", summary, change))
 		}
 		return
 	}
-	if bCanon == cCanon {
-		if bCanon != "" {
+	if bSt.combinedCanon() == cSt.combinedCanon() {
+		if !bSt.eventsAllRead || !cSt.eventsAllRead {
+			res.unverifiable = append(res.unverifiable, "observed contextFiles couldn't be verified because events.jsonl wasn't available for all trials")
+			return
+		}
+		if bSt.displayText() != "none" {
 			res.fixed = append(res.fixed, ComparisonFact{
 				Field:     "contextFiles",
-				Summary:   "contextFiles stayed fixed",
-				Baseline:  bVal,
-				Candidate: cVal,
+				Summary:   fmt.Sprintf("contextFiles stayed fixed (%s)", bSt.displayText()),
+				Baseline:  bSt.displayVal(),
+				Candidate: cSt.displayVal(),
 			})
 		} else {
 			res.fixed = append(res.fixed, ComparisonFact{
@@ -1203,18 +1318,18 @@ func checkContextFiles(change string, controlled bool, bSide, cSide *sideCaseDat
 		}
 		return
 	}
-	summary := "contextFiles changed"
+	summary := fmt.Sprintf("contextFiles changed (baseline %s; candidate %s)", bSt.displayText(), cSt.displayText())
 	switch {
-	case bCanon == "":
-		summary = "contextFiles added on candidate"
-	case cCanon == "":
-		summary = "contextFiles removed on candidate"
+	case bSt.displayText() == "none":
+		summary = fmt.Sprintf("contextFiles added on candidate (%s)", cSt.displayText())
+	case cSt.displayText() == "none":
+		summary = fmt.Sprintf("contextFiles removed on candidate (was %s)", bSt.displayText())
 	}
 	res.changed = append(res.changed, ComparisonFact{
 		Field:     "contextFiles",
 		Summary:   summary,
-		Baseline:  bVal,
-		Candidate: cVal,
+		Baseline:  bSt.displayVal(),
+		Candidate: cSt.displayVal(),
 	})
 	if change != "context-delivery" && change != "full-configuration" && controlled {
 		exclude(fmt.Sprintf("%s, which isn't allowed by %q", summary, change))
@@ -1345,7 +1460,7 @@ func checkDeniedReads(caseRef string, bSide, cSide *sideCaseData, res *casePairC
 	if !bKnown && !cKnown {
 		return
 	}
-	if bKnown == cKnown && slices.Equal(bDenied, cDenied) {
+	if bKnown && cKnown && slices.Equal(bDenied, cDenied) {
 		res.fixed = append(res.fixed, ComparisonFact{
 			Field:     "deniedReads",
 			Summary:   fmt.Sprintf("denied folders stayed fixed (%d path(s))", len(bDenied)),
@@ -1354,7 +1469,33 @@ func checkDeniedReads(caseRef string, bSide, cSide *sideCaseData, res *casePairC
 		})
 		return
 	}
-	summary := fmt.Sprintf("denied folders the model was told differed (%d on baseline, %d on candidate)", len(bDenied), len(cDenied))
+	var summary string
+	switch {
+	case !bKnown:
+		summary = fmt.Sprintf("denied folders the model was told differed (not reported on baseline; candidate [%s])", strings.Join(cDenied, ", "))
+	case !cKnown:
+		summary = fmt.Sprintf("denied folders the model was told differed (baseline [%s]; not reported on candidate)", strings.Join(bDenied, ", "))
+	default:
+		var added, removed []string
+		for _, p := range cDenied {
+			if !slices.Contains(bDenied, p) {
+				added = append(added, p)
+			}
+		}
+		for _, p := range bDenied {
+			if !slices.Contains(cDenied, p) {
+				removed = append(removed, p)
+			}
+		}
+		var parts []string
+		if len(removed) > 0 {
+			parts = append(parts, "removed: "+strings.Join(removed, ", "))
+		}
+		if len(added) > 0 {
+			parts = append(parts, "added: "+strings.Join(added, ", "))
+		}
+		summary = "denied folders the model was told differed (" + strings.Join(parts, "; ") + ")"
+	}
 	res.changed = append(res.changed, ComparisonFact{
 		Field:     "deniedReads",
 		Summary:   summary,
@@ -1420,7 +1561,7 @@ func checkHistory(caseRef, change string, controlled bool, bSide, cSide *sideCas
 		})
 		return
 	}
-	summary := "earlier conversation differed between baseline and candidate"
+	summary := fmt.Sprintf("earlier conversation differed (baseline %v; candidate %v)", displayOrNone(bVal), displayOrNone(cVal))
 	res.changed = append(res.changed, ComparisonFact{
 		Field:     "history",
 		Summary:   summary,
@@ -1431,6 +1572,17 @@ func checkHistory(caseRef, change string, controlled bool, bSide, cSide *sideCas
 	if controlled {
 		exclude(fmt.Sprintf("%s, which isn't allowed by %q", summary, change))
 	}
+}
+
+func displayOrNone(v any) string {
+	if v == nil {
+		return "none"
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return fmt.Sprint(v)
+	}
+	return string(b)
 }
 
 func caseInputSignature(c savedCase) (string, error) {
@@ -1491,7 +1643,7 @@ func caseInputSignature(c savedCase) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-func checkCaseInputs(caseRef string, controlled bool, bSide, cSide *sideCaseData, res *casePairCheck, exclude func(string)) error {
+func checkCaseInputs(caseRef string, controlled bool, bSide, cSide *sideCaseData, res *casePairCheck, exclude, excludeControlled func(string)) error {
 	if bSide.savedCase.Prompt != cSide.savedCase.Prompt {
 		res.changed = append(res.changed, ComparisonFact{
 			Field:   "prompt",
@@ -1515,7 +1667,7 @@ func checkCaseInputs(caseRef string, controlled bool, bSide, cSide *sideCaseData
 			Case:    caseRef,
 		})
 		if controlled {
-			exclude(fmt.Sprintf("case %s inputs or run settings changed between baseline and candidate", caseRef))
+			excludeControlled(fmt.Sprintf("case %s inputs or run settings changed between baseline and candidate", caseRef))
 		}
 	}
 	return nil
@@ -1581,12 +1733,15 @@ func checkVersionHash(ch savedCheck) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-func latestAssessor(grades []GradeRecord, target, caseRef, checkName string, trials []Trial) []string {
+func latestAssessor(grades []GradeRecord, target, caseRef, checkName string, trials []Trial, ignoreReviews bool) []string {
 	var assessors []string
 	for _, t := range trials {
 		assessor := ""
 		for _, g := range grades {
 			if g.Target == target && g.Case == caseRef && g.Trial == t.Trial && equalPtr(g.Attempt, t.Attempt) && g.Check == checkName {
+				if ignoreReviews && (g.Assessor == "human" || g.Assessor == "maintainer") {
+					continue
+				}
 				assessor = g.Assessor
 			}
 		}
@@ -1669,22 +1824,42 @@ func compareCaseChecks(
 			continue
 		}
 
-		bAssessors := latestAssessor(baseSrc.grades, baseSrc.eval.Target, caseRef, checkName, bSide.countable)
-		cAssessors := latestAssessor(candSrc.grades, candSrc.eval.Target, caseRef, checkName, cSide.countable)
-		if len(bAssessors) > 0 && len(cAssessors) > 0 {
+		bAssessors := latestAssessor(baseSrc.grades, baseSrc.eval.Target, caseRef, checkName, bSide.countable, baseSrc.ignoreReviews)
+		cAssessors := latestAssessor(candSrc.grades, candSrc.eval.Target, caseRef, checkName, cSide.countable, candSrc.ignoreReviews)
+		switch {
+		case len(bAssessors) > 0 && len(cAssessors) > 0:
 			if !slices.Equal(bAssessors, cAssessors) && change != "full-configuration" {
 				excluded = append(excluded, ExcludedPair{
-					Case:              caseRef,
-					Check:             checkName,
-					BaselineTrialIDs:  slices.Clone(bSide.trialIDs),
-					CandidateTrialIDs: slices.Clone(cSide.trialIDs),
-					Reasons:           []string{fmt.Sprintf("check %q used different assessors (%s vs %s)", checkName, strings.Join(bAssessors, ", "), strings.Join(cAssessors, ", "))},
+					Case:                caseRef,
+					Check:               checkName,
+					BaselineTrialIDs:    slices.Clone(bSide.trialIDs),
+					CandidateTrialIDs:   slices.Clone(cSide.trialIDs),
+					Reasons:             []string{fmt.Sprintf("check %q used different assessors (%s vs %s)", checkName, strings.Join(bAssessors, ", "), strings.Join(cAssessors, ", "))},
+					controlledExclusion: true,
 				})
 				continue
 			}
-			if slices.Equal(bAssessors, cAssessors) && len(bAssessors) == 1 && isJudgeAssessor(bAssessors[0]) {
-				addFixed(ComparisonFact{Field: "judge", Summary: fmt.Sprintf("judge stayed %q", bAssessors[0]), Baseline: bAssessors[0], Candidate: cAssessors[0]})
-				addUnverifiable(fmt.Sprintf("both evaluations used judge %q; the provider could have changed what is behind it", bAssessors[0]))
+			if slices.Equal(bAssessors, cAssessors) {
+				for _, a := range bAssessors {
+					if isJudgeAssessor(a) {
+						addFixed(ComparisonFact{Field: "judge", Summary: fmt.Sprintf("judge stayed %q", a), Baseline: a, Candidate: a})
+						addUnverifiable(fmt.Sprintf("both evaluations used judge %q; the provider could have changed what is behind it", a))
+					}
+				}
+			}
+		case len(bAssessors) != len(cAssessors):
+			msg := fmt.Sprintf("check %q has recorded assessor grades on only one evaluation", checkName)
+			addUnverifiable(msg)
+			if change != "full-configuration" {
+				excluded = append(excluded, ExcludedPair{
+					Case:                caseRef,
+					Check:               checkName,
+					BaselineTrialIDs:    slices.Clone(bSide.trialIDs),
+					CandidateTrialIDs:   slices.Clone(cSide.trialIDs),
+					Reasons:             []string{msg},
+					controlledExclusion: true,
+				})
+				continue
 			}
 		}
 

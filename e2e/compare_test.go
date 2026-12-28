@@ -313,12 +313,7 @@ func TestCompareChangeKindsAndControls(t *testing.T) {
 	}, nil)
 	adapterB.register("replay-b")
 
-	adapterCand := s.newReplayAdapter("replay-cand", nil, "", 0)
-	adapterCand.setFixtureRuns([]map[string]any{
-		{"when": map[string]any{"case": "geo:1", "model": "replay-model-1", "effort": "low"}, "events": rawEvents(eventsWithSettings("Harness A", "1.0.0", "replay-model-1", "low", nil, "Wrong Capital"))},
-		{"when": map[string]any{"case": "geo:2", "model": "replay-model-1", "effort": "low"}, "events": rawEvents(eventsWithSettings("Harness A", "1.0.0", "replay-model-1", "low", nil, "River Orin"))},
-	}, nil)
-	adapterCand.register("replay-cand")
+	s.writeFile("skills/extra/SKILL.md", "---\nname: extra\n---\nExtra skill\n", 0o600)
 
 	planBase := s.writePlan("plan-base.json", `{
 	  "version": 1,
@@ -326,6 +321,7 @@ func TestCompareChangeKindsAndControls(t *testing.T) {
 	  "defaults": {"adapter": "replay-a", "model": "replay-model-1", "effort": "low"},
 	  "targets": {
 	    "skill-v1": {"skills": {"helper": {"path": "skills/v1"}}},
+	    "two-skills": {"skills": {"helper": {"path": "skills/v1"}, "extra": {"path": "skills/extra"}}},
 	    "skill-v2-same-model": {"adapter": "replay-a", "skills": {"helper": {"path": "skills/v2"}}},
 	    "skill-v2-diff-model": {"model": "replay-model-2", "skills": {"helper": {"path": "skills/v2"}}},
 	    "no-skill": {},
@@ -469,6 +465,19 @@ func TestCompareChangeKindsAndControls(t *testing.T) {
 	availOK, _ := runCompare(ids["skill-v1"], ids["no-skill"], "skill-availability")
 	if availOK.Counts.ComparedCases != 2 || availOK.Counts.ExcludedPairs != 0 {
 		t.Errorf("skill-availability clean = counts %+v excluded %+v", availOK.Counts, availOK.Excluded)
+	}
+
+	allAvailOK, _ := runCompare(ids["two-skills"], ids["no-skill"], "all-skills-availability")
+	if allAvailOK.Counts.ComparedCases != 2 || allAvailOK.Counts.ExcludedPairs != 0 {
+		t.Errorf("all-skills-availability clean = counts %+v excluded %+v", allAvailOK.Counts, allAvailOK.Excluded)
+	}
+	allAvailCtrlPartial, _ := runCompare(ids["two-skills"], ids["skill-v1"], "all-skills-availability")
+	if allAvailCtrlPartial.Counts.ComparedCases != 0 || allAvailCtrlPartial.Counts.ExcludedPairs != 2 {
+		t.Errorf("all-skills-availability partial control = counts %+v excluded %+v", allAvailCtrlPartial.Counts, allAvailCtrlPartial.Excluded)
+	}
+	allAvailCtrlCtx, _ := runCompare(ids["two-skills"], ctxIDs["ctx-only"], "all-skills-availability")
+	if allAvailCtrlCtx.Counts.ComparedCases != 0 || allAvailCtrlCtx.Counts.ExcludedPairs != 2 || !strings.Contains(strings.Join(allAvailCtrlCtx.Excluded[0].Reasons, " "), "contextFiles") {
+		t.Errorf("all-skills-availability contextFiles control = counts %+v excluded %+v", allAvailCtrlCtx.Counts, allAvailCtrlCtx.Excluded)
 	}
 
 	agentOK, _ := runCompare(ids["agent-v1"], ids["agent-v2"], "agent-definition")
@@ -808,6 +817,35 @@ func TestCompareDeniedFoldersAndEarlierConversation(t *testing.T) {
 	}
 	if !hasDeniedChange {
 		t.Errorf("expected deniedReads in changed: %+v", rep.Changed)
+	}
+	plainDenied := s.run("compare", r1.Evaluations[0].ID, r2.Evaluations[0].ID, "--change", "skill-revision")
+	if plainDenied.exit != 0 || !strings.Contains(plainDenied.stdout, "/denied/skill-v1") || !strings.Contains(plainDenied.stdout, "/denied/skill-v2") {
+		t.Errorf("plain deniedReads diff missing exact paths:\n%s", plainDenied.stdout)
+	}
+
+	r1SameDenied, outSameDenied := runConfirmed(t, s, p1)
+	if outSameDenied.exit != 0 {
+		t.Fatalf("same denied run exit %d\n%s", outSameDenied.exit, outSameDenied.stdout)
+	}
+	envSameDenied, resSameDenied := s.runJSON("compare", r2.Evaluations[0].ID, r1SameDenied.Evaluations[0].ID, "--change", "skill-revision")
+	if resSameDenied.exit != 0 || !envSameDenied.OK {
+		t.Fatalf("compare same deniedReads control: exit %d\n%s", resSameDenied.exit, resSameDenied.stdout)
+	}
+	var repSameDenied compareReport
+	decodeData(t, envSameDenied, &repSameDenied)
+	for _, ch := range repSameDenied.Changed {
+		if ch.Field == "deniedReads" {
+			t.Errorf("matching deniedReads should be fixed, not changed: %+v", repSameDenied.Changed)
+		}
+	}
+	hasDeniedFixed := false
+	for _, fx := range repSameDenied.Fixed {
+		if fx.Field == "deniedReads" {
+			hasDeniedFixed = true
+		}
+	}
+	if !hasDeniedFixed {
+		t.Errorf("matching deniedReads missing from fixed: %+v", repSameDenied.Fixed)
 	}
 	hasConvDisclosure := false
 	for _, d := range rep.Disclosures {
@@ -1276,6 +1314,183 @@ func TestCompareStrictDecodingAndReviewFixes(t *testing.T) {
 	for _, ch := range undocRep.Changed {
 		if ch.Field == "history" {
 			t.Errorf("undocumented conversationHistory should not be treated as history: %+v", undocRep.Changed)
+		}
+	}
+}
+
+func TestCompareCorrectnessReviewFixes(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	s.writeSuite("evals/v1.json", `{
+	  "version": 1,
+	  "evals": [{"id": 1, "prompt": "Capital?", "checks": [
+	    {"name": "capital", "type": "regex", "pattern": "Port Amsel"}
+	  ]}]
+	}`)
+	s.writeSuite("evals/v2.json", `{
+	  "version": 1,
+	  "evals": [{"id": 1, "prompt": "Capital?", "checks": [
+	    {"name": "capital", "type": "regex", "pattern": "Amsel City"}
+	  ]}]
+	}`)
+
+	adapter := s.newReplayAdapter("replay", nil, "", 0)
+	adapter.setFixtureRuns([]map[string]any{
+		{"when": map[string]any{"model": "replay-model-1"}, "events": rawEvents([]string{
+			`{"type":"start","contract":1,"adapter":{"name":"scripted","version":"0.3.1"},"harness":{"name":"Harness A","version":"1.0.0"}}`,
+			`{"type":"settings","model":"replay-model-1","tools":[],"skills":[],"permissionMode":"default","invokedSkills":[],"missing":["effort"]}`,
+			`{"type":"message","agent":"caller","text":"Port Amsel","final":true}`,
+			`{"type":"usage","inputTokens":10,"outputTokens":5,"cost":0,"estimated":false}`,
+			`{"type":"end","status":"completed","reason":"finished","captured":true,"blindSpots":[]}`,
+		})},
+		{"when": map[string]any{"model": "replay-model-2"}, "events": rawEvents([]string{
+			`{"type":"start","contract":1,"adapter":{"name":"scripted","version":"0.3.1"},"harness":{"name":"Harness A","version":"1.0.0"}}`,
+			`{"type":"settings","model":"replay-model-2","tools":[],"skills":[],"permissionMode":"default","invokedSkills":[],"missing":["effort"]}`,
+			`{"type":"message","agent":"caller","text":"Wrong","final":true}`,
+			`{"type":"usage","inputTokens":10,"outputTokens":5,"cost":0,"estimated":false}`,
+			`{"type":"end","status":"completed","reason":"finished","captured":true,"blindSpots":[]}`,
+		})},
+	}, nil)
+	adapter.register("replay")
+
+	cmpPlan := s.writePlan("plan-cmp.json", `{
+	  "version": 1,
+	  "suites": {"geo": {"format": "evalspan", "file": "evals/v1.json"}},
+	  "defaults": {"adapter": "replay"},
+	  "targets": {
+	    "base": {"model": "replay-model-1"},
+	    "cand": {"model": "replay-model-2"}
+	  },
+	  "comparisons": [
+	    {"baseline": "base", "candidate": "cand", "change": "model"}
+	  ]
+	}`)
+	ran, out := runConfirmed(t, s, cmpPlan)
+	if out.exit != 1 {
+		t.Fatalf("run exit %d\n%s", out.exit, out.stdout)
+	}
+	ids := evalIDByTarget(t, ran)
+
+	gradesPath := filepath.Join(ran.Folder, "grades.jsonl")
+	f, err := os.OpenFile(gradesPath, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(`{"attempt":2,"target":"cand","case":"geo:1","trial":1,"check":"capital","assessor":"maintainer","outcome":"failed","reason":"reviewed","time":"2026-12-28T13:00:00Z"}` + "\n"); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	showAfterGrade, showAfterRes := s.runJSON("show", ran.Batch)
+	if showAfterRes.exit != 0 || !showAfterGrade.OK {
+		t.Fatalf("show after appending human grade failed: exit %d\n%s", showAfterRes.exit, showAfterRes.stdout)
+	}
+
+	adapter.setFixtureRuns([]map[string]any{
+		{"when": map[string]any{"model": "replay-model-1"}, "events": rawEvents([]string{
+			`{"type":"start","contract":1,"adapter":{"name":"scripted","version":"0.3.1"},"harness":{"name":"Harness A","version":"1.0.0"}}`,
+			`{"type":"settings","model":"replay-model-1","tools":[],"skills":["extra-observed"],"permissionMode":"default","invokedSkills":[],"missing":["effort"]}`,
+			`{"type":"message","agent":"caller","text":"Port Amsel","final":true}`,
+			`{"type":"usage","inputTokens":10,"outputTokens":5,"cost":0,"estimated":false}`,
+			`{"type":"end","status":"completed","reason":"finished","captured":true,"blindSpots":[]}`,
+		})},
+	}, nil)
+	obsPlan := s.writePlan("plan-obs.json", `{
+	  "version": 1,
+	  "suites": {"geo": {"format": "evalspan", "file": "evals/v1.json"}},
+	  "targets": {"obs": {"adapter": "replay", "model": "replay-model-1"}}
+	}`)
+	rObs, outObs := runConfirmed(t, s, obsPlan)
+	if outObs.exit != 0 {
+		t.Fatalf("obs run exit %d\n%s", outObs.exit, outObs.stdout)
+	}
+	obsEnv, obsRes := s.runJSON("compare", ids["base"], rObs.Evaluations[0].ID, "--change", "skill-revision")
+	if obsRes.exit != 0 || !obsEnv.OK {
+		t.Fatalf("compare obs skills: exit %d\n%s", obsRes.exit, obsRes.stdout)
+	}
+	var obsRep compareReport
+	decodeData(t, obsEnv, &obsRep)
+	if obsRep.Counts.ComparedCases != 0 || obsRep.Counts.ExcludedPairs != 1 {
+		t.Errorf("observed skills difference with empty plan skills must exclude on skill-revision: counts %+v excluded %+v", obsRep.Counts, obsRep.Excluded)
+	}
+	for _, fx := range obsRep.Fixed {
+		if fx.Field == "effort" && strings.Contains(fx.Summary, "default") {
+			t.Errorf("unobserved effort should not claim effort stayed \"default\": %+v", fx)
+		}
+	}
+
+	errAdapter := s.newReplayAdapter("replay-err", []string{`{"type":"not-valid"}`}, "", 1)
+	errAdapter.register("replay-err")
+	errPlan := s.writePlan("plan-err.json", `{
+	  "version": 1,
+	  "suites": {"geo": {"format": "evalspan", "file": "evals/v1.json"}},
+	  "targets": {"erred": {"adapter": "replay-err", "model": "replay-model-1"}}
+	}`)
+	rErr, outErr := runConfirmed(t, s, errPlan)
+	if outErr.exit != 3 {
+		t.Fatalf("err run exit %d, want 3\n%s", outErr.exit, outErr.stdout)
+	}
+	errEnv, errRes := s.runJSON("compare", ids["base"], rErr.Evaluations[0].ID, "--change", "harness")
+	if errRes.exit != 0 || !errEnv.OK {
+		t.Fatalf("compare adapter error: exit %d\n%s", errRes.exit, errRes.stdout)
+	}
+	var errRep compareReport
+	decodeData(t, errEnv, &errRep)
+	if errRep.Counts.ExcludedPairs != 1 {
+		t.Fatalf("adapter error pair should be excluded: %+v", errRep.Counts)
+	}
+	reasons := strings.ToLower(strings.Join(errRep.Excluded[0].Reasons, " "))
+	if !strings.Contains(reasons, "adapter error") || strings.Contains(reasons, "no reported model") {
+		t.Errorf("adapter error exclusion should blame adapter error, not no reported model: %+v", errRep.Excluded[0].Reasons)
+	}
+
+	adapter.setFixtureRuns([]map[string]any{
+		{"when": map[string]any{"model": "replay-model-1"}, "events": rawEvents([]string{
+			`{"type":"start","contract":1,"adapter":{"name":"scripted","version":"0.3.1"},"harness":{"name":"Harness A","version":"1.0.0"}}`,
+			`{"type":"settings","model":"replay-model-1","tools":[],"skills":[],"permissionMode":"default","invokedSkills":[],"missing":["effort"]}`,
+			`{"type":"message","agent":"caller","text":"Port Amsel","final":true}`,
+			`{"type":"usage","inputTokens":10,"outputTokens":5,"cost":0,"estimated":false}`,
+			`{"type":"end","status":"completed","reason":"finished","captured":true,"blindSpots":[]}`,
+		})},
+	}, nil)
+	v2Plan := s.writePlan("plan-v2.json", `{
+	  "version": 1,
+	  "suites": {"geo": {"format": "evalspan", "file": "evals/v2.json"}},
+	  "targets": {"v2": {"adapter": "replay", "model": "replay-model-1"}}
+	}`)
+	rV2, outV2 := runConfirmed(t, s, v2Plan)
+	if outV2.exit != 1 {
+		t.Fatalf("v2 run exit %d\n%s", outV2.exit, outV2.stdout)
+	}
+	plainChk := s.run("compare", ids["base"], rV2.Evaluations[0].ID, "--change", "skill-revision")
+	if plainChk.exit != 0 {
+		t.Fatalf("plain check version mismatch exit %d\n%s", plainChk.exit, plainChk.stderr)
+	}
+	if strings.Contains(plainChk.stdout, "--change full-configuration") {
+		t.Errorf("check-version-only exclusion should not suggest --change full-configuration:\n%s", plainChk.stdout)
+	}
+	if !strings.Contains(plainChk.stdout, "trial-") {
+		t.Errorf("plain excluded pair should show trial links:\n%s", plainChk.stdout)
+	}
+
+	evPath := filepath.Join(rObs.Folder, "attempts", "1", "events.jsonl")
+	if err := os.Remove(evPath); err != nil {
+		t.Fatal(err)
+	}
+	missEvEnv, missEvRes := s.runJSON("compare", ids["base"], rObs.Evaluations[0].ID, "--change", "skill-revision")
+	if missEvRes.exit != 0 || !missEvEnv.OK {
+		t.Fatalf("compare missing events.jsonl: exit %d\n%s", missEvRes.exit, missEvRes.stdout)
+	}
+	var missEvRep compareReport
+	decodeData(t, missEvEnv, &missEvRep)
+	if missEvRep.Counts.ComparedCases != 0 || missEvRep.Counts.ExcludedPairs != 1 {
+		t.Errorf("missing events.jsonl on controlled comparison must exclude pair: counts %+v excluded %+v", missEvRep.Counts, missEvRep.Excluded)
+	}
+	for _, fx := range missEvRep.Fixed {
+		if fx.Field == "contextFiles" {
+			t.Errorf("missing events.jsonl must not claim contextFiles stayed fixed: %+v", fx)
 		}
 	}
 }

@@ -184,8 +184,11 @@ func formatComparisonReport(r batch.ComparisonReport, warnings []string) string 
 				label += " check " + terminalText(ex.Check)
 			}
 			fmt.Fprintf(&b, "  %s: %s\n", label, terminalText(strings.Join(ex.Reasons, "; ")))
+			if len(ex.BaselineTrialIDs) > 0 || len(ex.CandidateTrialIDs) > 0 {
+				fmt.Fprintf(&b, "    trials: baseline [%s], candidate [%s]\n", strings.Join(ex.BaselineTrialIDs, ", "), strings.Join(ex.CandidateTrialIDs, ", "))
+			}
 		}
-		if r.Change != "full-configuration" {
+		if r.Change != "full-configuration" && r.HasControlledExclusions() {
 			fmt.Fprintf(&b, "  Note: EvalSpan does not change --change by itself; run with --change full-configuration if you want a full-configuration comparison.\n")
 		}
 	}
