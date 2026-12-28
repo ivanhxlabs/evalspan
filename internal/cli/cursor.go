@@ -128,5 +128,5 @@ func formatPageFooter(b *strings.Builder, p *PageInfo) {
 	if p == nil || p.NextCursor == "" {
 		return
 	}
-	_, _ = b.WriteString(fmt.Sprintf("\nShowing %d of %d item(s). Next page: --cursor %s\n", p.Returned, p.Total, p.NextCursor))
+	fmt.Fprintf(b, "\nShowing %d of %d item(s). Next page: --cursor %s\n", p.Returned, p.Total, p.NextCursor)
 }
