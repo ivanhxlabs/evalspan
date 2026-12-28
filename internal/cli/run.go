@@ -639,7 +639,7 @@ func planError(err error) *Error {
 }
 
 func previewCommand(c commandContext) int {
-	pr, e := prepare(c, "evalspan preview PLAN [--case SUITE:ID]... [--target NAME]... [--skill NAME]... [--agent NAME]...")
+	pr, e := prepare(c, "evalspan preview PLAN [--case SUITE:ID]... [--target NAME]... [--skill NAME]... [--agent NAME]... [--tag TAG]...")
 	if e != nil {
 		return c.fail(e)
 	}
@@ -652,7 +652,7 @@ func previewCommand(c commandContext) int {
 }
 
 func runCommand(c commandContext) int {
-	pr, e := prepare(c, "evalspan run PLAN [--case SUITE:ID]... [--target NAME]... [--skill NAME]... [--agent NAME]...")
+	pr, e := prepare(c, "evalspan run PLAN [--case SUITE:ID]... [--target NAME]... [--skill NAME]... [--agent NAME]... [--tag TAG]...")
 	if e != nil {
 		return c.fail(e)
 	}
@@ -1046,8 +1046,12 @@ func formatPreviewCompat(c compat.PreviewStatus) string {
 }
 
 func formatResult(r batch.Result) string {
+	return formatResultWithTrials(r, r.Evaluations)
+}
+
+func formatResultWithTrials(r batch.Result, shownEvals []batch.Evaluation) string {
 	var b strings.Builder
-	for _, e := range r.Evaluations {
+	for _, e := range shownEvals {
 		for _, t := range e.Trials {
 			formatTrialDetails(&b, e.Target, e.Model, t, false)
 		}

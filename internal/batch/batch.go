@@ -372,6 +372,9 @@ func Load(h *home.Folder, id string) (Result, error) {
 		return Result{}, err
 	}
 	defer func() { _ = folder.Close() }()
+	if _, _, err := readFormatFile(folder, id); err != nil {
+		return Result{}, err
+	}
 	data, err := folder.ReadFile("result.json")
 	if errors.Is(err, os.ErrNotExist) {
 		return Result{}, ErrUnfinished
@@ -382,7 +385,42 @@ func Load(h *home.Folder, id string) (Result, error) {
 	return decodeAndValidateResult(id, folder, data)
 }
 
+func readFormatFile(folder *home.Folder, id string) (*int, []byte, error) {
+	data, err := folder.ReadFile("format.json")
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil, nil
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	var meta struct {
+		Format int `json:"format"`
+	}
+	if err := strictjson.DecodeRecord(data, &meta); err != nil {
+		return nil, data, fmt.Errorf("invalid format.json: %w", err)
+	}
+	v := meta.Format
+	if v != FormatVersion {
+		return &v, data, fmt.Errorf("batch %s has format %d, which this EvalSpan can't read", id, v)
+	}
+	return &v, data, nil
+}
+
 func decodeAndValidateResult(id string, folder *home.Folder, data []byte) (Result, error) {
+	var cachedPlan *savedPlan
+	var planErr error
+	planLoaded := false
+	loadPlan := func() (*savedPlan, error) {
+		if !planLoaded {
+			cachedPlan, planErr = readSavedPlan(folder)
+			planLoaded = true
+		}
+		return cachedPlan, planErr
+	}
+	return decodeAndValidateResultWithPlan(id, data, loadPlan)
+}
+
+func decodeAndValidateResultWithPlan(id string, data []byte, loadPlan func() (*savedPlan, error)) (Result, error) {
 	var r Result
 	if err := strictjson.DecodeRecord(data, &r); err != nil {
 		return Result{}, fmt.Errorf("the result of batch %s can't be read: %w", id, err)
@@ -390,7 +428,7 @@ func decodeAndValidateResult(id string, folder *home.Folder, data []byte) (Resul
 	if r.Format != FormatVersion {
 		return Result{}, fmt.Errorf("batch %s has format %d, which this EvalSpan can't read", id, r.Format)
 	}
-	if err := r.validate(id, folder); err != nil {
+	if err := r.validate(id, loadPlan); err != nil {
 		return Result{}, fmt.Errorf("invalid result of batch %s: %w", id, err)
 	}
 	return r, nil

@@ -213,6 +213,15 @@ func (p *Plan) Select(cases, targets, skills, agents, tags []string) error {
 		}
 		p.Cases = selected
 	}
+	if len(tags) > 0 {
+		var selected []Case
+		for _, c := range p.Cases {
+			if caseMatchesTag(c, tags) {
+				selected = append(selected, c)
+			}
+		}
+		p.Cases = selected
+	}
 	if len(targets) > 0 {
 		var selected []Target
 		for _, t := range p.Targets {
@@ -274,15 +283,6 @@ func (p *Plan) Select(cases, targets, skills, agents, tags []string) error {
 				p.Cases = selected
 			}
 		}
-	}
-	if len(tags) > 0 {
-		var selected []Case
-		for _, c := range p.Cases {
-			if caseMatchesTag(c, tags) {
-				selected = append(selected, c)
-			}
-		}
-		p.Cases = selected
 	}
 	usedSuites := map[string]bool{}
 	for _, c := range p.Cases {

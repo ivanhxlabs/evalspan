@@ -481,7 +481,7 @@ func (f *Folder) IsLocked() (bool, error) {
 		return false, err
 	}
 	defer func() { _ = unix.Close(fd) }()
-	if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
+	if err := unix.Flock(fd, unix.LOCK_SH|unix.LOCK_NB); err != nil {
 		if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN) {
 			return true, nil
 		}

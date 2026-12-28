@@ -23,7 +23,8 @@ type savedPlan struct {
 	checks       map[string]map[string]savedCheck
 	pinnedModels map[string]string
 	tags         map[string][]string
-	agentAliases map[string]map[string]string
+	targets      []string
+	agentAliases map[string]map[string][]string
 	suites       []SuitePlan
 	suitePlanned map[string]int
 	totalTrials  int
@@ -164,8 +165,12 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 		return nil, errors.New(`saved plan "targets" must not be empty`)
 	}
 	targetAgents := make([]map[string]bool, len(saved.Targets))
-	agentAliases := make(map[string]map[string]string, len(saved.Targets))
+	targetNames := make([]string, 0, len(saved.Targets))
+	agentAliases := make(map[string]map[string][]string, len(saved.Targets))
 	for i, target := range saved.Targets {
+		if target.Name != "" {
+			targetNames = append(targetNames, target.Name)
+		}
 		if target.TurnLimit != nil && *target.TurnLimit != "use-time-limit" {
 			return nil, fmt.Errorf("saved plan target %q has invalid turnLimit", target.Name)
 		}
@@ -232,11 +237,15 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 			if ag.PinnedSHA256 != "" && (!plan.IsValidSHA256(ag.PinnedSHA256) || ag.PinnedSHA256 != ag.SHA256) {
 				return nil, fmt.Errorf("saved plan target %q agent %q has invalid pinnedSha256", target.Name, ag.Name)
 			}
-			if ag.FrontmatterName != "" && !strings.EqualFold(ag.FrontmatterName, events.Caller) {
+		}
+		for _, ag := range target.Agents {
+			if ag.FrontmatterName != "" && !strings.EqualFold(ag.FrontmatterName, events.Caller) && !definedAgents[ag.FrontmatterName] {
 				if agentAliases[target.Name] == nil {
-					agentAliases[target.Name] = map[string]string{}
+					agentAliases[target.Name] = map[string][]string{}
 				}
-				agentAliases[target.Name][ag.FrontmatterName] = ag.Name
+				if !slices.Contains(agentAliases[target.Name][ag.FrontmatterName], ag.Name) {
+					agentAliases[target.Name][ag.FrontmatterName] = append(agentAliases[target.Name][ag.FrontmatterName], ag.Name)
+				}
 			}
 		}
 		targetAgents[i] = definedAgents
@@ -336,6 +345,7 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 		checks:       cases,
 		pinnedModels: pinnedModels,
 		tags:         tagsByCase,
+		targets:      targetNames,
 		agentAliases: agentAliases,
 		suites:       suites,
 		suitePlanned: suitePlanned,

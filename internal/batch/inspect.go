@@ -65,7 +65,7 @@ type SavedBatch struct {
 	Grades        []GradeRecord
 	GradesWarning string
 	CaseTags      map[string][]string
-	AgentAliases  map[string]map[string]string
+	AgentAliases  map[string]map[string][]string
 	folder        *home.Folder
 }
 
@@ -104,6 +104,11 @@ func Open(h *home.Folder, batchID string) (*SavedBatch, error) {
 		}
 	}()
 
+	_, formatData, err := readFormatFile(folder, batchID)
+	if err != nil {
+		return nil, err
+	}
+
 	resultData, err := folder.ReadFile("result.json")
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, ErrUnfinished
@@ -111,7 +116,26 @@ func Open(h *home.Folder, batchID string) (*SavedBatch, error) {
 	if err != nil {
 		return nil, err
 	}
-	r, err := decodeAndValidateResult(batchID, folder, resultData)
+
+	planData, planErr := folder.ReadFile("plan.json")
+	if planErr != nil && !errors.Is(planErr, os.ErrNotExist) {
+		return nil, planErr
+	}
+	var parsedPlan *savedPlan
+	if planErr == nil {
+		parsedPlan, err = parseSavedPlan(planData)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	loadPlan := func() (*savedPlan, error) {
+		if planErr != nil {
+			return nil, planErr
+		}
+		return parsedPlan, nil
+	}
+	r, err := decodeAndValidateResultWithPlan(batchID, resultData, loadPlan)
 	if err != nil {
 		return nil, err
 	}
@@ -121,22 +145,20 @@ func Open(h *home.Folder, batchID string) (*SavedBatch, error) {
 		return nil, fmt.Errorf("the grades of batch %s can't be read: %w", batchID, err)
 	}
 
-	planData, planErr := folder.ReadFile("plan.json")
-	if planErr != nil && !errors.Is(planErr, os.ErrNotExist) {
-		return nil, planErr
-	}
 	var caseTags map[string][]string
-	var agentAliases map[string]map[string]string
-	if planErr == nil {
-		sp, err := parseSavedPlan(planData)
-		if err != nil {
-			return nil, err
-		}
-		caseTags = sp.tags
-		agentAliases = sp.agentAliases
+	var agentAliases map[string]map[string][]string
+	if parsedPlan != nil {
+		caseTags = parsedPlan.tags
+		agentAliases = parsedPlan.agentAliases
 	}
 
 	sum := sha256.New()
+	if formatData != nil {
+		_, _ = fmt.Fprintf(sum, "format:%d:", len(formatData))
+		_, _ = sum.Write(formatData)
+	} else {
+		_, _ = sum.Write([]byte("format:missing"))
+	}
 	_, _ = fmt.Fprintf(sum, "result:%d:", len(resultData))
 	_, _ = sum.Write(resultData)
 	if gradesData != nil {
@@ -235,6 +257,9 @@ func (s *SavedBatch) TrialEvidence(e Evaluation, t Trial) ([]EvidenceRef, error)
 	} {
 		size, ok, err := statRegularIn(attemptDir, item.file)
 		if err != nil {
+			if item.file == "harness-output" && t.AdapterFailed && !isUnsafeHome(err) {
+				continue
+			}
 			return nil, err
 		}
 		if ok {
@@ -247,43 +272,7 @@ func (s *SavedBatch) TrialEvidence(e Evaluation, t Trial) ([]EvidenceRef, error)
 		}
 	}
 
-	names, err := attemptDir.ReadDirNames()
-	if err != nil {
-		return nil, err
-	}
-	for _, name := range names {
-		if !codexcli.ValidTelemetryName(name) {
-			continue
-		}
-		size, ok, err := statRegularIn(attemptDir, name)
-		if err != nil {
-			return nil, err
-		}
-		if ok {
-			refs = append(refs, EvidenceRef{
-				ID:           EvidenceID(s.Result.Batch, e.Target, t.Case, t.Trial, "telemetry", name),
-				EvidenceKind: "telemetry",
-				Label:        "telemetry log " + name,
-				Path:         name,
-				Size:         size,
-			})
-		}
-	}
-
-	changed, err := listChangedFiles(attemptDir)
-	if err != nil {
-		return nil, err
-	}
-	for _, cf := range changed {
-		refs = append(refs, EvidenceRef{
-			ID:           EvidenceID(s.Result.Batch, e.Target, t.Case, t.Trial, "changed-file", cf.rel),
-			EvidenceKind: "changed-file",
-			Label:        "changed file " + cf.rel,
-			Path:         cf.rel,
-			Size:         cf.size,
-		})
-	}
-	return refs, nil
+	return s.appendDynamicEvidence(attemptDir, e, t, refs)
 }
 
 func FindingEvidence(trialRefs []EvidenceRef, t Trial, f Finding) []EvidenceRef {
@@ -319,12 +308,80 @@ func FindingEvidence(trialRefs []EvidenceRef, t Trial, f Finding) []EvidenceRef 
 	return out
 }
 
+func (s *SavedBatch) buildEvidenceDetail(e Evaluation, t Trial, ref EvidenceRef, data []byte) EvidenceDetail {
+	encoding := "utf-8"
+	content := string(data)
+	if !utf8.Valid(data) {
+		encoding = "base64"
+		content = base64.StdEncoding.EncodeToString(data)
+	}
+	return EvidenceDetail{
+		Kind:         "evidence",
+		ID:           ref.ID,
+		Batch:        s.Result.Batch,
+		EvaluationID: e.ID,
+		TrialID:      t.ID,
+		Target:       e.Target,
+		Case:         t.Case,
+		Trial:        t.Trial,
+		Setup:        t.Setup,
+		Attempt:      t.Attempt,
+		EvidenceKind: ref.EvidenceKind,
+		Label:        ref.Label,
+		Path:         ref.Path,
+		Size:         len(data),
+		Encoding:     encoding,
+		Content:      content,
+		Scrubbed:     false,
+	}
+}
+
 func (s *SavedBatch) ReadEvidence(evidenceID string) (EvidenceDetail, bool, error) {
+	fixedKinds := []struct {
+		kind  string
+		label string
+	}{
+		{"prompt", "case prompt"},
+		{"answer", "caller final answer"},
+		{"setup-output", "setup script output"},
+		{"request", "adapter request"},
+		{"events", "adapter events"},
+		{"harness-output", "saved harness output"},
+		{"adapter-stderr", "adapter stderr"},
+	}
 	for _, e := range s.Result.Evaluations {
 		for _, t := range e.Trials {
-			refs, err := s.TrialEvidence(e, t)
+			for _, fk := range fixedKinds {
+				if EvidenceID(s.Result.Batch, e.Target, t.Case, t.Trial, fk.kind, "") != evidenceID {
+					continue
+				}
+				ref := EvidenceRef{ID: evidenceID, EvidenceKind: fk.kind, Label: fk.label}
+				data, err := s.readEvidenceBytes(t, ref)
+				if errors.Is(err, os.ErrNotExist) {
+					return EvidenceDetail{}, false, nil
+				}
+				if err != nil {
+					return EvidenceDetail{}, false, err
+				}
+				return s.buildEvidenceDetail(e, t, ref, data), true, nil
+			}
+		}
+	}
+	var firstErr error
+	for _, e := range s.Result.Evaluations {
+		for _, t := range e.Trials {
+			if t.Attempt == nil {
+				continue
+			}
+			refs, err := s.trialDynamicEvidence(e, t)
 			if err != nil {
-				return EvidenceDetail{}, false, err
+				if isUnsafeHome(err) {
+					return EvidenceDetail{}, false, err
+				}
+				if firstErr == nil {
+					firstErr = err
+				}
+				continue
 			}
 			for _, ref := range refs {
 				if ref.ID != evidenceID {
@@ -334,35 +391,65 @@ func (s *SavedBatch) ReadEvidence(evidenceID string) (EvidenceDetail, bool, erro
 				if err != nil {
 					return EvidenceDetail{}, false, err
 				}
-				encoding := "utf-8"
-				content := string(data)
-				if !utf8.Valid(data) {
-					encoding = "base64"
-					content = base64.StdEncoding.EncodeToString(data)
-				}
-				return EvidenceDetail{
-					Kind:         "evidence",
-					ID:           ref.ID,
-					Batch:        s.Result.Batch,
-					EvaluationID: e.ID,
-					TrialID:      t.ID,
-					Target:       e.Target,
-					Case:         t.Case,
-					Trial:        t.Trial,
-					Setup:        t.Setup,
-					Attempt:      t.Attempt,
-					EvidenceKind: ref.EvidenceKind,
-					Label:        ref.Label,
-					Path:         ref.Path,
-					Size:         len(data),
-					Encoding:     encoding,
-					Content:      content,
-					Scrubbed:     false,
-				}, true, nil
+				return s.buildEvidenceDetail(e, t, ref, data), true, nil
 			}
 		}
 	}
+	if firstErr != nil {
+		return EvidenceDetail{}, false, firstErr
+	}
 	return EvidenceDetail{}, false, nil
+}
+
+func (s *SavedBatch) trialDynamicEvidence(e Evaluation, t Trial) ([]EvidenceRef, error) {
+	attemptDir, err := s.openAttemptDir(*t.Attempt)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = attemptDir.Close() }()
+	return s.appendDynamicEvidence(attemptDir, e, t, nil)
+}
+
+func (s *SavedBatch) appendDynamicEvidence(attemptDir *home.Folder, e Evaluation, t Trial, refs []EvidenceRef) ([]EvidenceRef, error) {
+	names, err := attemptDir.ReadDirNames()
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range names {
+		if !codexcli.ValidTelemetryName(name) {
+			continue
+		}
+		size, ok, err := statRegularIn(attemptDir, name)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			refs = append(refs, EvidenceRef{
+				ID:           EvidenceID(s.Result.Batch, e.Target, t.Case, t.Trial, "telemetry", name),
+				EvidenceKind: "telemetry",
+				Label:        "telemetry log " + name,
+				Path:         name,
+				Size:         size,
+			})
+		}
+	}
+	changed, err := listChangedFiles(attemptDir)
+	if err != nil {
+		return nil, err
+	}
+	for _, cf := range changed {
+		refs = append(refs, EvidenceRef{
+			ID:           EvidenceID(s.Result.Batch, e.Target, t.Case, t.Trial, "changed-file", cf.rel),
+			EvidenceKind: "changed-file",
+			Label:        "changed file " + cf.rel,
+			Path:         cf.rel,
+			Size:         cf.size,
+		})
+	}
+	return refs, nil
 }
 
 func (s *SavedBatch) readEvidenceBytes(t Trial, ref EvidenceRef) ([]byte, error) {

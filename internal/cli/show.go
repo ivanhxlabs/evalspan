@@ -144,13 +144,17 @@ func (f showFilters) matches(saved *batch.SavedBatch, e batch.Evaluation, t batc
 	return true
 }
 
-func matchesAgentFilter(wanted []string, target string, fn batch.Finding, aliases map[string]map[string]string) bool {
+func matchesAgentFilter(wanted []string, target string, fn batch.Finding, aliases map[string]map[string][]string) bool {
 	canonical := make([]string, 0, len(wanted)*2)
 	targetAliases := aliases[target]
 	for _, w := range wanted {
-		canonical = append(canonical, w)
-		if mapped, ok := targetAliases[w]; ok && !slices.Contains(canonical, mapped) {
-			canonical = append(canonical, mapped)
+		if !slices.Contains(canonical, w) {
+			canonical = append(canonical, w)
+		}
+		for _, mapped := range targetAliases[w] {
+			if !slices.Contains(canonical, mapped) {
+				canonical = append(canonical, mapped)
+			}
 		}
 	}
 	if fn.Actor != "" && slices.Contains(canonical, fn.Actor) {
@@ -481,7 +485,7 @@ func showBatch(c commandContext, saved *batch.SavedBatch) int {
 	warnings := showWarnings(saved)
 	var text string
 	if !c.out.json {
-		text = formatShowBatch(paged, page, warnings)
+		text = formatShowBatch(r, paged, page, warnings)
 	}
 	return c.out.successWith(c.action, paged, page, warnings, text)
 }
@@ -701,9 +705,9 @@ func formatWarnings(b *strings.Builder, warnings []string) {
 	}
 }
 
-func formatShowBatch(r batch.Result, page *PageInfo, warnings []string) string {
+func formatShowBatch(full, paged batch.Result, page *PageInfo, warnings []string) string {
 	var b strings.Builder
-	b.WriteString(formatResult(r))
+	b.WriteString(formatResultWithTrials(full, paged.Evaluations))
 	formatPageFooter(&b, page)
 	formatWarnings(&b, warnings)
 	return b.String()

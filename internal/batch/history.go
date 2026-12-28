@@ -7,7 +7,6 @@ import (
 	"slices"
 
 	"github.com/ivanhxlabs/evalspan/internal/home"
-	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
 
 type HistoryEntry struct {
@@ -70,26 +69,13 @@ func inspectBatchSummary(batches *home.Folder, id string) (HistoryEntry, error) 
 	}
 	defer func() { _ = folder.Close() }()
 
-	var formatVer *int
+	formatVer, _, formatErr := readFormatFile(folder, id)
 	var formatProblem string
-	if formatData, err := folder.ReadFile("format.json"); err == nil {
-		var meta struct {
-			Format int `json:"format"`
+	if formatErr != nil {
+		if isUnsafeHome(formatErr) {
+			return HistoryEntry{}, formatErr
 		}
-		if decErr := strictjson.DecodeRecord(formatData, &meta); decErr != nil {
-			formatProblem = fmt.Sprintf("invalid format.json: %v", decErr)
-		} else {
-			v := meta.Format
-			formatVer = &v
-			if v != FormatVersion {
-				formatProblem = fmt.Sprintf("batch %s has format %d, which this EvalSpan can't read", id, v)
-			}
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		if isUnsafeHome(err) {
-			return HistoryEntry{}, err
-		}
-		formatProblem = err.Error()
+		formatProblem = formatErr.Error()
 	}
 
 	resultData, err := folder.ReadFile("result.json")
@@ -157,19 +143,9 @@ func inspectBatchSummary(batches *home.Folder, id string) (HistoryEntry, error) 
 }
 
 func readPlanTargets(folder *home.Folder) ([]string, error) {
-	data, err := folder.ReadFile("plan.json")
+	sp, err := readSavedPlan(folder)
 	if err != nil {
 		return nil, err
 	}
-	var saved savedPlanFile
-	if err := strictjson.DecodeRecord(data, &saved); err != nil {
-		return nil, err
-	}
-	targets := make([]string, 0, len(saved.Targets))
-	for _, t := range saved.Targets {
-		if t.Name != "" {
-			targets = append(targets, t.Name)
-		}
-	}
-	return targets, nil
+	return sp.targets, nil
 }

@@ -168,6 +168,44 @@ func TestHistoryListsEveryBatchWithItsStatus(t *testing.T) {
 		t.Errorf("locked batch status = %q, want running (%+v)", b.Status, b)
 	}
 
+	sharedLock, err := os.Open(unfinishedDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(sharedLock.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err != nil {
+		_ = sharedLock.Close()
+		t.Fatal(err)
+	}
+	sharedEnv, sharedRes := s.runJSON("history")
+	_ = syscall.Flock(int(sharedLock.Fd()), syscall.LOCK_UN)
+	_ = sharedLock.Close()
+	if sharedRes.exit != 0 || !sharedEnv.OK {
+		t.Fatalf("shared-locked history: exit %d\n%s", sharedRes.exit, sharedRes.stdout)
+	}
+	var sharedGot historyData
+	decodeData(t, sharedEnv, &sharedGot)
+	for _, b := range sharedGot.Batches {
+		if b.ID == unfinishedID && b.Status != "unfinished" {
+			t.Errorf("shared-locked batch status = %q, want unfinished (%+v)", b.Status, b)
+		}
+	}
+
+	mismatchShowEnv, mismatchShowRes := s.runJSON("show", mismatchID)
+	expectError(t, mismatchShowEnv, mismatchShowRes, 6, "batch_unreadable")
+
+	passFmt := filepath.Join(passBatch.Folder, "format.json")
+	if err := os.Chmod(passFmt, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	unsafeFmtEnv, unsafeFmtRes := s.runJSON("show", passBatch.Batch)
+	expectError(t, unsafeFmtEnv, unsafeFmtRes, 2, "home_writable_by_others")
+	if err := os.Chmod(passFmt, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if okFmtEnv, okFmtRes := s.runJSON("show", passBatch.Batch); okFmtRes.exit != 0 || !okFmtEnv.OK {
+		t.Fatalf("show after restoring format.json 0600: exit %d\n%s", okFmtRes.exit, okFmtRes.stdout)
+	}
+
 	launchesBefore := replay.runs()
 	describeBefore := replay.launches()
 
@@ -962,6 +1000,14 @@ func TestShowPaginationDefaultLimit50BoundsAndTwoFindingsWithoutTrial(t *testing
 	incCurEnv, incCurRes := s.runJSON("show", ran.Batch, "--cursor", incompleteCur)
 	expectError(t, incCurEnv, incCurRes, 2, "cursor_invalid")
 
+	rawP1Cur, err := base64.RawURLEncoding.DecodeString(p1.NextCursor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	atEndCur := base64.RawURLEncoding.EncodeToString([]byte(strings.Replace(string(rawP1Cur), `"o":50`, `"o":55`, 1)))
+	atEndEnv, atEndRes := s.runJSON("show", ran.Batch, "--cursor", atEndCur)
+	expectError(t, atEndEnv, atEndRes, 2, "cursor_invalid")
+
 	batchWithLimEnv, batchWithLimRes := s.runJSON("show", ran.Batch, "--limit", "2", "--cursor", p1.NextCursor)
 	if batchWithLimRes.exit != 0 || !batchWithLimEnv.OK {
 		t.Fatalf("continue batch cursor with --limit 2: exit %d\n%s", batchWithLimRes.exit, batchWithLimRes.stdout)
@@ -1196,5 +1242,381 @@ func TestShowEvaluationAndTrialPlainTextMatchesBatchFields(t *testing.T) {
 				t.Errorf("plain show %s missing %q:\n%s", tc.label, want, plain.stdout)
 			}
 		}
+	}
+}
+
+func TestShowMultiTargetPaginationPreservesBatchAndEvaluationSummaries(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	var checksA, checksB []map[string]any
+	for i := 1; i <= 20; i++ {
+		checksA = append(checksA, map[string]any{
+			"name": fmt.Sprintf("ca-%02d", i), "type": "regex", "pattern": "Port Amsel",
+		})
+	}
+	for i := 1; i <= 15; i++ {
+		checksB = append(checksB, map[string]any{
+			"name": fmt.Sprintf("cb-%02d", i), "type": "regex", "pattern": "Port Amsel",
+		})
+	}
+	s1Bytes, err := json.Marshal(map[string]any{
+		"version": 1,
+		"evals":   []map[string]any{{"id": 1, "prompt": "Suite 1", "checks": checksA}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2Bytes, err := json.Marshal(map[string]any{
+		"version": 1,
+		"evals":   []map[string]any{{"id": 1, "prompt": "Suite 2", "checks": checksB}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.writeSuite("evals/s1.json", string(s1Bytes))
+	s.writeSuite("evals/s2.json", string(s2Bytes))
+	multiPlan := s.writePlan("multi.json", `{
+  "version": 1,
+  "suites": {
+    "s1": {"format": "evalspan", "file": "evals/s1.json"},
+    "s2": {"format": "evalspan", "file": "evals/s2.json"}
+  },
+  "targets": {
+    "alpha": {"adapter": "replay", "model": "model-a"},
+    "beta": {"adapter": "replay", "model": "model-b"}
+  }
+}`)
+	singlePlan := s.writePlan("single.json", `{
+  "version": 1,
+  "suites": {
+    "s1": {"format": "evalspan", "file": "evals/s1.json"},
+    "s2": {"format": "evalspan", "file": "evals/s2.json"}
+  },
+  "targets": {
+    "alpha": {"adapter": "replay", "model": "model-a"}
+  }
+}`)
+	replay := s.newReplayAdapter("replay", nil, "", 0)
+	basicDescribe := `{"contractVersions":[1],"adapter":{"name":"scripted","version":"0.3.1"},"harness":{"name":"Replay Harness","version":"7.2.0"},"capabilities":["answer"],"settings":[{"name":"effort","values":["low","high"]}],"shortModelNames":["swift","steady"]}`
+	fx := map[string]any{
+		"describe": json.RawMessage(basicDescribe),
+		"runs": []map[string]any{
+			{"when": map[string]any{"model": "model-a"}, "events": rawEvents(answerEventsFor("model-a", "low", "Port Amsel"))},
+			{"when": map[string]any{"model": "model-b"}, "events": rawEvents(answerEventsFor("model-b", "low", "Port Amsel"))},
+		},
+	}
+	rawFx, err := json.Marshal(fx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replay.writeFixture(string(rawFx))
+	replay.register("replay")
+
+	multiRes := s.runAnswering("y\n", "--json", "1", "run", multiPlan)
+	if multiRes.exit != 0 {
+		t.Fatalf("multi run: exit %d\n%s%s", multiRes.exit, multiRes.stdout, multiRes.stderr)
+	}
+	multiRan := decodeResult(t, multiRes.stdout)
+	p1Env, p1Res := s.runJSON("show", multiRan.Batch)
+	if p1Res.exit != 0 || !p1Env.OK {
+		t.Fatalf("multi show p1: exit %d\n%s", p1Res.exit, p1Res.stdout)
+	}
+	p1 := decodePage(t, p1Env)
+	if p1.Total != 70 || p1.NextCursor == "" {
+		t.Fatalf("multi page 1 = %+v", p1)
+	}
+	p2Plain := s.run("show", multiRan.Batch, "--cursor", p1.NextCursor)
+	if p2Plain.exit != 0 {
+		t.Fatalf("multi show p2 plain: exit %d\n%s", p2Plain.exit, p2Plain.stderr)
+	}
+	for _, want := range []string{
+		"Evaluation alpha (replay, model-a)",
+		"Evaluation beta (replay, model-b)",
+		"Batch " + multiRan.Batch + ": passed",
+		"checks: 70 passed, 0 failed",
+	} {
+		if !strings.Contains(p2Plain.stdout, want) {
+			t.Errorf("multi show p2 plain missing %q:\n%s", want, p2Plain.stdout)
+		}
+	}
+	batchIdx := strings.Index(p2Plain.stdout, "Batch "+multiRan.Batch+": passed")
+	if batchIdx < 0 || strings.Contains(p2Plain.stdout[batchIdx:], "Suite s1") {
+		t.Errorf("multi show p2 printed single-target suite summary under multi-target Batch:\n%s", p2Plain.stdout[max(batchIdx, 0):])
+	}
+
+	singleRes := s.runAnswering("y\n", "--json", "1", "run", singlePlan)
+	if singleRes.exit != 0 {
+		t.Fatalf("single run: exit %d\n%s%s", singleRes.exit, singleRes.stdout, singleRes.stderr)
+	}
+	singleRan := decodeResult(t, singleRes.stdout)
+	singlePlain := s.run("show", singleRan.Batch)
+	if singlePlain.exit != 0 {
+		t.Fatalf("single show plain: exit %d\n%s", singlePlain.exit, singlePlain.stderr)
+	}
+	singleBatchIdx := strings.Index(singlePlain.stdout, "Batch "+singleRan.Batch+": passed")
+	if singleBatchIdx < 0 || !strings.Contains(singlePlain.stdout[singleBatchIdx:], "Suite s1") || strings.Contains(singlePlain.stdout, "Evaluation alpha") {
+		t.Errorf("control single-target show plain unexpected:\n%s", singlePlain.stdout)
+	}
+}
+
+func TestShowAdapterCorruptedHarnessOutputAndControls(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	outsideSecret := s.writeFile("outside-secret.txt", "OUTSIDE_ADAPTER_SECRET_8811\n", 0o600)
+	adapterScript := s.writeFile("bin/rogue-adapter.sh", `#!/bin/sh
+if [ "$1" = "describe" ]; then
+  printf '%s\n' '{"contractVersions":[1],"adapter":{"name":"rogue","version":"0.1.0"},"harness":{"name":"Rogue Harness","version":"1.0.0"},"capabilities":["answer"],"settings":[{"name":"effort","values":["low"]}],"shortModelNames":["short"]}'
+  exit 0
+fi
+if [ "$1" = "run" ]; then
+  req=$(cat)
+  ho=$(printf '%s' "$req" | sed -n 's/.*"harnessOutput":"\([^"]*\)".*/\1/p')
+  case "$req" in
+    *'"attempt":1,'*)
+      rm -f "$ho"
+      ln -s "`+outsideSecret+`" "$ho"
+      ;;
+    *)
+      printf 'CLEAN_TRACE_2233\n' > "$ho"
+      ;;
+  esac
+  printf '%s\n' '{"type":"start","contract":1,"adapter":{"name":"rogue","version":"0.1.0"},"harness":{"name":"Rogue Harness","version":"1.0.0"}}'
+  printf '%s\n' '{"type":"settings","model":"model-a","effort":"low","tools":[],"skills":[],"permissionMode":"default","invokedSkills":[]}'
+  printf '%s\n' '{"type":"message","agent":"caller","text":"Port Amsel","final":true}'
+  printf '%s\n' '{"type":"end","status":"completed","reason":"finished","captured":true,"blindSpots":[]}'
+  exit 0
+fi
+exit 2
+`, 0o700)
+	regEnv, regRes := s.runJSON("adapter", "register", "rogue", adapterScript)
+	if regRes.exit != 0 || !regEnv.OK {
+		t.Fatalf("register rogue: exit %d\n%s%s", regRes.exit, regRes.stdout, regRes.stderr)
+	}
+
+	s.writeSuite("evals/two.json", `{
+  "version": 1,
+  "evals": [
+    {"id": 1, "prompt": "Case one prompt", "checks": [{"name": "c1", "type": "regex", "pattern": "Port Amsel"}]},
+    {"id": 2, "prompt": "Case two prompt", "checks": [{"name": "c2", "type": "regex", "pattern": "Port Amsel"}]}
+  ]
+}`)
+	planPath := s.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {"s": {"format": "evalspan", "file": "evals/two.json"}},
+  "targets": {"main": {"adapter": "rogue", "model": "model-a"}}
+}`)
+
+	res := s.runAnswering("y\n", "--json", "1", "run", planPath)
+	if res.exit != 3 {
+		t.Fatalf("run: exit %d, want 3\n%s%s", res.exit, res.stdout, res.stderr)
+	}
+	ran := decodeResult(t, res.stdout)
+	batchEnv, batchRes := s.runJSON("show", ran.Batch)
+	if batchRes.exit != 0 || !batchEnv.OK {
+		t.Fatalf("show batch: exit %d\n%s", batchRes.exit, batchRes.stdout)
+	}
+	var bd showBatchData
+	decodeData(t, batchEnv, &bd)
+	t1ID := bd.Evaluations[0].Trials[0].ID
+	t2ID := bd.Evaluations[0].Trials[1].ID
+	f1ID := bd.Evaluations[0].Trials[0].Findings[0].ID
+
+	t1Env, t1Res := s.runJSON("show", t1ID)
+	if t1Res.exit != 0 || !t1Env.OK {
+		t.Fatalf("show adapter-error trial 1: exit %d\n%s", t1Res.exit, t1Res.stdout)
+	}
+	if strings.Contains(t1Res.stdout, "OUTSIDE_ADAPTER_SECRET_8811") {
+		t.Fatalf("trial 1 leaked symlink target")
+	}
+	var t1View struct {
+		Evidence []evidenceRefJSON `json:"evidence"`
+	}
+	decodeData(t, t1Env, &t1View)
+	for _, ev := range t1View.Evidence {
+		if ev.EvidenceKind == "harness-output" {
+			t.Errorf("corrupted harness-output should be omitted from adapter-error trial refs: %+v", t1View.Evidence)
+		}
+	}
+
+	if f1Env, f1Res := s.runJSON("show", f1ID); f1Res.exit != 0 || !f1Env.OK {
+		t.Fatalf("show adapter-error finding 1: exit %d\n%s", f1Res.exit, f1Res.stdout)
+	}
+	if incEnv, incRes := s.runJSON("show", ran.Batch, "--outcome", "inconclusive"); incRes.exit != 0 || !incEnv.OK {
+		t.Fatalf("show --outcome inconclusive: exit %d\n%s", incRes.exit, incRes.stdout)
+	}
+
+	t2Env, t2Res := s.runJSON("show", t2ID)
+	if t2Res.exit != 0 || !t2Env.OK {
+		t.Fatalf("show healthy trial 2: exit %d\n%s", t2Res.exit, t2Res.stdout)
+	}
+	var t2View struct {
+		Evidence []evidenceRefJSON `json:"evidence"`
+	}
+	decodeData(t, t2Env, &t2View)
+	var t2PromptID, t2TraceID string
+	for _, ev := range t2View.Evidence {
+		if ev.EvidenceKind == "prompt" {
+			t2PromptID = ev.ID
+		}
+		if ev.EvidenceKind == "harness-output" {
+			t2TraceID = ev.ID
+		}
+	}
+	if t2PromptID == "" || t2TraceID == "" {
+		t.Fatalf("missing trial 2 evidence refs: %+v", t2View.Evidence)
+	}
+	if evEnv, evRes := s.runJSON("show", t2PromptID); evRes.exit != 0 || !evEnv.OK {
+		t.Fatalf("show healthy trial 2 prompt blocked by trial 1 symlink: exit %d\n%s", evRes.exit, evRes.stdout)
+	}
+
+	t1TracePath := filepath.Join(ran.Folder, "attempts", "1", "harness-output")
+	if err := os.Remove(t1TracePath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(t1TracePath, []byte("world-writable"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(t1TracePath, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	unsafeEnv, unsafeRes := s.runJSON("show", t1ID)
+	expectError(t, unsafeEnv, unsafeRes, 2, "home_writable_by_others")
+	if err := os.Chmod(t1TracePath, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t2TracePath := filepath.Join(ran.Folder, "attempts", "2", "harness-output")
+	if err := os.Remove(t2TracePath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideSecret, t2TracePath); err != nil {
+		t.Fatal(err)
+	}
+	symEnv, symRes := s.runJSON("show", t2TraceID)
+	expectError(t, symEnv, symRes, 6, "batch_unreadable")
+	if strings.Contains(symRes.stdout, "OUTSIDE_ADAPTER_SECRET_8811") {
+		t.Fatalf("healthy trial symlink leaked secret")
+	}
+}
+
+func TestTagFilterBeforeAgentSelectionAndAliasCollisions(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	s.writeFile("agents/verifier.md", "---\nname: verifier\n---\nVerify.\n", 0o600)
+	s.writeFile("agents/a.md", "---\nname: shared-fm\n---\nAlpha.\n", 0o600)
+	s.writeFile("agents/b.md", "---\nname: shared-fm\n---\nBeta.\n", 0o600)
+	s.writeFile("agents/c.md", "---\nname: beta\n---\nGamma.\n", 0o600)
+
+	s.writeSuite("evals/order.json", `{
+  "version": 1,
+  "evals": [
+    {"id": 1, "tags": ["a"], "prompt": "Case 1", "checks": [{"name": "c1", "type": "regex", "pattern": "x", "actor": "caller"}]},
+    {"id": 2, "tags": ["b"], "prompt": "Case 2", "checks": [{"name": "c2", "type": "tool_used", "tool": "Read", "actor": "verifier"}]}
+  ]
+}`)
+	orderPlan := s.writePlan("order.json", `{
+  "version": 1,
+  "suites": {"s": {"format": "evalspan", "file": "evals/order.json"}},
+  "targets": {
+    "alpha": {"adapter": "replay", "model": "model-a"},
+    "beta": {"adapter": "replay", "model": "model-b", "agents": {"verifier": {"definition": "agents/verifier.md", "allow": ["Read"]}}}
+  }
+}`)
+
+	s.writeSuite("evals/aliases.json", `{
+  "version": 1,
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Test agent aliases",
+      "checks": [
+        {"name": "alpha-check", "type": "tool_used", "tool": "Read", "actor": "alpha", "min": 1},
+        {"name": "beta-check", "type": "tool_used", "tool": "Read", "actor": "beta", "min": 1},
+        {"name": "gamma-check", "type": "tool_used", "tool": "Read", "actor": "gamma", "min": 1}
+      ]
+    }
+  ]
+}`)
+	aliasPlan := s.writePlan("aliases.json", `{
+  "version": 1,
+  "suites": {"s": {"format": "evalspan", "file": "evals/aliases.json"}},
+  "targets": {
+    "t": {
+      "adapter": "replay",
+      "model": "model-a",
+      "agents": {
+        "alpha": {"definition": "agents/a.md", "allow": ["Read"]},
+        "beta": {"definition": "agents/b.md", "allow": ["Read"]},
+        "gamma": {"definition": "agents/c.md", "allow": ["Read"]}
+      }
+    }
+  }
+}`)
+
+	replay := s.newReplayAdapter("replay", answerEventsFor("model-a", "low", "Port Amsel"), "", 0)
+	replay.register("replay")
+
+	prevEnv, prevRes := s.runJSON("preview", orderPlan, "--agent", "caller", "--agent", "verifier", "--tag", "b")
+	if prevRes.exit != 0 || !prevEnv.OK {
+		t.Fatalf("preview --agent caller --agent verifier --tag b: exit %d\n%s", prevRes.exit, prevRes.stdout)
+	}
+	var prevData struct {
+		Targets []struct {
+			Name string `json:"name"`
+		} `json:"targets"`
+		Cases []struct {
+			Case string `json:"case"`
+		} `json:"cases"`
+	}
+	decodeData(t, prevEnv, &prevData)
+	if len(prevData.Targets) != 1 || prevData.Targets[0].Name != "beta" || len(prevData.Cases) != 1 || prevData.Cases[0].Case != "s:2" {
+		t.Errorf("preview --tag b selected %+v, want target beta and case s:2", prevData)
+	}
+
+	ctrlAEnv, ctrlARes := s.runJSON("preview", orderPlan, "--agent", "caller", "--agent", "verifier", "--tag", "a")
+	if ctrlARes.exit != 0 || !ctrlAEnv.OK {
+		t.Fatalf("control preview --tag a: exit %d\n%s", ctrlARes.exit, ctrlARes.stdout)
+	}
+	var ctrlAData struct {
+		Targets []struct {
+			Name string `json:"name"`
+		} `json:"targets"`
+	}
+	decodeData(t, ctrlAEnv, &ctrlAData)
+	if len(ctrlAData.Targets) != 2 {
+		t.Errorf("control preview --tag a targets = %+v, want 2", ctrlAData.Targets)
+	}
+
+	emptyEnv, emptyRes := s.runJSON("preview", orderPlan, "--agent", "verifier", "--tag", "a")
+	expectError(t, emptyEnv, emptyRes, 2, "selection_empty")
+
+	runRes := s.runAnswering("y\n", "--json", "1", "run", aliasPlan)
+	if runRes.exit != 3 {
+		t.Fatalf("alias run: exit %d, want 3\n%s%s", runRes.exit, runRes.stdout, runRes.stderr)
+	}
+	ran := decodeResult(t, runRes.stdout)
+
+	queryChecks := func(agent string) []string {
+		t.Helper()
+		env, out := s.runJSON("show", ran.Batch, "--agent", agent)
+		if out.exit != 0 || !env.OK {
+			t.Fatalf("show --agent %s: exit %d\n%s", agent, out.exit, out.stdout)
+		}
+		var d findingsViewData
+		decodeData(t, env, &d)
+		var names []string
+		for _, f := range d.Findings {
+			names = append(names, f.Check)
+		}
+		return names
+	}
+	if got := queryChecks("shared-fm"); len(got) != 2 || got[0] != "alpha-check" || got[1] != "beta-check" {
+		t.Errorf("show --agent shared-fm = %v, want [alpha-check beta-check]", got)
+	}
+	if got := queryChecks("beta"); len(got) != 1 || got[0] != "beta-check" {
+		t.Errorf("show --agent beta = %v, want [beta-check] (gamma must not collide)", got)
+	}
+	if got := queryChecks("gamma"); len(got) != 1 || got[0] != "gamma-check" {
+		t.Errorf("control show --agent gamma = %v, want [gamma-check]", got)
 	}
 }

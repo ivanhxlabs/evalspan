@@ -12,7 +12,6 @@ import (
 
 	"github.com/ivanhxlabs/evalspan/internal/check"
 	"github.com/ivanhxlabs/evalspan/internal/events"
-	"github.com/ivanhxlabs/evalspan/internal/home"
 	"github.com/ivanhxlabs/evalspan/internal/plan"
 	"github.com/ivanhxlabs/evalspan/internal/usage"
 )
@@ -655,7 +654,7 @@ func legacyCountsEqual(a, b Counts) bool {
 		a.GraderErrors == b.GraderErrors
 }
 
-func (r *Result) validate(id string, folder *home.Folder) error {
+func (r *Result) validate(id string, loadPlan func() (*savedPlan, error)) error {
 	if r.Batch != id || !filepath.IsAbs(r.Folder) || filepath.Base(r.Folder) != id || r.Status != "finished" || len(r.Evaluations) == 0 {
 		return errors.New("expected a finished batch with the requested ID and evaluations")
 	}
@@ -666,16 +665,6 @@ func (r *Result) validate(id string, folder *home.Folder) error {
 	hasSuites := r.Evaluations[0].Suites != nil
 	if hasSuites && !hasSummary {
 		return errors.New(`saved "suites" requires summary fields`)
-	}
-	var cachedPlan *savedPlan
-	var planErr error
-	planLoaded := false
-	loadPlan := func() (*savedPlan, error) {
-		if !planLoaded {
-			cachedPlan, planErr = readSavedPlan(folder)
-			planLoaded = true
-		}
-		return cachedPlan, planErr
 	}
 	evalRecordedBySuite := make([]map[string]int, len(r.Evaluations))
 	targets := map[string]bool{}

@@ -87,7 +87,7 @@ func resolvePage(action, scope, defaultView, filtersHash, snapshot string, total
 	if cur.Snapshot != snapshot {
 		return "", 0, 0, resultsChangedError()
 	}
-	if cur.Offset > total {
+	if cur.Offset >= total {
 		return "", 0, 0, invalidCursor("cursor offset is out of range")
 	}
 	view = cur.View
