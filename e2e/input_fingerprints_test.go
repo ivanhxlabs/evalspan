@@ -517,11 +517,31 @@ func TestSavedPlanRejectsNullOrInvalidInputSetupSHA256(t *testing.T) {
 				})
 				showEnv, showOut := s.runJSON("show", r.Batch)
 				expectError(t, showEnv, showOut, 6, "batch_unreadable")
+				if !strings.Contains(showEnv.Error.Message, "sha256") {
+					t.Errorf("show error message %q does not name sha256", showEnv.Error.Message)
+				}
 				cmpEnv, cmpOut := s.runJSON("compare", evalID, evalID, "--change", "model")
 				expectError(t, cmpEnv, cmpOut, 6, "batch_unreadable")
+				if !strings.Contains(cmpEnv.Error.Message, "sha256") {
+					t.Errorf("compare error message %q does not name sha256", cmpEnv.Error.Message)
+				}
 			})
 		}
 	}
+
+	t.Run("setup/blank-legacy-string", func(t *testing.T) {
+		restore()
+		edit(func(doc map[string]any) {
+			doc["cases"].([]any)[0].(map[string]any)["setup"] = ""
+		})
+		showEnv, showOut := s.runJSON("show", r.Batch)
+		expectError(t, showEnv, showOut, 6, "batch_unreadable")
+		if !strings.Contains(showEnv.Error.Message, "setup") {
+			t.Errorf("show error message %q does not name setup", showEnv.Error.Message)
+		}
+		cmpEnv, cmpOut := s.runJSON("compare", evalID, evalID, "--change", "model")
+		expectError(t, cmpEnv, cmpOut, 6, "batch_unreadable")
+	})
 
 	restore()
 	showEnv, showOut := s.runJSON("show", r.Batch)

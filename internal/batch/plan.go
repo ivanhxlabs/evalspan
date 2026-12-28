@@ -148,14 +148,17 @@ func parseSavedSetup(raw json.RawMessage) (savedSetupInfo, error) {
 	}
 	var legacyPath string
 	if err := strictjson.Decode(trimmed, &legacyPath); err == nil {
-		return savedSetupInfo{present: legacyPath != "", entry: legacyPath}, nil
+		if strings.TrimSpace(legacyPath) == "" {
+			return savedSetupInfo{}, errors.New("blank setup path")
+		}
+		return savedSetupInfo{present: true, entry: legacyPath}, nil
 	}
 	var setup savedSetup
 	if err := strictjson.DecodeRecord(trimmed, &setup); err != nil {
 		return savedSetupInfo{}, err
 	}
 	if setup.SHA256 != nil && !plan.IsValidSHA256(*setup.SHA256) {
-		return savedSetupInfo{}, fmt.Errorf("invalid sha256 %q", *setup.SHA256)
+		return savedSetupInfo{}, errors.New("invalid sha256")
 	}
 	info := savedSetupInfo{present: true, entry: setup.Entry}
 	if setup.SHA256 != nil {
