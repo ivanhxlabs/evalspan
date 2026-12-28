@@ -527,7 +527,7 @@ func (r *Result) populateIDs() {
 	}
 }
 
-func (r *Result) summarize(evalSuites [][]SuitePlan) {
+func (r *Result) summarize(evalSuites [][]SuitePlan, caseTags map[string][]string) {
 	r.populateIDs()
 	var allTrials []Trial
 	planned := 0
@@ -550,10 +550,16 @@ func (r *Result) summarize(evalSuites [][]SuitePlan) {
 			}
 			bySuite[suite] = append(bySuite[suite], t)
 		}
+		evalStats := computeEvaluationStatistics(r.Evaluations[i].Trials, caseTags)
 		suites := make([]SuiteSummary, 0, len(evalSuites[i]))
 		for _, sp := range evalSuites[i] {
 			ss := summarizeTrials(bySuite[sp.Suite], sp.PlannedTrials)
+			suiteStats := evalStats
+			if len(evalSuites[i]) > 1 {
+				suiteStats = computeEvaluationStatistics(bySuite[sp.Suite], caseTags)
+			}
 			suites = append(suites, SuiteSummary{
+				Statistics:          suiteStats,
 				Suite:               sp.Suite,
 				Counts:              ss.counts,
 				Categories:          ss.categories,
@@ -562,7 +568,7 @@ func (r *Result) summarize(evalSuites [][]SuitePlan) {
 			})
 		}
 		r.Evaluations[i].Suites = suites
-		r.Evaluations[i].Statistics = nil
+		r.Evaluations[i].Statistics = evalStats
 		allTrials = append(allTrials, r.Evaluations[i].Trials...)
 	}
 	bs := summarizeTrials(allTrials, planned)
@@ -938,6 +944,9 @@ func (r *Result) validate(id string, loadPlan func() (*savedPlan, error)) error 
 					return fmt.Errorf("check %q at trial %d: %w", f.Check, recorded, err)
 				}
 			}
+			if sp != nil && len(checks) != len(sp.checks[t.Case]) {
+				return fmt.Errorf("missing findings for case %q at trial %d", t.Case, recorded)
+			}
 		}
 		evalRecordedBySuite[evalIdx] = recordedBySuite
 	}
@@ -994,10 +1003,6 @@ func (r *Result) validate(id string, loadPlan func() (*savedPlan, error)) error 
 		savedEvalStats[i] = e.Statistics
 	}
 
-	r.summarize(evalSuites)
-	if savedOutcome != r.Outcome || savedExit != r.ExitCode {
-		return errors.New("summary doesn't match the saved trials")
-	}
 	var caseTags map[string][]string
 	sp, spErr := loadPlan()
 	if spErr != nil && !errors.Is(spErr, fs.ErrNotExist) {
@@ -1006,16 +1011,17 @@ func (r *Result) validate(id string, loadPlan func() (*savedPlan, error)) error 
 	if sp != nil {
 		caseTags = sp.tags
 	}
+	r.summarize(evalSuites, caseTags)
+	if savedOutcome != r.Outcome || savedExit != r.ExitCode {
+		return errors.New("summary doesn't match the saved trials")
+	}
 	hasStats := savedEvalStats[0] != nil
 	for i, e := range r.Evaluations {
 		if (savedEvalStats[i] != nil) != hasStats {
 			return fmt.Errorf(`incomplete statistics: evaluation %q must match the other evaluations`, e.Target)
 		}
-		if savedEvalStats[i] != nil {
-			want := computeEvaluationStatistics(e.Trials, caseTags)
-			if !stats.EqualEvaluation(savedEvalStats[i], want) {
-				return fmt.Errorf("evaluation %q statistics don't match the saved trials", e.Target)
-			}
+		if hasStats && !stats.EqualEvaluation(savedEvalStats[i], e.Statistics) {
+			return fmt.Errorf("evaluation %q statistics don't match the saved trials", e.Target)
 		}
 	}
 	if !hasSummary {
@@ -1034,7 +1040,6 @@ func (r *Result) validate(id string, loadPlan func() (*savedPlan, error)) error 
 		if !hasSuites {
 			continue
 		}
-		bySuite := groupTrialsBySuite(e.Trials, len(e.Suites))
 		for j, got := range e.Suites {
 			saved := savedEvalSuites[i][j]
 			if saved.Suite != got.Suite || saved.Counts != got.Counts || !equalCategorySummaries(&saved.Categories, &got.Categories) || saved.AuthorizationFailed != got.AuthorizationFailed || !equalActivationSummary(saved.Activation, got.Activation) {
@@ -1043,11 +1048,8 @@ func (r *Result) validate(id string, loadPlan func() (*savedPlan, error)) error 
 			if (saved.Statistics != nil) != hasStats {
 				return fmt.Errorf(`incomplete statistics: evaluation %q suite %q must match the evaluation`, e.Target, got.Suite)
 			}
-			if saved.Statistics != nil {
-				wantSuite := computeEvaluationStatistics(bySuite[got.Suite], caseTags)
-				if !stats.EqualEvaluation(saved.Statistics, wantSuite) {
-					return fmt.Errorf("evaluation %q suite %q statistics don't match the saved trials", e.Target, got.Suite)
-				}
+			if hasStats && !stats.EqualEvaluation(saved.Statistics, got.Statistics) {
+				return fmt.Errorf("evaluation %q suite %q statistics don't match the saved trials", e.Target, got.Suite)
 			}
 		}
 	}

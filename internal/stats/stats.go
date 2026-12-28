@@ -187,7 +187,7 @@ func ComputeSuiteSummary(cases []CaseInput) SuiteSummaryStats {
 	out := SuiteSummaryStats{
 		CaseCount: len(cases),
 	}
-	decidedCases := make([]CaseInput, 0, len(cases))
+	repeated := make([]CaseInput, 0, len(cases))
 	minDecided := 0
 	for _, c := range cases {
 		decided := c.DecidedTrials()
@@ -197,14 +197,16 @@ func ComputeSuiteSummary(cases []CaseInput) SuiteSummaryStats {
 		out.FailedTrials += c.FailedTrials
 		out.UndecidedTrials += c.UndecidedTrials
 		out.SetAsideTrials += c.SetAsideTrials
+		if decided >= 2 {
+			repeated = append(repeated, c)
+		}
 		if decided > 0 {
-			decidedCases = append(decidedCases, c)
+			out.DecidedCaseCount++
 			if minDecided == 0 || decided < minDecided {
 				minDecided = decided
 			}
 		}
 	}
-	out.DecidedCaseCount = len(decidedCases)
 
 	if out.DecidedTrials == 0 {
 		out.PassRateReason = strPtr(NoDecidedTrialsReason)
@@ -218,26 +220,25 @@ func ComputeSuiteSummary(cases []CaseInput) SuiteSummaryStats {
 	out.PassRate = &rate
 	out.PassRateCI = BayesianCI95(out.PassedTrials, out.DecidedTrials)
 
+	out.Consistency, out.ConsistencyReason = ICC11(repeated)
 	if minDecided < 2 {
 		out.PassAllReason = strPtr(NeedsTwoTrialsReason)
 		out.PassAnyReason = strPtr(NeedsTwoTrialsReason)
-		out.ConsistencyReason = strPtr(NeedsTwoTrialsReason)
 		return out
 	}
 
 	k := minDecided
 	out.K = &k
 	var sumPassAll, sumPassAny float64
-	for _, c := range decidedCases {
+	for _, c := range repeated {
 		d := c.DecidedTrials()
 		sumPassAll += PassAll(d, c.PassedTrials, k)
 		sumPassAny += PassAny(d, c.PassedTrials, k)
 	}
-	pa := NormalizeZero(sumPassAll / float64(len(decidedCases)))
-	py := NormalizeZero(sumPassAny / float64(len(decidedCases)))
+	pa := NormalizeZero(sumPassAll / float64(len(repeated)))
+	py := NormalizeZero(sumPassAny / float64(len(repeated)))
 	out.PassAll = &pa
 	out.PassAny = &py
-	out.Consistency, out.ConsistencyReason = ICC11(decidedCases)
 	return out
 }
 
@@ -265,21 +266,16 @@ func PassAny(decided, passed, k int) float64 {
 	return clamp01(1.0 - prod)
 }
 
-func ICC11(decidedCases []CaseInput) (*float64, *string) {
-	if len(decidedCases) == 0 {
-		return nil, strPtr(NoDecidedTrialsReason)
+func ICC11(repeated []CaseInput) (*float64, *string) {
+	if len(repeated) == 0 {
+		return nil, strPtr(NeedsTwoTrialsReason)
 	}
-	for _, c := range decidedCases {
-		if c.DecidedTrials() < 2 {
-			return nil, strPtr(NeedsTwoTrialsReason)
-		}
-	}
-	if len(decidedCases) < 2 {
+	if len(repeated) < 2 {
 		return nil, strPtr(NeedTwoCasesReason)
 	}
-	g := float64(len(decidedCases))
+	g := float64(len(repeated))
 	var totalN, totalC, sumN2 float64
-	for _, c := range decidedCases {
+	for _, c := range repeated {
 		n := float64(c.DecidedTrials())
 		totalN += n
 		totalC += float64(c.PassedTrials)
@@ -287,7 +283,7 @@ func ICC11(decidedCases []CaseInput) (*float64, *string) {
 	}
 	grandMean := totalC / totalN
 	var ssb, ssw float64
-	for _, c := range decidedCases {
+	for _, c := range repeated {
 		n := float64(c.DecidedTrials())
 		p := float64(c.PassedTrials)
 		diff := p/n - grandMean
@@ -439,6 +435,22 @@ func equalPtr[T comparable](a, b *T) bool {
 	return *a == *b
 }
 
+func equalMetric(a, b *float64) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	const roundingTolerance = 1e-13
+	return math.Abs(*a-*b) <= roundingTolerance
+}
+
+func equalInterval(a, b *CredibleInterval) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Level == b.Level && a.Method == b.Method &&
+		equalMetric(&a.Lower, &b.Lower) && equalMetric(&a.Upper, &b.Upper)
+}
+
 func equalReliability(a, b ReliabilityStats) bool {
 	return a.Trials == b.Trials &&
 		a.DecidedTrials == b.DecidedTrials &&
@@ -447,12 +459,12 @@ func equalReliability(a, b ReliabilityStats) bool {
 		a.UndecidedTrials == b.UndecidedTrials &&
 		a.SetAsideTrials == b.SetAsideTrials &&
 		equalPtr(a.K, b.K) &&
-		equalPtr(a.PassRate, b.PassRate) &&
-		equalPtr(a.PassRateCI, b.PassRateCI) &&
+		equalMetric(a.PassRate, b.PassRate) &&
+		equalInterval(a.PassRateCI, b.PassRateCI) &&
 		equalPtr(a.PassRateReason, b.PassRateReason) &&
-		equalPtr(a.PassAll, b.PassAll) &&
+		equalMetric(a.PassAll, b.PassAll) &&
 		equalPtr(a.PassAllReason, b.PassAllReason) &&
-		equalPtr(a.PassAny, b.PassAny) &&
+		equalMetric(a.PassAny, b.PassAny) &&
 		equalPtr(a.PassAnyReason, b.PassAnyReason)
 }
 
@@ -460,7 +472,7 @@ func equalSuiteSummary(a, b SuiteSummaryStats) bool {
 	return a.CaseCount == b.CaseCount &&
 		a.DecidedCaseCount == b.DecidedCaseCount &&
 		equalReliability(a.ReliabilityStats, b.ReliabilityStats) &&
-		equalPtr(a.Consistency, b.Consistency) &&
+		equalMetric(a.Consistency, b.Consistency) &&
 		equalPtr(a.ConsistencyReason, b.ConsistencyReason)
 }
 

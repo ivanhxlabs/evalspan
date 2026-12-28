@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -234,36 +235,39 @@ func formatStability(label *stats.StabilityLabel, reason *string) string {
 }
 
 func formatUsageMetric(name string, m stats.UsageMetricDelta, unit string) string {
-	if m.Delta == nil {
-		return fmt.Sprintf("%s: %s", name, formatNA(m.UnknownReason))
-	}
-	formatVal := func(v float64) string {
-		if unit == "$" {
-			return "$" + formatFloat(v)
+	value := func(n *json.Number, estimated *bool, signed bool) string {
+		if n == nil {
+			return "n/a"
 		}
-		return formatFloat(v) + unit
-	}
-	formatDelta := func(v float64) string {
+		text := n.String()
 		sign := ""
-		abs := v
-		if v > 0 {
+		if strings.HasPrefix(text, "-") {
+			sign, text = "-", text[1:]
+		} else if signed && text != "0" {
 			sign = "+"
-		} else if v < 0 {
-			sign = "-"
-			abs = -v
 		}
-		return sign + formatVal(abs)
+		if unit == "$" {
+			text = "$" + text
+			if !signed {
+				text += estimateLabel(estimated)
+			}
+			return sign + text
+		}
+		return sign + text + unit
 	}
-	est := ""
-	if m.Estimated != nil && *m.Estimated {
-		est = " (estimated)"
+	base := value(m.Baseline, m.BaselineEstimated, false)
+	cand := value(m.Candidate, m.CandidateEstimated, false)
+	delta := formatNA(m.UnknownReason)
+	if m.Delta != nil {
+		delta = value(m.Delta, m.Estimated, true) + "/trial"
 	}
-	if m.TotalDelta == nil {
-		return fmt.Sprintf("%s: %s -> %s (delta %s/trial)%s",
-			name, formatVal(*m.Baseline), formatVal(*m.Candidate), formatDelta(*m.Delta), est)
+	if m.TotalDelta != nil {
+		delta += ", total delta " + value(m.TotalDelta, m.Estimated, true)
 	}
-	return fmt.Sprintf("%s: %s -> %s (delta %s/trial, total delta %s)%s",
-		name, formatVal(*m.Baseline), formatVal(*m.Candidate), formatDelta(*m.Delta), formatDelta(*m.TotalDelta), est)
+	if m.Delta != nil && unit == "$" {
+		delta += estimateLabel(m.Estimated)
+	}
+	return fmt.Sprintf("%s: %s -> %s (delta %s)", name, base, cand, delta)
 }
 
 func formatActivationLine(act *batch.ActivationSummary) string {
@@ -278,6 +282,19 @@ func formatActivationLine(act *batch.ActivationSummary) string {
 
 func writeComparisonStatistics(b *strings.Builder, st batch.ComparisonStatistics) {
 	b.WriteString("\nStatistics:\n")
+	writeComparisonMetrics(b, st.ComparisonMetrics)
+	if len(st.Suites) > 1 {
+		for _, suite := range st.Suites {
+			fmt.Fprintf(b, "\nSuite %s:\n", terminalText(suite.Suite))
+			writeComparisonMetrics(b, suite.ComparisonMetrics)
+		}
+	}
+	if st.SingleTrialNotice != nil && *st.SingleTrialNotice != "" {
+		fmt.Fprintf(b, "  note: %s\n", terminalText(*st.SingleTrialNotice))
+	}
+}
+
+func writeComparisonMetrics(b *strings.Builder, st batch.ComparisonMetrics) {
 	fmt.Fprintf(b, "  baseline: %s, consistency(ICC)=%s\n",
 		formatReliabilityLine(st.Baseline.ReliabilityStats),
 		formatMetricWithReason(st.Baseline.Consistency, st.Baseline.ConsistencyReason))
@@ -317,8 +334,5 @@ func writeComparisonStatistics(b *strings.Builder, st batch.ComparisonStatistics
 			formatSignedDelta(st.Activation.RecallDelta, nil),
 			formatSignedDelta(st.Activation.F1Delta, nil),
 			formatSignedDelta(st.Activation.FalseTriggerRateDelta, nil))
-	}
-	if st.SingleTrialNotice != nil && *st.SingleTrialNotice != "" {
-		fmt.Fprintf(b, "  note: %s\n", terminalText(*st.SingleTrialNotice))
 	}
 }

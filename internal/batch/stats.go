@@ -34,7 +34,7 @@ func classifyTrial(t Trial, allowedChecks map[string]bool) trialDecision {
 			allPassed = false
 		}
 	}
-	if seen == 0 || t.Status != Completed || !allPassed {
+	if seen == 0 || allowedChecks != nil && seen != len(allowedChecks) || t.Status != Completed || !allPassed {
 		return trialUndecided
 	}
 	return trialPassed
@@ -51,16 +51,6 @@ func recordTrialDecision(entry *stats.CaseInput, d trialDecision) {
 	default:
 		entry.UndecidedTrials++
 	}
-}
-
-func groupTrialsBySuite(trials []Trial, capacity int) map[string][]Trial {
-	bySuite := make(map[string][]Trial, capacity)
-	for _, t := range trials {
-		if suite, ok := trialSuite(t.Case); ok {
-			bySuite[suite] = append(bySuite[suite], t)
-		}
-	}
-	return bySuite
 }
 
 func caseInputsFromTrials(trials []Trial, caseTags map[string][]string) []stats.CaseInput {
@@ -94,15 +84,4 @@ func caseInputsFromTrials(trials []Trial, caseTags map[string][]string) []stats.
 func computeEvaluationStatistics(trials []Trial, caseTags map[string][]string) *stats.EvaluationStatistics {
 	st := stats.ComputeEvaluation(caseInputsFromTrials(trials, caseTags))
 	return &st
-}
-
-func (r *Result) populateStatistics(caseTags map[string][]string) {
-	for i := range r.Evaluations {
-		e := &r.Evaluations[i]
-		e.Statistics = computeEvaluationStatistics(e.Trials, caseTags)
-		bySuite := groupTrialsBySuite(e.Trials, len(e.Suites))
-		for j := range e.Suites {
-			e.Suites[j].Statistics = computeEvaluationStatistics(bySuite[e.Suites[j].Suite], caseTags)
-		}
-	}
 }

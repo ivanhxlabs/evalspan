@@ -44,16 +44,18 @@ type tagComparisonStatsJSON struct {
 }
 
 type usageMetricDeltaJSON struct {
-	Baseline        *float64 `json:"baseline"`
-	Candidate       *float64 `json:"candidate"`
-	Delta           *float64 `json:"delta"`
-	BaselineTotal   *float64 `json:"baselineTotal"`
-	CandidateTotal  *float64 `json:"candidateTotal"`
-	TotalDelta      *float64 `json:"totalDelta"`
-	BaselineTrials  int      `json:"baselineTrials"`
-	CandidateTrials int      `json:"candidateTrials"`
-	Estimated       *bool    `json:"estimated"`
-	UnknownReason   *string  `json:"unknownReason"`
+	Baseline           *float64 `json:"baseline"`
+	Candidate          *float64 `json:"candidate"`
+	Delta              *float64 `json:"delta"`
+	BaselineTotal      *float64 `json:"baselineTotal"`
+	CandidateTotal     *float64 `json:"candidateTotal"`
+	TotalDelta         *float64 `json:"totalDelta"`
+	BaselineTrials     int      `json:"baselineTrials"`
+	CandidateTrials    int      `json:"candidateTrials"`
+	Estimated          *bool    `json:"estimated"`
+	BaselineEstimated  *bool    `json:"baselineEstimated"`
+	CandidateEstimated *bool    `json:"candidateEstimated"`
+	UnknownReason      *string  `json:"unknownReason"`
 }
 
 type usageComparisonJSON struct {
@@ -71,13 +73,20 @@ type compareStatsReport struct {
 		Statistics caseComparisonStatsJSON `json:"statistics"`
 	} `json:"cases"`
 	Statistics struct {
-		Baseline          flatSuiteSummaryStatsJSON `json:"baseline"`
-		Candidate         flatSuiteSummaryStatsJSON `json:"candidate"`
-		Delta             suiteComparisonDeltaJSON  `json:"delta"`
-		Tags              []tagComparisonStatsJSON  `json:"tags"`
-		Usage             usageComparisonJSON       `json:"usage"`
-		Activation        json.RawMessage           `json:"activation"`
-		SingleTrialNotice *string                   `json:"singleTrialNotice"`
+		Baseline   flatSuiteSummaryStatsJSON `json:"baseline"`
+		Candidate  flatSuiteSummaryStatsJSON `json:"candidate"`
+		Delta      suiteComparisonDeltaJSON  `json:"delta"`
+		Tags       []tagComparisonStatsJSON  `json:"tags"`
+		Usage      usageComparisonJSON       `json:"usage"`
+		Activation json.RawMessage           `json:"activation"`
+		Suites     []struct {
+			Suite     string                    `json:"suite"`
+			Baseline  flatSuiteSummaryStatsJSON `json:"baseline"`
+			Candidate flatSuiteSummaryStatsJSON `json:"candidate"`
+			Delta     suiteComparisonDeltaJSON  `json:"delta"`
+			Usage     usageComparisonJSON       `json:"usage"`
+		} `json:"suites"`
+		SingleTrialNotice *string `json:"singleTrialNotice"`
 	} `json:"statistics"`
 }
 

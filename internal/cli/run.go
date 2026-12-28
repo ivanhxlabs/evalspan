@@ -1229,10 +1229,10 @@ func formatReliabilityLine(r stats.ReliabilityStats) string {
 	if r.K != nil {
 		kLabel = strconv.Itoa(*r.K)
 	}
-	return fmt.Sprintf("passRate=%s%s (%d/%d decided), passAll(pass^%s)=%s, passAny(pass@%s)=%s",
+	return fmt.Sprintf("passRate=%s%s (%d/%d decided), %d total, %d undecided, %d set aside, passAll(pass^%s)=%s, passAny(pass@%s)=%s",
 		formatMetricWithReason(r.PassRate, r.PassRateReason),
 		formatCI(r.PassRateCI),
-		r.PassedTrials, r.DecidedTrials,
+		r.PassedTrials, r.DecidedTrials, r.Trials, r.UndecidedTrials, r.SetAsideTrials,
 		kLabel, formatMetricWithReason(r.PassAll, r.PassAllReason),
 		kLabel, formatMetricWithReason(r.PassAny, r.PassAnyReason))
 }
@@ -1346,13 +1346,17 @@ func cost(u trialusage.Reading) string {
 	if u.Totals.Cost == nil {
 		return "unknown: " + terminalText(u.CostUnknown)
 	}
-	text := "$" + strconv.FormatFloat(*u.Totals.Cost, 'f', -1, 64)
-	if u.Totals.Estimated == nil {
-		text += " (estimate status unknown)"
-	} else if *u.Totals.Estimated {
-		text += " (estimated)"
+	return "$" + formatFloat(*u.Totals.Cost) + estimateLabel(u.Totals.Estimated)
+}
+
+func estimateLabel(estimated *bool) string {
+	if estimated == nil {
+		return " (estimate status unknown)"
 	}
-	return text
+	if *estimated {
+		return " (estimated)"
+	}
+	return ""
 }
 
 func terminalText(s string) string {

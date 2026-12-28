@@ -305,12 +305,11 @@ func (o *Owner) Finish(evals []Evaluation, evalPlanned [][]SuitePlan) (Result, e
 		planned += total
 	}
 	r := Result{Batch: o.ID, Folder: o.folder.Dir, Format: FormatVersion, Status: "finished", Evaluations: evals}
-	r.summarize(evalPlanned)
 	sp, err := readSavedPlan(o.folder)
 	if err != nil {
 		return r, err
 	}
-	r.populateStatistics(sp.tags)
+	r.summarize(evalPlanned, sp.tags)
 	if len(sp.comparisons) > 0 {
 		grades, _, _, err := readGrades(o.folder, r)
 		if err != nil {

@@ -1,6 +1,12 @@
 package stats
 
-import "math"
+import (
+	"encoding/json"
+	"math"
+	"math/big"
+	"strconv"
+	"strings"
+)
 
 type ReliabilityDelta struct {
 	K              *int     `json:"k"`
@@ -35,16 +41,18 @@ type TagComparisonStatistics struct {
 }
 
 type UsageMetricDelta struct {
-	Baseline        *float64 `json:"baseline"`
-	Candidate       *float64 `json:"candidate"`
-	Delta           *float64 `json:"delta"`
-	BaselineTotal   *float64 `json:"baselineTotal"`
-	CandidateTotal  *float64 `json:"candidateTotal"`
-	TotalDelta      *float64 `json:"totalDelta"`
-	BaselineTrials  int      `json:"baselineTrials"`
-	CandidateTrials int      `json:"candidateTrials"`
-	Estimated       *bool    `json:"estimated"`
-	UnknownReason   *string  `json:"unknownReason"`
+	Baseline           *json.Number `json:"baseline"`
+	Candidate          *json.Number `json:"candidate"`
+	Delta              *json.Number `json:"delta"`
+	BaselineTotal      *json.Number `json:"baselineTotal"`
+	CandidateTotal     *json.Number `json:"candidateTotal"`
+	TotalDelta         *json.Number `json:"totalDelta"`
+	BaselineEstimated  *bool        `json:"baselineEstimated"`
+	CandidateEstimated *bool        `json:"candidateEstimated"`
+	BaselineTrials     int          `json:"baselineTrials"`
+	CandidateTrials    int          `json:"candidateTrials"`
+	Estimated          *bool        `json:"estimated"`
+	UnknownReason      *string      `json:"unknownReason"`
 }
 
 type UsageComparison struct {
@@ -135,7 +143,7 @@ func ComputeSuiteComparisonDelta(pairs []CompareCaseInput) SuiteComparisonDelta 
 	jointPairs := make([]CompareCaseInput, 0, len(pairs))
 	jointBase := make([]CaseInput, 0, len(pairs))
 	jointCand := make([]CaseInput, 0, len(pairs))
-	var sumPairedRate float64
+	var basePassed, candPassed, baseDecided, candDecided int
 	minJointN := 0
 	for _, p := range pairs {
 		bn := p.Baseline.DecidedTrials()
@@ -144,9 +152,14 @@ func ComputeSuiteComparisonDelta(pairs []CompareCaseInput) SuiteComparisonDelta 
 			continue
 		}
 		jointPairs = append(jointPairs, p)
-		jointBase = append(jointBase, p.Baseline)
-		jointCand = append(jointCand, p.Candidate)
-		sumPairedRate += float64(p.Candidate.PassedTrials)/float64(cn) - float64(p.Baseline.PassedTrials)/float64(bn)
+		if bn >= 2 && cn >= 2 {
+			jointBase = append(jointBase, p.Baseline)
+			jointCand = append(jointCand, p.Candidate)
+		}
+		basePassed += p.Baseline.PassedTrials
+		candPassed += p.Candidate.PassedTrials
+		baseDecided += bn
+		candDecided += cn
 		pairMin := min(bn, cn)
 		if minJointN == 0 || pairMin < minJointN {
 			minJointN = pairMin
@@ -161,7 +174,7 @@ func ComputeSuiteComparisonDelta(pairs []CompareCaseInput) SuiteComparisonDelta 
 		return delta
 	}
 
-	dRate := NormalizeZero(sumPairedRate / float64(len(jointPairs)))
+	dRate := float64(candPassed)/float64(candDecided) - float64(basePassed)/float64(baseDecided)
 	delta.PassRate = &dRate
 	if minJointN < 2 {
 		delta.PassAllReason = strPtr(NeedsTwoTrialsReason)
@@ -243,8 +256,8 @@ func CompareSingleTrialNotice(pairs []CompareCaseInput) *string {
 const usageOverflowReason = "usage totaled outside representable range"
 
 type TrialUsage struct {
-	InputTokens     *float64
-	OutputTokens    *float64
+	InputTokens     *int64
+	OutputTokens    *int64
 	WallTimeSeconds *float64
 	Cost            *float64
 	Estimated       *bool
@@ -254,11 +267,66 @@ type TrialUsage struct {
 
 func ComputeUsageComparison(baseTrials, candTrials []TrialUsage) UsageComparison {
 	return UsageComparison{
-		InputTokens:     compareUsageScalar(baseTrials, candTrials, func(u TrialUsage) *float64 { return u.InputTokens }, "input tokens were not reported on all compared trials", "the reported usage may be incomplete", false),
-		OutputTokens:    compareUsageScalar(baseTrials, candTrials, func(u TrialUsage) *float64 { return u.OutputTokens }, "output tokens were not reported on all compared trials", "the reported usage may be incomplete", false),
+		InputTokens:     compareTokens(baseTrials, candTrials, func(u TrialUsage) *int64 { return u.InputTokens }, "input tokens"),
+		OutputTokens:    compareTokens(baseTrials, candTrials, func(u TrialUsage) *int64 { return u.OutputTokens }, "output tokens"),
 		WallTimeSeconds: compareUsageScalar(baseTrials, candTrials, func(u TrialUsage) *float64 { return u.WallTimeSeconds }, "wall time was not recorded for all compared trials", "wall time may be incomplete because not all compared trials completed", false),
 		Cost:            compareUsageScalar(baseTrials, candTrials, func(u TrialUsage) *float64 { return u.Cost }, "cost was not reported on all compared trials", "the reported usage may be incomplete", true),
 	}
+}
+
+func tokenNumber(v *big.Rat) *json.Number {
+	if v == nil {
+		return nil
+	}
+	s := v.Num().String()
+	if !v.IsInt() {
+		s = strings.TrimRight(v.FloatString(40), "0")
+	}
+	n := json.Number(s)
+	return &n
+}
+
+func compareTokens(base, cand []TrialUsage, pick func(TrialUsage) *int64, name string) UsageMetricDelta {
+	out := UsageMetricDelta{BaselineTrials: len(base), CandidateTrials: len(cand)}
+	sum := func(trials []TrialUsage) (mean, total *big.Rat) {
+		if len(trials) == 0 {
+			out.UnknownReason = strPtr(NoComparedCasesReason)
+			return nil, nil
+		}
+		var count, v big.Int
+		for _, tr := range trials {
+			if tr.Incomplete {
+				out.UnknownReason = strPtr("the reported usage may be incomplete")
+				return nil, nil
+			}
+			n := pick(tr)
+			if n == nil {
+				out.UnknownReason = strPtr(name + " were not reported on all compared trials")
+				return nil, nil
+			}
+			count.Add(&count, v.SetInt64(*n))
+		}
+		return new(big.Rat).SetFrac(&count, big.NewInt(int64(len(trials)))), new(big.Rat).SetInt(&count)
+	}
+	bm, bt := sum(base)
+	cm, ct := sum(cand)
+	out.Baseline, out.BaselineTotal = tokenNumber(bm), tokenNumber(bt)
+	out.Candidate, out.CandidateTotal = tokenNumber(cm), tokenNumber(ct)
+	if bm != nil && cm != nil {
+		out.Delta = tokenNumber(new(big.Rat).Sub(cm, bm))
+		if len(base) == len(cand) {
+			out.TotalDelta = tokenNumber(new(big.Rat).Sub(ct, bt))
+		}
+	}
+	return out
+}
+
+func scalarNumber(v *float64) *json.Number {
+	if v == nil {
+		return nil
+	}
+	n := json.Number(strconv.FormatFloat(*v, 'f', -1, 64))
+	return &n
 }
 
 func compareUsageScalar(baseTrials, candTrials []TrialUsage, pick func(TrialUsage) *float64, fallbackMissing, incompleteReason string, trackEstimated bool) UsageMetricDelta {
@@ -341,27 +409,30 @@ func compareUsageScalar(baseTrials, candTrials []TrialUsage, pick func(TrialUsag
 
 	bMean, bTotal, bEst, bMiss := sumSide(baseTrials)
 	cMean, cTotal, cEst, cMiss := sumSide(candTrials)
-	out.Baseline = bMean
-	out.BaselineTotal = bTotal
-	out.Candidate = cMean
-	out.CandidateTotal = cTotal
-
-	if trackEstimated && bMean != nil && cMean != nil {
-		if (bEst != nil && *bEst) || (cEst != nil && *cEst) {
-			v := true
-			out.Estimated = &v
-		} else if bEst != nil && cEst != nil {
-			v := false
-			out.Estimated = &v
+	out.Baseline, out.BaselineTotal = scalarNumber(bMean), scalarNumber(bTotal)
+	out.Candidate, out.CandidateTotal = scalarNumber(cMean), scalarNumber(cTotal)
+	out.BaselineEstimated, out.CandidateEstimated = bEst, cEst
+	if trackEstimated {
+		switch {
+		case bMean == nil:
+			out.Estimated = cEst
+		case cMean == nil:
+			out.Estimated = bEst
+		case bEst != nil && *bEst:
+			out.Estimated = bEst
+		case cEst != nil && *cEst:
+			out.Estimated = cEst
+		case bEst != nil && cEst != nil:
+			out.Estimated = bEst
 		}
 	}
 
 	if bMean != nil && cMean != nil {
 		dm := NormalizeZero(*cMean - *bMean)
-		out.Delta = &dm
+		out.Delta = scalarNumber(&dm)
 		if len(baseTrials) == len(candTrials) {
 			dt := NormalizeZero(*cTotal - *bTotal)
-			out.TotalDelta = &dt
+			out.TotalDelta = scalarNumber(&dt)
 		}
 		return out
 	}

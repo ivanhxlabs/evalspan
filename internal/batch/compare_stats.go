@@ -23,6 +23,16 @@ type ActivationComparison struct {
 }
 
 type ComparisonStatistics struct {
+	ComparisonMetrics
+	Suites []SuiteComparisonStatistics `json:"suites"`
+}
+
+type SuiteComparisonStatistics struct {
+	Suite string `json:"suite"`
+	ComparisonMetrics
+}
+
+type ComparisonMetrics struct {
 	Baseline          stats.SuiteSummaryStats         `json:"baseline"`
 	Candidate         stats.SuiteSummaryStats         `json:"candidate"`
 	Delta             stats.SuiteComparisonDelta      `json:"delta"`
@@ -32,24 +42,73 @@ type ComparisonStatistics struct {
 	SingleTrialNotice *string                         `json:"singleTrialNotice"`
 }
 
-func readLaunchDurations(folder *home.Folder, batchID string) (map[int]float64, string, error) {
+type comparedCaseInput struct {
+	pair                           stats.CompareCaseInput
+	baseUsage, candUsage           []stats.TrialUsage
+	baseActivation, candActivation *ActivationSummary
+}
+
+func comparisonMetrics(cases []comparedCaseInput) ComparisonMetrics {
+	pairs := make([]stats.CompareCaseInput, 0, len(cases))
+	base := make([]stats.CaseInput, 0, len(cases))
+	cand := make([]stats.CaseInput, 0, len(cases))
+	var baseUsage, candUsage []stats.TrialUsage
+	var baseActivation, candActivation *ActivationSummary
+	for _, c := range cases {
+		pairs = append(pairs, c.pair)
+		base = append(base, c.pair.Baseline)
+		cand = append(cand, c.pair.Candidate)
+		baseUsage = append(baseUsage, c.baseUsage...)
+		candUsage = append(candUsage, c.candUsage...)
+		mergeActivationSummary(&baseActivation, c.baseActivation)
+		mergeActivationSummary(&candActivation, c.candActivation)
+	}
+	return ComparisonMetrics{
+		Baseline:          stats.ComputeSuiteSummary(base),
+		Candidate:         stats.ComputeSuiteSummary(cand),
+		Delta:             stats.ComputeSuiteComparisonDelta(pairs),
+		Tags:              stats.ComputeTagComparisons(pairs),
+		Usage:             stats.ComputeUsageComparison(baseUsage, candUsage),
+		Activation:        buildActivationComparison(baseActivation, candActivation),
+		SingleTrialNotice: stats.CompareSingleTrialNotice(pairs),
+	}
+}
+
+func readLaunchDurations(folder *home.Folder, batchID string, evaluations []Evaluation) (map[int]float64, string, error) {
 	durations := map[int]float64{}
 	if folder == nil {
 		return durations, "", nil
 	}
 	data, err := readEvidenceFile(folder, "launches.jsonl")
-	if errors.Is(err, os.ErrNotExist) || len(data) == 0 {
+	if errors.Is(err, os.ErrNotExist) {
 		return durations, "", nil
 	}
 	if err != nil {
 		return nil, "", err
+	}
+	if len(data) == 0 {
+		return durations, "", nil
 	}
 	endsWithNewline := data[len(data)-1] == '\n'
 	rawLines := bytes.Split(data, []byte("\n"))
 	if endsWithNewline {
 		rawLines = rawLines[:len(rawLines)-1]
 	}
+	type identity struct {
+		setup                    int
+		target, adapter, caseRef string
+		trial                    int
+	}
+	expected := map[int]identity{}
+	for _, eval := range evaluations {
+		for _, trial := range eval.Trials {
+			if trial.Attempt != nil {
+				expected[*trial.Attempt] = identity{trial.Setup, eval.Target, eval.Adapter, trial.Case, trial.Trial}
+			}
+		}
+	}
 	starts := map[int]time.Time{}
+	finished := map[int]bool{}
 	var warning string
 	for i, line := range rawLines {
 		if len(bytes.TrimSpace(line)) == 0 {
@@ -70,10 +129,24 @@ func readLaunchDurations(folder *home.Folder, batchID string) (map[int]float64, 
 		if err != nil {
 			return nil, "", fmt.Errorf("launches.jsonl line %d: invalid time %q: %w", i+1, rec.Time, err)
 		}
+		id := identity{rec.Setup, rec.Target, rec.Adapter, rec.Case, rec.Trial}
+		if want, ok := expected[rec.Attempt]; !ok || id != want {
+			return nil, "", fmt.Errorf("launches.jsonl line %d: identity does not match saved attempt %d", i+1, rec.Attempt)
+		}
 		switch rec.Phase {
 		case "starting":
+			if _, ok := starts[rec.Attempt]; ok {
+				return nil, "", fmt.Errorf("launches.jsonl line %d: duplicate starting phase for attempt %d", i+1, rec.Attempt)
+			}
+			if finished[rec.Attempt] {
+				return nil, "", fmt.Errorf("launches.jsonl line %d: starting after finished for attempt %d", i+1, rec.Attempt)
+			}
 			starts[rec.Attempt] = ts
 		case "finished":
+			if finished[rec.Attempt] {
+				return nil, "", fmt.Errorf("launches.jsonl line %d: duplicate finished phase for attempt %d", i+1, rec.Attempt)
+			}
+			finished[rec.Attempt] = true
 			if start, ok := starts[rec.Attempt]; ok && !ts.Before(start) {
 				durations[rec.Attempt] = ts.Sub(start).Seconds()
 			}
@@ -108,18 +181,9 @@ func trialUsageForSide(side *sideCaseData, durations map[int]float64) []stats.Tr
 		}
 		item := stats.TrialUsage{CostUnknown: t.CostUnknown}
 		if t.Usage != nil {
-			if t.Usage.InputTokens != nil {
-				v := float64(*t.Usage.InputTokens)
-				item.InputTokens = &v
-			}
-			if t.Usage.OutputTokens != nil {
-				v := float64(*t.Usage.OutputTokens)
-				item.OutputTokens = &v
-			}
-			if t.Usage.Cost != nil {
-				v := *t.Usage.Cost
-				item.Cost = &v
-			}
+			item.InputTokens = t.Usage.InputTokens
+			item.OutputTokens = t.Usage.OutputTokens
+			item.Cost = t.Usage.Cost
 			item.Estimated = t.Usage.Estimated
 		}
 		if t.Attempt != nil {

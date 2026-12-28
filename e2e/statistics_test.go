@@ -514,6 +514,7 @@ func TestShowStatisticsUndecidedSetAsideAndTamperValidation(t *testing.T) {
     {
       "id": 1,
       "prompt": "Case 1",
+      "tags": ["partial"],
       "checks": [{"name": "c1", "type": "regex", "pattern": "PASS"}]
     },
     {
@@ -564,6 +565,15 @@ func TestShowStatisticsUndecidedSetAsideAndTamperValidation(t *testing.T) {
 	}
 	if st.Cases[0].DecidedTrials != 1 || st.Cases[0].PassedTrials != 1 || st.Cases[0].UndecidedTrials != 1 || st.Cases[0].SetAsideTrials != 1 {
 		t.Errorf("inc:1 counts = %+v", st.Cases[0])
+	}
+	id := ran.Evaluations[0].ID
+	for _, args := range [][]string{{"show", id}, {"compare", id, id, "--change", "model"}} {
+		plain := s.run(args...)
+		_, tag, found := strings.Cut(plain.stdout, "partial (1 case(s)):")
+		line, _, _ := strings.Cut(tag, "\n")
+		if plain.exit != 0 || !found || !strings.Contains(line, "(1/1 decided), 3 total, 1 undecided, 1 set aside") {
+			t.Errorf("%s missing partial tag counts: %s", args, plain.stdout)
+		}
 	}
 	assertNear(t, "inc:1 passRate", st.Cases[0].PassRate, 1.0, 1e-6)
 	assertNilWithReason(t, "inc:1 passAll", st.Cases[0].PassAll, st.Cases[0].PassAllReason, "needs at least 2 trials per case")
