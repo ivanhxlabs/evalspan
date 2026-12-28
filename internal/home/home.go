@@ -460,18 +460,27 @@ func (f *Folder) Lock() (unlock func(), err error) {
 	return func() { _ = unix.Close(fd) }, nil
 }
 
-func (f *Folder) IsLocked() (bool, error) {
+func (f *Folder) openDirSelf() (int, error) {
 	if err := f.check(); err != nil {
-		return false, err
+		return -1, err
 	}
 	fd, err := unix.Openat(f.fd(), ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
-		return false, &os.PathError{Op: "open", Path: f.Dir, Err: err}
+		return -1, &os.PathError{Op: "open", Path: f.Dir, Err: err}
 	}
-	defer func() { _ = unix.Close(fd) }()
 	if err := checkOpened(fd, f.Dir, true); err != nil {
+		_ = unix.Close(fd)
+		return -1, err
+	}
+	return fd, nil
+}
+
+func (f *Folder) IsLocked() (bool, error) {
+	fd, err := f.openDirSelf()
+	if err != nil {
 		return false, err
 	}
+	defer func() { _ = unix.Close(fd) }()
 	if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN) {
 			return true, nil
@@ -482,18 +491,12 @@ func (f *Folder) IsLocked() (bool, error) {
 }
 
 func (f *Folder) ReadDirNames() ([]string, error) {
-	if err := f.check(); err != nil {
-		return nil, err
-	}
-	fd, err := unix.Openat(f.fd(), ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	fd, err := f.openDirSelf()
 	if err != nil {
-		return nil, &os.PathError{Op: "open", Path: f.Dir, Err: err}
+		return nil, err
 	}
 	dir := os.NewFile(uintptr(fd), f.Dir)
 	defer func() { _ = dir.Close() }()
-	if err := checkOpened(fd, f.Dir, true); err != nil {
-		return nil, err
-	}
 	names, err := dir.Readdirnames(-1)
 	if err != nil {
 		return nil, err

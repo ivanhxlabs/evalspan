@@ -33,6 +33,20 @@ type showFilters struct {
 	Statuses []string `json:"status,omitempty"`
 }
 
+func showFiltersFrom(f filterFlags) showFilters {
+	return showFilters{
+		Cases:    f.cases,
+		Targets:  f.targets,
+		Models:   f.models,
+		Agents:   f.agents,
+		Tags:     f.tags,
+		Checks:   f.checks,
+		Outcomes: f.outcomes,
+		Changes:  f.changes,
+		Statuses: f.statuses,
+	}
+}
+
 func (f showFilters) active() bool {
 	return len(f.Cases) > 0 || len(f.Targets) > 0 || len(f.Models) > 0 || len(f.Agents) > 0 ||
 		len(f.Tags) > 0 || len(f.Checks) > 0 || len(f.Outcomes) > 0 || len(f.Changes) > 0 || len(f.Statuses) > 0
@@ -86,7 +100,7 @@ func (f showFilters) validate() *Error {
 	return nil
 }
 
-func (f showFilters) matches(sess *batch.Session, e batch.Evaluation, t batch.Trial, fn batch.Finding) bool {
+func (f showFilters) matches(saved *batch.SavedBatch, e batch.Evaluation, t batch.Trial, fn batch.Finding) bool {
 	if len(f.Changes) > 0 {
 		return false
 	}
@@ -102,11 +116,11 @@ func (f showFilters) matches(sess *batch.Session, e batch.Evaluation, t batch.Tr
 			return false
 		}
 	}
-	if len(f.Agents) > 0 && !matchesAgentFilter(f.Agents, e.Target, fn, sess.AgentAliases) {
+	if len(f.Agents) > 0 && !matchesAgentFilter(f.Agents, e.Target, fn, saved.AgentAliases) {
 		return false
 	}
 	if len(f.Tags) > 0 {
-		tags := sess.TagsFor(t)
+		tags := saved.TagsFor(t)
 		matched := false
 		for _, tag := range tags {
 			if slices.Contains(f.Tags, tag) {
@@ -156,6 +170,46 @@ func matchesAgentFilter(wanted []string, target string, fn batch.Finding, aliase
 	return false
 }
 
+type findingMeta struct {
+	ID            string              `json:"id"`
+	Batch         string              `json:"batch"`
+	EvaluationID  string              `json:"evaluationId"`
+	TrialID       string              `json:"trialId"`
+	Target        string              `json:"target"`
+	Adapter       string              `json:"adapter"`
+	Model         string              `json:"model"`
+	ReportedModel *string             `json:"reportedModel"`
+	Case          string              `json:"case"`
+	CaseName      string              `json:"caseName,omitempty"`
+	Tags          []string            `json:"tags,omitempty"`
+	Trial         int                 `json:"trial"`
+	Setup         int                 `json:"setup"`
+	Attempt       *int                `json:"attempt"`
+	TrialStatus   batch.TrialStatus   `json:"trialStatus"`
+	Evidence      []batch.EvidenceRef `json:"evidence"`
+}
+
+func buildFindingMeta(saved *batch.SavedBatch, e batch.Evaluation, t batch.Trial, f batch.Finding, trialEv []batch.EvidenceRef) findingMeta {
+	return findingMeta{
+		ID:            f.ID,
+		Batch:         saved.Result.Batch,
+		EvaluationID:  e.ID,
+		TrialID:       t.ID,
+		Target:        e.Target,
+		Adapter:       e.Adapter,
+		Model:         e.Model,
+		ReportedModel: t.ReportedModel,
+		Case:          t.Case,
+		CaseName:      t.CaseName,
+		Tags:          slices.Clone(saved.TagsFor(t)),
+		Trial:         t.Trial,
+		Setup:         t.Setup,
+		Attempt:       t.Attempt,
+		TrialStatus:   t.Status,
+		Evidence:      batch.FindingEvidence(trialEv, t, f),
+	}
+}
+
 type findingsView struct {
 	Kind     string        `json:"kind"`
 	Scope    scopeRef      `json:"scope"`
@@ -165,36 +219,21 @@ type findingsView struct {
 }
 
 type findingItem struct {
-	ID            string                    `json:"id"`
-	Batch         string                    `json:"batch"`
-	EvaluationID  string                    `json:"evaluationId"`
-	TrialID       string                    `json:"trialId"`
-	Target        string                    `json:"target"`
-	Adapter       string                    `json:"adapter"`
-	Model         string                    `json:"model"`
-	ReportedModel *string                   `json:"reportedModel"`
-	Case          string                    `json:"case"`
-	CaseName      string                    `json:"caseName,omitempty"`
-	Tags          []string                  `json:"tags,omitempty"`
-	Trial         int                       `json:"trial"`
-	Setup         int                       `json:"setup"`
-	Attempt       *int                      `json:"attempt"`
-	TrialStatus   batch.TrialStatus         `json:"trialStatus"`
-	Check         string                    `json:"check"`
-	Type          string                    `json:"type"`
-	Category      string                    `json:"category"`
-	Actor         string                    `json:"actor,omitempty"`
-	Weight        *float64                  `json:"weight"`
-	Arm           string                    `json:"arm,omitempty"`
-	Activation    *check.ActivationPolarity `json:"activation"`
-	Reads         check.Capability          `json:"reads"`
-	Expected      string                    `json:"expected"`
-	Seen          string                    `json:"seen"`
-	Outcome       check.Outcome             `json:"outcome"`
-	Reason        string                    `json:"reason"`
-	Matches       *int                      `json:"matches,omitempty"`
-	Requests      []check.MatchedRequest    `json:"requests,omitempty"`
-	Evidence      []batch.EvidenceRef       `json:"evidence"`
+	findingMeta
+	Check      string                    `json:"check"`
+	Type       string                    `json:"type"`
+	Category   string                    `json:"category"`
+	Actor      string                    `json:"actor,omitempty"`
+	Weight     *float64                  `json:"weight"`
+	Arm        string                    `json:"arm,omitempty"`
+	Activation *check.ActivationPolarity `json:"activation"`
+	Reads      check.Capability          `json:"reads"`
+	Expected   string                    `json:"expected"`
+	Seen       string                    `json:"seen"`
+	Outcome    check.Outcome             `json:"outcome"`
+	Reason     string                    `json:"reason"`
+	Matches    *int                      `json:"matches,omitempty"`
+	Requests   []check.MatchedRequest    `json:"requests,omitempty"`
 }
 
 type evaluationView struct {
@@ -225,50 +264,33 @@ type trialView struct {
 }
 
 type findingView struct {
-	Kind          string              `json:"kind"`
-	ID            string              `json:"id"`
-	Batch         string              `json:"batch"`
-	EvaluationID  string              `json:"evaluationId"`
-	TrialID       string              `json:"trialId"`
-	Target        string              `json:"target"`
-	Adapter       string              `json:"adapter"`
-	Model         string              `json:"model"`
-	ReportedModel *string             `json:"reportedModel"`
-	Case          string              `json:"case"`
-	CaseName      string              `json:"caseName,omitempty"`
-	Tags          []string            `json:"tags,omitempty"`
-	Trial         int                 `json:"trial"`
-	Setup         int                 `json:"setup"`
-	Attempt       *int                `json:"attempt"`
-	TrialStatus   batch.TrialStatus   `json:"trialStatus"`
-	Finding       batch.Finding       `json:"finding"`
-	Grades        []batch.GradeRecord `json:"grades"`
-	Evidence      []batch.EvidenceRef `json:"evidence"`
+	Kind string `json:"kind"`
+	findingMeta
+	Finding batch.Finding       `json:"finding"`
+	Grades  []batch.GradeRecord `json:"grades"`
 }
 
-func showWarnings(sess *batch.Session) []string {
+func showWarnings(saved *batch.SavedBatch) []string {
 	w := []string{codingAgentWarning}
-	if sess != nil && sess.GradesWarning != "" {
-		w = append(w, sess.GradesWarning)
+	if saved != nil && saved.GradesWarning != "" {
+		w = append(w, saved.GradesWarning)
 	}
 	return w
+}
+
+func showReadError(err error, format string, args ...any) *Error {
+	var unsafe *home.UnsafeError
+	if errors.As(err, &unsafe) {
+		return unsafeHome(unsafe)
+	}
+	return internal("batch_unreadable", format, args...)
 }
 
 func showCommand(c commandContext) int {
 	if len(c.args) != 1 || len(c.passthrough) != 0 {
 		return c.fail(usageError("invalid_arguments", "usage: evalspan show ID [filters...] [--limit N] [--cursor TOKEN]"))
 	}
-	filters := showFilters{
-		Cases:    c.cases,
-		Targets:  c.targets,
-		Models:   c.models,
-		Agents:   c.agents,
-		Tags:     c.tags,
-		Checks:   c.checks,
-		Outcomes: c.outcomes,
-		Changes:  c.changes,
-		Statuses: c.statuses,
-	}
+	filters := showFiltersFrom(c.filters)
 	if e := filters.validate(); e != nil {
 		return c.fail(e)
 	}
@@ -284,23 +306,19 @@ func showCommand(c commandContext) int {
 	if folder != nil {
 		defer func() { _ = folder.Close() }()
 	}
-	sess, err := batch.Open(folder, parsed.BatchID)
+	saved, err := batch.Open(folder, parsed.BatchID)
 	switch {
 	case errors.Is(err, batch.ErrNotFound):
 		return c.fail(notFoundID(rawID))
 	case errors.Is(err, batch.ErrUnfinished):
 		return c.fail(invalid("batch_unfinished", "batch %s has no result yet", parsed.BatchID))
 	case err != nil:
-		var unsafe *home.UnsafeError
-		if errors.As(err, &unsafe) {
-			return c.fail(unsafeHome(unsafe))
-		}
-		return c.fail(internal("batch_unreadable", "%v", err))
+		return c.fail(showReadError(err, "%v", err))
 	}
-	defer func() { _ = sess.Close() }()
+	defer func() { _ = saved.Close() }()
 
 	if parsed.Kind == batch.IDEvidence {
-		return showEvidence(c, sess, rawID, filters)
+		return showEvidence(c, saved, rawID, filters)
 	}
 
 	wantsFindingsView := filters.active() || c.limit != nil
@@ -315,18 +333,18 @@ func showCommand(c commandContext) int {
 	}
 
 	if wantsFindingsView {
-		return showFindings(c, sess, parsed, filters)
+		return showFindings(c, saved, parsed, filters)
 	}
 
 	switch parsed.Kind {
 	case batch.IDBatch:
-		return showBatch(c, sess)
+		return showBatch(c, saved)
 	case batch.IDEvaluation:
-		return showEvaluation(c, sess, rawID)
+		return showEvaluation(c, saved, rawID)
 	case batch.IDTrial:
-		return showTrial(c, sess, rawID)
+		return showTrial(c, saved, rawID)
 	case batch.IDFinding:
-		return showFinding(c, sess, rawID)
+		return showFinding(c, saved, rawID)
 	default:
 		return c.fail(notFoundID(rawID))
 	}
@@ -344,10 +362,10 @@ type scopedFinding struct {
 	finding batch.Finding
 }
 
-func collectScopedFindings(sess *batch.Session, parsed batch.ParsedID) ([]scopedFinding, bool) {
+func collectScopedFindings(saved *batch.SavedBatch, parsed batch.ParsedID) ([]scopedFinding, bool) {
 	var all []scopedFinding
 	foundScope := parsed.Kind == batch.IDBatch
-	for _, e := range sess.Result.Evaluations {
+	for _, e := range saved.Result.Evaluations {
 		if parsed.Kind == batch.IDEvaluation {
 			if e.ID != parsed.Raw {
 				continue
@@ -375,19 +393,19 @@ func collectScopedFindings(sess *batch.Session, parsed batch.ParsedID) ([]scoped
 	return all, foundScope
 }
 
-func showFindings(c commandContext, sess *batch.Session, parsed batch.ParsedID, filters showFilters) int {
-	scoped, found := collectScopedFindings(sess, parsed)
+func showFindings(c commandContext, saved *batch.SavedBatch, parsed batch.ParsedID, filters showFilters) int {
+	scoped, found := collectScopedFindings(saved, parsed)
 	if !found {
 		return c.fail(notFoundID(parsed.Raw))
 	}
 	var matched []scopedFinding
 	for _, sf := range scoped {
-		if filters.matches(sess, sf.eval, sf.trial, sf.finding) {
+		if filters.matches(saved, sf.eval, sf.trial, sf.finding) {
 			matched = append(matched, sf)
 		}
 	}
 	fHash := filters.hash()
-	view, offset, limit, pageErr := resolvePage("show", parsed.Raw, "findings", fHash, sess.Snapshot, len(matched), c.limit, c.cursor)
+	view, offset, limit, pageErr := resolvePage("show", parsed.Raw, "findings", fHash, saved.Snapshot, len(matched), c.limit, c.cursor)
 	if pageErr != nil {
 		return c.fail(pageErr)
 	}
@@ -400,50 +418,31 @@ func showFindings(c commandContext, sess *batch.Session, parsed batch.ParsedID, 
 		trialEv, cached := trialEvCache[sf.trial.ID]
 		if !cached {
 			var err error
-			trialEv, err = sess.TrialEvidence(sf.eval, sf.trial)
+			trialEv, err = saved.TrialEvidence(sf.eval, sf.trial)
 			if err != nil {
-				var unsafe *home.UnsafeError
-				if errors.As(err, &unsafe) {
-					return c.fail(unsafeHome(unsafe))
-				}
-				return c.fail(internal("batch_unreadable", "can't read evidence for trial %s: %v", sf.trial.ID, err))
+				return c.fail(showReadError(err, "can't read evidence for trial %s: %v", sf.trial.ID, err))
 			}
 			trialEvCache[sf.trial.ID] = trialEv
 		}
 		items = append(items, findingItem{
-			ID:            sf.finding.ID,
-			Batch:         sess.Result.Batch,
-			EvaluationID:  sf.eval.ID,
-			TrialID:       sf.trial.ID,
-			Target:        sf.eval.Target,
-			Adapter:       sf.eval.Adapter,
-			Model:         sf.eval.Model,
-			ReportedModel: sf.trial.ReportedModel,
-			Case:          sf.trial.Case,
-			CaseName:      sf.trial.CaseName,
-			Tags:          slices.Clone(sess.TagsFor(sf.trial)),
-			Trial:         sf.trial.Trial,
-			Setup:         sf.trial.Setup,
-			Attempt:       sf.trial.Attempt,
-			TrialStatus:   sf.trial.Status,
-			Check:         sf.finding.Check,
-			Type:          sf.finding.Type,
-			Category:      sf.finding.Category,
-			Actor:         sf.finding.Actor,
-			Weight:        sf.finding.Weight,
-			Arm:           sf.finding.Arm,
-			Activation:    sf.finding.Activation,
-			Reads:         sf.finding.Reads,
-			Expected:      sf.finding.Expected,
-			Seen:          sf.finding.Seen,
-			Outcome:       sf.finding.Outcome,
-			Reason:        sf.finding.Reason,
-			Matches:       sf.finding.Matches,
-			Requests:      sf.finding.Requests,
-			Evidence:      batch.FindingEvidence(trialEv, sf.trial, sf.finding),
+			findingMeta: buildFindingMeta(saved, sf.eval, sf.trial, sf.finding, trialEv),
+			Check:       sf.finding.Check,
+			Type:        sf.finding.Type,
+			Category:    sf.finding.Category,
+			Actor:       sf.finding.Actor,
+			Weight:      sf.finding.Weight,
+			Arm:         sf.finding.Arm,
+			Activation:  sf.finding.Activation,
+			Reads:       sf.finding.Reads,
+			Expected:    sf.finding.Expected,
+			Seen:        sf.finding.Seen,
+			Outcome:     sf.finding.Outcome,
+			Reason:      sf.finding.Reason,
+			Matches:     sf.finding.Matches,
+			Requests:    sf.finding.Requests,
 		})
 	}
-	page, err := buildPageInfo("show", parsed.Raw, view, fHash, sess.Snapshot, offset, limit, len(items), len(matched))
+	page, err := buildPageInfo("show", parsed.Raw, view, fHash, saved.Snapshot, offset, limit, len(items), len(matched))
 	if err != nil {
 		return c.fail(err)
 	}
@@ -455,11 +454,11 @@ func showFindings(c commandContext, sess *batch.Session, parsed batch.ParsedID, 
 	fv := findingsView{
 		Kind:     "findings",
 		Scope:    scopeRef{Kind: string(parsed.Kind), ID: parsed.Raw},
-		Batch:    sess.Result.Batch,
+		Batch:    saved.Result.Batch,
 		Filters:  activeFilters,
 		Findings: items,
 	}
-	warnings := showWarnings(sess)
+	warnings := showWarnings(saved)
 	var text string
 	if !c.out.json {
 		text = formatFindingsView(fv, page, warnings)
@@ -467,19 +466,19 @@ func showFindings(c commandContext, sess *batch.Session, parsed batch.ParsedID, 
 	return c.out.successWith(c.action, fv, page, warnings, text)
 }
 
-func showBatch(c commandContext, sess *batch.Session) int {
-	r := sess.Result
+func showBatch(c commandContext, saved *batch.SavedBatch) int {
+	r := saved.Result
 	total := countFindingsInBatch(r)
-	view, offset, limit, pageErr := resolvePage("show", r.Batch, "batch", "", sess.Snapshot, total, c.limit, c.cursor)
+	view, offset, limit, pageErr := resolvePage("show", r.Batch, "batch", "", saved.Snapshot, total, c.limit, c.cursor)
 	if pageErr != nil {
 		return c.fail(pageErr)
 	}
 	paged, returned := sliceBatchFindings(r, offset, limit)
-	page, err := buildPageInfo("show", r.Batch, view, "", sess.Snapshot, offset, limit, returned, total)
+	page, err := buildPageInfo("show", r.Batch, view, "", saved.Snapshot, offset, limit, returned, total)
 	if err != nil {
 		return c.fail(err)
 	}
-	warnings := showWarnings(sess)
+	warnings := showWarnings(saved)
 	var text string
 	if !c.out.json {
 		text = formatShowBatch(paged, page, warnings)
@@ -487,9 +486,9 @@ func showBatch(c commandContext, sess *batch.Session) int {
 	return c.out.successWith(c.action, paged, page, warnings, text)
 }
 
-func showEvaluation(c commandContext, sess *batch.Session, id string) int {
+func showEvaluation(c commandContext, saved *batch.SavedBatch, id string) int {
 	idx := -1
-	for i, e := range sess.Result.Evaluations {
+	for i, e := range saved.Result.Evaluations {
 		if e.ID == id {
 			idx = i
 			break
@@ -498,9 +497,9 @@ func showEvaluation(c commandContext, sess *batch.Session, id string) int {
 	if idx < 0 {
 		return c.fail(notFoundID(id))
 	}
-	e := sess.Result.Evaluations[idx]
+	e := saved.Result.Evaluations[idx]
 	total := countFindingsInEvaluation(e)
-	view, offset, limit, pageErr := resolvePage("show", id, "evaluation", "", sess.Snapshot, total, c.limit, c.cursor)
+	view, offset, limit, pageErr := resolvePage("show", id, "evaluation", "", saved.Snapshot, total, c.limit, c.cursor)
 	if pageErr != nil {
 		return c.fail(pageErr)
 	}
@@ -508,7 +507,7 @@ func showEvaluation(c commandContext, sess *batch.Session, id string) int {
 	ev := evaluationView{
 		Kind:                "evaluation",
 		ID:                  e.ID,
-		Batch:               sess.Result.Batch,
+		Batch:               saved.Result.Batch,
 		Target:              e.Target,
 		Adapter:             e.Adapter,
 		Model:               e.Model,
@@ -519,11 +518,11 @@ func showEvaluation(c commandContext, sess *batch.Session, id string) int {
 		Suites:              e.Suites,
 		Trials:              trials,
 	}
-	page, err := buildPageInfo("show", id, view, "", sess.Snapshot, offset, limit, returned, total)
+	page, err := buildPageInfo("show", id, view, "", saved.Snapshot, offset, limit, returned, total)
 	if err != nil {
 		return c.fail(err)
 	}
-	warnings := showWarnings(sess)
+	warnings := showWarnings(saved)
 	var text string
 	if !c.out.json {
 		text = formatEvaluationView(ev, page, warnings)
@@ -531,22 +530,18 @@ func showEvaluation(c commandContext, sess *batch.Session, id string) int {
 	return c.out.successWith(c.action, ev, page, warnings, text)
 }
 
-func showTrial(c commandContext, sess *batch.Session, id string) int {
-	for _, e := range sess.Result.Evaluations {
+func showTrial(c commandContext, saved *batch.SavedBatch, id string) int {
+	for _, e := range saved.Result.Evaluations {
 		for _, t := range e.Trials {
 			if t.ID != id {
 				continue
 			}
-			evidence, err := sess.TrialEvidence(e, t)
+			evidence, err := saved.TrialEvidence(e, t)
 			if err != nil {
-				var unsafe *home.UnsafeError
-				if errors.As(err, &unsafe) {
-					return c.fail(unsafeHome(unsafe))
-				}
-				return c.fail(internal("batch_unreadable", "can't read evidence for trial %s: %v", id, err))
+				return c.fail(showReadError(err, "can't read evidence for trial %s: %v", id, err))
 			}
 			total := len(t.Findings)
-			view, offset, limit, pageErr := resolvePage("show", id, "trial", "", sess.Snapshot, total, c.limit, c.cursor)
+			view, offset, limit, pageErr := resolvePage("show", id, "trial", "", saved.Snapshot, total, c.limit, c.cursor)
 			if pageErr != nil {
 				return c.fail(pageErr)
 			}
@@ -556,7 +551,7 @@ func showTrial(c commandContext, sess *batch.Session, id string) int {
 			tv := trialView{
 				Kind:         "trial",
 				ID:           t.ID,
-				Batch:        sess.Result.Batch,
+				Batch:        saved.Result.Batch,
 				EvaluationID: e.ID,
 				Target:       e.Target,
 				Adapter:      e.Adapter,
@@ -564,11 +559,11 @@ func showTrial(c commandContext, sess *batch.Session, id string) int {
 				Trial:        sliced,
 				Evidence:     evidence,
 			}
-			page, pErr := buildPageInfo("show", id, view, "", sess.Snapshot, offset, limit, len(sliced.Findings), total)
+			page, pErr := buildPageInfo("show", id, view, "", saved.Snapshot, offset, limit, len(sliced.Findings), total)
 			if pErr != nil {
 				return c.fail(pErr)
 			}
-			warnings := showWarnings(sess)
+			warnings := showWarnings(saved)
 			var text string
 			if !c.out.json {
 				text = formatTrialView(tv, page, warnings)
@@ -579,46 +574,27 @@ func showTrial(c commandContext, sess *batch.Session, id string) int {
 	return c.fail(notFoundID(id))
 }
 
-func showFinding(c commandContext, sess *batch.Session, id string) int {
+func showFinding(c commandContext, saved *batch.SavedBatch, id string) int {
 	if c.cursor != "" {
 		return c.fail(usageError("invalid_flag", "--cursor doesn't apply when opening a single finding"))
 	}
-	for _, e := range sess.Result.Evaluations {
+	for _, e := range saved.Result.Evaluations {
 		for _, t := range e.Trials {
 			for _, f := range t.Findings {
 				if f.ID != id {
 					continue
 				}
-				trialEv, err := sess.TrialEvidence(e, t)
+				trialEv, err := saved.TrialEvidence(e, t)
 				if err != nil {
-					var unsafe *home.UnsafeError
-					if errors.As(err, &unsafe) {
-						return c.fail(unsafeHome(unsafe))
-					}
-					return c.fail(internal("batch_unreadable", "can't read evidence for finding %s: %v", id, err))
+					return c.fail(showReadError(err, "can't read evidence for finding %s: %v", id, err))
 				}
 				fv := findingView{
-					Kind:          "finding",
-					ID:            f.ID,
-					Batch:         sess.Result.Batch,
-					EvaluationID:  e.ID,
-					TrialID:       t.ID,
-					Target:        e.Target,
-					Adapter:       e.Adapter,
-					Model:         e.Model,
-					ReportedModel: t.ReportedModel,
-					Case:          t.Case,
-					CaseName:      t.CaseName,
-					Tags:          slices.Clone(sess.TagsFor(t)),
-					Trial:         t.Trial,
-					Setup:         t.Setup,
-					Attempt:       t.Attempt,
-					TrialStatus:   t.Status,
-					Finding:       f,
-					Grades:        sess.GradesFor(e.Target, t.Case, t.Trial, f.Check),
-					Evidence:      batch.FindingEvidence(trialEv, t, f),
+					Kind:        "finding",
+					findingMeta: buildFindingMeta(saved, e, t, f, trialEv),
+					Finding:     f,
+					Grades:      saved.GradesFor(e.Target, t.Case, t.Trial, f.Check),
 				}
-				warnings := showWarnings(sess)
+				warnings := showWarnings(saved)
 				var text string
 				if !c.out.json {
 					text = formatFindingView(fv, warnings)
@@ -630,22 +606,18 @@ func showFinding(c commandContext, sess *batch.Session, id string) int {
 	return c.fail(notFoundID(id))
 }
 
-func showEvidence(c commandContext, sess *batch.Session, id string, filters showFilters) int {
+func showEvidence(c commandContext, saved *batch.SavedBatch, id string, filters showFilters) int {
 	if c.limit != nil || c.cursor != "" || filters.active() {
 		return c.fail(usageError("invalid_flag", "filters, --limit and --cursor don't apply when opening a piece of evidence"))
 	}
-	detail, found, err := sess.ReadEvidence(id)
+	detail, found, err := saved.ReadEvidence(id)
 	if err != nil {
-		var unsafe *home.UnsafeError
-		if errors.As(err, &unsafe) {
-			return c.fail(unsafeHome(unsafe))
-		}
-		return c.fail(internal("batch_unreadable", "can't read evidence %s: %v", id, err))
+		return c.fail(showReadError(err, "can't read evidence %s: %v", id, err))
 	}
 	if !found {
 		return c.fail(notFoundID(id))
 	}
-	warnings := showWarnings(sess)
+	warnings := showWarnings(saved)
 	var text string
 	if !c.out.json {
 		text = formatEvidenceDetail(detail, warnings)
@@ -676,25 +648,22 @@ func sliceBatchFindings(r batch.Result, offset, limit int) (batch.Result, int) {
 	}
 	out := r
 	out.Evaluations = []batch.Evaluation{}
-	pos := 0
+	remainingOffset := offset
+	remainingLimit := limit
 	returned := 0
 	for _, e := range r.Evaluations {
-		var keptTrials []batch.Trial
-		for _, t := range e.Trials {
-			var keptFindings []batch.Finding
-			for _, f := range t.Findings {
-				if pos >= offset && returned < limit {
-					keptFindings = append(keptFindings, f)
-					returned++
-				}
-				pos++
-			}
-			if len(keptFindings) > 0 {
-				nt := t
-				nt.Findings = keptFindings
-				keptTrials = append(keptTrials, nt)
-			}
+		evTotal := countFindingsInEvaluation(e)
+		if remainingOffset >= evTotal {
+			remainingOffset -= evTotal
+			continue
 		}
+		if remainingLimit <= 0 {
+			break
+		}
+		keptTrials, taken := sliceEvaluationFindings(e.Trials, remainingOffset, remainingLimit)
+		remainingOffset = 0
+		remainingLimit -= taken
+		returned += taken
 		if len(keptTrials) > 0 {
 			ne := e
 			ne.Trials = keptTrials

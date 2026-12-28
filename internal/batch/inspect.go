@@ -59,7 +59,7 @@ type EvidenceDetail struct {
 	Scrubbed     bool   `json:"scrubbed"`
 }
 
-type Session struct {
+type SavedBatch struct {
 	Result        Result
 	Snapshot      string
 	Grades        []GradeRecord
@@ -69,7 +69,7 @@ type Session struct {
 	folder        *home.Folder
 }
 
-func (s *Session) Close() error {
+func (s *SavedBatch) Close() error {
 	if s == nil || s.folder == nil {
 		return nil
 	}
@@ -78,7 +78,7 @@ func (s *Session) Close() error {
 	return err
 }
 
-func Open(h *home.Folder, batchID string) (*Session, error) {
+func Open(h *home.Folder, batchID string) (*SavedBatch, error) {
 	if h == nil || !ValidID(batchID) {
 		return nil, ErrNotFound
 	}
@@ -128,7 +128,7 @@ func Open(h *home.Folder, batchID string) (*Session, error) {
 	var caseTags map[string][]string
 	var agentAliases map[string]map[string]string
 	if planErr == nil {
-		sp, err := readSavedPlan(folder)
+		sp, err := parseSavedPlan(planData)
 		if err != nil {
 			return nil, err
 		}
@@ -153,7 +153,7 @@ func Open(h *home.Folder, batchID string) (*Session, error) {
 	}
 
 	closeOnErr = false
-	return &Session{
+	return &SavedBatch{
 		Result:        r,
 		Snapshot:      hex.EncodeToString(sum.Sum(nil)),
 		Grades:        grades,
@@ -164,7 +164,7 @@ func Open(h *home.Folder, batchID string) (*Session, error) {
 	}, nil
 }
 
-func (s *Session) GradesFor(target, caseRef string, trial int, checkName string) []GradeRecord {
+func (s *SavedBatch) GradesFor(target, caseRef string, trial int, checkName string) []GradeRecord {
 	out := []GradeRecord{}
 	for _, g := range s.Grades {
 		if g.Target == target && g.Case == caseRef && g.Trial == trial && g.Check == checkName {
@@ -174,7 +174,7 @@ func (s *Session) GradesFor(target, caseRef string, trial int, checkName string)
 	return out
 }
 
-func (s *Session) TagsFor(t Trial) []string {
+func (s *SavedBatch) TagsFor(t Trial) []string {
 	if len(t.Tags) > 0 {
 		return t.Tags
 	}
@@ -184,7 +184,7 @@ func (s *Session) TagsFor(t Trial) []string {
 	return nil
 }
 
-func (s *Session) TrialEvidence(e Evaluation, t Trial) ([]EvidenceRef, error) {
+func (s *SavedBatch) TrialEvidence(e Evaluation, t Trial) ([]EvidenceRef, error) {
 	refs := []EvidenceRef{
 		{
 			ID:           EvidenceID(s.Result.Batch, e.Target, t.Case, t.Trial, "prompt", ""),
@@ -319,7 +319,7 @@ func FindingEvidence(trialRefs []EvidenceRef, t Trial, f Finding) []EvidenceRef 
 	return out
 }
 
-func (s *Session) ReadEvidence(evidenceID string) (EvidenceDetail, bool, error) {
+func (s *SavedBatch) ReadEvidence(evidenceID string) (EvidenceDetail, bool, error) {
 	for _, e := range s.Result.Evaluations {
 		for _, t := range e.Trials {
 			refs, err := s.TrialEvidence(e, t)
@@ -365,7 +365,7 @@ func (s *Session) ReadEvidence(evidenceID string) (EvidenceDetail, bool, error) 
 	return EvidenceDetail{}, false, nil
 }
 
-func (s *Session) readEvidenceBytes(t Trial, ref EvidenceRef) ([]byte, error) {
+func (s *SavedBatch) readEvidenceBytes(t Trial, ref EvidenceRef) ([]byte, error) {
 	switch ref.EvidenceKind {
 	case "prompt":
 		return []byte(t.Asked), nil
@@ -414,7 +414,7 @@ func (s *Session) readEvidenceBytes(t Trial, ref EvidenceRef) ([]byte, error) {
 	}
 }
 
-func (s *Session) openAttemptDir(attempt int) (*home.Folder, error) {
+func (s *SavedBatch) openAttemptDir(attempt int) (*home.Folder, error) {
 	attempts, err := s.folder.Sub("attempts", home.OpenExisting)
 	if err != nil {
 		return nil, err
@@ -423,7 +423,7 @@ func (s *Session) openAttemptDir(attempt int) (*home.Folder, error) {
 	return attempts.Sub(strconv.Itoa(attempt), home.OpenExisting)
 }
 
-func (s *Session) statSetupOutput(setup int) (int, bool, error) {
+func (s *SavedBatch) statSetupOutput(setup int) (int, bool, error) {
 	setups, err := s.folder.Sub("setups", home.OpenExisting)
 	if errors.Is(err, os.ErrNotExist) {
 		return 0, false, nil

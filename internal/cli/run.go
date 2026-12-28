@@ -185,7 +185,7 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 	if err != nil {
 		return nil, planError(err)
 	}
-	if err := p.Select(c.cases, c.targets, c.skills, c.agents, c.tags); err != nil {
+	if err := p.Select(c.filters.cases, c.filters.targets, c.filters.skills, c.filters.agents, c.filters.tags); err != nil {
 		return nil, planError(err)
 	}
 	if err := p.ValidateActors(); err != nil {

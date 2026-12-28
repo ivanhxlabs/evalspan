@@ -146,6 +146,10 @@ func readSavedPlan(folder *home.Folder) (*savedPlan, error) {
 	if err != nil {
 		return nil, err
 	}
+	return parseSavedPlan(data)
+}
+
+func parseSavedPlan(data []byte) (*savedPlan, error) {
 	var saved savedPlanFile
 	if err := strictjson.DecodeRecord(data, &saved); err != nil {
 		return nil, fmt.Errorf("invalid saved plan: %w", err)

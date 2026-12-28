@@ -46,19 +46,23 @@ func OSEnv() Env {
 	return Env{Getenv: os.Getenv, LookupEnv: os.LookupEnv, Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr}
 }
 
+type filterFlags struct {
+	cases    []string
+	targets  []string
+	skills   []string
+	agents   []string
+	tags     []string
+	models   []string
+	checks   []string
+	outcomes []string
+	changes  []string
+	statuses []string
+}
+
 type commandLine struct {
 	json        bool
 	help        bool
-	cases       []string
-	targets     []string
-	skills      []string
-	agents      []string
-	tags        []string
-	models      []string
-	checks      []string
-	outcomes    []string
-	changes     []string
-	statuses    []string
+	filters     filterFlags
 	limit       *int
 	cursor      string
 	hasCursor   bool
@@ -117,16 +121,7 @@ func Main(args []string, env Env) (code int) {
 		action:      action,
 		args:        args,
 		passthrough: req.passthrough,
-		cases:       req.cases,
-		targets:     req.targets,
-		skills:      req.skills,
-		agents:      req.agents,
-		tags:        req.tags,
-		models:      req.models,
-		checks:      req.checks,
-		outcomes:    req.outcomes,
-		changes:     req.changes,
-		statuses:    req.statuses,
+		filters:     req.filters,
 		limit:       req.limit,
 		cursor:      req.cursor,
 	})
@@ -135,37 +130,38 @@ func Main(args []string, env Env) (code int) {
 func validateCommandFlags(name string, req commandLine) *Error {
 	isRunOrPreview := name == "preview" || name == "run"
 	isShow := name == "show"
+	f := req.filters
 	if !isRunOrPreview && !isShow {
-		if len(req.cases) > 0 {
+		if len(f.cases) > 0 {
 			return usageError("invalid_flag", "--case is only supported by preview, run and show")
 		}
-		if len(req.targets) > 0 {
+		if len(f.targets) > 0 {
 			return usageError("invalid_flag", "--target is only supported by preview, run and show")
 		}
-		if len(req.agents) > 0 {
+		if len(f.agents) > 0 {
 			return usageError("invalid_flag", "--agent is only supported by preview, run and show")
 		}
-		if len(req.tags) > 0 {
+		if len(f.tags) > 0 {
 			return usageError("invalid_flag", "--tag is only supported by preview, run and show")
 		}
 	}
-	if !isRunOrPreview && len(req.skills) > 0 {
+	if !isRunOrPreview && len(f.skills) > 0 {
 		return usageError("invalid_flag", "--skill is only supported by preview and run")
 	}
 	if !isShow {
-		if len(req.models) > 0 {
+		if len(f.models) > 0 {
 			return usageError("invalid_flag", "--model is only supported by show")
 		}
-		if len(req.checks) > 0 {
+		if len(f.checks) > 0 {
 			return usageError("invalid_flag", "--check is only supported by show")
 		}
-		if len(req.outcomes) > 0 {
+		if len(f.outcomes) > 0 {
 			return usageError("invalid_flag", "--outcome is only supported by show")
 		}
-		if len(req.changes) > 0 {
+		if len(f.changes) > 0 {
 			return usageError("invalid_flag", "--change is only supported by show")
 		}
-		if len(req.statuses) > 0 {
+		if len(f.statuses) > 0 {
 			return usageError("invalid_flag", "--status is only supported by show")
 		}
 		if req.limit != nil {
@@ -197,16 +193,7 @@ type commandContext struct {
 	action      string
 	args        []string
 	passthrough []string
-	cases       []string
-	targets     []string
-	skills      []string
-	agents      []string
-	tags        []string
-	models      []string
-	checks      []string
-	outcomes    []string
-	changes     []string
-	statuses    []string
+	filters     filterFlags
 	limit       *int
 	cursor      string
 }
@@ -247,52 +234,52 @@ func parse(args []string) commandLine {
 		case arg == "--case" || strings.HasPrefix(arg, "--case="):
 			val, ok := flagValue(args, &i, "--case", setErr)
 			if ok {
-				req.cases = append(req.cases, val)
+				req.filters.cases = append(req.filters.cases, val)
 			}
 		case arg == "--target" || strings.HasPrefix(arg, "--target="):
 			val, ok := flagValue(args, &i, "--target", setErr)
 			if ok {
-				req.targets = append(req.targets, val)
+				req.filters.targets = append(req.filters.targets, val)
 			}
 		case arg == "--skill" || strings.HasPrefix(arg, "--skill="):
 			val, ok := flagValue(args, &i, "--skill", setErr)
 			if ok {
-				req.skills = append(req.skills, val)
+				req.filters.skills = append(req.filters.skills, val)
 			}
 		case arg == "--agent" || strings.HasPrefix(arg, "--agent="):
 			val, ok := flagValue(args, &i, "--agent", setErr)
 			if ok {
-				req.agents = append(req.agents, val)
+				req.filters.agents = append(req.filters.agents, val)
 			}
 		case arg == "--tag" || strings.HasPrefix(arg, "--tag="):
 			val, ok := flagValue(args, &i, "--tag", setErr)
 			if ok {
-				req.tags = append(req.tags, val)
+				req.filters.tags = append(req.filters.tags, val)
 			}
 		case arg == "--model" || strings.HasPrefix(arg, "--model="):
 			val, ok := flagValue(args, &i, "--model", setErr)
 			if ok {
-				req.models = append(req.models, val)
+				req.filters.models = append(req.filters.models, val)
 			}
 		case arg == "--check" || strings.HasPrefix(arg, "--check="):
 			val, ok := flagValue(args, &i, "--check", setErr)
 			if ok {
-				req.checks = append(req.checks, val)
+				req.filters.checks = append(req.filters.checks, val)
 			}
 		case arg == "--outcome" || strings.HasPrefix(arg, "--outcome="):
 			val, ok := flagValue(args, &i, "--outcome", setErr)
 			if ok {
-				req.outcomes = append(req.outcomes, val)
+				req.filters.outcomes = append(req.filters.outcomes, val)
 			}
 		case arg == "--change" || strings.HasPrefix(arg, "--change="):
 			val, ok := flagValue(args, &i, "--change", setErr)
 			if ok {
-				req.changes = append(req.changes, val)
+				req.filters.changes = append(req.filters.changes, val)
 			}
 		case arg == "--status" || strings.HasPrefix(arg, "--status="):
 			val, ok := flagValue(args, &i, "--status", setErr)
 			if ok {
-				req.statuses = append(req.statuses, val)
+				req.filters.statuses = append(req.filters.statuses, val)
 			}
 		case arg == "--limit" || strings.HasPrefix(arg, "--limit="):
 			val, ok := flagValue(args, &i, "--limit", setErr)
