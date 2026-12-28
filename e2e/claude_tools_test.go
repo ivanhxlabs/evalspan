@@ -324,6 +324,16 @@ func TestClaudeCodeToolEventsAndRefusals(t *testing.T) {
 				},
 				wantBS: nil,
 			},
+			{
+				name: "succeeded then failed duplicate tool_result keeps background-agents blind spot",
+				stream: []string{
+					`{"type":"assistant","parent_tool_use_id":null,"message":{"id":"m1","model":"claude-veloria-1","content":[{"type":"tool_use","id":"toolu_bg_dup","name":"Agent","input":{"description":"check","subagent_type":"verifier","prompt":"go","run_in_background":true}}]}}`,
+					`{"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_bg_dup","is_error":false,"content":"launched"}]}}`,
+					`{"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_bg_dup","is_error":true,"content":"later error"}]}}`,
+					`{"type":"result","is_error":false,"result":"Port Amsel","terminal_reason":"completed"}`,
+				},
+				wantBS: []string{"background-agents"},
+			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -359,6 +369,111 @@ func TestClaudeCodeToolEventsAndRefusals(t *testing.T) {
 	})
 }
 
+func TestToolUsedTaskAliasMatchesAgentAndRequiresDelegation(t *testing.T) {
+	t.Parallel()
+	suite := `{
+  "version": 1,
+  "evals": [
+    {
+      "id": 1,
+      "name": "task called",
+      "prompt": "Check Task alias when called.",
+      "checks": [
+        {"name": "no-task", "type": "tool_used", "tool": "Task", "min": 0, "max": 0},
+        {"name": "used-task", "type": "tool_used", "tool": "Task", "min": 1},
+        {"name": "task-after-read", "type": "tool_order", "before": "Read", "after": "Task"}
+      ]
+    },
+    {
+      "id": 2,
+      "name": "task absent",
+      "prompt": "Check Task alias when absent.",
+      "checks": [
+        {"name": "no-task", "type": "tool_used", "tool": "Task", "min": 0, "max": 0},
+        {"name": "used-task", "type": "tool_used", "tool": "Task", "min": 1},
+        {"name": "task-after-read", "type": "tool_order", "before": "Read", "after": "Task"}
+      ]
+    }
+  ]
+}`
+	calledRun := map[string]any{
+		"when": map[string]any{"case": "task:1"},
+		"events": rawEvents([]string{
+			evStart, evSettings,
+			`{"type":"request","id":"r-1","agent":"caller","tool":"Read","input":{"file_path":"a.txt"},"equivalent":{"tool":"Read","input":{"file_path":"a.txt"}}}`,
+			`{"type":"result","request":"r-1","status":"succeeded"}`,
+			`{"type":"request","id":"r-2","agent":"caller","tool":"Task","input":{"description":"verify","subagent_type":"verifier","prompt":"go"},"equivalent":{"tool":"Agent","input":{"description":"verify","subagent_type":"verifier","prompt":"go"}}}`,
+			`{"type":"result","request":"r-2","status":"succeeded"}`,
+			evAnswer, evEnd,
+		}),
+	}
+	absentRun := map[string]any{
+		"when": map[string]any{"case": "task:2"},
+		"events": rawEvents([]string{
+			evStart, evSettings,
+			`{"type":"request","id":"r-1","agent":"caller","tool":"Read","input":{"file_path":"a.txt"},"equivalent":{"tool":"Read","input":{"file_path":"a.txt"}}}`,
+			`{"type":"result","request":"r-1","status":"succeeded"}`,
+			evAnswer, evEnd,
+		}),
+	}
+
+	t.Run("task-call-fails-negative-check-and-passes-positive-with-absent-control", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		s.newCheckedAdapter("replay", fullCapabilitiesDescribe("7.2.0"), []map[string]any{calledRun, absentRun}, nil)
+		s.writeSuite("evals/task.json", suite)
+		planPath := s.writePlan("plan.json", `{"version":1,"suites":{"task":{"format":"evalspan","file":"evals/task.json"}},"targets":{"main":{"adapter":"replay","model":"replay-model-1"}}}`)
+
+		r, res := runConfirmed(t, s, planPath)
+		if res.exit != 1 {
+			t.Fatalf("expected exit 1, got %d\nstdout: %s\nstderr: %s", res.exit, res.stdout, res.stderr)
+		}
+		byCase := map[string]resultTrial{}
+		for _, tr := range r.Evaluations[0].Trials {
+			byCase[tr.Case] = tr
+		}
+		if got := findingByName(t, byCase["task:1"], "no-task"); got.Outcome != "failed" {
+			t.Errorf("task:1 no-task = %+v, want failed", got)
+		}
+		if got := findingByName(t, byCase["task:1"], "used-task"); got.Outcome != "passed" {
+			t.Errorf("task:1 used-task = %+v, want passed", got)
+		}
+		if got := findingByName(t, byCase["task:1"], "task-after-read"); got.Outcome != "passed" {
+			t.Errorf("task:1 task-after-read = %+v, want passed", got)
+		}
+		if got := findingByName(t, byCase["task:2"], "no-task"); got.Outcome != "passed" {
+			t.Errorf("task:2 no-task = %+v, want passed", got)
+		}
+		if got := findingByName(t, byCase["task:2"], "used-task"); got.Outcome != "failed" {
+			t.Errorf("task:2 used-task = %+v, want failed", got)
+		}
+		if got := findingByName(t, byCase["task:2"], "task-after-read"); got.Outcome != "failed" {
+			t.Errorf("task:2 task-after-read = %+v, want failed", got)
+		}
+	})
+
+	t.Run("requires-delegation-capability", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		s.newCheckedAdapter("replay", describeWithCapabilities("answer", "trace", "requests", "results"), []map[string]any{calledRun, absentRun}, nil)
+		s.writeSuite("evals/task.json", suite)
+		planPath := s.writePlan("plan.json", `{"version":1,"suites":{"task":{"format":"evalspan","file":"evals/task.json"}},"targets":{"main":{"adapter":"replay","model":"replay-model-1"}}}`)
+
+		r, res := runConfirmed(t, s, planPath)
+		if res.exit != 3 {
+			t.Fatalf("expected exit 3 without delegation, got %d\nstdout: %s\nstderr: %s", res.exit, res.stdout, res.stderr)
+		}
+		for _, tr := range r.Evaluations[0].Trials {
+			for _, name := range []string{"no-task", "used-task", "task-after-read"} {
+				got := findingByName(t, tr, name)
+				if got.Outcome != "inconclusive" || !strings.Contains(got.Reason, "delegation") {
+					t.Errorf("%s %s without delegation = %+v, want inconclusive mentioning delegation", tr.Case, name, got)
+				}
+			}
+		}
+	})
+}
+
 func TestClaudeCodeToolStrictDecoding(t *testing.T) {
 	t.Parallel()
 	const reqLine = `{"type":"assistant","parent_tool_use_id":null,"message":{"id":"m1","model":"claude-veloria-1","content":[{"type":"tool_use","id":"toolu_1","name":"Read","input":{"file_path":"a.txt"}}]}}`
@@ -371,7 +486,9 @@ func TestClaudeCodeToolStrictDecoding(t *testing.T) {
 		want  string
 	}{
 		{"tool_use missing id", []string{`{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","input":{}}]}}`, endLine}, "id"},
+		{"tool_use blank id", []string{`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"   ","name":"Read","input":{}}]}}`, endLine}, "id"},
 		{"tool_use missing name", []string{`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","input":{}}]}}`, endLine}, "name"},
+		{"tool_use blank name", []string{`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"   ","input":{}}]}}`, endLine}, "name"},
 		{"tool_use non-object input", []string{`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Read","input":"bad"}]}}`, endLine}, "input"},
 		{"tool_use null input", []string{`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Read","input":null}]}}`, endLine}, "input"},
 		{"duplicate tool_use id", []string{reqLine, reqLine, endLine}, "duplicate"},

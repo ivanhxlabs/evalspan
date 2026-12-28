@@ -121,7 +121,7 @@ func validateRecord(rec Record) error {
 		if !ok || seen[s.ID] || s.Kind != spec.Kind || s.Tool != spec.Tool || strings.TrimSpace(s.Reason) == "" {
 			return fmt.Errorf("check for %q has an invalid scenario %q", rec.Name, s.ID)
 		}
-		if !validScenarioRequired(rec.BuiltIn, rec.Name, spec, s.Required) {
+		if !validScenarioRequired(rec, spec, s.Required) {
 			return fmt.Errorf("check for %q has unexpected required flag on scenario %q", rec.Name, s.ID)
 		}
 		if s.Required {
@@ -153,16 +153,19 @@ func builtInSpec(name string) (harness.Spec, bool) {
 	}
 }
 
-func validScenarioRequired(builtIn bool, name string, spec ScenarioSpec, required bool) bool {
-	if !builtIn {
+func validScenarioRequired(rec Record, spec ScenarioSpec, required bool) bool {
+	if !rec.BuiltIn {
 		return required == (spec.Kind != "translate")
 	}
 	if required {
 		return true
 	}
-	h, ok := builtInSpec(name)
+	h, ok := builtInSpec(rec.Name)
 	if !ok {
 		return false
+	}
+	if rec.Adapter.Version != h.AdapterVersion {
+		return spec.Kind == "agent-links" || spec.Kind == "tool-allowed" || spec.Kind == "tool-refused"
 	}
 	_, optional := optionalBuiltInReason(h, harness.EffectiveCapabilities(h), spec)
 	return optional

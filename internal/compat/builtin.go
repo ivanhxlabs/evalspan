@@ -300,7 +300,7 @@ func scenarioTurns(spec ScenarioSpec, refusedPath string, builtInName string) []
 		request := fakemodel.ToolRequest{
 			ID:    "toolu_" + spec.ID,
 			Name:  spec.Tool,
-			Input: sampleToolInput(spec.Tool, !usesWorkspaceTarget, refusedPath),
+			Input: sampleToolInput(spec.Tool, !usesWorkspaceTarget, refusedPath, builtInName),
 		}
 		if usesWorkspaceTarget && (spec.Tool == "Edit" || spec.Tool == "MultiEdit" || spec.Tool == "NotebookEdit") {
 			path := "check.txt"
@@ -318,7 +318,7 @@ func scenarioTurns(spec ScenarioSpec, refusedPath string, builtInName string) []
 	return nil
 }
 
-func sampleToolInput(tool string, refused bool, refusedPath string) map[string]any {
+func sampleToolInput(tool string, refused bool, refusedPath, builtInName string) map[string]any {
 	path := "check.txt"
 	switch tool {
 	case "NotebookEdit":
@@ -342,11 +342,14 @@ func sampleToolInput(tool string, refused bool, refusedPath string) map[string]a
 	case "Write":
 		return map[string]any{"file_path": path, "content": "ok\n"}
 	case "Edit":
-		oldStr := "a"
-		if refused {
-			oldStr = ""
+		if builtInName == claudecode.Name {
+			oldStr := "a"
+			if refused {
+				oldStr = ""
+			}
+			return map[string]any{"file_path": path, "old_string": oldStr, "new_string": "b", "replace_all": false}
 		}
-		return map[string]any{"file_path": path, "old_string": oldStr, "new_string": "b", "replace_all": false}
+		return map[string]any{"file_path": path, "old_string": "a", "new_string": "b"}
 	case "MultiEdit":
 		return map[string]any{"file_path": path, "edits": []map[string]string{{"old_string": "a", "new_string": "b"}}}
 	case "Read":

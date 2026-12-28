@@ -40,6 +40,7 @@ type translator struct {
 	result          *streamResult
 	seenRequests    map[string]bool
 	reqBgAgent      map[string]bool
+	reqSucceeded    map[string]bool
 	reqFailed       map[string]bool
 	emittedRefusals map[string]bool
 	blindSpots      map[string]bool
@@ -204,6 +205,7 @@ func newTranslator(harnessVersion string, req harness.Request, out io.Writer) ha
 		stagedSkills:    slices.Clone(req.Skills),
 		seenRequests:    map[string]bool{},
 		reqBgAgent:      map[string]bool{},
+		reqSucceeded:    map[string]bool{},
 		reqFailed:       map[string]bool{},
 		emittedRefusals: map[string]bool{},
 		blindSpots:      map[string]bool{},
@@ -307,7 +309,7 @@ func decodeRequiredString(obj map[string]json.RawMessage, key, label string) (st
 		return "", fmt.Errorf("%s is missing its %s field", label, key)
 	}
 	var s *string
-	if err := json.Unmarshal(raw, &s); err != nil || s == nil || *s == "" {
+	if err := json.Unmarshal(raw, &s); err != nil || s == nil || strings.TrimSpace(*s) == "" {
 		return "", fmt.Errorf("%s has a non-string or empty %s field", label, key)
 	}
 	return *s, nil
@@ -668,6 +670,8 @@ func (t *translator) emitResult(res parsedResult) {
 	if res.failed {
 		status = "failed"
 		t.reqFailed[res.toolUseID] = true
+	} else {
+		t.reqSucceeded[res.toolUseID] = true
 	}
 	t.emit(map[string]any{"type": "result", "request": res.toolUseID, "status": status})
 }
@@ -1070,7 +1074,7 @@ func (t *translator) finish(ctxErr, scanErr, waitErr error) {
 		return
 	}
 	for id := range t.reqBgAgent {
-		if !t.reqFailed[id] {
+		if !t.reqFailed[id] || t.reqSucceeded[id] {
 			t.addBlindSpot("background-agents")
 		}
 	}

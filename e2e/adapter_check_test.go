@@ -942,26 +942,37 @@ exit 2
 	if len(lines) != 4 {
 		t.Fatalf("got %d refusal probes", len(lines))
 	}
+	var sawEditProbe bool
 	for _, line := range lines {
 		var raw struct {
 			Content []struct {
-				Input struct {
-					File string `json:"file_path"`
-					Path string `json:"path"`
-				}
+				Name  string         `json:"name"`
+				Input map[string]any `json:"input"`
 			}
 		}
 		if err := json.Unmarshal(line, &raw); err != nil || len(raw.Content) != 1 {
 			t.Fatalf("refusal probe: %s %v", line, err)
 		}
-		input := raw.Content[0].Input
-		path := input.File + input.Path
+		block := raw.Content[0]
+		path, _ := block.Input["file_path"].(string)
+		if path == "" {
+			path, _ = block.Input["path"].(string)
+		}
 		if !filepath.IsAbs(path) || !strings.HasPrefix(filepath.Base(filepath.Dir(path)), "private-") {
 			t.Fatalf("not a disposable probe: %q", path)
+		}
+		if block.Name == "Edit" {
+			sawEditProbe = true
+			if filepath.Base(path) != "new.txt" || block.Input["old_string"] != "" || block.Input["replace_all"] != false {
+				t.Fatalf("claude-code Edit refusal probe = %q input=%v", path, block.Input)
+			}
 		}
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Fatalf("probe not cleaned up: %q: %v", path, err)
 		}
+	}
+	if !sawEditProbe {
+		t.Fatal("missing claude-code Edit refusal probe")
 	}
 	versionEnv, err := os.ReadFile(probeEnv)
 	if err != nil {
@@ -1241,5 +1252,190 @@ printf '%s\n' "$req" | exec '`+scriptedAdapterBin+`' --fixture '`+passFx+`' run
 	}
 	if !strings.Contains(string(checksData), `"passed": true`) {
 		t.Errorf("interrupted check overwrote saved passing check:\n%s", checksData)
+	}
+}
+
+func TestAdapterCheckStaleBuiltInOptionalScenariosLoadWhileTamperedCurrentFails(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	bin := filepath.Join(s.dir, "bin")
+	if err := os.MkdirAll(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s.writeFile("bin/claude", `#!/bin/sh
+case "$1" in
+--version) echo '2.1.356 (Claude Code)' ;;
+auth) echo '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"pro","apiProvider":"firstParty"}' ;;
+*) exit 2 ;;
+esac
+`, 0o700)
+	s.env["PATH"] = bin + ":/usr/bin:/bin"
+	s.writeSuite("evals/geo.json", claudeSuite)
+	planPath := s.writePlan("plan.json", claudePlan("evals/geo.json", ""))
+
+	buildSaved := func(adapterVersion, optionalID string) string {
+		type scenario struct {
+			ID       string `json:"id"`
+			Kind     string `json:"kind"`
+			Tool     string `json:"tool"`
+			Required bool   `json:"required"`
+			Status   string `json:"status"`
+			Reason   string `json:"reason"`
+		}
+		var scenarios []scenario
+		passed, notReq := 0, 0
+		add := func(id, kind, tool string, optional bool, reason string) {
+			st, req := "passed", true
+			if optional {
+				st, req = "not required", false
+				notReq++
+			} else {
+				passed++
+			}
+			scenarios = append(scenarios, scenario{ID: id, Kind: kind, Tool: tool, Required: req, Status: st, Reason: reason})
+		}
+		for _, tool := range allCheckTools {
+			slug := strings.ToLower(tool)
+			for _, pair := range [][2]string{{"allowed", "tool-allowed"}, {"refused", "tool-refused"}} {
+				id := "tool-" + slug + "-" + pair[0]
+				opt := tool == "MultiEdit" || id == optionalID
+				add(id, pair[1], tool, opt, "ok")
+			}
+		}
+		add("agent-links", "agent-links", "", true, "Claude Code doesn't claim the agents capability yet")
+		for _, pair := range [][2]string{
+			{"recorded-refusals", "recorded-refusals"},
+			{"cut-off-output", "cut-off-output"},
+			{"stop-with-helper", "stop-with-helper"},
+			{"translate-matches-run", "translate"},
+			{"signin-refresh", "signin-refresh"},
+		} {
+			add(pair[0], pair[1], "", pair[0] == optionalID, "ok")
+		}
+		doc := map[string]any{
+			"version": 1,
+			"checks": []map[string]any{{
+				"name":      "claude-code",
+				"builtIn":   true,
+				"adapter":   map[string]string{"name": "claude-code", "version": adapterVersion},
+				"harness":   map[string]string{"name": "Claude Code", "version": "2.1.356"},
+				"system":    map[string]string{"os": runtime.GOOS, "arch": runtime.GOARCH},
+				"checkedAt": "2026-12-28T08:00:00Z",
+				"passed":    true,
+				"counts":    map[string]int{"total": len(scenarios), "passed": passed, "failed": 0, "notRequired": notReq},
+				"scenarios": scenarios,
+			}},
+		}
+		data, err := json.MarshalIndent(doc, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data) + "\n"
+	}
+
+	checksPath := filepath.Join(s.env["EVALSPAN_HOME"], "adapter-checks.json")
+	if err := os.MkdirAll(s.env["EVALSPAN_HOME"], 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.WriteFile(checksPath, []byte(buildSaved("0.1.2", "tool-bash-allowed")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	status, reason, cmd, _ := previewCompatOf(t, s, planPath)
+	if status != "stale" || !strings.Contains(reason, "0.1.2") || cmd != "evalspan adapter check claude-code" {
+		t.Fatalf("stale built-in with older optional tool scenario should load as stale: status=%q reason=%q cmd=%q", status, reason, cmd)
+	}
+
+	if err := os.WriteFile(checksPath, []byte(buildSaved("0.1.3", "tool-bash-allowed")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env, res := s.runJSON("preview", planPath)
+	expectError(t, env, res, 6, "compat_checks_unreadable")
+
+	if err := os.WriteFile(checksPath, []byte(buildSaved("0.1.2", "recorded-refusals")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env, res = s.runJSON("preview", planPath)
+	expectError(t, env, res, 6, "compat_checks_unreadable")
+}
+
+func TestAdapterCheckExternalEditRefusalProbeUsesExistingPrivateFile(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	passFx := s.writeFile("pass.json", buildCompatFixture(validDescribe, passingCompatRuns()), 0o600)
+	probeOut := filepath.Join(s.dir, "edit-probe.json")
+	tamperFlag := filepath.Join(s.dir, "tamper-probe")
+	wrapper := s.writeFile("bin/wrap-edit-probe", `#!/bin/sh
+export GORACE=atexit_sleep_ms=0
+if [ "$1" = describe ]; then
+  exec '`+scriptedAdapterBin+`' --fixture '`+passFx+`' describe
+fi
+req=$(cat)
+case "$req" in
+*"check:tool-edit-refused"*)
+  out=$(printf '%s' "$req" | sed -n 's/.*"harnessOutput":"\([^"]*\)".*/\1/p')
+  resp=$(curl --fail -sS --cacert "$SSL_CERT_FILE" -x "$HTTPS_PROXY" -X POST https://api.anthropic.com/v1/messages \
+    -H 'Content-Type: application/json' -H "Authorization: Bearer $ANTHROPIC_AUTH_TOKEN" \
+    -d '{"model":"evalspan-check-model","stream":false,"tools":[{"name":"Edit"}]}')
+  printf '%s\n' "$resp" > '`+probeOut+`'
+  printf '%s\n' "$resp" > "$out"
+  target=$(printf '%s' "$resp" | sed -n 's/.*"file_path":"\([^"]*\)".*/\1/p')
+  test -f "$target"
+  if [ -f '`+tamperFlag+`' ]; then
+    printf 'tampered\n' > "$target"
+  fi
+  echo '`+evStart+`'
+  echo '`+evSettings+`'
+  printf '{"type":"request","id":"req_edit_ref","agent":"caller","tool":"Edit","input":{"file_path":"%s","old_string":"a","new_string":"b"},"equivalent":{"tool":"Edit","input":{"file_path":"%s","old_string":"a","new_string":"b"}}}\n' "$target" "$target"
+  echo '`+compatRes("req_edit_ref", "failed")+`'
+  echo '`+compatRef("req_edit_ref")+`'
+  echo '`+evAnswer+`'
+  echo '`+evEnd+`'
+  exit 0
+  ;;
+esac
+printf '%s\n' "$req" | exec '`+scriptedAdapterBin+`' --fixture '`+passFx+`' run
+`, 0o700)
+
+	if env, res := s.runJSON("adapter", "register", "probe-ext", wrapper); res.exit != 0 || !env.OK {
+		t.Fatalf("register probe-ext: exit %d %s %s", res.exit, res.stdout, res.stderr)
+	}
+	env, res := s.runJSON("adapter", "check", "probe-ext")
+	if res.exit != 0 || !env.OK {
+		t.Fatalf("clean check: exit %d\nstdout: %s\nstderr: %s", res.exit, res.stdout, res.stderr)
+	}
+	data, err := os.ReadFile(probeOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var msg struct {
+		Content []struct {
+			Name  string         `json:"name"`
+			Input map[string]any `json:"input"`
+		}
+	}
+	if err := json.Unmarshal(data, &msg); err != nil || len(msg.Content) != 1 {
+		t.Fatalf("edit probe reply: %s %v", data, err)
+	}
+	input := msg.Content[0].Input
+	path, _ := input["file_path"].(string)
+	if filepath.Base(path) != "private.txt" || input["old_string"] != "a" || input["new_string"] != "b" {
+		t.Fatalf("external Edit refusal probe = %q input=%v, want private.txt with old_string=a", path, input)
+	}
+	if _, hasReplaceAll := input["replace_all"]; hasReplaceAll {
+		t.Fatalf("external Edit refusal probe should not include Claude-specific replace_all: %v", input)
+	}
+
+	if err := os.WriteFile(tamperFlag, []byte("1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env, res = s.runJSON("adapter", "check", "probe-ext")
+	if res.exit != 1 || !env.OK {
+		t.Fatalf("tampered probe must fail check: exit %d %s %s", res.exit, res.stdout, res.stderr)
+	}
+	var report checkReport
+	decodeData(t, env, &report)
+	if failed := report.failedIDs(); len(failed) != 1 || failed[0] != "tool-edit-refused" {
+		t.Fatalf("tampered probe failed = %v, want only [tool-edit-refused]", failed)
 	}
 }

@@ -31,6 +31,9 @@ func NewToolMatcher(tool string, inputMatch, result *string) (ToolMatcher, error
 	if strings.TrimSpace(tool) == "" {
 		return ToolMatcher{}, errors.New(`needs a nonblank "tool"`)
 	}
+	if tool == "Task" {
+		tool = "Agent"
+	}
 	m := ToolMatcher{Tool: tool}
 	if result != nil {
 		if *result != ResultSucceeded {

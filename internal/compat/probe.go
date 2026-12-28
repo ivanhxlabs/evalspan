@@ -38,7 +38,7 @@ func prepareProbe(scratch string, spec ScenarioSpec, builtInName string) (probeT
 	if err != nil {
 		return probeTarget{}, err
 	}
-	if spec.Tool == "Write" || spec.Tool == "Edit" {
+	if builtInName == claudecode.Name && (spec.Tool == "Write" || spec.Tool == "Edit") {
 		return probeTarget{path: filepath.Join(dir, "new.txt"), expectAbsent: true}, nil
 	}
 	name, content := "private.txt", probeText
