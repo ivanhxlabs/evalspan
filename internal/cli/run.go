@@ -1326,7 +1326,13 @@ func formatRate(v float64) string {
 	if v > 0 && rounded == 0 {
 		return ">0"
 	}
-	return strconv.FormatFloat(rounded, 'f', -1, 64)
+	if v < 0 && rounded == 0 {
+		return "<0"
+	}
+	if v > -1 && rounded == -1 {
+		return ">-1"
+	}
+	return strconv.FormatFloat(stats.NormalizeZero(rounded), 'f', -1, 64)
 }
 
 func count(n *int64) string {

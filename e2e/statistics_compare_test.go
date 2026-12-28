@@ -784,3 +784,231 @@ func TestCompareJointlyDecidedDeltasAndMismatchedTrialTotalDelta(t *testing.T) {
 		t.Errorf("mismatched countable trial counts must leave cost totalDelta nil, got %v", *rep2.Statistics.Usage.Cost.TotalDelta)
 	}
 }
+
+func TestCompareStatisticsIncompleteUsageOverflowLaunchesAndFormatting(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	s.writeSuite("evals/one.json", oneCaseSuite)
+	cutOffWithUsage := []string{
+		`{"type":"start","contract":1,"adapter":{"name":"scripted","version":"0.3.1"},"harness":{"name":"Replay Harness","version":"7.2.0"}}`,
+		`{"type":"settings","model":"model-cut","effort":"low","tools":[],"skills":[],"permissionMode":"default","invokedSkills":[]}`,
+		`{"type":"message","agent":"caller","text":"Port Amsel","final":true}`,
+		`{"type":"usage","inputTokens":10,"outputTokens":5,"cost":0.01,"estimated":false}`,
+	}
+	replay := s.newReplayAdapter("replay", answerEvents("Port Amsel"), "", 0)
+	replay.setFixtureRuns([]map[string]any{
+		{"when": map[string]any{"model": "model-base"}, "events": rawEvents(usageEventsFor("model-base", "Port Amsel", 1000, 500, floatPtr(1.0), boolPtr(false))), "harnessOutput": "ok\n"},
+		{"when": map[string]any{"model": "model-ok"}, "events": rawEvents(usageEventsFor("model-ok", "Port Amsel", 1000, 500, floatPtr(1.0), boolPtr(false))), "harnessOutput": "ok\n"},
+		{"when": map[string]any{"model": "model-cut", "trial": 1}, "events": rawEvents(usageEventsFor("model-cut", "Port Amsel", 1000, 500, floatPtr(1.0), boolPtr(false))), "harnessOutput": "ok\n"},
+		{"when": map[string]any{"model": "model-cut", "trial": 2}, "events": rawEvents(cutOffWithUsage), "harnessOutput": ""},
+		{"when": map[string]any{"model": "model-huge-a"}, "events": rawEvents(usageEventsFor("model-huge-a", "Port Amsel", 10, 5, floatPtr(1e308), boolPtr(false))), "harnessOutput": "ok\n"},
+		{"when": map[string]any{"model": "model-huge-b"}, "events": rawEvents(usageEventsFor("model-huge-b", "Port Amsel", 10, 5, floatPtr(1e308), boolPtr(false))), "harnessOutput": "ok\n"},
+	}, nil)
+	replay.register("replay")
+
+	planPath := s.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "evals/one.json"}},
+  "trials": 2,
+  "targets": {
+    "base": {"adapter": "replay", "model": "model-base"},
+    "ok": {"adapter": "replay", "model": "model-ok"},
+    "cut": {"adapter": "replay", "model": "model-cut"},
+    "hugeA": {"adapter": "replay", "model": "model-huge-a"},
+    "hugeB": {"adapter": "replay", "model": "model-huge-b"}
+  },
+  "comparisons": [
+    {"baseline": "base", "candidate": "ok", "change": "model"}
+  ]
+}`)
+	ran := decodeResult(t, s.runAnswering("y\n", "--json", "1", "run", planPath).stdout)
+	ids := evalIDByTarget(t, ran)
+
+	cutEnv, cutRes := s.runJSON("compare", ids["base"], ids["cut"], "--change", "model")
+	if cutRes.exit != 0 || !cutEnv.OK {
+		t.Fatalf("compare with cut-off partial usage: %s", cutRes.stdout)
+	}
+	var cutRep compareStatsReport
+	decodeData(t, cutEnv, &cutRep)
+	for _, metric := range []struct {
+		name string
+		m    usageMetricDeltaJSON
+	}{
+		{"inputTokens", cutRep.Statistics.Usage.InputTokens},
+		{"outputTokens", cutRep.Statistics.Usage.OutputTokens},
+		{"wallTimeSeconds", cutRep.Statistics.Usage.WallTimeSeconds},
+		{"cost", cutRep.Statistics.Usage.Cost},
+	} {
+		if metric.m.Delta != nil || metric.m.Candidate != nil || metric.m.UnknownReason == nil || *metric.m.UnknownReason == "" {
+			t.Errorf("cut-off partial %s must be unknown with reason, got %+v", metric.name, metric.m)
+		}
+	}
+
+	okEnv, okRes := s.runJSON("compare", ids["base"], ids["ok"], "--change", "model")
+	if okRes.exit != 0 || !okEnv.OK {
+		t.Fatalf("control completed usage compare: %s", okRes.stdout)
+	}
+	var okRep compareStatsReport
+	decodeData(t, okEnv, &okRep)
+	assertNear(t, "control inputTokens delta", okRep.Statistics.Usage.InputTokens.Delta, 0.0, 1e-6)
+	assertNear(t, "control cost delta", okRep.Statistics.Usage.Cost.Delta, 0.0, 1e-9)
+
+	hugeEnv, hugeRes := s.runJSON("compare", ids["hugeA"], ids["hugeB"], "--change", "model")
+	if hugeRes.exit != 0 || !hugeEnv.OK {
+		t.Fatalf("overflow cost compare --json 1 failed: exit %d\n%s\n%s", hugeRes.exit, hugeRes.stdout, hugeRes.stderr)
+	}
+	var hugeRep compareStatsReport
+	decodeData(t, hugeEnv, &hugeRep)
+	if hugeRep.Statistics.Usage.Cost.Delta != nil || hugeRep.Statistics.Usage.Cost.UnknownReason == nil || !strings.Contains(*hugeRep.Statistics.Usage.Cost.UnknownReason, "representable") {
+		t.Errorf("overflow cost = %+v, want nil with overflow reason", hugeRep.Statistics.Usage.Cost)
+	}
+	hugePlain := s.run("compare", ids["hugeA"], ids["hugeB"], "--change", "model")
+	if hugePlain.exit != 0 || strings.Contains(hugePlain.stdout, "Inf") || strings.Contains(hugePlain.stdout, "NaN") {
+		t.Errorf("overflow plain compare contains Inf/NaN or failed:\n%s", hugePlain.stdout)
+	}
+
+	launchesPath := filepath.Join(ran.Folder, "launches.jsonl")
+	origLaunches, err := os.ReadFile(launchesPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(launchesPath, append(slices.Clone(origLaunches), []byte("corrupt\n")...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	showEnv, showRes := s.runJSON("show", ran.Batch)
+	if showRes.exit != 0 || !showEnv.OK {
+		t.Fatalf("show on batch with comparisons must not fail on corrupt launches.jsonl: exit %d\n%s", showRes.exit, showRes.stdout)
+	}
+	badCmpEnv, badCmpRes := s.runJSON("compare", ids["base"], ids["ok"], "--change", "model")
+	expectError(t, badCmpEnv, badCmpRes, 6, "batch_unreadable")
+	if err := os.WriteFile(launchesPath, origLaunches, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	planB := s.writePlan("planB.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "evals/one.json"}},
+  "trials": 2,
+  "targets": {"ok": {"adapter": "replay", "model": "model-ok"}}
+}`)
+	ranB := decodeResult(t, s.runAnswering("y\n", "--json", "1", "run", planB).stdout)
+	idsB := evalIDByTarget(t, ranB)
+	launchesB := filepath.Join(ranB.Folder, "launches.jsonl")
+	origLaunchesB, err := os.ReadFile(launchesB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	truncLine := []byte(`{"setup":99,"attempt":99,"phase":"starting"`)
+	if err := os.WriteFile(launchesPath, append(slices.Clone(origLaunches), truncLine...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(launchesB, append(slices.Clone(origLaunchesB), truncLine...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	crossEnv, crossRes := s.runJSON("compare", ids["base"], idsB["ok"], "--change", "model")
+	if crossRes.exit != 0 || !crossEnv.OK {
+		t.Fatalf("cross-batch truncated launches compare: %s", crossRes.stdout)
+	}
+	var crossWarnings []string
+	if err := json.Unmarshal(crossEnv.Warnings, &crossWarnings); err != nil {
+		t.Fatalf("decode cross warnings: %v", err)
+	}
+	if len(crossWarnings) != 2 || !strings.Contains(strings.Join(crossWarnings, "\n"), ran.Batch) || !strings.Contains(strings.Join(crossWarnings, "\n"), ranB.Batch) {
+		t.Errorf("cross-batch truncated warnings = %q, want 2 warnings naming %s and %s", crossWarnings, ran.Batch, ranB.Batch)
+	}
+
+	s3 := newSandbox(t)
+	s3.writeSuite("evals/sev.json", `{
+  "version": 1,
+  "evals": [
+    {"id": 1, "tags": ["small"], "prompt": "P1", "checks": [{"name": "ok", "type": "regex", "pattern": "OK"}]},
+    {"id": 2, "tags": ["drop"], "prompt": "P2", "checks": [{"name": "ok", "type": "regex", "pattern": "OK"}]}
+  ]
+}`)
+	r3 := s3.newReplayAdapter("replay", answerEvents("NO"), "", 0)
+	r3.setFixtureRuns([]map[string]any{
+		{"when": map[string]any{"model": "m-base", "case": "sev:1"}, "events": rawEvents(answerEventsFor("m-base", "low", "NO")), "harnessOutput": "ok\n"},
+		{"when": map[string]any{"model": "m-base", "case": "sev:2"}, "events": rawEvents(answerEventsFor("m-base", "low", "OK")), "harnessOutput": "ok\n"},
+		{"when": map[string]any{"model": "m-cand", "case": "sev:1", "trial": 1}, "events": rawEvents(answerEventsFor("m-cand", "low", "OK")), "harnessOutput": "ok\n"},
+		{"when": map[string]any{"model": "m-cand", "case": "sev:1"}, "events": rawEvents(answerEventsFor("m-cand", "low", "NO")), "harnessOutput": "ok\n"},
+		{"when": map[string]any{"model": "m-cand", "case": "sev:2", "trial": 1}, "events": rawEvents(answerEventsFor("m-cand", "low", "OK")), "harnessOutput": "ok\n"},
+		{"when": map[string]any{"model": "m-cand", "case": "sev:2"}, "events": rawEvents(answerEventsFor("m-cand", "low", "NO")), "harnessOutput": "ok\n"},
+	}, nil)
+	r3.register("replay")
+	p3 := s3.writePlan("p3.json", `{
+  "version": 1,
+  "suites": {"sev": {"format": "evalspan", "file": "evals/sev.json"}},
+  "trials": 7,
+  "targets": {
+    "base": {"adapter": "replay", "model": "m-base"},
+    "cand": {"adapter": "replay", "model": "m-cand"}
+  }
+}`)
+	ran3 := decodeResult(t, s3.runAnswering("y\n", "--json", "1", "run", p3).stdout)
+	ids3 := evalIDByTarget(t, ran3)
+	smallTxt := s3.run("compare", ids3["base"], ids3["cand"], "--change", "model", "--tag", "small")
+	revTxt := s3.run("compare", ids3["cand"], ids3["base"], "--change", "model", "--tag", "small")
+	dropTxt := s3.run("compare", ids3["base"], ids3["cand"], "--change", "model", "--tag", "drop")
+	if !strings.Contains(smallTxt.stdout, "passAll(pass^7)=>0") {
+		t.Errorf("small positive delta formatting:\n%s", smallTxt.stdout)
+	}
+	if !strings.Contains(revTxt.stdout, "passAll(pass^7)=<0") {
+		t.Errorf("small negative delta formatting:\n%s", revTxt.stdout)
+	}
+	if !strings.Contains(dropTxt.stdout, "passAll(pass^7)=>-1") {
+		t.Errorf("near -1 delta formatting:\n%s", dropTxt.stdout)
+	}
+	for _, out := range []string{smallTxt.stdout, revTxt.stdout, dropTxt.stdout} {
+		for _, bad := range []string{"+>0", "->0", "+<1", "-<1"} {
+			if strings.Contains(out, bad) {
+				t.Errorf("plain compare output contains malformed delta %q:\n%s", bad, out)
+			}
+		}
+	}
+
+	s4 := newSandbox(t)
+	s4.writeSuite("evals/icc.json", `{
+  "version": 1,
+  "evals": [
+    {"id": 1, "prompt": "C1", "checks": [{"name": "ok", "type": "regex", "pattern": "OK"}]},
+    {"id": 2, "prompt": "C2", "checks": [{"name": "ok", "type": "regex", "pattern": "OK"}]},
+    {"id": 3, "prompt": "C3", "checks": [{"name": "ok", "type": "regex", "pattern": "OK"}]}
+  ]
+}`)
+	cutCand := []string{
+		`{"type":"start","contract":1,"adapter":{"name":"scripted","version":"0.3.1"},"harness":{"name":"Replay Harness","version":"7.2.0"}}`,
+		`{"type":"settings","model":"m-cand","effort":"low","tools":[],"skills":[],"permissionMode":"default","invokedSkills":[]}`,
+	}
+	r4 := s4.newReplayAdapter("replay", answerEvents("NO"), "", 0)
+	r4.setFixtureRuns([]map[string]any{
+		{"when": map[string]any{"model": "m-base", "case": "icc:1"}, "events": rawEvents(answerEventsFor("m-base", "low", "OK")), "harnessOutput": "ok\n"},
+		{"when": map[string]any{"model": "m-base", "case": "icc:2"}, "events": rawEvents(answerEventsFor("m-base", "low", "NO")), "harnessOutput": "ok\n"},
+		{"when": map[string]any{"model": "m-base", "case": "icc:3", "trial": 1}, "events": rawEvents(answerEventsFor("m-base", "low", "OK")), "harnessOutput": "ok\n"},
+		{"when": map[string]any{"model": "m-base", "case": "icc:3"}, "events": rawEvents(answerEventsFor("m-base", "low", "NO")), "harnessOutput": "ok\n"},
+		{"when": map[string]any{"model": "m-cand", "case": "icc:1"}, "events": rawEvents(answerEventsFor("m-cand", "low", "OK")), "harnessOutput": "ok\n"},
+		{"when": map[string]any{"model": "m-cand", "case": "icc:2"}, "events": rawEvents(answerEventsFor("m-cand", "low", "NO")), "harnessOutput": "ok\n"},
+		{"when": map[string]any{"model": "m-cand", "case": "icc:3"}, "events": rawEvents(cutCand), "harnessOutput": ""},
+	}, nil)
+	r4.register("replay")
+	p4 := s4.writePlan("p4.json", `{
+  "version": 1,
+  "suites": {"icc": {"format": "evalspan", "file": "evals/icc.json"}},
+  "trials": 3,
+  "targets": {
+    "base": {"adapter": "replay", "model": "m-base"},
+    "cand": {"adapter": "replay", "model": "m-cand"}
+  }
+}`)
+	ran4 := decodeResult(t, s4.runAnswering("y\n", "--json", "1", "run", p4).stdout)
+	ids4 := evalIDByTarget(t, ran4)
+	iccEnv, iccRes := s4.runJSON("compare", ids4["base"], ids4["cand"], "--change", "model")
+	if iccRes.exit != 0 || !iccEnv.OK {
+		t.Fatalf("joint ICC compare: %s", iccRes.stdout)
+	}
+	var iccRep compareStatsReport
+	decodeData(t, iccEnv, &iccRep)
+	if iccRep.Statistics.Baseline.Consistency == nil || *iccRep.Statistics.Baseline.Consistency >= 0.99 {
+		t.Errorf("baseline consistency over all 3 cases should be < 1, got %v", iccRep.Statistics.Baseline.Consistency)
+	}
+	assertNear(t, "joint delta consistency over {icc:1, icc:2}", iccRep.Statistics.Delta.Consistency, 0.0, 1e-6)
+}

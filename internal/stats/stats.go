@@ -115,7 +115,7 @@ func ComputeEvaluation(cases []CaseInput) EvaluationStatistics {
 	hasSingleTrial := false
 
 	for _, c := range cases {
-		if c.DecidedTrials() < 2 && c.Trials > 0 {
+		if c.Trials == 1 || c.DecidedTrials() == 1 {
 			hasSingleTrial = true
 		}
 		caseStats = append(caseStats, CaseStatistics{

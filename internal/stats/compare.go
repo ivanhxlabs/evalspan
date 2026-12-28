@@ -1,5 +1,7 @@
 package stats
 
+import "math"
+
 type ReliabilityDelta struct {
 	K              *int     `json:"k"`
 	PassRate       *float64 `json:"passRate"`
@@ -120,7 +122,7 @@ func ComputeCaseComparison(in CompareCaseInput) CaseComparisonStatistics {
 	}
 }
 
-func ComputeSuiteComparisonDelta(pairs []CompareCaseInput, base, cand SuiteSummaryStats) SuiteComparisonDelta {
+func ComputeSuiteComparisonDelta(pairs []CompareCaseInput) SuiteComparisonDelta {
 	delta := SuiteComparisonDelta{}
 	if len(pairs) == 0 {
 		delta.PassRateReason = strPtr(NoComparedCasesReason)
@@ -131,6 +133,8 @@ func ComputeSuiteComparisonDelta(pairs []CompareCaseInput, base, cand SuiteSumma
 	}
 
 	jointPairs := make([]CompareCaseInput, 0, len(pairs))
+	jointBase := make([]CaseInput, 0, len(pairs))
+	jointCand := make([]CaseInput, 0, len(pairs))
 	var sumPairedRate float64
 	minJointN := 0
 	for _, p := range pairs {
@@ -140,6 +144,8 @@ func ComputeSuiteComparisonDelta(pairs []CompareCaseInput, base, cand SuiteSumma
 			continue
 		}
 		jointPairs = append(jointPairs, p)
+		jointBase = append(jointBase, p.Baseline)
+		jointCand = append(jointCand, p.Candidate)
 		sumPairedRate += float64(p.Candidate.PassedTrials)/float64(cn) - float64(p.Baseline.PassedTrials)/float64(bn)
 		pairMin := min(bn, cn)
 		if minJointN == 0 || pairMin < minJointN {
@@ -151,34 +157,38 @@ func ComputeSuiteComparisonDelta(pairs []CompareCaseInput, base, cand SuiteSumma
 		delta.PassRateReason = strPtr(MissingSideTrialsReason)
 		delta.PassAllReason = strPtr(MissingSideTrialsReason)
 		delta.PassAnyReason = strPtr(MissingSideTrialsReason)
-	} else {
-		dRate := NormalizeZero(sumPairedRate / float64(len(jointPairs)))
-		delta.PassRate = &dRate
-		if minJointN < 2 {
-			delta.PassAllReason = strPtr(NeedsTwoTrialsReason)
-			delta.PassAnyReason = strPtr(NeedsTwoTrialsReason)
-		} else {
-			k := minJointN
-			delta.K = &k
-			var sumAll, sumAny float64
-			for _, p := range jointPairs {
-				bn := p.Baseline.DecidedTrials()
-				cn := p.Candidate.DecidedTrials()
-				sumAll += PassAll(cn, p.Candidate.PassedTrials, k) - PassAll(bn, p.Baseline.PassedTrials, k)
-				sumAny += PassAny(cn, p.Candidate.PassedTrials, k) - PassAny(bn, p.Baseline.PassedTrials, k)
-			}
-			dAll := NormalizeZero(sumAll / float64(len(jointPairs)))
-			dAny := NormalizeZero(sumAny / float64(len(jointPairs)))
-			delta.PassAll = &dAll
-			delta.PassAny = &dAny
-		}
+		delta.ConsistencyReason = strPtr(MissingSideTrialsReason)
+		return delta
 	}
 
-	if base.Consistency != nil && cand.Consistency != nil {
-		dc := NormalizeZero(*cand.Consistency - *base.Consistency)
+	dRate := NormalizeZero(sumPairedRate / float64(len(jointPairs)))
+	delta.PassRate = &dRate
+	if minJointN < 2 {
+		delta.PassAllReason = strPtr(NeedsTwoTrialsReason)
+		delta.PassAnyReason = strPtr(NeedsTwoTrialsReason)
+	} else {
+		k := minJointN
+		delta.K = &k
+		var sumAll, sumAny float64
+		for _, p := range jointPairs {
+			bn := p.Baseline.DecidedTrials()
+			cn := p.Candidate.DecidedTrials()
+			sumAll += PassAll(cn, p.Candidate.PassedTrials, k) - PassAll(bn, p.Baseline.PassedTrials, k)
+			sumAny += PassAny(cn, p.Candidate.PassedTrials, k) - PassAny(bn, p.Baseline.PassedTrials, k)
+		}
+		dAll := NormalizeZero(sumAll / float64(len(jointPairs)))
+		dAny := NormalizeZero(sumAny / float64(len(jointPairs)))
+		delta.PassAll = &dAll
+		delta.PassAny = &dAny
+	}
+
+	baseICC, baseICCReason := ICC11(jointBase)
+	candICC, candICCReason := ICC11(jointCand)
+	if baseICC != nil && candICC != nil {
+		dc := NormalizeZero(*candICC - *baseICC)
 		delta.Consistency = &dc
 	} else {
-		delta.ConsistencyReason = consistencyDeltaReason(base.ConsistencyReason, cand.ConsistencyReason)
+		delta.ConsistencyReason = consistencyDeltaReason(baseICCReason, candICCReason)
 	}
 
 	return delta
@@ -215,7 +225,7 @@ func ComputeTagComparisons(pairs []CompareCaseInput) []TagComparisonStatistics {
 			CaseCount: len(group),
 			Baseline:  baseSuite,
 			Candidate: candSuite,
-			Delta:     ComputeSuiteComparisonDelta(group, baseSuite, candSuite),
+			Delta:     ComputeSuiteComparisonDelta(group),
 		})
 	}
 	return out
@@ -223,12 +233,14 @@ func ComputeTagComparisons(pairs []CompareCaseInput) []TagComparisonStatistics {
 
 func CompareSingleTrialNotice(pairs []CompareCaseInput) *string {
 	for _, p := range pairs {
-		if (p.Baseline.Trials > 0 && p.Baseline.DecidedTrials() < 2) || (p.Candidate.Trials > 0 && p.Candidate.DecidedTrials() < 2) {
+		if p.Baseline.Trials == 1 || p.Baseline.DecidedTrials() == 1 || p.Candidate.Trials == 1 || p.Candidate.DecidedTrials() == 1 {
 			return strPtr(SingleTrialCompareNotice)
 		}
 	}
 	return nil
 }
+
+const usageOverflowReason = "usage totaled outside representable range"
 
 type TrialUsage struct {
 	InputTokens     *float64
@@ -237,18 +249,19 @@ type TrialUsage struct {
 	Cost            *float64
 	Estimated       *bool
 	CostUnknown     *string
+	Incomplete      bool
 }
 
 func ComputeUsageComparison(baseTrials, candTrials []TrialUsage) UsageComparison {
 	return UsageComparison{
-		InputTokens:     compareUsageScalar(baseTrials, candTrials, func(u TrialUsage) *float64 { return u.InputTokens }, "input tokens were not reported on all compared trials", false),
-		OutputTokens:    compareUsageScalar(baseTrials, candTrials, func(u TrialUsage) *float64 { return u.OutputTokens }, "output tokens were not reported on all compared trials", false),
-		WallTimeSeconds: compareUsageScalar(baseTrials, candTrials, func(u TrialUsage) *float64 { return u.WallTimeSeconds }, "wall time was not recorded for all compared trials", false),
-		Cost:            compareUsageScalar(baseTrials, candTrials, func(u TrialUsage) *float64 { return u.Cost }, "cost was not reported on all compared trials", true),
+		InputTokens:     compareUsageScalar(baseTrials, candTrials, func(u TrialUsage) *float64 { return u.InputTokens }, "input tokens were not reported on all compared trials", "the reported usage may be incomplete", false),
+		OutputTokens:    compareUsageScalar(baseTrials, candTrials, func(u TrialUsage) *float64 { return u.OutputTokens }, "output tokens were not reported on all compared trials", "the reported usage may be incomplete", false),
+		WallTimeSeconds: compareUsageScalar(baseTrials, candTrials, func(u TrialUsage) *float64 { return u.WallTimeSeconds }, "wall time was not recorded for all compared trials", "wall time may be incomplete because not all compared trials completed", false),
+		Cost:            compareUsageScalar(baseTrials, candTrials, func(u TrialUsage) *float64 { return u.Cost }, "cost was not reported on all compared trials", "the reported usage may be incomplete", true),
 	}
 }
 
-func compareUsageScalar(baseTrials, candTrials []TrialUsage, pick func(TrialUsage) *float64, fallbackMissing string, trackEstimated bool) UsageMetricDelta {
+func compareUsageScalar(baseTrials, candTrials []TrialUsage, pick func(TrialUsage) *float64, fallbackMissing, incompleteReason string, trackEstimated bool) UsageMetricDelta {
 	out := UsageMetricDelta{
 		BaselineTrials:  len(baseTrials),
 		CandidateTrials: len(candTrials),
@@ -264,6 +277,13 @@ func compareUsageScalar(baseTrials, candTrials []TrialUsage, pick func(TrialUsag
 		anyTrue := false
 		anyNil := false
 		for _, tr := range trials {
+			if tr.Incomplete {
+				allKnown = false
+				if missingReason == "" {
+					missingReason = incompleteReason
+				}
+				continue
+			}
 			v := pick(tr)
 			if v == nil || *v < 0 {
 				allKnown = false
@@ -272,7 +292,21 @@ func compareUsageScalar(baseTrials, candTrials []TrialUsage, pick func(TrialUsag
 				}
 				continue
 			}
+			if math.IsNaN(*v) || math.IsInf(*v, 0) {
+				allKnown = false
+				if missingReason == "" {
+					missingReason = usageOverflowReason
+				}
+				continue
+			}
 			sum += *v
+			if math.IsNaN(sum) || math.IsInf(sum, 0) {
+				allKnown = false
+				if missingReason == "" {
+					missingReason = usageOverflowReason
+				}
+				continue
+			}
 			if trackEstimated {
 				switch {
 				case tr.Estimated == nil:
@@ -290,6 +324,9 @@ func compareUsageScalar(baseTrials, candTrials []TrialUsage, pick func(TrialUsag
 		}
 		t := NormalizeZero(sum)
 		m := NormalizeZero(sum / float64(len(trials)))
+		if math.IsNaN(m) || math.IsInf(m, 0) {
+			return nil, nil, nil, usageOverflowReason
+		}
 		if trackEstimated {
 			if anyTrue {
 				v := true

@@ -1006,7 +1006,11 @@ func (r *Result) validate(id string, loadPlan func() (*savedPlan, error)) error 
 	if sp != nil {
 		caseTags = sp.tags
 	}
+	hasStats := savedEvalStats[0] != nil
 	for i, e := range r.Evaluations {
+		if (savedEvalStats[i] != nil) != hasStats {
+			return fmt.Errorf(`incomplete statistics: evaluation %q must match the other evaluations`, e.Target)
+		}
 		if savedEvalStats[i] != nil {
 			want := computeEvaluationStatistics(e.Trials, caseTags)
 			if !stats.EqualEvaluation(savedEvalStats[i], want) {
@@ -1035,6 +1039,9 @@ func (r *Result) validate(id string, loadPlan func() (*savedPlan, error)) error 
 			saved := savedEvalSuites[i][j]
 			if saved.Suite != got.Suite || saved.Counts != got.Counts || !equalCategorySummaries(&saved.Categories, &got.Categories) || saved.AuthorizationFailed != got.AuthorizationFailed || !equalActivationSummary(saved.Activation, got.Activation) {
 				return fmt.Errorf("evaluation %q suite %q summary doesn't match the saved trials", e.Target, got.Suite)
+			}
+			if (saved.Statistics != nil) != hasStats {
+				return fmt.Errorf(`incomplete statistics: evaluation %q suite %q must match the evaluation`, e.Target, got.Suite)
 			}
 			if saved.Statistics != nil {
 				wantSuite := computeEvaluationStatistics(bySuite[got.Suite], caseTags)

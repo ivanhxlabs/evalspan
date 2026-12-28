@@ -223,6 +223,7 @@ func Compare(base *SavedBatch, baseEvalID string, cand *SavedBatch, candEvalID s
 		compareSource{batchID: base.Result.Batch, folder: base.folder, eval: baseEval, plan: base.savedPlan, assessors: baseIndex},
 		compareSource{batchID: cand.Result.Batch, folder: cand.folder, eval: candEval, plan: cand.savedPlan, assessors: candIndex},
 		opts,
+		true,
 	)
 }
 
@@ -239,6 +240,7 @@ func compareWithinBatch(folder *home.Folder, r Result, sp *savedPlan, assessors 
 		compareSource{batchID: r.Batch, folder: folder, eval: baseEval, plan: sp, assessors: assessors},
 		compareSource{batchID: r.Batch, folder: folder, eval: candEval, plan: sp, assessors: assessors},
 		CompareOptions{Change: spec.Change},
+		false,
 	)
 }
 
@@ -555,7 +557,7 @@ func matchesTags(wanted []string, base, cand *sideCaseData) bool {
 	return (base != nil && checkList(base.tags)) || (cand != nil && checkList(cand.tags))
 }
 
-func compareSources(baseSrc, candSrc compareSource, opts CompareOptions) (ComparisonReport, error) {
+func compareSources(baseSrc, candSrc compareSource, opts CompareOptions, includeStats bool) (ComparisonReport, error) {
 	baseCases, baseOrder, err := buildSideCases(baseSrc)
 	if err != nil {
 		return ComparisonReport{}, err
@@ -564,24 +566,27 @@ func compareSources(baseSrc, candSrc compareSource, opts CompareOptions) (Compar
 	if err != nil {
 		return ComparisonReport{}, err
 	}
-	baseDurations, baseLaunchWarn, err := readLaunchDurations(baseSrc.folder)
-	if err != nil {
-		return ComparisonReport{}, err
-	}
-	candDurations := baseDurations
-	var candLaunchWarn string
-	if candSrc.folder != baseSrc.folder {
-		candDurations, candLaunchWarn, err = readLaunchDurations(candSrc.folder)
+	var baseDurations, candDurations map[int]float64
+	var launchWarnings []string
+	if includeStats {
+		var baseLaunchWarn, candLaunchWarn string
+		baseDurations, baseLaunchWarn, err = readLaunchDurations(baseSrc.folder, baseSrc.batchID)
 		if err != nil {
 			return ComparisonReport{}, err
 		}
-	}
-	var launchWarnings []string
-	if baseLaunchWarn != "" {
-		launchWarnings = append(launchWarnings, baseLaunchWarn)
-	}
-	if candLaunchWarn != "" && !slices.Contains(launchWarnings, candLaunchWarn) {
-		launchWarnings = append(launchWarnings, candLaunchWarn)
+		candDurations = baseDurations
+		if candSrc.folder != baseSrc.folder {
+			candDurations, candLaunchWarn, err = readLaunchDurations(candSrc.folder, candSrc.batchID)
+			if err != nil {
+				return ComparisonReport{}, err
+			}
+		}
+		if baseLaunchWarn != "" {
+			launchWarnings = append(launchWarnings, baseLaunchWarn)
+		}
+		if candLaunchWarn != "" && !slices.Contains(launchWarnings, candLaunchWarn) {
+			launchWarnings = append(launchWarnings, candLaunchWarn)
+		}
 	}
 
 	seenCases := map[string]bool{}
@@ -746,24 +751,27 @@ func compareSources(baseSrc, candSrc compareSource, opts CompareOptions) (Compar
 		tags := mergeStringSets(bSide.tags, cSide.tags)
 		caseStatus := classifyCaseStatus(comparedChecks)
 
-		comparedCheckSet := make(map[string]bool, len(comparedChecks))
-		for _, cc := range comparedChecks {
-			comparedCheckSet[cc.Check] = true
+		var caseStats stats.CaseComparisonStatistics
+		if includeStats {
+			comparedCheckSet := make(map[string]bool, len(comparedChecks))
+			for _, cc := range comparedChecks {
+				comparedCheckSet[cc.Check] = true
+			}
+			pairInput := stats.CompareCaseInput{
+				Case:      caseRef,
+				Tags:      tags,
+				Baseline:  sideCaseInput(caseRef, caseName, tags, bSide, comparedCheckSet),
+				Candidate: sideCaseInput(caseRef, caseName, tags, cSide, comparedCheckSet),
+			}
+			caseStats = stats.ComputeCaseComparison(pairInput)
+			comparePairs = append(comparePairs, pairInput)
+			baseCaseInputs = append(baseCaseInputs, pairInput.Baseline)
+			candCaseInputs = append(candCaseInputs, pairInput.Candidate)
+			baseTrialUsage = append(baseTrialUsage, trialUsageForSide(bSide, baseDurations)...)
+			candTrialUsage = append(candTrialUsage, trialUsageForSide(cSide, candDurations)...)
+			mergeActivationSummary(&baseActivation, summarizeCompareActivation(bSide, comparedCheckSet))
+			mergeActivationSummary(&candActivation, summarizeCompareActivation(cSide, comparedCheckSet))
 		}
-		pairInput := stats.CompareCaseInput{
-			Case:      caseRef,
-			Tags:      tags,
-			Baseline:  sideCaseInput(caseRef, caseName, tags, bSide, comparedCheckSet),
-			Candidate: sideCaseInput(caseRef, caseName, tags, cSide, comparedCheckSet),
-		}
-		caseStats := stats.ComputeCaseComparison(pairInput)
-		comparePairs = append(comparePairs, pairInput)
-		baseCaseInputs = append(baseCaseInputs, pairInput.Baseline)
-		candCaseInputs = append(candCaseInputs, pairInput.Candidate)
-		baseTrialUsage = append(baseTrialUsage, trialUsageForSide(bSide, baseDurations)...)
-		candTrialUsage = append(candTrialUsage, trialUsageForSide(cSide, candDurations)...)
-		mergeActivationSummary(&baseActivation, summarizeCompareActivation(bSide, comparedCheckSet))
-		mergeActivationSummary(&candActivation, summarizeCompareActivation(cSide, comparedCheckSet))
 
 		report.Cases = append(report.Cases, ComparedCase{
 			Case:              caseRef,
@@ -795,16 +803,18 @@ func compareSources(baseSrc, candSrc compareSource, opts CompareOptions) (Compar
 		report.Gains = append(report.Gains, caseGains...)
 	}
 
-	baseSuiteStats := stats.ComputeSuiteSummary(baseCaseInputs)
-	candSuiteStats := stats.ComputeSuiteSummary(candCaseInputs)
-	report.Statistics = ComparisonStatistics{
-		Baseline:          baseSuiteStats,
-		Candidate:         candSuiteStats,
-		Delta:             stats.ComputeSuiteComparisonDelta(comparePairs, baseSuiteStats, candSuiteStats),
-		Tags:              stats.ComputeTagComparisons(comparePairs),
-		Usage:             stats.ComputeUsageComparison(baseTrialUsage, candTrialUsage),
-		Activation:        buildActivationComparison(baseActivation, candActivation),
-		SingleTrialNotice: stats.CompareSingleTrialNotice(comparePairs),
+	if includeStats {
+		baseSuiteStats := stats.ComputeSuiteSummary(baseCaseInputs)
+		candSuiteStats := stats.ComputeSuiteSummary(candCaseInputs)
+		report.Statistics = ComparisonStatistics{
+			Baseline:          baseSuiteStats,
+			Candidate:         candSuiteStats,
+			Delta:             stats.ComputeSuiteComparisonDelta(comparePairs),
+			Tags:              stats.ComputeTagComparisons(comparePairs),
+			Usage:             stats.ComputeUsageComparison(baseTrialUsage, candTrialUsage),
+			Activation:        buildActivationComparison(baseActivation, candActivation),
+			SingleTrialNotice: stats.CompareSingleTrialNotice(comparePairs),
+		}
 	}
 	report.Warnings = launchWarnings
 	report.Counts.ExcludedPairs = len(report.Excluded)

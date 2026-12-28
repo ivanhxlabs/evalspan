@@ -1733,7 +1733,9 @@ func TestPerSuiteIncompleteUnstartedSuiteAndPre276Compatibility(t *testing.T) {
 		betaSuite["authorizationFailed"] = false
 		betaSuite["activation"] = nil
 		delete(ev, "statistics")
-		delete(betaSuite, "statistics")
+		for _, rawSuite := range ev["suites"].([]any) {
+			delete(rawSuite.(map[string]any), "statistics")
+		}
 	}
 
 	checkUnstartedBeta := func(t *testing.T, label string) {
@@ -2371,7 +2373,9 @@ func TestShowLegacyPlanCompatibilityAndPlanMismatchTampering(t *testing.T) {
 		beta["categories"].(map[string]any)["authorization"] = zeroCategoryMap()
 		beta["authorizationFailed"] = false
 		delete(ev, "statistics")
-		delete(beta, "statistics")
+		for _, rawSuite := range ev["suites"].([]any) {
+			delete(rawSuite.(map[string]any), "statistics")
+		}
 	}
 	writeResult2(dropBeta2Honest)
 	if err := os.Remove(filepath.Join(r2.Folder, "grades.jsonl")); err != nil {

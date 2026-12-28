@@ -647,3 +647,131 @@ func TestShowStatisticsUndecidedSetAsideAndTamperValidation(t *testing.T) {
 		t.Fatalf("control show after restore: %s", okRes.stdout)
 	}
 }
+
+func TestShowStatisticsSingleTrialNoticeZeroDecidedAndPartialStripTampering(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	suite := `{
+  "version": 1,
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Case 1",
+      "checks": [{"name": "c1", "type": "regex", "pattern": "PASS"}]
+    },
+    {
+      "id": 2,
+      "prompt": "Case 2",
+      "checks": [{"name": "c2", "type": "regex", "pattern": "PASS"}]
+    }
+  ]
+}`
+	s.writeSuite("evals/z.json", suite)
+	cutOff := []string{
+		`{"type":"start","contract":1,"adapter":{"name":"scripted","version":"0.3.1"},"harness":{"name":"Replay Harness","version":"7.2.0"}}`,
+		`{"type":"settings","model":"model-a","effort":"low","tools":[],"skills":[],"permissionMode":"default","invokedSkills":[]}`,
+	}
+	cutOffB := []string{
+		`{"type":"start","contract":1,"adapter":{"name":"scripted","version":"0.3.1"},"harness":{"name":"Replay Harness","version":"7.2.0"}}`,
+		`{"type":"settings","model":"model-b","effort":"low","tools":[],"skills":[],"permissionMode":"default","invokedSkills":[]}`,
+	}
+	replay := s.newReplayAdapter("replay", cutOff, "", 0)
+	replay.setFixtureRuns([]map[string]any{
+		{"when": map[string]any{"model": "model-a", "case": "z:1"}, "events": rawEvents(answerEventsFor("model-a", "low", "PASS")), "harnessOutput": "ok\n"},
+		{"when": map[string]any{"model": "model-a", "case": "z:2"}, "events": rawEvents(cutOff), "harnessOutput": ""},
+		{"when": map[string]any{"model": "model-b", "case": "z:1"}, "events": rawEvents(answerEventsFor("model-b", "low", "PASS")), "harnessOutput": "ok\n"},
+		{"when": map[string]any{"model": "model-b", "case": "z:2", "trial": 1}, "events": rawEvents(answerEventsFor("model-b", "low", "PASS")), "harnessOutput": "ok\n"},
+		{"when": map[string]any{"model": "model-b", "case": "z:2"}, "events": rawEvents(cutOffB), "harnessOutput": ""},
+	}, nil)
+	replay.register("replay")
+
+	planPath := s.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {"z": {"format": "evalspan", "file": "evals/z.json"}},
+  "trials": 3,
+  "targets": {
+    "zero": {"adapter": "replay", "model": "model-a"},
+    "one": {"adapter": "replay", "model": "model-b"}
+  }
+}`)
+	ran := decodeResult(t, s.runAnswering("y\n", "--json", "1", "run", planPath).stdout)
+	ids := evalIDByTarget(t, ran)
+
+	zeroEnv, zeroRes := s.runJSON("show", ids["zero"])
+	if zeroRes.exit != 0 || !zeroEnv.OK {
+		t.Fatalf("show zero-decided eval: %s", zeroRes.stdout)
+	}
+	var zeroEval struct {
+		Statistics *evaluationStatisticsJSON `json:"statistics"`
+	}
+	decodeData(t, zeroEnv, &zeroEval)
+	if zeroEval.Statistics.SingleTrialNotice != nil {
+		t.Errorf("3-trial eval with 0-decided case emitted singleTrialNotice = %q, want nil", *zeroEval.Statistics.SingleTrialNotice)
+	}
+	zeroPlain := s.run("show", ids["zero"])
+	if zeroPlain.exit != 0 || strings.Contains(zeroPlain.stdout, "single-trial") {
+		t.Errorf("plain show zero-decided eval unexpectedly printed single-trial notice:\n%s", zeroPlain.stdout)
+	}
+
+	oneEnv, oneRes := s.runJSON("show", ids["one"])
+	if oneRes.exit != 0 || !oneEnv.OK {
+		t.Fatalf("show one-decided control eval: %s", oneRes.stdout)
+	}
+	var oneEval struct {
+		Statistics *evaluationStatisticsJSON `json:"statistics"`
+	}
+	decodeData(t, oneEnv, &oneEval)
+	if oneEval.Statistics.SingleTrialNotice == nil {
+		t.Errorf("control eval with 1 decided trial missing singleTrialNotice")
+	}
+
+	resultPath := filepath.Join(ran.Folder, "result.json")
+	orig, err := os.ReadFile(resultPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var partialEval map[string]any
+	if err := json.Unmarshal(orig, &partialEval); err != nil {
+		t.Fatal(err)
+	}
+	delete(partialEval["evaluations"].([]any)[0].(map[string]any), "statistics")
+	b, _ := json.MarshalIndent(partialEval, "", "  ")
+	if err := os.WriteFile(resultPath, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	partEnv, partRes := s.runJSON("show", ran.Batch)
+	expectError(t, partEnv, partRes, 6, "batch_unreadable")
+
+	var partialSuite map[string]any
+	if err := json.Unmarshal(orig, &partialSuite); err != nil {
+		t.Fatal(err)
+	}
+	delete(partialSuite["evaluations"].([]any)[0].(map[string]any)["suites"].([]any)[0].(map[string]any), "statistics")
+	b, _ = json.MarshalIndent(partialSuite, "", "  ")
+	if err := os.WriteFile(resultPath, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	psEnv, psRes := s.runJSON("show", ran.Batch)
+	expectError(t, psEnv, psRes, 6, "batch_unreadable")
+
+	var allStripped map[string]any
+	if err := json.Unmarshal(orig, &allStripped); err != nil {
+		t.Fatal(err)
+	}
+	for _, rawEv := range allStripped["evaluations"].([]any) {
+		ev := rawEv.(map[string]any)
+		delete(ev, "statistics")
+		for _, rawSuite := range ev["suites"].([]any) {
+			delete(rawSuite.(map[string]any), "statistics")
+		}
+	}
+	b, _ = json.MarshalIndent(allStripped, "", "  ")
+	if err := os.WriteFile(resultPath, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	legEnv, legRes := s.runJSON("show", ran.Batch)
+	if legRes.exit != 0 || !legEnv.OK {
+		t.Fatalf("all-stripped legacy control failed: %s", legRes.stdout)
+	}
+}

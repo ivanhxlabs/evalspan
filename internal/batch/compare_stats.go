@@ -32,12 +32,12 @@ type ComparisonStatistics struct {
 	SingleTrialNotice *string                         `json:"singleTrialNotice"`
 }
 
-func readLaunchDurations(folder *home.Folder) (map[int]float64, string, error) {
+func readLaunchDurations(folder *home.Folder, batchID string) (map[int]float64, string, error) {
 	durations := map[int]float64{}
 	if folder == nil {
 		return durations, "", nil
 	}
-	data, err := folder.ReadFile("launches.jsonl")
+	data, err := readEvidenceFile(folder, "launches.jsonl")
 	if errors.Is(err, os.ErrNotExist) || len(data) == 0 {
 		return durations, "", nil
 	}
@@ -56,7 +56,7 @@ func readLaunchDurations(folder *home.Folder) (map[int]float64, string, error) {
 			continue
 		}
 		if i == len(rawLines)-1 && !endsWithNewline && strictjson.IsTruncatedObject(line) {
-			warning = "ignored half-written last line in launches.jsonl"
+			warning = fmt.Sprintf("ignored half-written last line in launches.jsonl for batch %s", batchID)
 			break
 		}
 		var rec launchRecord
@@ -102,6 +102,10 @@ func trialUsageForSide(side *sideCaseData, durations map[int]float64) []stats.Tr
 	out := make([]stats.TrialUsage, 0, len(side.countable))
 	for _, ot := range side.countable {
 		t := ot.trial
+		if t.Status != Completed {
+			out = append(out, stats.TrialUsage{Incomplete: true})
+			continue
+		}
 		item := stats.TrialUsage{CostUnknown: t.CostUnknown}
 		if t.Usage != nil {
 			if t.Usage.InputTokens != nil {

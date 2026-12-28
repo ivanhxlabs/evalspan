@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -203,13 +204,26 @@ func formatSignedDelta(v *float64, reason *string) string {
 	if v == nil {
 		return formatNA(reason)
 	}
+	if *v == 0 {
+		return "0"
+	}
+	rounded := math.Round(*v*10000) / 10000
 	if *v > 0 {
-		return "+" + formatRate(*v)
+		if rounded == 0 {
+			return ">0"
+		}
+		if *v < 1 && rounded == 1 {
+			return "<+1"
+		}
+		return "+" + strconv.FormatFloat(rounded, 'f', -1, 64)
 	}
-	if *v < 0 {
-		return "-" + formatRate(-*v)
+	if rounded == 0 {
+		return "<0"
 	}
-	return "0"
+	if *v > -1 && rounded == -1 {
+		return ">-1"
+	}
+	return strconv.FormatFloat(rounded, 'f', -1, 64)
 }
 
 func formatStability(label *stats.StabilityLabel, reason *string) string {
