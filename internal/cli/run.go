@@ -15,6 +15,7 @@ import (
 
 	"github.com/ivanhxlabs/evalspan/internal/adapter"
 	"github.com/ivanhxlabs/evalspan/internal/batch"
+	"github.com/ivanhxlabs/evalspan/internal/builtin"
 	"github.com/ivanhxlabs/evalspan/internal/check"
 	"github.com/ivanhxlabs/evalspan/internal/compat"
 	"github.com/ivanhxlabs/evalspan/internal/denied"
@@ -237,7 +238,7 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 	described := map[string]adapter.Description{}
 	var deniedPaths []string
 	for _, t := range p.Targets {
-		if spec, ok := builtIn(t.Adapter); ok && spec.LaunchCheck != nil {
+		if spec, ok := builtin.Lookup(t.Adapter); ok && spec.LaunchCheck != nil {
 			if deniedPaths, err = denied.Paths(p, c.env.Getenv); err != nil {
 				if homeErr, ok := errors.AsType[*denied.HomeError](err); ok {
 					return nil, invalid("denied_path_is_home", "%v", homeErr)
@@ -285,7 +286,7 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 				PinnedSHA256:    ag.PinnedSHA256,
 			})
 		}
-		if spec, ok := builtIn(t.Adapter); ok {
+		if spec, ok := builtin.Lookup(t.Adapter); ok {
 			if len(t.Agents) > 0 {
 				preview.Blockers = append(preview.Blockers, previewBlocker{
 					Target: t.Name,

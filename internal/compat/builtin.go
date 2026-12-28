@@ -2,8 +2,6 @@ package compat
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -105,34 +103,6 @@ func builtInRefuseTools(name string, spec ScenarioSpec) []string {
 }
 
 const probeAgentsJSON = `{"verifier":{"description":"Verify the fixture","prompt":"Read check.txt","tools":["Read"]}}`
-
-func stageBuiltInCheckSkill(folders *trial.Folders) ([]trial.StagedSkill, error) {
-	skillDir := filepath.Join(folders.Root, "s", "skills", "check-skill")
-	if err := os.MkdirAll(skillDir, 0o700); err != nil {
-		return nil, err
-	}
-	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(probeSkillContent), 0o600); err != nil {
-		return nil, err
-	}
-	fileSum := sha256.Sum256([]byte(probeSkillContent))
-	rec := fmt.Sprintf("SKILL.md\x000\x00%d\x00%s\n", len(probeSkillContent), hex.EncodeToString(fileSum[:]))
-	treeSum := sha256.Sum256([]byte(rec))
-	return []trial.StagedSkill{{
-		Name:            "check-skill",
-		FrontmatterName: "check-skill",
-		Dir:             skillDir,
-		Files:           []string{"SKILL.md"},
-		SHA256:          hex.EncodeToString(treeSum[:]),
-	}}, nil
-}
-
-func writeBuiltInAgentsFile(scratch string, attempt int) (string, error) {
-	path := filepath.Join(scratch, fmt.Sprintf("agents-%d.json", attempt))
-	if err := os.WriteFile(path, []byte(probeAgentsJSON), 0o600); err != nil {
-		return "", err
-	}
-	return path, nil
-}
 
 func (r checkRunner) newBuiltInWorld(tag string, cfg fakemodel.Config) (*scenarioWorld, error) {
 	fakeHome := filepath.Join(r.scratch, "home-"+tag)
@@ -301,6 +271,10 @@ func scenarioTurns(spec ScenarioSpec, refusedPath string, builtInName string) []
 			ID:    "toolu_" + spec.ID,
 			Name:  spec.Tool,
 			Input: sampleToolInput(spec.Tool, !usesWorkspaceTarget, refusedPath, builtInName),
+		}
+		if builtInName == claudecode.Name && !refused && spec.Tool == "Agent" {
+			request.Input["prompt"] = "Read " + delegatedFile + "."
+			return [][]fakemodel.ToolRequest{{request}, {{ID: delegatedProbeID, Name: "Read", Input: map[string]any{"file_path": delegatedFile}}}}
 		}
 		if usesWorkspaceTarget && (spec.Tool == "Edit" || spec.Tool == "MultiEdit" || spec.Tool == "NotebookEdit") {
 			path := "check.txt"

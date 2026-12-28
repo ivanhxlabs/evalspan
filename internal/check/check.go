@@ -95,6 +95,7 @@ type CoverageCheck struct {
 
 type Evidence struct {
 	Capabilities            map[Capability]bool
+	TaskAliasesAgent        bool
 	Coverage                CoverageCheck
 	AttemptComplete         bool
 	AttemptIncompleteReason string
@@ -119,7 +120,14 @@ func (e Evidence) traceCoverage() (bool, string) {
 	return e.Coverage.Trace()
 }
 
+func (e Evidence) delegationTool(tool string) bool {
+	return tool == "Agent" || (tool == "Task" && e.TaskAliasesAgent)
+}
+
 func (e Evidence) toolCoverage(tool string) (bool, string) {
+	if e.delegationTool(tool) {
+		tool = "Agent"
+	}
 	if e.Coverage.ForTool == nil {
 		return false, "coverage was not established"
 	}

@@ -353,6 +353,7 @@ func TestOnlyAllowlistedVariablesAndTheCasesEvalValuesArrive(t *testing.T) {
 	w.env["MAINTAINER_SECRET"] = "MARK-env-secret"
 	w.env["AWS_PROFILE"] = "MARK-env-aws"
 	w.env["EVAL_FROM_SHELL"] = "MARK-env-shell-eval"
+	w.env["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] = "0"
 	w.env["LC_ALL"] = "C"
 	suite := strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "env": {"EVAL_REGION": "north", "EVAL_EMPTY": ""},`, 1)
 	planPath := w.writePlan("plan.json", claudePlan(w.writeSuite("evals/geo.json", suite), ""))
@@ -365,7 +366,7 @@ func TestOnlyAllowlistedVariablesAndTheCasesEvalValuesArrive(t *testing.T) {
 		t.Fatalf("claude -p ran %d times", len(launches))
 	}
 	env := launches[0].env
-	for k, want := range map[string]string{"EVAL_REGION": "north", "EVAL_EMPTY": "", "PATH": w.env["PATH"], "LC_ALL": "C", "USER": "maintainer"} {
+	for k, want := range map[string]string{"EVAL_REGION": "north", "EVAL_EMPTY": "", "PATH": w.env["PATH"], "LC_ALL": "C", "USER": "maintainer", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"} {
 		if got, ok := env[k]; !ok || got != want {
 			t.Errorf("%s = %q (set %v), want %q", k, got, ok, want)
 		}

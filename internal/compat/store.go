@@ -11,11 +11,9 @@ import (
 	"strings"
 
 	"github.com/ivanhxlabs/evalspan/internal/adapter"
-	"github.com/ivanhxlabs/evalspan/internal/claudecode"
-	"github.com/ivanhxlabs/evalspan/internal/codexcli"
+	"github.com/ivanhxlabs/evalspan/internal/builtin"
 	"github.com/ivanhxlabs/evalspan/internal/harness"
 	"github.com/ivanhxlabs/evalspan/internal/home"
-	"github.com/ivanhxlabs/evalspan/internal/pi"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
 
@@ -140,35 +138,19 @@ func validateRecord(rec Record) error {
 	return nil
 }
 
-func builtInSpec(name string) (harness.Spec, bool) {
-	switch name {
-	case claudecode.Name:
-		return claudecode.Spec, true
-	case pi.Name:
-		return pi.Spec, true
-	case codexcli.Name:
-		return codexcli.Spec, true
-	default:
-		return harness.Spec{}, false
-	}
-}
-
 func validScenarioRequired(rec Record, spec ScenarioSpec, required bool) bool {
 	if !rec.BuiltIn {
 		return required == (spec.Kind != "translate")
 	}
-	if required {
-		return true
-	}
-	h, ok := builtInSpec(rec.Name)
+	h, ok := builtin.Lookup(rec.Name)
 	if !ok {
 		return false
 	}
 	if rec.Adapter.Version != h.AdapterVersion {
-		return spec.Kind == "agent-links" || spec.Kind == "tool-allowed" || spec.Kind == "tool-refused"
+		return required || spec.Kind == "agent-links" || spec.Kind == "tool-allowed" || spec.Kind == "tool-refused"
 	}
 	_, optional := optionalBuiltInReason(h, harness.EffectiveCapabilities(h), spec)
-	return optional
+	return required == !optional
 }
 
 func Find(records []Record, name string) (*Record, bool) {

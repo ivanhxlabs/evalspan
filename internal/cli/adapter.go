@@ -9,12 +9,10 @@ import (
 	"unicode/utf8"
 
 	"github.com/ivanhxlabs/evalspan/internal/adapter"
-	"github.com/ivanhxlabs/evalspan/internal/claudecode"
-	"github.com/ivanhxlabs/evalspan/internal/codexcli"
+	"github.com/ivanhxlabs/evalspan/internal/builtin"
 	"github.com/ivanhxlabs/evalspan/internal/compat"
 	"github.com/ivanhxlabs/evalspan/internal/harness"
 	"github.com/ivanhxlabs/evalspan/internal/home"
-	"github.com/ivanhxlabs/evalspan/internal/pi"
 )
 
 var adapterCommands = map[string]func(commandContext) int{
@@ -29,17 +27,6 @@ type adapterEntry struct {
 	BuiltIn  bool                 `json:"builtIn"`
 	Describe *adapter.Description `json:"describe,omitempty"`
 	Error    *errorBody           `json:"error,omitempty"`
-}
-
-var builtIns = []harness.Spec{claudecode.Spec, pi.Spec, codexcli.Spec}
-
-func builtIn(name string) (harness.Spec, bool) {
-	for _, spec := range builtIns {
-		if spec.Name == name {
-			return spec, true
-		}
-	}
-	return harness.Spec{}, false
 }
 
 func builtInEntry(spec harness.Spec, getenv func(string) string) adapterEntry {
@@ -141,6 +128,7 @@ func adapterList(c commandContext) int {
 	if err != nil {
 		return c.fail(registryError(err))
 	}
+	builtIns := builtin.All()
 	entries := make([]adapterEntry, 0, len(builtIns)+len(regs))
 	for _, spec := range builtIns {
 		entries = append(entries, builtInEntry(spec, c.env.Getenv))
@@ -228,7 +216,7 @@ func adapterCheck(c commandContext) int {
 
 	var rec compat.Record
 	var extReg *adapter.Registration
-	if spec, ok := builtIn(name); ok {
+	if spec, ok := builtin.Lookup(name); ok {
 		if _, err := compat.Load(folder); err != nil {
 			return c.fail(compatSaveError(err))
 		}

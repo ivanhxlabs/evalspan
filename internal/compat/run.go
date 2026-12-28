@@ -267,6 +267,9 @@ func (r checkRunner) startWorld(spec ScenarioSpec, turns [][]fakemodel.ToolReque
 		RefreshDelay: 300 * time.Millisecond,
 		OncePerTurn:  r.builtIn && spec.Kind == "tool-allowed" && spec.Tool == "Agent",
 	}
+	if cfg.OncePerTurn && r.spec.Name == claudecode.Name {
+		cfg.NestedMarker = delegatedFile
+	}
 	if spec.Kind == "stop-with-helper" && r.builtIn {
 		cfg.Command = helperCmd
 	}
@@ -481,7 +484,7 @@ func (r checkRunner) prepareCmd(ctx context.Context, w *scenarioWorld, folders *
 		var agentsFile string
 		if r.spec.Name == claudecode.Name {
 			if spec.Tool == "Skill" {
-				staged, err := stageBuiltInCheckSkill(folders)
+				staged, err := folders.StageCheckSkill("check-skill", []byte(probeSkillContent))
 				if err != nil {
 					return nil, outPath, nil, errors.Join(err, prep.Close())
 				}
@@ -489,7 +492,7 @@ func (r checkRunner) prepareCmd(ctx context.Context, w *scenarioWorld, folders *
 			}
 			if spec.Tool == "Agent" || spec.Kind == "agent-links" {
 				var err error
-				agentsFile, err = writeBuiltInAgentsFile(r.scratch, attempt)
+				agentsFile, err = folders.WriteCheckAgents([]byte(probeAgentsJSON))
 				if err != nil {
 					return nil, outPath, nil, errors.Join(err, prep.Close())
 				}

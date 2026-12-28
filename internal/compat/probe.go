@@ -16,6 +16,8 @@ import (
 )
 
 const (
+	delegatedProbeID  = "toolu_delegated_probe"
+	delegatedFile     = "delegated-probe-7391.txt"
 	probeText         = "a ok\n"
 	probeNotebook     = `{"cells":[{"cell_type":"code","execution_count":null,"id":"probe","metadata":{},"outputs":[],"source":["x = 0"]}],"metadata":{},"nbformat":4,"nbformat_minor":5}`
 	probeSkillContent = "---\nname: check-skill\ndescription: Check fixture\n---\nCheck fixture.\n"
@@ -104,7 +106,12 @@ func matchTurns(turns [][]fakemodel.ToolRequest, issued []fakemodel.ToolRequest,
 				return fmt.Errorf("no request for fake model turn %d", i+1)
 			}
 			req := summary.Requests[i]
-			if !hasCompleteRequest(req) || *req.EquivalentTool != issued[i].Name {
+			delegated := expected.ID == delegatedProbeID
+			complete := hasCompleteRequest(req)
+			if delegated {
+				complete = req.Agent == nil && hasRequestFields(req)
+			}
+			if !complete || *req.EquivalentTool != issued[i].Name {
 				return fmt.Errorf("request %d did not report the expected %s tool", i+1, expected.Name)
 			}
 			var input map[string]any
@@ -114,8 +121,12 @@ func matchTurns(turns [][]fakemodel.ToolRequest, issued []fakemodel.ToolRequest,
 			if !reflect.DeepEqual(input, issued[i].Input) {
 				return fmt.Errorf("request %d did not report the fake model's %s input", i+1, expected.Name)
 			}
-			if _, ok := resultStatusFor(summary, *req.ID); !ok {
+			status, ok := resultStatusFor(summary, *req.ID)
+			if !ok {
 				return fmt.Errorf("request %d lacks a unique result", i+1)
+			}
+			if delegated && (*req.ID != expected.ID || status != "succeeded" || hasRefusalFor(summary, *req.ID)) {
+				return errors.New("missing successful delegated probe request")
 			}
 			i++
 		}
@@ -129,6 +140,7 @@ func matchTurns(turns [][]fakemodel.ToolRequest, issued []fakemodel.ToolRequest,
 func stageProbeWorkspace(workspace *os.Root) error {
 	files := map[string]string{
 		"check.txt":                           probeText,
+		delegatedFile:                         probeText,
 		"check.ipynb":                         probeNotebook,
 		".claude/skills/check-skill/SKILL.md": probeSkillContent,
 		".claude/agents/verifier.md":          "---\nname: verifier\ndescription: Verify the fixture\ntools: Read\n---\nRead check.txt.\n",

@@ -42,6 +42,7 @@ type Config struct {
 	RefuseModel  bool
 	CutOff       bool
 	OncePerTurn  bool
+	NestedMarker string
 	Command      string
 	Turns        [][]ToolRequest
 	Log          io.Writer
@@ -341,6 +342,23 @@ func (s *Service) messages(host string, r *http.Request, body []byte) (int, stri
 	var requests []ToolRequest
 	if s.cfg.OncePerTurn {
 		answered, _ := scripted.results()
+		if s.cfg.NestedMarker != "" {
+			hasAgent, hasRead := false, false
+			for _, tool := range scripted.Tools {
+				if tool.Name == "Agent" {
+					hasAgent = true
+				}
+				if tool.Name == "Read" {
+					hasRead = true
+				}
+			}
+			switch {
+			case hasRead && !hasAgent && bytes.Contains(body, []byte(s.cfg.NestedMarker)):
+				answered = 1
+			case answered != 0 || !hasAgent:
+				answered = len(s.cfg.Turns)
+			}
+		}
 		s.mu.Lock()
 		seq := s.msgSeq
 		s.msgSeq++

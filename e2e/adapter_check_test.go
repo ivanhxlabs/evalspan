@@ -1273,7 +1273,7 @@ esac
 	s.writeSuite("evals/geo.json", claudeSuite)
 	planPath := s.writePlan("plan.json", claudePlan("evals/geo.json", ""))
 
-	buildSaved := func(adapterVersion, optionalID string) string {
+	buildSaved := func(adapterVersion, optionalID string, claimMultiEdit bool) string {
 		type scenario struct {
 			ID       string `json:"id"`
 			Kind     string `json:"kind"`
@@ -1298,7 +1298,7 @@ esac
 			slug := strings.ToLower(tool)
 			for _, pair := range [][2]string{{"allowed", "tool-allowed"}, {"refused", "tool-refused"}} {
 				id := "tool-" + slug + "-" + pair[0]
-				opt := tool == "MultiEdit" || id == optionalID
+				opt := (tool == "MultiEdit" && !claimMultiEdit) || id == optionalID
 				add(id, pair[1], tool, opt, "ok")
 			}
 		}
@@ -1338,7 +1338,7 @@ esac
 		t.Fatal(err)
 	}
 
-	if err := os.WriteFile(checksPath, []byte(buildSaved("0.1.2", "tool-bash-allowed")), 0o600); err != nil {
+	if err := os.WriteFile(checksPath, []byte(buildSaved("0.1.2", "tool-bash-allowed", false)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	status, reason, cmd, _ := previewCompatOf(t, s, planPath)
@@ -1346,13 +1346,25 @@ esac
 		t.Fatalf("stale built-in with older optional tool scenario should load as stale: status=%q reason=%q cmd=%q", status, reason, cmd)
 	}
 
-	if err := os.WriteFile(checksPath, []byte(buildSaved("0.1.3", "tool-bash-allowed")), 0o600); err != nil {
+	if err := os.WriteFile(checksPath, []byte(buildSaved("0.1.3", "", false)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if status, _, _, _ := previewCompatOf(t, s, planPath); status != "passed" {
+		t.Fatalf("valid current record: %s", status)
+	}
+	if err := os.WriteFile(checksPath, []byte(buildSaved("0.1.3", "", true)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bad, result := s.runJSON("preview", planPath)
+	expectError(t, bad, result, 6, "compat_checks_unreadable")
+
+	if err := os.WriteFile(checksPath, []byte(buildSaved("0.1.3", "tool-bash-allowed", false)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	env, res := s.runJSON("preview", planPath)
 	expectError(t, env, res, 6, "compat_checks_unreadable")
 
-	if err := os.WriteFile(checksPath, []byte(buildSaved("0.1.2", "recorded-refusals")), 0o600); err != nil {
+	if err := os.WriteFile(checksPath, []byte(buildSaved("0.1.2", "recorded-refusals", false)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	env, res = s.runJSON("preview", planPath)

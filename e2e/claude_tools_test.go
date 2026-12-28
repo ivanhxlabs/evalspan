@@ -417,10 +417,16 @@ func TestToolUsedTaskAliasMatchesAgentAndRequiresDelegation(t *testing.T) {
 		}),
 	}
 
-	t.Run("task-call-fails-negative-check-and-passes-positive-with-absent-control", func(t *testing.T) {
+	t.Run("literal-external-task-needs-no-delegation", func(t *testing.T) {
 		t.Parallel()
 		s := newSandbox(t)
-		s.newCheckedAdapter("replay", fullCapabilitiesDescribe("7.2.0"), []map[string]any{calledRun, absentRun}, nil)
+		literal := map[string]any{"when": calledRun["when"], "events": rawEvents([]string{
+			evStart, evSettings,
+			`{"type":"request","id":"r-1","agent":"caller","tool":"Read","input":{},"equivalent":{"tool":"Read","input":{}}}`,
+			`{"type":"request","id":"r-2","agent":"caller","tool":"Task","input":{},"equivalent":{"tool":"Task","input":{}}}`,
+			evAnswer, evEnd,
+		})}
+		s.newCheckedAdapter("replay", describeWithCapabilities("answer", "trace", "requests", "results"), []map[string]any{literal, absentRun}, nil)
 		s.writeSuite("evals/task.json", suite)
 		planPath := s.writePlan("plan.json", `{"version":1,"suites":{"task":{"format":"evalspan","file":"evals/task.json"}},"targets":{"main":{"adapter":"replay","model":"replay-model-1"}}}`)
 
@@ -452,7 +458,7 @@ func TestToolUsedTaskAliasMatchesAgentAndRequiresDelegation(t *testing.T) {
 		}
 	})
 
-	t.Run("requires-delegation-capability", func(t *testing.T) {
+	t.Run("external-agent-is-not-literal-task", func(t *testing.T) {
 		t.Parallel()
 		s := newSandbox(t)
 		s.newCheckedAdapter("replay", describeWithCapabilities("answer", "trace", "requests", "results"), []map[string]any{calledRun, absentRun}, nil)
@@ -460,14 +466,14 @@ func TestToolUsedTaskAliasMatchesAgentAndRequiresDelegation(t *testing.T) {
 		planPath := s.writePlan("plan.json", `{"version":1,"suites":{"task":{"format":"evalspan","file":"evals/task.json"}},"targets":{"main":{"adapter":"replay","model":"replay-model-1"}}}`)
 
 		r, res := runConfirmed(t, s, planPath)
-		if res.exit != 3 {
-			t.Fatalf("expected exit 3 without delegation, got %d\nstdout: %s\nstderr: %s", res.exit, res.stdout, res.stderr)
+		if res.exit != 1 {
+			t.Fatalf("expected exit 1, got %d\nstdout: %s\nstderr: %s", res.exit, res.stdout, res.stderr)
 		}
 		for _, tr := range r.Evaluations[0].Trials {
-			for _, name := range []string{"no-task", "used-task", "task-after-read"} {
+			for name, want := range map[string]string{"no-task": "passed", "used-task": "failed", "task-after-read": "failed"} {
 				got := findingByName(t, tr, name)
-				if got.Outcome != "inconclusive" || !strings.Contains(got.Reason, "delegation") {
-					t.Errorf("%s %s without delegation = %+v, want inconclusive mentioning delegation", tr.Case, name, got)
+				if got.Outcome != want {
+					t.Errorf("%s %s = %+v, want %s", tr.Case, name, got, want)
 				}
 			}
 		}
@@ -536,7 +542,7 @@ func TestClaudeCodeToolStrictDecoding(t *testing.T) {
 	}
 
 	exactCase := translateClaudeTools(t,
-		`{"type":"assistant","message":{"content":[{"type":"server_tool_use","id":"srv_1","name":"web_search","input":{"query":"x"}},{"type":"web_search_tool_result","tool_use_id":"srv_1","content":{"TYPE":"web_search_tool_result_error"}}]}}`,
+		`{"type":"assistant","message":{"content":[{"type":"server_tool_use","id":"srv_1","name":"web_search","input":{"query":"x"}},{"type":"web_search_tool_result","tool_use_id":"srv_1","content":[{"type":"web_search_result","TYPE":"web_search_tool_result_error","title":"Retry","url":"https://example.invalid"}]}]}}`,
 		`{"type":"system","subtype":"background_tasks_changed","tasks":[{"TASK_TYPE":"local_agent","SUBAGENT_TYPE":"verifier"}]}`,
 		reqLine,
 		`{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"ok"}]},"tool_use_result":{"ISASYNC":true,"STATUS":"async_launched"}}`,
@@ -911,6 +917,20 @@ esac
 		if resRemote.exit != 0 || trialRemote.Status != "completed" ||
 			trialRemote.Findings[0].Outcome != "passed" || trialRemote.Findings[1].Outcome != "passed" {
 			t.Fatalf("remote mcp_tool_use: exit=%d trial=%+v", resRemote.exit, trialRemote)
+		}
+	})
+
+	t.Run("legacy-task-delegates-but-mcp-task-is-literal", func(t *testing.T) {
+		const suite = `{"version":1,"evals":[{"id":7,"prompt":"Check.","checks":[{"name":"task","type":"tool_used","tool":"Task"},{"name":"agent","type":"tool_used","tool":"Agent"}]}]}`
+		for _, tc := range []struct {
+			kind, want string
+			exit       int
+		}{{"tool_use", "passed", 0}, {"mcp_tool_use", "failed", 1}} {
+			stream := `{"type":"assistant","message":{"content":[{"type":"` + tc.kind + `","id":"t","name":"Task","input":{"prompt":"check"}}]}}` + "\n" + toolEnd + "\n"
+			res, trial := replayWithRealCompat(t, compatHome, stream, suite)
+			if res.exit != tc.exit || trial.Findings[0].Outcome != "passed" || trial.Findings[1].Outcome != tc.want {
+				t.Errorf("%s: exit %d: %+v", tc.kind, res.exit, trial)
+			}
 		}
 	})
 

@@ -398,7 +398,8 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		trace, traceErr = readTrace(attempt)
 	}
 	evidence := check.Evidence{
-		Capabilities: caps,
+		Capabilities:     caps,
+		TaskAliasesAgent: l.Target.Adapter == claudecode.Name,
 		Coverage: check.CoverageCheck{
 			Trace: func() (bool, string) {
 				if !attemptCovOK {

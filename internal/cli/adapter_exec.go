@@ -18,6 +18,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/ivanhxlabs/evalspan/internal/builtin"
 	"github.com/ivanhxlabs/evalspan/internal/fileio"
 	"github.com/ivanhxlabs/evalspan/internal/harness"
 	"github.com/ivanhxlabs/evalspan/internal/trial"
@@ -55,7 +56,7 @@ func adapterExecMain(args []string, env Env) (code int) {
 	if len(args) != 2 {
 		return adapterExecFail(env.Stderr, exitInvalid, "usage: evalspan adapter-exec <name> describe|run|translate")
 	}
-	spec, ok := builtIn(args[0])
+	spec, ok := builtin.Lookup(args[0])
 	if !ok {
 		return adapterExecFail(env.Stderr, exitInvalid, "unknown built-in adapter %q", args[0])
 	}
