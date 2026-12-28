@@ -101,9 +101,6 @@ func (f showFilters) validate() *Error {
 }
 
 func (f showFilters) matches(saved *batch.SavedBatch, e batch.Evaluation, t batch.Trial, fn batch.Finding) bool {
-	if len(f.Changes) > 0 && !saved.MatchesChange(e.ID, t.Case, fn.Check, f.Changes) {
-		return false
-	}
 	if len(f.Cases) > 0 && !slices.Contains(f.Cases, t.Case) {
 		return false
 	}
@@ -408,7 +405,14 @@ func showFindings(c commandContext, saved *batch.SavedBatch, parsed batch.Parsed
 	var matched []scopedFinding
 	trialEvCache := map[string][]batch.EvidenceRef{}
 	var inventory [][]batch.EvidenceRef
+	var changed map[string]bool
+	if len(filters.Changes) > 0 {
+		changed = saved.ChangedFindings(filters.Changes)
+	}
 	for _, sf := range scoped {
+		if changed != nil && !changed[sf.finding.ID] {
+			continue
+		}
 		if !filters.matches(saved, sf.eval, sf.trial, sf.finding) {
 			continue
 		}

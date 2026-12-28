@@ -115,22 +115,17 @@ func formatComparisonReport(r batch.ComparisonReport, warnings []string) string 
 	}
 	fmt.Fprintf(&b, "  command: %s\n", terminalText(r.CompareCommand))
 
-	if len(r.Changed) > 0 {
-		b.WriteString("\nChanged:\n")
-		for _, f := range r.Changed {
-			if f.Case != "" {
-				fmt.Fprintf(&b, "  %s (%s): %s\n", terminalText(f.Field), terminalText(f.Case), terminalText(f.Summary))
-			} else {
-				fmt.Fprintf(&b, "  %s: %s\n", terminalText(f.Field), terminalText(f.Summary))
-			}
+	writeFacts := func(heading string, facts []batch.ComparisonFact) {
+		if len(facts) == 0 {
+			return
+		}
+		fmt.Fprintf(&b, "\n%s:\n", heading)
+		for _, f := range facts {
+			fmt.Fprintf(&b, "  %s (%s): %s\n", terminalText(f.Field), terminalText(f.Case), terminalText(f.Summary))
 		}
 	}
-	if len(r.Fixed) > 0 {
-		b.WriteString("\nFixed:\n")
-		for _, f := range r.Fixed {
-			fmt.Fprintf(&b, "  %s: %s\n", terminalText(f.Field), terminalText(f.Summary))
-		}
-	}
+	writeFacts("Changed", r.Changed)
+	writeFacts("Fixed", r.Fixed)
 	if len(r.Unverifiable) > 0 {
 		b.WriteString("\nUnverifiable:\n")
 		for _, u := range r.Unverifiable {
@@ -158,7 +153,7 @@ func formatComparisonReport(r batch.ComparisonReport, warnings []string) string 
 			fmt.Fprintf(&b, "  %s (%s)\n", terminalText(cs.Case), cs.Status)
 			fmt.Fprintf(&b, "    trials: baseline [%s], candidate [%s]\n", strings.Join(cs.BaselineTrialIDs, ", "), strings.Join(cs.CandidateTrialIDs, ", "))
 			for _, ch := range cs.Checks {
-				fmt.Fprintf(&b, "    check %s (%s): %s (%s)\n", terminalText(ch.Check), ch.Category, ch.Status, terminalText(ch.Summary))
+				fmt.Fprintf(&b, "    check %s (%s): %s (%s)\n", terminalText(ch.Check), terminalText(ch.Category), ch.Status, terminalText(ch.Summary))
 			}
 		}
 	}
@@ -188,7 +183,7 @@ func writeCheckDiffs(b *strings.Builder, heading string, diffs []batch.CheckDiff
 	}
 	fmt.Fprintf(b, "\n%s:\n", heading)
 	for _, d := range diffs {
-		fmt.Fprintf(b, "  %s check %s (%s): %s\n", terminalText(d.Case), terminalText(d.Check), d.Category, terminalText(d.Summary))
+		fmt.Fprintf(b, "  %s check %s (%s): %s\n", terminalText(d.Case), terminalText(d.Check), terminalText(d.Category), terminalText(d.Summary))
 		fmt.Fprintf(b, "    baseline findings: %s\n", strings.Join(d.Baseline.FindingIDs, ", "))
 		fmt.Fprintf(b, "    candidate findings: %s\n", strings.Join(d.Candidate.FindingIDs, ", "))
 	}

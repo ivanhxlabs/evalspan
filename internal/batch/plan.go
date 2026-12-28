@@ -26,7 +26,6 @@ type savedPlan struct {
 	targets       []string
 	targetsByName map[string]savedTarget
 	casesByRef    map[string]savedCase
-	caseOrder     []string
 	comparisons   []plan.Comparison
 	agentAliases  map[string]map[string][]string
 	suites        []SuitePlan
@@ -186,19 +185,17 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 		}
 		foldedTargets[folded] = true
 		targetNames = append(targetNames, target.Name)
-		targetsByName[target.Name] = target
 		if target.TurnLimit != nil && *target.TurnLimit != "use-time-limit" {
 			return nil, fmt.Errorf("saved plan target %q has invalid turnLimit", target.Name)
 		}
 		if len(target.ContextFiles) > 0 {
-			if bytes.Equal(bytes.TrimSpace(target.ContextFiles), []byte("null")) {
-				return nil, fmt.Errorf(`saved plan target %q "contextFiles" must not be null`, target.Name)
-			}
-			var v any
-			if err := strictjson.DecodeOpen(target.ContextFiles, &v); err != nil {
+			files, err := decodeContextFiles(target.ContextFiles)
+			if err != nil {
 				return nil, fmt.Errorf(`saved plan target %q "contextFiles": %w`, target.Name, err)
 			}
+			target.ContextFiles = files
 		}
+		targetsByName[target.Name] = target
 		seenSkills := make(map[string]bool, len(target.Skills))
 		for _, skill := range target.Skills {
 			if !plan.ValidName(skill.Name) || !plan.IsValidSHA256(skill.SHA256) || strings.ContainsRune(skill.FrontmatterName, 0) {
@@ -293,7 +290,6 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 	}
 	cases := make(map[string]map[string]savedCheck, len(saved.Cases))
 	casesByRef := make(map[string]savedCase, len(saved.Cases))
-	caseOrder := make([]string, 0, len(saved.Cases))
 	pinnedModels := make(map[string]string, len(saved.Cases))
 	tagsByCase := make(map[string][]string, len(saved.Cases))
 	suitePlanned := make(map[string]int, len(saved.Suites))
@@ -306,20 +302,17 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 		if cases[ref] != nil {
 			return nil, fmt.Errorf("saved plan has duplicate case %q", ref)
 		}
-		casesByRef[ref] = c
-		caseOrder = append(caseOrder, ref)
 		if err := validateSavedSetup(c.Setup); err != nil {
 			return nil, fmt.Errorf("saved plan case %q has invalid setup: %w", ref, err)
 		}
 		if len(c.History) > 0 {
-			if bytes.Equal(bytes.TrimSpace(c.History), []byte("null")) {
-				return nil, fmt.Errorf(`saved plan case %q "history" must not be null`, ref)
-			}
-			var v any
-			if err := strictjson.DecodeOpen(c.History, &v); err != nil {
+			history, err := decodeHistory(c.History)
+			if err != nil {
 				return nil, fmt.Errorf(`saved plan case %q "history": %w`, ref, err)
 			}
+			c.History = history
 		}
+		casesByRef[ref] = c
 		if c.Runs < 1 {
 			return nil, fmt.Errorf("saved plan case %q has invalid runs %d", ref, c.Runs)
 		}
@@ -393,7 +386,6 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 		targets:       targetNames,
 		targetsByName: targetsByName,
 		casesByRef:    casesByRef,
-		caseOrder:     caseOrder,
 		comparisons:   slices.Clone(saved.Comparisons),
 		agentAliases:  agentAliases,
 		suites:        suites,

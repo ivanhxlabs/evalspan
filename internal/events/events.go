@@ -437,7 +437,7 @@ func mergeDetails(have *json.RawMessage, later json.RawMessage) error {
 		return fmt.Errorf("invalid details: %w", err)
 	}
 	for k, v := range nextMap {
-		if prev, exists := baseMap[k]; exists {
+		if prev, exists := baseMap[k]; exists && (k == "deniedReads" || k == "contextFiles" || k == "history" || k == "historyFile") {
 			var a, b any
 			if err := strictjson.DecodeOpen(prev, &a); err != nil {
 				return fmt.Errorf("invalid details.%s: %w", k, err)
@@ -454,7 +454,7 @@ func mergeDetails(have *json.RawMessage, later json.RawMessage) error {
 				return fmt.Errorf("invalid details.%s: %w", k, err)
 			}
 			if !bytes.Equal(ab, bb) {
-				return fmt.Errorf("reports conflicting details.%s %s and %s", k, ab, bb)
+				return fmt.Errorf("reports conflicting details.%s", k)
 			}
 			continue
 		}

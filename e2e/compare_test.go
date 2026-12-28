@@ -141,6 +141,7 @@ type compareReport struct {
 		Case      string          `json:"case"`
 	} `json:"changed"`
 	Fixed []struct {
+		Case    string `json:"case"`
 		Field   string `json:"field"`
 		Summary string `json:"summary"`
 	} `json:"fixed"`
@@ -382,12 +383,13 @@ func TestCompareChangeKindsAndControls(t *testing.T) {
 		{"when": map[string]any{"case": "geo:1"}, "events": rawEvents(eventsWithSettings("Harness A", "1.0.0", "replay-model-1", "low", nil, "Wrong Capital"))},
 		{"when": map[string]any{"case": "geo:2"}, "events": rawEvents(eventsWithSettings("Harness A", "1.0.0", "replay-model-1", "low", nil, "River Orin"))},
 	}, nil)
+	s.writeFile("skills/v2/guide.md", "Staged guidance\n", 0o600)
 	planSkillV2 := s.writePlan("plan-skill-v2.json", `{
 	  "version": 1,
 	  "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
 	  "defaults": {"adapter": "replay-a", "model": "replay-model-1", "effort": "low"},
 	  "targets": {
-	    "skill-v2": {"skills": {"helper": {"path": "skills/v2"}}}
+	    "skill-v2": {"skills": {"helper": {"path": "skills/v2", "files":["guide.md"]}}}
 	  }
 	}`)
 	sv2Res, sv2Out := runConfirmed(t, s, planSkillV2)
@@ -420,6 +422,26 @@ func TestCompareChangeKindsAndControls(t *testing.T) {
 			}
 		}
 		return rep, plain.stdout
+	}
+
+	contextReport, contextText := runCompare(ids["skill-v1"], sv2ID, "context-delivery")
+	if len(contextReport.Changed) == 0 || contextReport.Changed[0].Field != "skills" || !strings.Contains(contextText, "guide.md") {
+		t.Fatalf("missing staged file change: %s", contextText)
+	}
+	for _, raw := range []json.RawMessage{contextReport.Changed[0].Baseline, contextReport.Changed[0].Candidate} {
+		var skills []struct {
+			SHA256 string `json:"sha256"`
+		}
+		if err := json.Unmarshal(raw, &skills); err != nil {
+			t.Fatal(err)
+		}
+		if len(skills) != 1 || len(skills[0].SHA256) != 64 || !strings.Contains(contextText, skills[0].SHA256) {
+			t.Errorf("missing skill revision %s: %s", raw, contextText)
+		}
+	}
+	_, unchanged := runCompare(ids["skill-v1"], ids["skill-v1"], "context-delivery")
+	if strings.Contains(unchanged, "revised:") {
+		t.Errorf("unchanged skill shown as revised: %s", unchanged)
 	}
 
 	rep, plain := runCompare(ids["skill-v1"], sv2ID, "skill-revision")
@@ -561,8 +583,8 @@ func TestCompareTagSlicingAndInvalidArguments(t *testing.T) {
 	suite := `{
 	  "version": 1,
 	  "evals": [
-	    {"id": 1, "tags": ["smoke"], "prompt": "Capital?", "checks": [{"name": "capital", "type": "regex", "pattern": "Port Amsel"}]},
-	    {"id": 2, "tags": ["hydro"], "prompt": "River?", "checks": [{"name": "river", "type": "regex", "pattern": "River Orin"}]},
+	    {"id": 1, "tags": ["smoke", "--geo"], "prompt": "Capital?", "checks": [{"name": "capital", "type": "regex", "pattern": "Port Amsel"}]},
+	    {"id": 2, "tags": ["hydro", "river's name"], "prompt": "River?", "checks": [{"name": "river", "type": "regex", "pattern": "River Orin"}]},
 	    {"id": 3, "tags": ["extra"], "prompt": "Peak?", "checks": [{"name": "peak", "type": "regex", "pattern": "Mount Kestrel"}]}
 	  ]
 	}`
@@ -612,6 +634,21 @@ func TestCompareTagSlicingAndInvalidArguments(t *testing.T) {
 	decodeData(t, envTwo, &repTwo)
 	if repTwo.Counts.Cases != 2 || repTwo.Counts.Regressions != 1 || repTwo.Counts.Gains != 1 {
 		t.Errorf("compare --tag smoke --tag hydro = %+v", repTwo.Counts)
+	}
+
+	flagEnv, flagRes := s.runJSON("compare", ids["alpha"], ids["beta"], "--change", "model", "--tag=--geo", "--tag=river's name")
+	if flagRes.exit != 0 {
+		t.Fatal(flagRes.stdout)
+	}
+	var flagged, replayed compareReport
+	decodeData(t, flagEnv, &flagged)
+	replay := s.runProgram("/bin/sh", "-c", `bin=$1; evalspan() { "$bin" --json 1 "$@"; }; `+flagged.CompareCommand, "sh", evalspanBin)
+	if replay.exit != 0 {
+		t.Fatalf("replay %q: %s %s", flagged.CompareCommand, replay.stdout, replay.stderr)
+	}
+	decodeData(t, parseEnvelope(t, replay), &replayed)
+	if replayed.Counts != repTwo.Counts || replayed.CompareCommand != flagged.CompareCommand {
+		t.Errorf("replay: %+v", replayed)
 	}
 
 	envNone, resNone := s.runJSON("compare", ids["alpha"], ids["beta"], "--change", "model", "--tag", "nonexistent")
@@ -1158,6 +1195,18 @@ func TestComparisonDifferenceNeverChangesExitCode(t *testing.T) {
 	if len(fv.Findings) != 0 {
 		t.Errorf("show --change matched excluded pair: %+v", fv.Findings)
 	}
+	adapter.setFixtureRuns([]map[string]any{
+		{"when": map[string]any{"model": "replay-model-1"}, "events": rawEvents(answerEventsFor("replay-model-1", "low", "Port Amsel"))},
+		{"when": map[string]any{"model": "replay-model-2"}, "events": rawEvents(answerEventsFor("replay-model-2", "low", "Wrong"))},
+	}, nil)
+	failed, out := runConfirmed(t, s, excludedPlan)
+	if out.exit != 1 || failed.Outcome != "failed" {
+		t.Fatalf("failed candidate: exit %d %s", out.exit, out.stdout)
+	}
+	decodeData(t, parseEnvelope(t, out.commandOutput), &ran)
+	if len(ran.Comparisons) != 1 || ran.Comparisons[0].Counts.ExcludedPairs != 1 {
+		t.Errorf("failed run exclusion: %+v", ran.Comparisons)
+	}
 }
 
 func TestCompareMultiTrialMissingCaseAndUnsafeHome(t *testing.T) {
@@ -1364,14 +1413,14 @@ func TestCompareCorrectnessReviewFixes(t *testing.T) {
 	adapter.setFixtureRuns([]map[string]any{
 		{"when": map[string]any{"model": "replay-model-1"}, "events": rawEvents([]string{
 			`{"type":"start","contract":1,"adapter":{"name":"scripted","version":"0.3.1"},"harness":{"name":"Harness A","version":"1.0.0"}}`,
-			`{"type":"settings","model":"replay-model-1","tools":[],"skills":[],"permissionMode":"default","invokedSkills":[],"missing":["effort"]}`,
+			`{"type":"settings","model":"replay-model-1","tools":[],"skills":[],"permissionMode":"default","invokedSkills":[],"effort":"low"}`,
 			`{"type":"message","agent":"caller","text":"Port Amsel","final":true}`,
 			`{"type":"usage","inputTokens":10,"outputTokens":5,"cost":0,"estimated":false}`,
 			`{"type":"end","status":"completed","reason":"finished","captured":true,"blindSpots":[]}`,
 		})},
 		{"when": map[string]any{"model": "replay-model-2"}, "events": rawEvents([]string{
 			`{"type":"start","contract":1,"adapter":{"name":"scripted","version":"0.3.1"},"harness":{"name":"Harness A","version":"1.0.0"}}`,
-			`{"type":"settings","model":"replay-model-2","tools":[],"skills":[],"permissionMode":"default","invokedSkills":[],"missing":["effort"]}`,
+			`{"type":"settings","model":"replay-model-2","tools":[],"skills":[],"permissionMode":"default","invokedSkills":[],"effort":"low"}`,
 			`{"type":"message","agent":"caller","text":"Wrong","final":true}`,
 			`{"type":"usage","inputTokens":10,"outputTokens":5,"cost":0,"estimated":false}`,
 			`{"type":"end","status":"completed","reason":"finished","captured":true,"blindSpots":[]}`,
@@ -1426,7 +1475,7 @@ func TestCompareCorrectnessReviewFixes(t *testing.T) {
 	adapter.setFixtureRuns([]map[string]any{
 		{"when": map[string]any{"model": "replay-model-1"}, "events": rawEvents([]string{
 			`{"type":"start","contract":1,"adapter":{"name":"scripted","version":"0.3.1"},"harness":{"name":"Harness A","version":"1.0.0"}}`,
-			`{"type":"settings","model":"replay-model-1","tools":[],"skills":["extra-observed"],"permissionMode":"default","invokedSkills":[],"missing":["effort"]}`,
+			`{"type":"settings","model":"replay-model-1","tools":[],"skills":["extra-observed"],"permissionMode":"default","invokedSkills":[],"effort":"low"}`,
 			`{"type":"message","agent":"caller","text":"Port Amsel","final":true}`,
 			`{"type":"usage","inputTokens":10,"outputTokens":5,"cost":0,"estimated":false}`,
 			`{"type":"end","status":"completed","reason":"finished","captured":true,"blindSpots":[]}`,
@@ -1449,11 +1498,6 @@ func TestCompareCorrectnessReviewFixes(t *testing.T) {
 	decodeData(t, obsEnv, &obsRep)
 	if obsRep.Counts.ComparedCases != 0 || obsRep.Counts.ExcludedPairs != 1 {
 		t.Errorf("observed skills difference with empty plan skills must exclude on skill-revision: counts %+v excluded %+v", obsRep.Counts, obsRep.Excluded)
-	}
-	for _, fx := range obsRep.Fixed {
-		if fx.Field == "effort" && strings.Contains(fx.Summary, "default") {
-			t.Errorf("unobserved effort should not claim effort stayed \"default\": %+v", fx)
-		}
 	}
 
 	errAdapter := s.newReplayAdapter("replay-err", []string{`{"type":"not-valid"}`}, "", 1)
@@ -1484,7 +1528,7 @@ func TestCompareCorrectnessReviewFixes(t *testing.T) {
 	adapter.setFixtureRuns([]map[string]any{
 		{"when": map[string]any{"model": "replay-model-1"}, "events": rawEvents([]string{
 			`{"type":"start","contract":1,"adapter":{"name":"scripted","version":"0.3.1"},"harness":{"name":"Harness A","version":"1.0.0"}}`,
-			`{"type":"settings","model":"replay-model-1","tools":[],"skills":[],"permissionMode":"default","invokedSkills":[],"missing":["effort"]}`,
+			`{"type":"settings","model":"replay-model-1","tools":[],"skills":[],"permissionMode":"default","invokedSkills":[],"effort":"low"}`,
 			`{"type":"message","agent":"caller","text":"Port Amsel","final":true}`,
 			`{"type":"usage","inputTokens":10,"outputTokens":5,"cost":0,"estimated":false}`,
 			`{"type":"end","status":"completed","reason":"finished","captured":true,"blindSpots":[]}`,

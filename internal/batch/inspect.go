@@ -633,6 +633,20 @@ func readChangedFile(attemptDir *home.Folder, rel string) ([]byte, error) {
 	return readEvidenceFile(dir, parts[len(parts)-1])
 }
 
+type gradeKey struct {
+	target, caseRef, check string
+	trial, attempt         int
+	hasAttempt             bool
+}
+
+func gradeKeyFor(target, caseRef string, trial int, attempt *int, check string) gradeKey {
+	key := gradeKey{target: target, caseRef: caseRef, check: check, trial: trial, hasAttempt: attempt != nil}
+	if attempt != nil {
+		key.attempt = *attempt
+	}
+	return key
+}
+
 func readGrades(folder *home.Folder, result Result) ([]GradeRecord, []byte, string, error) {
 	data, err := folder.ReadFile("grades.jsonl")
 	if errors.Is(err, os.ErrNotExist) {
@@ -644,16 +658,11 @@ func readGrades(folder *home.Folder, result Result) ([]GradeRecord, []byte, stri
 	if len(data) == 0 {
 		return []GradeRecord{}, data, "", nil
 	}
-	type gradeKey struct {
-		target, caseRef string
-		trial           int
-		check           string
-	}
-	attempts := make(map[gradeKey]*int)
+	attempts := make(map[gradeKey]bool)
 	for _, e := range result.Evaluations {
 		for _, t := range e.Trials {
 			for _, f := range t.Findings {
-				attempts[gradeKey{e.Target, t.Case, t.Trial, f.Check}] = t.Attempt
+				attempts[gradeKeyFor(e.Target, t.Case, t.Trial, t.Attempt, f.Check)] = true
 			}
 		}
 	}
@@ -679,8 +688,7 @@ func readGrades(folder *home.Folder, result Result) ([]GradeRecord, []byte, stri
 		if err := validateGradeRecord(rec); err != nil {
 			return nil, nil, "", fmt.Errorf("grades.jsonl line %d: %w", i+1, err)
 		}
-		attempt, ok := attempts[gradeKey{rec.Target, rec.Case, rec.Trial, rec.Check}]
-		if !ok || !equalPtr(rec.Attempt, attempt) {
+		if !attempts[gradeKeyFor(rec.Target, rec.Case, rec.Trial, rec.Attempt, rec.Check)] {
 			return nil, nil, "", fmt.Errorf("grades.jsonl line %d: no matching finding and attempt for target %q, case %q, trial %d, check %q", i+1, rec.Target, rec.Case, rec.Trial, rec.Check)
 		}
 		records = append(records, rec)

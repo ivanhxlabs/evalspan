@@ -850,6 +850,9 @@ func (r *Result) validate(id string, loadPlan func() (*savedPlan, error)) error 
 					if f.Type != savedCh.Type {
 						return fmt.Errorf("check %q type at trial %d does not match saved plan", f.Check, recorded)
 					}
+					if f.Category != savedCh.Category {
+						return fmt.Errorf("check %q category at trial %d does not match saved plan", f.Check, recorded)
+					}
 					if f.Arm != savedCh.Arm {
 						return fmt.Errorf("check %q arm %q at trial %d does not match saved plan %q", f.Check, f.Arm, recorded, savedCh.Arm)
 					}

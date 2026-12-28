@@ -13,6 +13,7 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/compat"
 	"github.com/ivanhxlabs/evalspan/internal/harness"
 	"github.com/ivanhxlabs/evalspan/internal/home"
+	"github.com/ivanhxlabs/evalspan/internal/shellarg"
 )
 
 var adapterCommands = map[string]func(commandContext) int{
@@ -398,7 +399,7 @@ func unsafeHome(u *home.UnsafeError) *Error {
 	e := invalid("home_writable_by_others", "%v", u)
 	const guidance = `Otherwise set %s to a folder only you can write.
 Someone may already have changed the registrations. Before running another adapter command, inspect adapters.json or restore it from a trusted source.`
-	e.NextAction = fmt.Sprintf("If it's yours, run: chmod go-w %s\n"+guidance, shellQuote(u.Path), home.EnvVar)
+	e.NextAction = fmt.Sprintf("If it's yours, run: chmod go-w %s\n"+guidance, shellarg.Quote(u.Path), home.EnvVar)
 	e.terminalAction = e.NextAction
 	if terminalText(u.Path) != u.Path {
 		e.terminalAction = fmt.Sprintf("If it's yours, remove group and other write permissions from the path shown above.\n"+guidance, home.EnvVar)
@@ -412,13 +413,6 @@ func registryError(err error) *Error {
 		return unsafeHome(unsafe)
 	}
 	return internal("registrations_unreadable", "%v", err)
-}
-
-func shellQuote(s string) string {
-	if s != "" && !strings.ContainsAny(s, " \t\n'\"\\$`*?[]{}()<>|&;#~!") {
-		return s
-	}
-	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
 func formatEntry(e adapterEntry) string {

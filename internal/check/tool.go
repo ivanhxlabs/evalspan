@@ -18,13 +18,12 @@ import (
 const ResultSucceeded = "succeeded"
 
 type ToolMatcher struct {
-	Tool       string `json:"tool"`
-	InputMatch string `json:"input_match,omitempty"`
-	Result     string `json:"result,omitempty"`
+	Tool       string  `json:"tool"`
+	InputMatch *string `json:"input_match,omitempty" nullable:"no"`
+	Result     string  `json:"result,omitempty"`
 
-	hasInputMatch bool
-	compiled      *regexp2.Regexp
-	preparation   time.Duration
+	compiled    *regexp2.Regexp
+	preparation time.Duration
 }
 
 func NewToolMatcher(tool string, inputMatch, result *string) (ToolMatcher, error) {
@@ -39,8 +38,7 @@ func NewToolMatcher(tool string, inputMatch, result *string) (ToolMatcher, error
 		m.Result = *result
 	}
 	if inputMatch != nil {
-		m.hasInputMatch = true
-		m.InputMatch = *inputMatch
+		m.InputMatch = inputMatch
 		start := time.Now()
 		re, err := compileJSRegex(*inputMatch, regexp2.ECMAScript)
 		if err != nil {
@@ -56,9 +54,9 @@ func (m ToolMatcher) describe() string {
 	var b strings.Builder
 	b.WriteString(m.Tool)
 	b.WriteString(" request")
-	if m.hasInputMatch {
+	if m.InputMatch != nil {
 		b.WriteString(" matching /")
-		b.WriteString(m.InputMatch)
+		b.WriteString(*m.InputMatch)
 		b.WriteString("/")
 	}
 	if m.Result == ResultSucceeded {
@@ -230,7 +228,7 @@ func (m ToolMatcher) evaluate(req events.Request, actor string, ev Evidence, dea
 		}
 	}
 	inputUncertain := ""
-	if m.hasInputMatch {
+	if m.InputMatch != nil {
 		if req.EquivalentInput == nil {
 			inputUncertain = missingInputReason(req)
 		} else {
@@ -385,7 +383,7 @@ func (t ToolUsed) Decide(ev Evidence) Decision {
 		return *d
 	}
 	deadline := time.Now().Add(regexTotalTime - t.preparation)
-	if t.hasInputMatch && time.Until(deadline) <= 0 {
+	if t.InputMatch != nil && time.Until(deadline) <= 0 {
 		return Decision{Outcome: GraderError, Seen: fmt.Sprintf("0 matching %s(s) before error", t.describe()), Reason: fmt.Sprintf("the pattern took longer than %s in total", regexTotalTime)}
 	}
 	seenReasons := make(map[string]bool)
@@ -568,7 +566,7 @@ func (t ToolOrder) Decide(ev Evidence) Decision {
 		}
 	}
 	deadline := time.Now().Add(regexTotalTime - t.Before.preparation - t.After.preparation)
-	if (t.Before.hasInputMatch || t.After.hasInputMatch) && time.Until(deadline) <= 0 {
+	if (t.Before.InputMatch != nil || t.After.InputMatch != nil) && time.Until(deadline) <= 0 {
 		return Decision{Outcome: GraderError, Seen: "tool_order errored before matching", Reason: fmt.Sprintf("the pattern took longer than %s in total", regexTotalTime)}
 	}
 	firstBefore, firstBeforeUncertain, err := findFirstMatch(t.Before, t.Actor, ev, deadline, t.Before.Result == ResultSucceeded)
