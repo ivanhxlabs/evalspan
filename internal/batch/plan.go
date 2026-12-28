@@ -288,6 +288,9 @@ func readSavedPlan(folder *home.Folder) (*savedPlan, error) {
 			if ch.Arm != "" && !check.ValidArm(ch.Arm) {
 				return nil, fmt.Errorf("saved plan case %q check %q has invalid arm %q", ref, ch.Name, ch.Arm)
 			}
+			if ch.Type == "tool_used" && (ch.Min == nil || *ch.Min < 0 || ch.Max != nil && *ch.Max < *ch.Min) {
+				return nil, fmt.Errorf("saved plan case %q check %q has missing or invalid tool bounds", ref, ch.Name)
+			}
 			if err := validateSavedCheckActor(ref, ch, saved.Targets, targetAgents); err != nil {
 				return nil, err
 			}

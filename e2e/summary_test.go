@@ -868,7 +868,11 @@ func TestModelNotReportedCountsWhileWrongModelIsSetAside(t *testing.T) {
 
 func savedResultWriter(t *testing.T, folder string) func(func(map[string]any)) {
 	t.Helper()
-	saved := filepath.Join(folder, "result.json")
+	return savedDocumentWriter(t, filepath.Join(folder, "result.json"))
+}
+
+func savedDocumentWriter(t *testing.T, saved string) func(func(map[string]any)) {
+	t.Helper()
 	original, err := os.ReadFile(saved)
 	if err != nil {
 		t.Fatal(err)

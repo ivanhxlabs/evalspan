@@ -854,25 +854,32 @@ func (r sourceReader) discoverPluginSkills(realDir string, rootInfo os.FileInfo,
 	return out, nil
 }
 
-func (r sourceReader) readPluginAgent(resolved, filename string) (string, error) {
-	data, _, err := r.readRegular(resolved)
+func (r sourceReader) readPluginAgent(resolved, filename string) (string, os.FileInfo, error) {
+	entry, err := os.Lstat(resolved)
 	if err != nil {
-		return "", err
+		return "", nil, err
+	}
+	if !entry.Mode().IsRegular() {
+		return "", nil, errors.New("agent definition must be a regular file")
+	}
+	data, info, err := r.readRegular(resolved)
+	if err != nil {
+		return "", nil, err
 	}
 	name, err := extractFrontmatterName(data)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if name == "" {
 		name = strings.TrimSuffix(filename, ".md")
 		if !utf8.ValidString(name) {
-			return "", fmt.Errorf("agent name %q is not valid UTF-8", name)
+			return "", nil, fmt.Errorf("agent name %q is not valid UTF-8", name)
 		}
 		if strings.TrimSpace(name) == "" {
-			return "", errors.New("agent has a blank name")
+			return "", nil, errors.New("agent has a blank name")
 		}
 	}
-	return name, nil
+	return name, info, nil
 }
 
 func (r sourceReader) discoverPluginAgents(realDir string, manifest pluginManifest) ([]PluginAgent, error) {
@@ -906,14 +913,7 @@ func (r sourceReader) discoverPluginAgents(realDir string, manifest pluginManife
 			if err != nil {
 				return nil, fmt.Errorf(`.claude-plugin/plugin.json: "agents" %q: %w`, raw, err)
 			}
-			info, err := os.Lstat(resolved)
-			if err != nil {
-				return nil, fmt.Errorf(`.claude-plugin/plugin.json: "agents" %q: %w`, raw, err)
-			}
-			if !info.Mode().IsRegular() {
-				return nil, fmt.Errorf(`.claude-plugin/plugin.json: "agents" %q must be a regular file`, raw)
-			}
-			name, err := r.readPluginAgent(resolved, path.Base(cleanRel))
+			name, info, err := r.readPluginAgent(resolved, path.Base(cleanRel))
 			if err != nil {
 				return nil, fmt.Errorf(`.claude-plugin/plugin.json: "agents" %q: %w`, raw, err)
 			}
@@ -948,14 +948,7 @@ func (r sourceReader) discoverPluginAgents(realDir string, manifest pluginManife
 		if err != nil {
 			return err
 		}
-		info, err := os.Lstat(resolved)
-		if err != nil {
-			return fmt.Errorf("%s: %w", filepath.ToSlash(rel), err)
-		}
-		if !info.Mode().IsRegular() {
-			return nil
-		}
-		name, err := r.readPluginAgent(resolved, d.Name())
+		name, info, err := r.readPluginAgent(resolved, d.Name())
 		if err != nil {
 			return fmt.Errorf("%s: %w", filepath.ToSlash(rel), err)
 		}

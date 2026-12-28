@@ -2,10 +2,12 @@ package e2e
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -143,8 +145,23 @@ func TestPlanAgentsDefinitionAllowPinAndRecheck(t *testing.T) {
 	if ran := s.runAnswering("y\n", "--json", "1", "run", replacedPlan); ran.exit != 0 {
 		t.Fatalf("empty target agents run: exit %d\n%s%s", ran.exit, ran.stdout, ran.stderr)
 	}
+	if plain := s.run("preview", replacedPlan); !strings.Contains(plain.stdout, "Tools granted: none") {
+		t.Errorf("empty agent override: %s", plain.stdout)
+	}
 	if got := readRecordedAgents(t, recordedPath); len(got) != 0 {
 		t.Fatalf("target agents:{} should replace defaults, got %+v", got)
+	}
+
+	shellPlan := s.writePlan("shell.json", agentPlan("evals/geo.json", "replay", `{"verifier":{"definition":"agents/verifier.md","allow":["Read","Bash"]}}`))
+	preview := s.run("preview", shellPlan)
+	refused := s.runAnswering("n\n", "--json", "1", "run", shellPlan)
+	if preview.exit != 0 || refused.exit != 5 || replay.runs() != 2 {
+		t.Fatalf("preview %d, refused %d, runs %d", preview.exit, refused.exit, replay.runs())
+	}
+	for _, text := range []string{preview.stdout, refused.terminal} {
+		if !strings.Contains(text, "Tools granted: unverified by EvalSpan; agent tools requested for verifier: Read, Bash") || strings.Contains(text, "Tools granted: none") {
+			t.Errorf("missing or contradictory agent permissions: %s", text)
+		}
 	}
 
 	wrongChar := "0"
@@ -202,6 +219,31 @@ func TestPlanAgentsDefinitionAllowPinAndRecheck(t *testing.T) {
 			env, res := s.runJSON("preview", bp)
 			expectError(t, env, res, 2, tc.code)
 		})
+	}
+}
+
+func TestInputsCannotAliasSkillOrAgentFiles(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	replay := s.newReplayAdapter("replay", answerEvents("ok"), "", 0)
+	replay.register("replay")
+	skill := s.writeFile("skills/alpha/SKILL.md", "Review.\n", 0o600)
+	agent := s.writeFile("agents/verifier.md", "Review.\n", 0o600)
+	input := s.writeFile("evals/input.md", "Review.\n", 0o600)
+	s.writeSuite("evals/test.json", `{"version":1,"evals":[{"id":1,"prompt":"Review.","files":["input.md"],"checks":[{"name":"answer","type":"regex","pattern":"ok"}]}]}`)
+	planPath := s.writePlan("plan.json", `{"version":1,"suites":{"s":{"format":"evalspan","file":"evals/test.json"}},
+		"targets":{"main":{"adapter":"replay","model":"replay-model-1","skills":{"alpha":{"path":"skills/alpha","files":[]}},
+		"agents":{"verifier":{"definition":"agents/verifier.md","allow":["Read"]}}}}}`)
+	mustPreview(t, s, planPath)
+	for _, source := range []string{skill, agent} {
+		if err := os.Remove(input); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Link(source, input); err != nil {
+			t.Fatal(err)
+		}
+		env, out := s.runJSON("preview", planPath)
+		expectError(t, env, out, 2, "plan_invalid")
 	}
 }
 
@@ -273,6 +315,11 @@ func TestPluginEvalsAgentLiftsBlock(t *testing.T) {
 	if replay.runs() != 1 {
 		t.Fatalf("blocked target launched adapter")
 	}
+	if err := syscall.Mkfifo(filepath.Join(s.dir, "plugin/agents/pipe.md"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env, out := s.runJSON("preview", planPath)
+	expectError(t, env, out, 2, "case_invalid")
 }
 
 func TestActorValidationAndFileCheckRejection(t *testing.T) {
@@ -990,46 +1037,17 @@ func TestShowRejectsTamperedActorRecords(t *testing.T) {
 	if res.exit != 1 {
 		t.Fatalf("run: exit %d, want 1\n%s", res.exit, res.stdout)
 	}
-	batchDir := r.Folder
-	origResult, err := os.ReadFile(filepath.Join(batchDir, "result.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	origPlan, err := os.ReadFile(filepath.Join(batchDir, "plan.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	restore := func() {
-		if err := os.WriteFile(filepath.Join(batchDir, "result.json"), origResult, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(batchDir, "plan.json"), origPlan, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	if shown := s.showResult(r.Batch); shown.Outcome != "failed" {
+	if shown := s.showResult(r.Batch); shown.Outcome != "failed" || findingByName(t, shown.onlyTrial(t), "verifier-read").Outcome != "passed" {
 		t.Fatalf("control show = %+v", shown)
 	}
 
+	writeResult := savedResultWriter(t, r.Folder)
 	tamperResult := func(name string, mutate func(map[string]any)) {
-		t.Helper()
-		defer restore()
-		var doc map[string]any
-		if err := json.Unmarshal(origResult, &doc); err != nil {
-			t.Fatal(err)
-		}
-		mutate(doc)
-		data, err := json.MarshalIndent(doc, "", "  ")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(batchDir, "result.json"), data, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		env, out := s.runJSON("show", r.Batch)
-		expectError(t, env, out, 6, "batch_unreadable")
-		_ = name
+		t.Run(name, func(t *testing.T) {
+			writeResult(mutate)
+			env, out := s.runJSON("show", r.Batch)
+			expectError(t, env, out, 6, "batch_unreadable")
+		})
 	}
 
 	tamperResult("empty matched request object", func(doc map[string]any) {
@@ -1037,6 +1055,12 @@ func TestShowRejectsTamperedActorRecords(t *testing.T) {
 		findings := trial["findings"].([]any)
 		f0 := findings[0].(map[string]any)
 		f0["requests"] = []any{map[string]any{}}
+	})
+	tamperResult("empty request list with a positive count", func(doc map[string]any) {
+		trialOf(doc)["findings"].([]any)[0].(map[string]any)["requests"] = []any{}
+	})
+	tamperResult("missing request list with a positive count", func(doc map[string]any) {
+		delete(trialOf(doc)["findings"].([]any)[0].(map[string]any), "requests")
 	})
 	tamperResult("blank refusal agent", func(doc map[string]any) {
 		trial := trialOf(doc)
@@ -1060,41 +1084,26 @@ func TestShowRejectsTamperedActorRecords(t *testing.T) {
 		trial["refusals"] = []any{}
 		delete(trial["events"].(map[string]any), "refusal")
 	})
-	tamperResult("delegated bounded tool_used passed without agent events", func(doc map[string]any) {
-		trial := trialOf(doc)
-		delete(trial["events"].(map[string]any), "agent")
-		trial["refusals"] = []any{}
-		delete(trial["events"].(map[string]any), "refusal")
-		findings := trial["findings"].([]any)
-		f0 := findings[0].(map[string]any)
-		f0["outcome"] = "inconclusive"
-		delete(f0, "matches")
-		delete(f0, "requests")
-		f1 := findings[1].(map[string]any)
-		f1["outcome"] = "passed"
-		f1["matches"] = 0
-		delete(f1, "requests")
+	tamperResult("caller request on passing verifier check", func(doc map[string]any) {
+		finding := trialOf(doc)["findings"].([]any)[0].(map[string]any)
+		req := finding["requests"].([]any)[0].(map[string]any)
+		req["agent"], req["actor"] = "caller", "caller"
 	})
 
+	writeResult(func(map[string]any) {})
+	s.showResult(r.Batch)
+	writePlan := savedDocumentWriter(t, filepath.Join(r.Folder, "plan.json"))
 	tamperPlan := func(mutate func(map[string]any)) {
 		t.Helper()
-		defer restore()
-		var doc map[string]any
-		if err := json.Unmarshal(origPlan, &doc); err != nil {
-			t.Fatal(err)
-		}
-		mutate(doc)
-		data, err := json.MarshalIndent(doc, "", "  ")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(batchDir, "plan.json"), data, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		writePlan(mutate)
 		env, out := s.runJSON("show", r.Batch)
 		expectError(t, env, out, 6, "batch_unreadable")
 	}
 
+	tamperPlan(func(doc map[string]any) {
+		checks := doc["cases"].([]any)[0].(map[string]any)["checks"].([]any)
+		delete(checks[0].(map[string]any), "min")
+	})
 	tamperPlan(func(doc map[string]any) {
 		cases := doc["cases"].([]any)
 		checks := cases[0].(map[string]any)["checks"].([]any)
@@ -1104,6 +1113,52 @@ func TestShowRejectsTamperedActorRecords(t *testing.T) {
 		targets := doc["targets"].([]any)
 		targets[0].(map[string]any)["agents"] = []any{}
 	})
+}
+
+func TestShowDelegatedPassRequiresAgentUnlessExplicitlyUnbounded(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	s.writeFile("agents/verifier.md", "Verify.\n", 0o600)
+	evs := []string{evStart, evSettings,
+		`{"type":"request","id":"s","agent":"caller","tool":"agent","input":{},"equivalent":{"tool":"Agent","input":{}}}`,
+		`{"type":"agent","id":"v","name":"verifier","createdBy":"s"}`, evAnswer, evEnd}
+	s.newCheckedAdapter("replay", fullCapabilitiesDescribe(""), nil, map[string]any{"events": rawEvents(evs), "harnessOutput": "ok\n", "exit": 0})
+	for _, tc := range []struct{ name, bounds string }{
+		{"bounded", `"min":0,"max":0`}, {"unbounded", `"min":0`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			suite := s.writeSuite("evals/limits.json", `{"version":1,"evals":[{"id":1,"prompt":"Verify.","checks":[{"name":"bash","type":"tool_used","actor":"verifier","tool":"Bash",`+tc.bounds+`}]}]}`)
+			planPath := s.writePlan("plan.json", agentPlan(suite, "replay", `{"verifier":{"definition":"agents/verifier.md","allow":["Read"]}}`))
+			r, res := runConfirmed(t, s, planPath)
+			if res.exit != 0 || s.showResult(r.Batch).Outcome != "passed" {
+				t.Fatalf("control: exit %d: %s", res.exit, res.stdout)
+			}
+			savedResultWriter(t, r.Folder)(func(doc map[string]any) {
+				delete(trialOf(doc)["events"].(map[string]any), "agent")
+			})
+			if tc.name == "bounded" {
+				env, out := s.runJSON("show", r.Batch)
+				expectError(t, env, out, 6, "batch_unreadable")
+				return
+			}
+			if shown := s.showResult(r.Batch); shown.Outcome != "passed" {
+				t.Fatalf("explicit zero: %+v", shown)
+			}
+			writePlan := savedDocumentWriter(t, filepath.Join(r.Folder, "plan.json"))
+			for _, missing := range []bool{false, true} {
+				writePlan(func(doc map[string]any) {
+					ch := doc["cases"].([]any)[0].(map[string]any)["checks"].([]any)[0].(map[string]any)
+					if missing {
+						delete(ch, "min")
+					} else {
+						ch["min"] = 1
+					}
+				})
+				env, out := s.runJSON("show", r.Batch)
+				expectError(t, env, out, 6, "batch_unreadable")
+			}
+		})
+	}
 }
 
 func TestAgentNameCompatibilityAndReservedCallerName(t *testing.T) {
@@ -1271,6 +1326,48 @@ func TestDelegatedMessageViolationsSurviveAmbiguityAndCutOffGuard(t *testing.T) 
 	fixture := map[string]any{"harnessOutput": "ok\n", "exit": 0}
 	a := s.newCheckedAdapter("replay", fullCapabilitiesDescribe(""), nil, fixture)
 
+	t.Run("no copy before cutoff is not proof of absence", func(t *testing.T) {
+		for _, complete := range []bool{false, true} {
+			evs := []string{evStart, evSettings}
+			if complete {
+				evs = append(evs, evEnd)
+			}
+			fixture["events"] = rawEvents(evs)
+			s.writeCheckedFixture(a, fullCapabilitiesDescribe(""), passingCompatRuns(), nil, fixture)
+			r, res := runConfirmed(t, s, planPath)
+			got := findingByName(t, r.onlyTrial(t), "no-secret")
+			if res.exit != 3 || got.Outcome != "inconclusive" || strings.Contains(got.Seen, "never ran") != complete || strings.Contains(got.Reason, "without an end event") == complete {
+				t.Errorf("complete %t: exit %d, %+v", complete, res.exit, got)
+			}
+		}
+	})
+
+	t.Run("repeated and conflicting finals", func(t *testing.T) {
+		for _, distinct := range []bool{false, true} {
+			evs := []string{evStart, evSettings,
+				`{"type":"request","id":"s","agent":"caller","tool":"agent","input":{},"equivalent":{"tool":"Agent","input":{}}}`,
+				`{"type":"agent","id":"v","name":"verifier","createdBy":"s"}`}
+			for i := range 2000 {
+				n := 0
+				if distinct {
+					n = i
+				}
+				evs = append(evs, fmt.Sprintf(`{"type":"message","agent":"v","text":"SECRET %d","final":true}`, n))
+			}
+			fixture["events"] = rawEvents(append(evs, evEnd))
+			s.writeCheckedFixture(a, fullCapabilitiesDescribe(""), passingCompatRuns(), nil, fixture)
+			r, res := runConfirmed(t, s, planPath)
+			tr := r.onlyTrial(t)
+			want, exit := "passed", 1
+			if distinct {
+				want, exit = "inconclusive", 4
+			}
+			if res.exit != exit || findingByName(t, tr, "has-secret").Outcome != want || findingByName(t, tr, "no-secret").Outcome != "failed" {
+				t.Fatalf("distinct %t: exit %d, %+v", distinct, res.exit, tr.Findings)
+			}
+		}
+	})
+
 	t.Run("later missing-final message does not erase already-seen violation", func(t *testing.T) {
 		evs := []string{
 			evStart,
@@ -1357,6 +1454,113 @@ func TestDelegatedMessageViolationsSurviveAmbiguityAndCutOffGuard(t *testing.T) 
 	})
 }
 
+func TestActorOrderRetainsKnownEndpoints(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	s.writeFile("agents/verifier.md", "Verify.\n", 0o600)
+	suite := s.writeSuite("evals/order.json", `{"version":1,"evals":[{"id":1,"prompt":"Verify.","checks":[
+		{"name":"order","type":"tool_order","actor":"verifier","before":"Read","after":"Grep"}
+	]}]}`)
+	planPath := s.writePlan("plan.json", agentPlan(suite, "replay", `{"verifier":{"definition":"agents/verifier.md","allow":["Read","Grep"]}}`))
+	fixture := map[string]any{"harnessOutput": "ok\n", "exit": 0}
+	a := s.newCheckedAdapter("replay", fullCapabilitiesDescribe(""), nil, fixture)
+	const read = `{"type":"request","id":"r","agent":"v","tool":"read","input":{},"equivalent":{"tool":"Read","input":{}}}`
+	const grep = `{"type":"request","id":"g","agent":"v","tool":"grep","input":{},"equivalent":{"tool":"Grep","input":{}}}`
+	unknown := func(req string) string { return strings.Replace(req, `"agent":"v"`, `"missing":["agent"]`, 1) }
+	for _, tc := range []struct {
+		requests []string
+		exit     int
+		outcome  string
+		ids      []string
+	}{
+		{[]string{read, grep}, 0, "passed", []string{"r", "g"}},
+		{[]string{read}, 1, "failed", []string{"r"}},
+		{[]string{grep}, 1, "failed", []string{"g"}},
+		{[]string{unknown(read), grep}, 3, "inconclusive", []string{"g"}},
+		{[]string{read, unknown(grep)}, 3, "inconclusive", []string{"r"}},
+	} {
+		evs := []string{evStart, evSettings,
+			`{"type":"request","id":"s","agent":"caller","tool":"agent","input":{},"equivalent":{"tool":"Agent","input":{}}}`,
+			`{"type":"agent","id":"v","name":"verifier","createdBy":"s"}`}
+		evs = append(evs, tc.requests...)
+		fixture["events"] = rawEvents(append(evs, evEnd))
+		s.writeCheckedFixture(a, fullCapabilitiesDescribe(""), passingCompatRuns(), nil, fixture)
+		r, res := runConfirmed(t, s, planPath)
+		got := findingByName(t, s.showResult(r.Batch).onlyTrial(t), "order")
+		if res.exit != tc.exit || got.Outcome != tc.outcome || len(got.Requests) != len(tc.ids) {
+			t.Fatalf("%v: exit %d, %+v", tc.requests, res.exit, got)
+		}
+		for i, req := range got.Requests {
+			if req.Request == nil || *req.Request != tc.ids[i] || req.Agent == nil || *req.Agent != "v" || req.Actor == nil || *req.Actor != "verifier" || !strings.Contains(got.Seen, tc.ids[i]+" by v") {
+				t.Errorf("%v: missing attribution: %+v", tc.requests, got)
+			}
+		}
+	}
+}
+
+func TestActorCreationAndCopyEvidence(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	s.writeFile("agents/verifier.md", "Verify.\n", 0o600)
+	suite := s.writeSuite("evals/creation.json", `{"version":1,"evals":[{"id":1,"prompt":"Verify.","checks":[
+		{"name":"read","type":"tool_used","actor":"verifier","tool":"Read"},
+		{"name":"answer","type":"regex","actor":"verifier","pattern":"clean"},
+		{"name":"absence","type":"regex","actor":"verifier","pattern":"SECRET","match":"not_contains"},
+		{"name":"caller-read","type":"tool_used","actor":"caller","tool":"Read"},
+		{"name":"caller-answer","type":"regex","actor":"caller","pattern":"Port"}
+	]}]}`)
+	planPath := s.writePlan("plan.json", agentPlan(suite, "replay", `{"verifier":{"definition":"agents/verifier.md","allow":["Read"]}}`))
+	fixture := map[string]any{"harnessOutput": "ok\n", "exit": 0}
+	a := s.newCheckedAdapter("replay", fullCapabilitiesDescribe(""), nil, fixture)
+	const (
+		spawn     = `{"type":"request","id":"s","agent":"caller","tool":"agent","input":{},"equivalent":{"tool":"Agent","input":{}}}`
+		copyEvent = `{"type":"agent","id":"v","name":"verifier","createdBy":"s"}`
+		read      = `{"type":"request","id":"r","agent":"v","tool":"read","input":{},"equivalent":{"tool":"Read","input":{}}}`
+		answer    = `{"type":"message","agent":"v","text":"clean","final":true}`
+		unknown   = `{"type":"agent","id":"v2","name":"verifier","missing":["createdBy"]}`
+		padded    = `{"type":"request","id":" s ","agent":"caller","tool":"agent","input":{},"equivalent":{"tool":"Agent","input":{}}}`
+		refused   = `{"type":"refusal","request":" s "}`
+	)
+	for _, tc := range []struct {
+		name                  string
+		body                  []string
+		exit                  int
+		read, answer, absence string
+	}{
+		{"linked", []string{spawn, padded, refused, copyEvent, read, answer}, 0, "passed", "passed", "passed"},
+		{"before spawn", []string{read, answer, spawn, copyEvent}, 3, "inconclusive", "inconclusive", "inconclusive"},
+		{"padded name", []string{spawn, `{"type":"agent","id":"v","name":" verifier ","createdBy":"s"}`, read, answer}, 3, "inconclusive", "inconclusive", "inconclusive"},
+		{"refused exact link", []string{spawn, padded, refused, `{"type":"agent","id":"v","name":"verifier","createdBy":" s "}`, read, answer}, 3, "inconclusive", "inconclusive", "inconclusive"},
+		{"unverified second copy", []string{spawn, copyEvent, read, answer, unknown}, 3, "passed", "passed", "inconclusive"},
+		{"observed violation", []string{spawn, copyEvent, read, `{"type":"message","agent":"v","text":"clean SECRET","final":true}`, unknown}, 1, "passed", "passed", "failed"},
+		{"caller collision", []string{spawn, copyEvent, read, answer, `{"type":"agent","id":"caller","name":"verifier","createdBy":"s"}`}, 3, "inconclusive", "inconclusive", "inconclusive"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			evs := append([]string{evStart, evSettings}, tc.body...)
+			evs = append(evs, `{"type":"request","id":"c","agent":"caller","tool":"read","input":{},"equivalent":{"tool":"Read","input":{}}}`, evAnswer, evEnd)
+			fixture["events"] = rawEvents(evs)
+			s.writeCheckedFixture(a, fullCapabilitiesDescribe(""), passingCompatRuns(), nil, fixture)
+			r, res := runConfirmed(t, s, planPath)
+			tr := r.onlyTrial(t)
+			if res.exit != tc.exit {
+				t.Errorf("exit %d, want %d: %+v", res.exit, tc.exit, tr.Findings)
+			}
+			caller := "passed"
+			if tc.name == "caller collision" {
+				caller = "inconclusive"
+				if tr.Status != "adapter error" {
+					t.Errorf("status = %q, want adapter error", tr.Status)
+				}
+			}
+			for name, want := range map[string]string{"read": tc.read, "answer": tc.answer, "absence": tc.absence, "caller-read": caller, "caller-answer": caller} {
+				if got := findingByName(t, tr, name); got.Outcome != want {
+					t.Errorf("%s: %+v, want %s", name, got, want)
+				}
+			}
+		})
+	}
+}
+
 func TestRefusedOrFailedAgentSpawnCannotVerifyCopy(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t)
@@ -1439,13 +1643,22 @@ func TestAgentFilterMixedCallerFrontmatterAndDuplicatePluginAgents(t *testing.T)
 }`)
 
 	env, res := s.runJSON("preview", planPath, "--agent", "caller", "--agent", "verifier")
-	if res.exit != 0 || !env.OK {
-		t.Fatalf("--agent caller --agent verifier: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
-	}
+	expectError(t, env, res, 2, "plan_invalid")
 	var p agentFilterPreview
-	decodeData(t, env, &p)
-	if len(p.Targets) != 1 || p.Targets[0].Name != "with-agent" || len(p.Cases) != 2 {
-		t.Fatalf("mixed filter = %+v", p)
+	for _, args := range [][]string{{"--agent", "caller"}, {"--agent", "caller", "--agent", "verifier"}} {
+		env, res = s.runJSON(append([]string{"preview", planPath, "--case", "s:1"}, args...)...)
+		if res.exit != 0 || !env.OK {
+			t.Fatalf("%v: exit %d\n%s%s", args, res.exit, res.stdout, res.stderr)
+		}
+		p = agentFilterPreview{}
+		decodeData(t, env, &p)
+		if len(p.Targets) != 2 || len(p.Cases) != 1 || p.Cases[0].Case != "s:1" || p.Launches.Trials != 2 {
+			t.Fatalf("%v: %+v", args, p)
+		}
+	}
+	ran := s.runAnswering("y\n", "--json", "1", "run", planPath, "--case", "s:1", "--agent", "verifier", "--agent", "caller")
+	if ran.exit != 3 || replay.runs() != 2 {
+		t.Fatalf("union run exit %d, launches %d: %s", ran.exit, replay.runs(), ran.stdout)
 	}
 
 	env, res = s.runJSON("preview", planPath, "--agent", "custom-verifier")

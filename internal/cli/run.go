@@ -272,7 +272,9 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 				})
 			}
 		}
+		var agentGrants []string
 		for _, ag := range t.Agents {
+			agentGrants = append(agentGrants, fmt.Sprintf("%s: %s", ag.Name, orNone(ag.Allow)))
 			target.Agents = append(target.Agents, previewAgent{
 				Name:            ag.Name,
 				FrontmatterName: ag.FrontmatterName,
@@ -345,6 +347,9 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 			} else if spec.Shell != nil {
 				target.ToolsGranted = spec.Shell.Grant
 			}
+			if len(agentGrants) > 0 {
+				target.ToolsGranted = strings.TrimSpace(target.ToolsGranted + " (agent tools blocked; requested for " + strings.Join(agentGrants, "; ") + ")")
+			}
 			target.Warning = spec.Warning
 			if spec.Shell != nil {
 				target.Warning = strings.TrimSpace(spec.Shell.Warning + " " + spec.Warning)
@@ -372,6 +377,9 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 			e.Details = map[string]any{"target": t.Name, "adapter": t.Adapter}
 			e.NextAction = "A plan can name an adapter but never register one. Register it yourself with: evalspan adapter register " + shellQuote(t.Adapter) + " PROGRAM [ARG...]"
 			return nil, e
+		}
+		if len(agentGrants) > 0 {
+			target.ToolsGranted = "unverified by EvalSpan; agent tools requested for " + strings.Join(agentGrants, "; ")
 		}
 		prep.regs[t.Name] = reg
 		target.Program = strings.Join(append([]string{reg.Program}, quoteAll(reg.Args)...), " ")
@@ -1003,7 +1011,7 @@ func formatPreview(p previewData) string {
 	} else {
 		var grantSummaries []string
 		for _, grant := range grantDescriptions {
-			grantSummaries = append(grantSummaries, fmt.Sprintf("%s (targets: %s)", grant, strings.Join(shellTargets[grant], ", ")))
+			grantSummaries = append(grantSummaries, fmt.Sprintf("%s (targets: %s)", terminalText(grant), strings.Join(shellTargets[grant], ", ")))
 		}
 		fmt.Fprintf(&b, "Tools granted: %s\n", strings.Join(grantSummaries, "; "))
 	}

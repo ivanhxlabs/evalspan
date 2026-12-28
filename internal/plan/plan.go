@@ -252,20 +252,13 @@ func (p *Plan) Select(cases, targets, skills, agents []string) error {
 			p.Cases = nil
 			p.Targets = nil
 		} else {
-			var namedAgents []string
-			for _, a := range agents {
-				if a != events.Caller {
-					namedAgents = append(namedAgents, a)
-				}
-			}
-			if hasTargetAgents && (len(namedAgents) > 0 || !hasCaseAgents) {
-				matchAgainst := agents
-				if len(namedAgents) > 0 {
-					matchAgainst = namedAgents
-				}
+			callerSelected := slices.Contains(agents, events.Caller) && slices.ContainsFunc(p.Cases, func(c Case) bool {
+				return caseMatchesAgent(c, nil, []string{events.Caller})
+			})
+			if hasTargetAgents && !callerSelected {
 				var selected []Target
 				for _, t := range p.Targets {
-					if targetMatchesAgent(t, matchAgainst) {
+					if targetMatchesAgent(t, agents) {
 						selected = append(selected, t)
 					}
 				}
@@ -709,10 +702,17 @@ func Read(path string, getenv func(string) string) (*Plan, error) {
 		recordSkillPath(t.Skills)
 		recordAgentPath(t.Agents)
 	}
-	if err := checkSkillInputs(p.Cases, p.allSkillPaths); err != nil {
+	if len(p.allSkillPaths) == 0 && len(p.allAgentPaths) == 0 {
+		return p, nil
+	}
+	inputs := indexInputs(p.Cases)
+	if len(inputs) == 0 {
+		return p, nil
+	}
+	if err := inputs.checkSkillInputs(p.allSkillPaths); err != nil {
 		return fail("%v", err)
 	}
-	if err := checkAgentInputs(p.Cases, p.allAgentPaths); err != nil {
+	if err := inputs.checkAgentInputs(p.allAgentPaths); err != nil {
 		return fail("%v", err)
 	}
 	return p, nil

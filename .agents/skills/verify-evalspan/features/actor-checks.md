@@ -81,7 +81,7 @@ Preconditions:
   - `verify.sh answer "$RUN" run-filtered $'y\n' -- --json 1 run plan.json --agent verifier --target only-verifier` launches the adapter exactly once (verified from the launch log).
 
 - **9. Plugin-evals agent lifts the plugin block (`plugin-agent-unblock`).**
-  - Stage a `plugin-evals` case naming `../plugin` containing `plugin/agents/verifier.md` and `plugin/agents/reviewer.md`, plus an unrelated copy `other/verifier.md`.
+  - Set `runs: 1` in `case.yaml` and name `../plugin` containing `plugin/agents/verifier.md` and `plugin/agents/reviewer.md`, plus an unrelated copy `other/verifier.md`.
   - Preview a plan with target `unblocked` (`agents.v.definition: "plugin/agents/verifier.md"`, `turnLimit: "use-time-limit"`) and target `copy-blocked` (`agents.v.definition: "other/verifier.md"`, `turnLimit: "use-time-limit"`): expect only `copy-blocked` in `blockers` (`field: "plugins"`), while `unblocked` lists `includedAgents: ["verifier"]`, `leftOutAgents: ["reviewer"]`, `loaded: false`.
   - Run `--target unblocked`: exits 0 and launches once. Run `--target copy-blocked`: exits 5 (`case_blocked`) with zero adapter launches.
 

@@ -27,6 +27,7 @@ type agentRecord struct {
 	id        string
 	name      string
 	createdBy string
+	createdAt int
 	verified  bool
 	reason    string
 }
@@ -53,10 +54,10 @@ func IndexAgents(agents []events.Agent, requests []events.Request, results Resul
 	for _, ag := range agents {
 		name := ""
 		if ag.Name != nil {
-			name = strings.TrimSpace(*ag.Name)
+			name = *ag.Name
 		}
 		if ag.ID == nil || strings.TrimSpace(*ag.ID) == "" {
-			if name != "" && !strings.EqualFold(name, events.Caller) && !strings.ContainsRune(name, 0) {
+			if name != "" && strings.TrimSpace(name) == name && !strings.EqualFold(name, events.Caller) && !strings.ContainsRune(name, 0) {
 				idx.missingIDFor[name] = true
 			} else {
 				idx.missingIDAny = true
@@ -66,23 +67,23 @@ func IndexAgents(agents []events.Agent, requests []events.Request, results Resul
 		id := *ag.ID
 		createdBy := ""
 		if ag.CreatedBy != nil {
-			createdBy = strings.TrimSpace(*ag.CreatedBy)
+			createdBy = *ag.CreatedBy
 		}
 		rec := agentRecord{id: id, name: name, createdBy: createdBy}
 		spawnRes := results.linked[createdBy]
 		switch {
-		case id == events.Caller:
-			rec.name = ""
-			rec.reason = `agent event used reserved id "caller"`
 		case name == "":
 			rec.reason = fmt.Sprintf("agent %q omitted its name", id)
+		case strings.TrimSpace(name) != name:
+			rec.name = ""
+			rec.reason = fmt.Sprintf("agent %q has whitespace around its name", id)
 		case strings.EqualFold(name, events.Caller):
 			rec.name = ""
 			rec.reason = fmt.Sprintf("agent %q used reserved name %q", id, name)
 		case strings.ContainsRune(name, 0):
 			rec.name = ""
 			rec.reason = fmt.Sprintf("agent %q name contains a NUL byte", id)
-		case createdBy == "":
+		case strings.TrimSpace(createdBy) == "":
 			rec.reason = fmt.Sprintf("agent %q (%s) omitted its createdBy link", id, name)
 		case agentReqs[createdBy] == 0 || agentReqs[createdBy] >= ag.Seq:
 			rec.reason = fmt.Sprintf("agent %q (%s) createdBy %q does not link to an earlier Agent request", id, name, createdBy)
@@ -94,6 +95,7 @@ func IndexAgents(agents []events.Agent, requests []events.Request, results Resul
 			rec.verified = true
 		}
 		if prev, exists := idx.byID[id]; exists {
+			rec.createdAt = prev.createdAt
 			if prev != rec {
 				idx.byID[id] = agentRecord{
 					id:     id,
@@ -102,6 +104,7 @@ func IndexAgents(agents []events.Agent, requests []events.Request, results Resul
 			}
 			continue
 		}
+		rec.createdAt = ag.Seq
 		idx.byID[id] = rec
 	}
 	seenCopy := make(map[string]bool)
@@ -118,7 +121,7 @@ func IndexAgents(agents []events.Agent, requests []events.Request, results Resul
 	return idx
 }
 
-func (idx AgentIndex) ActorFor(agentID *string) string {
+func (idx AgentIndex) ActorFor(agentID *string, seq int) string {
 	if agentID == nil || strings.TrimSpace(*agentID) == "" {
 		return ""
 	}
@@ -126,13 +129,13 @@ func (idx AgentIndex) ActorFor(agentID *string) string {
 	if id == events.Caller {
 		return events.Caller
 	}
-	if rec, ok := idx.byID[id]; ok && rec.verified {
+	if rec := idx.byID[id]; rec.verified && seq > rec.createdAt {
 		return rec.name
 	}
 	return ""
 }
 
-func (idx AgentIndex) Match(agentID *string, actor string) (actorMatch, string) {
+func (idx AgentIndex) Match(agentID *string, seq int, actor string) (actorMatch, string) {
 	if actor == "" {
 		return actorYes, ""
 	}
@@ -153,16 +156,16 @@ func (idx AgentIndex) Match(agentID *string, actor string) (actorMatch, string) 
 	if !ok {
 		return actorUncertain, fmt.Sprintf("agent %q has no linked agent event", id)
 	}
-	if rec.verified {
-		if rec.name == actor {
-			return actorYes, ""
-		}
-		return actorNo, ""
-	}
 	if rec.name != "" && rec.name != actor {
 		return actorNo, ""
 	}
-	return actorUncertain, rec.reason
+	if !rec.verified {
+		return actorUncertain, rec.reason
+	}
+	if seq <= rec.createdAt {
+		return actorUncertain, fmt.Sprintf("an event for agent %q precedes its creation", id)
+	}
+	return actorYes, ""
 }
 
 func (idx AgentIndex) VerifiedCopies(actor string) []string {

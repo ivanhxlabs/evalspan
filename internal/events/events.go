@@ -311,6 +311,10 @@ func Read(r io.Reader) (Summary, error) {
 				summary.Model = m
 			}
 		case "agent":
+			if event.ID != nil && *event.ID == Caller {
+				summary.Answer = nil
+				return fail("(agent) uses reserved id %q", Caller)
+			}
 			summary.Agents = append(summary.Agents, Agent{Seq: line, ID: event.ID, Name: event.Name, CreatedBy: event.CreatedBy})
 		case "request":
 			if event.ID != nil {

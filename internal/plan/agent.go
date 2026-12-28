@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 
 	"github.com/ivanhxlabs/evalspan/internal/events"
 	"github.com/ivanhxlabs/evalspan/internal/fileio"
@@ -242,35 +241,14 @@ func (a Agent) ArchiveData() []byte {
 	return slices.Clone(a.data)
 }
 
-func checkAgentInputs(cases []Case, agentPaths []string) error {
-	if len(agentPaths) == 0 {
-		return nil
-	}
-	type inputFile struct {
-		ref, entry string
-		info       os.FileInfo
-	}
-	byInode := map[uint64][]inputFile{}
-	for _, c := range cases {
-		for _, in := range c.Inputs {
-			for _, info := range in.previewed {
-				ino := info.Sys().(*syscall.Stat_t).Ino
-				byInode[ino] = append(byInode[ino], inputFile{c.Ref(), in.Entry, info})
-			}
-		}
-	}
-	if len(byInode) == 0 {
-		return nil
-	}
+func (idx inputIndex) checkAgentInputs(agentPaths []string) error {
 	for _, p := range agentPaths {
 		info, err := os.Lstat(p)
 		if err != nil {
 			return err
 		}
-		for _, in := range byInode[info.Sys().(*syscall.Stat_t).Ino] {
-			if os.SameFile(info, in.info) {
-				return fmt.Errorf("case %s: input %q overlaps agent definition %q; agent definitions must only be supplied through agents", in.ref, in.entry, p)
-			}
+		if in, ok := idx.lookup(info); ok {
+			return fmt.Errorf("case %s: input %q overlaps agent definition %q; agent definitions must only be supplied through agents", in.ref, in.entry, p)
 		}
 	}
 	return nil

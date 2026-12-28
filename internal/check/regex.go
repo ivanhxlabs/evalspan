@@ -223,35 +223,22 @@ func (r Regex) Decide(ev Evidence) Decision {
 }
 
 func (r Regex) decideActorMessages(ev Evidence) Decision {
+	deadline := time.Now().Add(regexTotalTime - r.preparation)
+	timeout := Decision{Outcome: GraderError, Seen: "checking final answers by " + r.Actor, Reason: fmt.Sprintf("the pattern took longer than %s in total", regexTotalTime)}
 	copies := ev.Agents.VerifiedCopies(r.Actor)
-	if len(copies) == 0 {
-		if hasUnv, reason := ev.Agents.HasUnverifiedPossible(r.Actor); hasUnv {
-			return Decision{Outcome: Inconclusive, Seen: "no verified " + r.Actor + " final answer", Reason: reason}
-		}
-		for _, msg := range ev.Messages {
-			if msg.Final != nil && !*msg.Final {
-				continue
-			}
-			if st, reason := ev.Agents.Match(msg.Agent, r.Actor); st == actorUncertain {
-				return Decision{Outcome: Inconclusive, Seen: "no verified " + r.Actor + " final answer", Reason: reason}
-			}
-		}
-		return Decision{
-			Outcome: Inconclusive,
-			Seen:    fmt.Sprintf("agent %q never ran", r.Actor),
-			Reason:  fmt.Sprintf("agent %q never ran during the trial, so it has no final answer", r.Actor),
-		}
-	}
 
 	type copyAnswer struct {
 		id         string
-		text       *string
 		seenFinals []string
+		distinct   map[string]bool
 		reason     string
 	}
 	answers := make(map[string]*copyAnswer, len(copies))
 	for _, id := range copies {
-		answers[id] = &copyAnswer{id: id}
+		if time.Until(deadline) <= 0 {
+			return timeout
+		}
+		answers[id] = &copyAnswer{id: id, distinct: make(map[string]bool)}
 	}
 	var uncertainReasons []string
 	seenReason := map[string]bool{}
@@ -261,8 +248,14 @@ func (r Regex) decideActorMessages(ev Evidence) Decision {
 			uncertainReasons = append(uncertainReasons, reason)
 		}
 	}
+	if unverified, reason := ev.Agents.HasUnverifiedPossible(r.Actor); unverified {
+		addReason(reason)
+	}
 	for _, msg := range ev.Messages {
-		st, reason := ev.Agents.Match(msg.Agent, r.Actor)
+		if time.Until(deadline) <= 0 {
+			return timeout
+		}
+		st, reason := ev.Agents.Match(msg.Agent, msg.Seq, r.Actor)
 		if st == actorNo {
 			continue
 		}
@@ -274,7 +267,6 @@ func (r Regex) decideActorMessages(ev Evidence) Decision {
 		}
 		ca := answers[*msg.Agent]
 		if msg.Final == nil {
-			ca.text = nil
 			if ca.reason == "" {
 				ca.reason = fmt.Sprintf("agent %q omitted whether a message was final", ca.id)
 			}
@@ -284,48 +276,47 @@ func (r Regex) decideActorMessages(ev Evidence) Decision {
 			continue
 		}
 		if msg.Text == nil {
-			ca.text = nil
 			if ca.reason == "" {
 				ca.reason = fmt.Sprintf("agent %q emitted a final message without text", ca.id)
 			}
 			continue
 		}
 		t := *msg.Text
-		duplicate := false
-		for _, prev := range ca.seenFinals {
-			if prev == t {
-				duplicate = true
-				break
-			}
-		}
-		if !duplicate {
-			ca.seenFinals = append(ca.seenFinals, t)
-		}
-		if ca.reason != "" {
+		if ca.distinct[t] {
 			continue
 		}
-		if ca.text != nil && *ca.text != t {
-			ca.text = nil
+		ca.distinct[t] = true
+		ca.seenFinals = append(ca.seenFinals, t)
+		if len(ca.seenFinals) > 1 && ca.reason == "" {
 			ca.reason = fmt.Sprintf("agent %q reported conflicting final answers", ca.id)
-			continue
 		}
-		ca.text = &t
 	}
 
+	if time.Until(deadline) <= 0 {
+		return timeout
+	}
 	if !ev.AttemptComplete {
-		reason := ev.AttemptIncompleteReason
-		if reason == "" {
-			reason = "attempt output was not captured to completion"
+		addReason(ev.AttemptIncompleteReason)
+	}
+	if len(copies) == 0 {
+		if len(uncertainReasons) > 0 {
+			return Decision{Outcome: Inconclusive, Seen: fmt.Sprintf("no verified agent %q was observed", r.Actor), Reason: strings.Join(uncertainReasons, "; ")}
 		}
-		addReason(reason)
+		return Decision{
+			Outcome: Inconclusive,
+			Seen:    fmt.Sprintf("agent %q never ran", r.Actor),
+			Reason:  fmt.Sprintf("agent %q never ran during the trial, so it has no final answer", r.Actor),
+		}
 	}
 
-	deadline := time.Now().Add(regexTotalTime - r.preparation)
 	confirmedMatches := 0
 	maxSeenMatches := 0
 	complete := len(uncertainReasons) == 0
 	var seenParts []string
 	for _, id := range copies {
+		if time.Until(deadline) <= 0 {
+			return timeout
+		}
 		ca := answers[id]
 		if ca.reason != "" {
 			complete = false
@@ -349,15 +340,16 @@ func (r Regex) decideActorMessages(ev Evidence) Decision {
 			maxSeenMatches += copyMax
 			continue
 		}
-		if ca.text == nil {
+		if len(ca.seenFinals) == 0 {
 			complete = false
 			addReason(fmt.Sprintf("agent %q reported no final answer", id))
 			seenParts = append(seenParts, id+": no final answer")
 			continue
 		}
-		seenParts = append(seenParts, id+": "+excerpt(*ca.text))
+		text := ca.seenFinals[0]
+		seenParts = append(seenParts, id+": "+excerpt(text))
 		re := *r.compiled
-		n, err := countMatches(&re, *ca.text, r.Match == "contains", 0, deadline)
+		n, err := countMatches(&re, text, r.Match == "contains", 0, deadline)
 		if err != nil {
 			return Decision{Outcome: GraderError, Seen: fmt.Sprintf("the final answer by %s: %s", r.Actor, strings.Join(seenParts, "; ")), Reason: err.Error()}
 		}
@@ -365,6 +357,9 @@ func (r Regex) decideActorMessages(ev Evidence) Decision {
 		maxSeenMatches += n
 	}
 	seen := fmt.Sprintf("the final answer by %s: %s", r.Actor, strings.Join(seenParts, "; "))
+	if time.Until(deadline) <= 0 {
+		return timeout
+	}
 	in := " in " + r.subject()
 	switch r.Match {
 	case "contains":

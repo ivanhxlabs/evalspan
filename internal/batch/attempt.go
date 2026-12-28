@@ -572,7 +572,7 @@ func collectRefusals(summary events.Summary, agents check.AgentIndex) []Refusal 
 				if req.Agent != nil && strings.TrimSpace(*req.Agent) != "" {
 					agent = req.Agent
 				}
-				if resolved := agents.ActorFor(req.Agent); resolved != "" {
+				if resolved := agents.ActorFor(req.Agent, req.Seq); resolved != "" {
 					actor = &resolved
 				}
 			}

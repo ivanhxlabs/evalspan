@@ -204,7 +204,7 @@ func (mr matchedReq) toPublic() MatchedRequest {
 }
 
 func (m ToolMatcher) evaluate(req events.Request, actor string, agents AgentIndex, results ResultIndex, deadline time.Time, needResultSeq bool) (matchState, matchedReq, error) {
-	actorState, actorReason := agents.Match(req.Agent, actor)
+	actorState, actorReason := agents.Match(req.Agent, req.Seq, actor)
 	if actorState == actorNo {
 		return matchNo, matchedReq{}, nil
 	}
@@ -274,7 +274,7 @@ func (m ToolMatcher) evaluate(req events.Request, actor string, agents AgentInde
 		refused:   isRefused,
 		reqID:     reqID,
 		agentID:   agentID,
-		actor:     agents.ActorFor(req.Agent),
+		actor:     agents.ActorFor(req.Agent, req.Seq),
 		tool:      *req.EquivalentTool,
 	}, nil
 }
@@ -578,6 +578,18 @@ func (t ToolOrder) Decide(ev Evidence) Decision {
 		return Decision{Outcome: GraderError, Seen: "tool_order errored while matching after", Reason: err.Error()}
 	}
 
+	var matched []MatchedRequest
+	for _, endpoint := range []*matchedReq{firstBefore, firstAfter} {
+		if endpoint != nil {
+			matched = append(matched, endpoint.toPublic())
+		}
+	}
+	partial := func(outcome Outcome, seen, reason string) Decision {
+		for _, req := range matched {
+			seen += "; matched " + req.Tool + " (" + formatMatchedRequest(req) + ")"
+		}
+		return Decision{Outcome: outcome, Seen: seen, Reason: reason, Requests: matched}
+	}
 	beforeAbsent := firstBefore == nil && firstBeforeUncertain == nil
 	afterAbsent := firstAfter == nil && firstAfterUncertain == nil
 	switch {
@@ -588,13 +600,13 @@ func (t ToolOrder) Decide(ev Evidence) Decision {
 			Reason:  fmt.Sprintf("neither %s nor %s matched any request", t.Before.describe(), t.After.describe()),
 		}
 	case beforeAbsent:
-		return Decision{Outcome: Failed, Seen: "no " + t.Before.describe(), Reason: "no " + t.Before.describe() + " matched any request"}
+		return partial(Failed, "no "+t.Before.describe(), "no "+t.Before.describe()+" matched any request")
 	case afterAbsent:
-		return Decision{Outcome: Failed, Seen: "no " + t.After.describe(), Reason: "no " + t.After.describe() + " matched any request"}
+		return partial(Failed, "no "+t.After.describe(), "no "+t.After.describe()+" matched any request")
 	case firstBeforeUncertain != nil:
-		return Decision{Outcome: Inconclusive, Seen: "the first " + t.Before.describe() + " was undecided", Reason: firstBeforeUncertain.reason}
+		return partial(Inconclusive, "the first "+t.Before.describe()+" was undecided", firstBeforeUncertain.reason)
 	case firstAfterUncertain != nil:
-		return Decision{Outcome: Inconclusive, Seen: "the first " + t.After.describe() + " was undecided", Reason: firstAfterUncertain.reason}
+		return partial(Inconclusive, "the first "+t.After.describe()+" was undecided", firstAfterUncertain.reason)
 	}
 
 	beforePos := firstBefore.reqSeq
@@ -603,7 +615,6 @@ func (t ToolOrder) Decide(ev Evidence) Decision {
 	}
 	afterPos := firstAfter.reqSeq
 	seen := formatToolOrderSeen(t, *firstBefore, *firstAfter)
-	matched := []MatchedRequest{firstBefore.toPublic(), firstAfter.toPublic()}
 	if beforePos < afterPos {
 		return Decision{
 			Outcome:  Passed,

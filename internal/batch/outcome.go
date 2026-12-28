@@ -816,10 +816,16 @@ func (r *Result) validate(id string, folder *home.Folder) error {
 				if f.Arm != "" && !check.ValidArm(f.Arm) {
 					return fmt.Errorf("invalid check arm %q at trial %d", f.Arm, recorded)
 				}
+				if f.Actor != "" && sp == nil {
+					return fmt.Errorf("actor check %q at trial %d requires a saved plan", f.Check, recorded)
+				}
 				if sp != nil {
 					savedCh, ok := sp.checks[t.Case][f.Check]
 					if !ok {
 						return fmt.Errorf("check %q at trial %d is not in the saved plan for case %q", f.Check, recorded, t.Case)
+					}
+					if f.Type != savedCh.Type {
+						return fmt.Errorf("check %q type at trial %d does not match saved plan", f.Check, recorded)
 					}
 					if f.Arm != savedCh.Arm {
 						return fmt.Errorf("check %q arm %q at trial %d does not match saved plan %q", f.Check, f.Arm, recorded, savedCh.Arm)
@@ -827,8 +833,14 @@ func (r *Result) validate(id string, folder *home.Folder) error {
 					if f.Actor != savedCh.Actor {
 						return fmt.Errorf("check %q actor %q at trial %d does not match saved plan %q", f.Check, f.Actor, recorded, savedCh.Actor)
 					}
-					if f.Type == "tool_used" && f.Actor != "" && f.Actor != events.Caller && t.Events["agent"] == 0 && f.Outcome == check.Passed {
-						if savedCh.Min != nil && (*savedCh.Min > 0 || savedCh.Max != nil) {
+					if f.Type == "tool_used" && f.Actor != "" && (f.Outcome == check.Passed || f.Outcome == check.Failed) {
+						if f.Matches == nil {
+							return fmt.Errorf("missing match count on actor check %q at trial %d", f.Check, recorded)
+						}
+						if savedCh.matchesInRange(*f.Matches) != (f.Outcome == check.Passed) {
+							return fmt.Errorf("match count contradicts actor check %q at trial %d", f.Check, recorded)
+						}
+						if f.Actor != events.Caller && t.Events["agent"] == 0 && f.Outcome == check.Passed && (*savedCh.Min != 0 || savedCh.Max != nil) {
 							return fmt.Errorf("delegated tool_used check %q cannot pass without agent events at trial %d", f.Check, recorded)
 						}
 					}
@@ -842,10 +854,13 @@ func (r *Result) validate(id string, folder *home.Folder) error {
 				if f.Requests != nil && f.Type != "tool_used" && f.Type != "tool_order" {
 					return fmt.Errorf("unexpected requests on check %q at trial %d", f.Check, recorded)
 				}
+				if f.Type == "tool_used" && (f.Requests != nil || f.Actor != "") && f.Matches != nil && len(f.Requests) != *f.Matches {
+					return fmt.Errorf("requests count does not match matches on check %q at trial %d", f.Check, recorded)
+				}
+				if f.Actor != "" && f.Type == "tool_order" && f.Outcome == check.Passed && len(f.Requests) != 2 {
+					return fmt.Errorf("missing order evidence on actor check %q at trial %d", f.Check, recorded)
+				}
 				if len(f.Requests) > 0 {
-					if f.Type == "tool_used" && f.Matches != nil && len(f.Requests) != *f.Matches {
-						return fmt.Errorf("requests count does not match matches on check %q at trial %d", f.Check, recorded)
-					}
 					if f.Type == "tool_used" && len(f.Requests) > t.Events["request"] {
 						return fmt.Errorf("requests count exceeds request events on check %q at trial %d", f.Check, recorded)
 					}
@@ -858,6 +873,9 @@ func (r *Result) validate(id string, folder *home.Folder) error {
 						}
 						if mr.Refused && t.Events["refusal"] == 0 {
 							return fmt.Errorf("refused matched request without refusal events on check %q at trial %d", f.Check, recorded)
+						}
+						if f.Actor != "" && (mr.Actor == nil || *mr.Actor != f.Actor) {
+							return fmt.Errorf("matched request actor does not match check %q at trial %d", f.Check, recorded)
 						}
 						if err := validateAgentActor(mr.Agent, mr.Actor, t.Events["agent"]); err != nil {
 							return fmt.Errorf("invalid matched request on check %q at trial %d: %w", f.Check, recorded, err)
