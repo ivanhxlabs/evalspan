@@ -162,6 +162,7 @@ func Open(h *home.Folder, batchID string) (*SavedBatch, error) {
 		caseTags = parsedPlan.tags
 		agentAliases = parsedPlan.agentAliases
 	}
+	r.populateStatistics(caseTags)
 
 	sum := sha256.New()
 	if formatData != nil {

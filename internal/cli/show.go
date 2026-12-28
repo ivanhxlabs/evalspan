@@ -12,6 +12,7 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/check"
 	"github.com/ivanhxlabs/evalspan/internal/events"
 	"github.com/ivanhxlabs/evalspan/internal/home"
+	"github.com/ivanhxlabs/evalspan/internal/stats"
 )
 
 const codingAgentWarning = "Evidence shown to a coding agent reaches its model provider. Saved evidence is not scrubbed."
@@ -235,18 +236,19 @@ type findingItem struct {
 }
 
 type evaluationView struct {
-	Kind                string                   `json:"kind"`
-	ID                  string                   `json:"id"`
-	Batch               string                   `json:"batch"`
-	Target              string                   `json:"target"`
-	Adapter             string                   `json:"adapter"`
-	Model               string                   `json:"model"`
-	Counts              *batch.Counts            `json:"counts"`
-	Categories          *batch.CategorySummaries `json:"categories"`
-	AuthorizationFailed *bool                    `json:"authorizationFailed"`
-	Activation          *batch.ActivationSummary `json:"activation"`
-	Suites              []batch.SuiteSummary     `json:"suites"`
-	Trials              []batch.Trial            `json:"trials"`
+	Kind                string                      `json:"kind"`
+	ID                  string                      `json:"id"`
+	Batch               string                      `json:"batch"`
+	Target              string                      `json:"target"`
+	Adapter             string                      `json:"adapter"`
+	Model               string                      `json:"model"`
+	Counts              *batch.Counts               `json:"counts"`
+	Categories          *batch.CategorySummaries    `json:"categories"`
+	AuthorizationFailed *bool                       `json:"authorizationFailed"`
+	Activation          *batch.ActivationSummary    `json:"activation"`
+	Suites              []batch.SuiteSummary        `json:"suites"`
+	Statistics          *stats.EvaluationStatistics `json:"statistics,omitempty"`
+	Trials              []batch.Trial               `json:"trials"`
 }
 
 type trialView struct {
@@ -538,6 +540,7 @@ func showEvaluation(c commandContext, saved *batch.SavedBatch, id string) int {
 		AuthorizationFailed: e.AuthorizationFailed,
 		Activation:          e.Activation,
 		Suites:              e.Suites,
+		Statistics:          e.Statistics,
 		Trials:              trials,
 	}
 	page, err := buildPageInfo("show", id, view, "", saved.Snapshot, offset, limit, returned, total)
@@ -775,6 +778,7 @@ func formatEvaluationView(ev evaluationView, page *PageInfo, warnings []string) 
 		}, "  ")
 	}
 	writeSuiteSummaries(&b, ev.Suites)
+	writeEvaluationStatistics(&b, ev.Statistics, "  ")
 	formatPageFooter(&b, page)
 	formatWarnings(&b, warnings)
 	return b.String()

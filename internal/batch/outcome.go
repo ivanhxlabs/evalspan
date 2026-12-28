@@ -13,6 +13,7 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/check"
 	"github.com/ivanhxlabs/evalspan/internal/events"
 	"github.com/ivanhxlabs/evalspan/internal/plan"
+	"github.com/ivanhxlabs/evalspan/internal/stats"
 	"github.com/ivanhxlabs/evalspan/internal/usage"
 )
 
@@ -261,11 +262,12 @@ type SuitePlan struct {
 }
 
 type SuiteSummary struct {
-	Suite               string             `json:"suite"`
-	Counts              Counts             `json:"counts"`
-	Categories          CategorySummaries  `json:"categories"`
-	AuthorizationFailed bool               `json:"authorizationFailed"`
-	Activation          *ActivationSummary `json:"activation"`
+	Suite               string                      `json:"suite"`
+	Counts              Counts                      `json:"counts"`
+	Categories          CategorySummaries           `json:"categories"`
+	AuthorizationFailed bool                        `json:"authorizationFailed"`
+	Activation          *ActivationSummary          `json:"activation"`
+	Statistics          *stats.EvaluationStatistics `json:"statistics,omitempty" added:"242"`
 }
 
 func (s SuiteSummary) Summary() Summary {
@@ -280,16 +282,17 @@ func (s SuiteSummary) Summary() Summary {
 }
 
 type Evaluation struct {
-	ID                  string             `json:"id,omitempty" added:"160"`
-	Target              string             `json:"target"`
-	Adapter             string             `json:"adapter"`
-	Model               string             `json:"model"`
-	Counts              *Counts            `json:"counts" group:"summary" nullable:"no"`
-	Categories          *CategorySummaries `json:"categories" group:"summary" nullable:"no"`
-	AuthorizationFailed *bool              `json:"authorizationFailed" group:"summary" nullable:"no"`
-	Activation          *ActivationSummary `json:"activation" group:"summary"`
-	Suites              []SuiteSummary     `json:"suites" group:"suites" nullable:"no"`
-	Trials              []Trial            `json:"trials"`
+	ID                  string                      `json:"id,omitempty" added:"160"`
+	Target              string                      `json:"target"`
+	Adapter             string                      `json:"adapter"`
+	Model               string                      `json:"model"`
+	Counts              *Counts                     `json:"counts" group:"summary" nullable:"no"`
+	Categories          *CategorySummaries          `json:"categories" group:"summary" nullable:"no"`
+	AuthorizationFailed *bool                       `json:"authorizationFailed" group:"summary" nullable:"no"`
+	Activation          *ActivationSummary          `json:"activation" group:"summary"`
+	Suites              []SuiteSummary              `json:"suites" group:"suites" nullable:"no"`
+	Statistics          *stats.EvaluationStatistics `json:"statistics,omitempty" added:"242"`
+	Trials              []Trial                     `json:"trials"`
 }
 
 const PinnedModelDifferentNote = "a run on another model doesn't reproduce a failure specific to the pinned model"
@@ -555,6 +558,7 @@ func (r *Result) summarize(evalSuites [][]SuitePlan) {
 			})
 		}
 		r.Evaluations[i].Suites = suites
+		r.Evaluations[i].Statistics = nil
 		allTrials = append(allTrials, r.Evaluations[i].Trials...)
 	}
 	bs := summarizeTrials(allTrials, planned)
@@ -978,15 +982,29 @@ func (r *Result) validate(id string, loadPlan func() (*savedPlan, error)) error 
 	savedBatch := r.Summary()
 	savedOutcome, savedExit := r.Outcome, r.ExitCode
 	savedEvals := make([]Summary, len(r.Evaluations))
+	savedEvalStats := make([]*stats.EvaluationStatistics, len(r.Evaluations))
 	for i, e := range r.Evaluations {
 		if s, ok := e.Summary(); ok {
 			savedEvals[i] = s
 		}
+		savedEvalStats[i] = e.Statistics
 	}
 
 	r.summarize(evalSuites)
 	if savedOutcome != r.Outcome || savedExit != r.ExitCode {
 		return errors.New("summary doesn't match the saved trials")
+	}
+	var caseTags map[string][]string
+	if sp, spErr := loadPlan(); spErr == nil && sp != nil {
+		caseTags = sp.tags
+	}
+	for i, e := range r.Evaluations {
+		if savedEvalStats[i] != nil {
+			want := computeEvaluationStatistics(e.Trials, caseTags)
+			if !stats.EqualEvaluation(savedEvalStats[i], want) {
+				return fmt.Errorf("evaluation %q statistics don't match the saved trials", e.Target)
+			}
+		}
 	}
 	if !hasSummary {
 		if !legacyCountsEqual(savedBatch.Counts, r.Counts) {
@@ -1004,10 +1022,22 @@ func (r *Result) validate(id string, loadPlan func() (*savedPlan, error)) error 
 		if !hasSuites {
 			continue
 		}
+		bySuite := make(map[string][]Trial, len(e.Suites))
+		for _, t := range e.Trials {
+			if suite, ok := trialSuite(t.Case); ok {
+				bySuite[suite] = append(bySuite[suite], t)
+			}
+		}
 		for j, got := range e.Suites {
 			saved := savedEvalSuites[i][j]
 			if saved.Suite != got.Suite || saved.Counts != got.Counts || !equalCategorySummaries(&saved.Categories, &got.Categories) || saved.AuthorizationFailed != got.AuthorizationFailed || !equalActivationSummary(saved.Activation, got.Activation) {
 				return fmt.Errorf("evaluation %q suite %q summary doesn't match the saved trials", e.Target, got.Suite)
+			}
+			if saved.Statistics != nil {
+				wantSuite := computeEvaluationStatistics(bySuite[got.Suite], caseTags)
+				if !stats.EqualEvaluation(saved.Statistics, wantSuite) {
+					return fmt.Errorf("evaluation %q suite %q statistics don't match the saved trials", e.Target, got.Suite)
+				}
 			}
 		}
 	}

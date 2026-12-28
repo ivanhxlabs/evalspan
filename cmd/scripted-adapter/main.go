@@ -63,6 +63,7 @@ type runFixture struct {
 	WriteFiles                  map[string]string `json:"writeFiles"`
 	FakeModel                   string            `json:"fakeModel"`
 	Helper                      *helperFixture    `json:"helper"`
+	DelayMS                     int               `json:"delayMs"`
 }
 
 type helperFixture struct {
@@ -483,6 +484,9 @@ func replay(fx fixture, requestsPath string, stdin io.Reader, stdout, stderr io.
 	}
 	if run.Helper != nil {
 		return runWithHelper(run, req.Workspace, stdout, stderr)
+	}
+	if run.DelayMS > 0 {
+		time.Sleep(time.Duration(run.DelayMS) * time.Millisecond)
 	}
 	for _, ev := range run.Events {
 		if err := writeEventLine(stdout, ev); err != nil {

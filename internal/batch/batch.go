@@ -310,6 +310,7 @@ func (o *Owner) Finish(evals []Evaluation, evalPlanned [][]SuitePlan) (Result, e
 	if err != nil {
 		return r, err
 	}
+	r.populateStatistics(sp.tags)
 	if len(sp.comparisons) > 0 {
 		grades, _, _, err := readGrades(o.folder, r)
 		if err != nil {

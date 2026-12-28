@@ -909,6 +909,7 @@ func makeLegacyResult(doc map[string]any) {
 		delete(ev, "authorizationFailed")
 		delete(ev, "activation")
 		delete(ev, "suites")
+		delete(ev, "statistics")
 		for _, rawTr := range ev["trials"].([]any) {
 			tr := rawTr.(map[string]any)
 			delete(tr, "modelStatus")
@@ -1071,6 +1072,8 @@ func TestShowValidatesMissingTrialsUngradedChecksLegacyRecordsAndTampering(t *te
 		suiteCorr["score"] = nil
 		finding := ev["trials"].([]any)[0].(map[string]any)["findings"].([]any)[0].(map[string]any)
 		finding["outcome"] = "ungraded"
+		delete(ev, "statistics")
+		delete(suite, "statistics")
 	})
 	env, shown = s.runJSON("show", r.Batch)
 	if shown.exit != 0 || !env.OK {
@@ -1729,6 +1732,8 @@ func TestPerSuiteIncompleteUnstartedSuiteAndPre276Compatibility(t *testing.T) {
 		betaSuite["categories"].(map[string]any)["correctness"] = zeroCategoryMap()
 		betaSuite["authorizationFailed"] = false
 		betaSuite["activation"] = nil
+		delete(ev, "statistics")
+		delete(betaSuite, "statistics")
 	}
 
 	checkUnstartedBeta := func(t *testing.T, label string) {
@@ -1910,6 +1915,7 @@ func TestPerSuiteIncompleteUnstartedSuiteAndPre276Compatibility(t *testing.T) {
 					corr["score"] = 1.0
 				}
 				delete(ev, "suites")
+				delete(ev, "statistics")
 				if legacy {
 					makeLegacyResult(doc)
 				}
@@ -2364,6 +2370,8 @@ func TestShowLegacyPlanCompatibilityAndPlanMismatchTampering(t *testing.T) {
 		bc["failed"] = 0
 		beta["categories"].(map[string]any)["authorization"] = zeroCategoryMap()
 		beta["authorizationFailed"] = false
+		delete(ev, "statistics")
+		delete(beta, "statistics")
 	}
 	writeResult2(dropBeta2Honest)
 	if err := os.Remove(filepath.Join(r2.Folder, "grades.jsonl")); err != nil {

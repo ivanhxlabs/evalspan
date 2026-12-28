@@ -20,6 +20,7 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/home"
 	"github.com/ivanhxlabs/evalspan/internal/plan"
 	"github.com/ivanhxlabs/evalspan/internal/shellarg"
+	"github.com/ivanhxlabs/evalspan/internal/stats"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
 
@@ -135,32 +136,34 @@ type ExcludedPair struct {
 }
 
 type ComparedCase struct {
-	Case              string            `json:"case"`
-	CaseName          string            `json:"caseName,omitempty"`
-	Tags              []string          `json:"tags,omitempty"`
-	Status            CaseCompareStatus `json:"status"`
-	BaselineTrialIDs  []string          `json:"baselineTrialIds"`
-	CandidateTrialIDs []string          `json:"candidateTrialIds"`
-	Checks            []ComparedCheck   `json:"checks"`
-	ExcludedChecks    []ExcludedPair    `json:"excludedChecks,omitempty"`
-	Disclosures       []string          `json:"disclosures,omitempty"`
+	Case              string                         `json:"case"`
+	CaseName          string                         `json:"caseName,omitempty"`
+	Tags              []string                       `json:"tags,omitempty"`
+	Status            CaseCompareStatus              `json:"status"`
+	BaselineTrialIDs  []string                       `json:"baselineTrialIds"`
+	CandidateTrialIDs []string                       `json:"candidateTrialIds"`
+	Statistics        stats.CaseComparisonStatistics `json:"statistics"`
+	Checks            []ComparedCheck                `json:"checks"`
+	ExcludedChecks    []ExcludedPair                 `json:"excludedChecks,omitempty"`
+	Disclosures       []string                       `json:"disclosures,omitempty"`
 }
 
 type ComparisonReport struct {
-	Change         string            `json:"change"`
-	Tags           []string          `json:"tags,omitempty"`
-	Baseline       ComparisonSide    `json:"baseline"`
-	Candidate      ComparisonSide    `json:"candidate"`
-	CompareCommand string            `json:"compareCommand"`
-	Counts         ComparisonCounts  `json:"counts"`
-	Changed        []ComparisonFact  `json:"changed"`
-	Fixed          []ComparisonFact  `json:"fixed"`
-	Unverifiable   []string          `json:"unverifiable"`
-	Disclosures    []string          `json:"disclosures,omitempty"`
-	Cases          []ComparedCase    `json:"cases"`
-	Regressions    []CheckDifference `json:"regressions"`
-	Gains          []CheckDifference `json:"gains"`
-	Excluded       []ExcludedPair    `json:"excluded"`
+	Change         string               `json:"change"`
+	Tags           []string             `json:"tags,omitempty"`
+	Baseline       ComparisonSide       `json:"baseline"`
+	Candidate      ComparisonSide       `json:"candidate"`
+	CompareCommand string               `json:"compareCommand"`
+	Counts         ComparisonCounts     `json:"counts"`
+	Statistics     ComparisonStatistics `json:"statistics"`
+	Changed        []ComparisonFact     `json:"changed"`
+	Fixed          []ComparisonFact     `json:"fixed"`
+	Unverifiable   []string             `json:"unverifiable"`
+	Disclosures    []string             `json:"disclosures,omitempty"`
+	Cases          []ComparedCase       `json:"cases"`
+	Regressions    []CheckDifference    `json:"regressions"`
+	Gains          []CheckDifference    `json:"gains"`
+	Excluded       []ExcludedPair       `json:"excluded"`
 }
 
 type ComparisonSummary struct {
@@ -558,6 +561,17 @@ func compareSources(baseSrc, candSrc compareSource, opts CompareOptions) (Compar
 	if err != nil {
 		return ComparisonReport{}, err
 	}
+	baseDurations, err := readLaunchDurations(baseSrc.folder)
+	if err != nil {
+		return ComparisonReport{}, err
+	}
+	candDurations := baseDurations
+	if candSrc.folder != baseSrc.folder {
+		candDurations, err = readLaunchDurations(candSrc.folder)
+		if err != nil {
+			return ComparisonReport{}, err
+		}
+	}
 
 	seenCases := map[string]bool{}
 	var allCases []string
@@ -620,6 +634,13 @@ func compareSources(baseSrc, candSrc compareSource, opts CompareOptions) (Compar
 	fixedSeen := map[string]bool{}
 	unverifiableSeen := map[string]bool{}
 	disclosureSeen := map[string]bool{}
+	var comparePairs []stats.CompareCaseInput
+	var baseCaseInputs []stats.CaseInput
+	var candCaseInputs []stats.CaseInput
+	var baseUsageSamples []stats.UsageSample
+	var candUsageSamples []stats.UsageSample
+	var baseActivation *ActivationSummary
+	var candActivation *ActivationSummary
 
 	addChanged := func(f ComparisonFact) {
 		key := f.Field + "\x00" + f.Case + "\x00" + f.Summary
@@ -714,6 +735,25 @@ func compareSources(baseSrc, candSrc compareSource, opts CompareOptions) (Compar
 		tags := mergeStringSets(bSide.tags, cSide.tags)
 		caseStatus := classifyCaseStatus(comparedChecks)
 
+		comparedCheckSet := make(map[string]bool, len(comparedChecks))
+		for _, cc := range comparedChecks {
+			comparedCheckSet[cc.Check] = true
+		}
+		pairInput := stats.CompareCaseInput{
+			Case:      caseRef,
+			Tags:      tags,
+			Baseline:  sideCaseInput(caseRef, caseName, tags, bSide, comparedCheckSet),
+			Candidate: sideCaseInput(caseRef, caseName, tags, cSide, comparedCheckSet),
+		}
+		caseStats := stats.ComputeCaseComparison(pairInput)
+		comparePairs = append(comparePairs, pairInput)
+		baseCaseInputs = append(baseCaseInputs, pairInput.Baseline)
+		candCaseInputs = append(candCaseInputs, pairInput.Candidate)
+		baseUsageSamples = append(baseUsageSamples, usageSamplesForSide(bSide, baseDurations)...)
+		candUsageSamples = append(candUsageSamples, usageSamplesForSide(cSide, candDurations)...)
+		mergeActivationSummary(&baseActivation, summarizeCompareActivation(bSide, comparedCheckSet))
+		mergeActivationSummary(&candActivation, summarizeCompareActivation(cSide, comparedCheckSet))
+
 		report.Cases = append(report.Cases, ComparedCase{
 			Case:              caseRef,
 			CaseName:          caseName,
@@ -721,6 +761,7 @@ func compareSources(baseSrc, candSrc compareSource, opts CompareOptions) (Compar
 			Status:            caseStatus,
 			BaselineTrialIDs:  slices.Clone(bSide.trialIDs),
 			CandidateTrialIDs: slices.Clone(cSide.trialIDs),
+			Statistics:        caseStats,
 			Checks:            comparedChecks,
 			ExcludedChecks:    excludedChecks,
 			Disclosures:       evalResult.caseDisclosures,
@@ -743,6 +784,17 @@ func compareSources(baseSrc, candSrc compareSource, opts CompareOptions) (Compar
 		report.Gains = append(report.Gains, caseGains...)
 	}
 
+	baseSuiteStats := stats.ComputeSuiteSummary(baseCaseInputs)
+	candSuiteStats := stats.ComputeSuiteSummary(candCaseInputs)
+	report.Statistics = ComparisonStatistics{
+		Baseline:          baseSuiteStats,
+		Candidate:         candSuiteStats,
+		Delta:             stats.ComputeSuiteComparisonDelta(comparePairs, baseSuiteStats, candSuiteStats),
+		Tags:              stats.ComputeTagComparisons(comparePairs),
+		Usage:             stats.ComputeUsageComparison(baseUsageSamples, candUsageSamples),
+		Activation:        buildActivationComparison(baseActivation, candActivation),
+		SingleTrialNotice: stats.CompareSingleTrialNotice(comparePairs),
+	}
 	report.Counts.ExcludedPairs = len(report.Excluded)
 	return report, nil
 }
