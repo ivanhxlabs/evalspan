@@ -1,6 +1,7 @@
 package trial
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -32,6 +33,12 @@ type StagedSkill struct {
 }
 
 func (f *Folders) StageSkills(skills []plan.Skill, subdir string) ([]StagedSkill, error) {
+	return f.stageSkills(skills, subdir, func(skill plan.Skill, visit func(string, io.Reader, fs.FileMode) error) error {
+		return skill.Walk(func(rel string, src *os.File, mode fs.FileMode) error { return visit(rel, src, mode) })
+	})
+}
+
+func (f *Folders) stageSkills(skills []plan.Skill, subdir string, walk func(plan.Skill, func(string, io.Reader, fs.FileMode) error) error) ([]StagedSkill, error) {
 	if len(skills) == 0 {
 		return nil, nil
 	}
@@ -60,7 +67,7 @@ func (f *Folders) StageSkills(skills []plan.Skill, subdir string) ([]StagedSkill
 		if err != nil {
 			return nil, fmt.Errorf("open staged skill %q: %w", skill.Name, err)
 		}
-		stageErr := skill.Walk(func(rel string, src *os.File, mode fs.FileMode) error {
+		stageErr := walk(skill, func(rel string, src io.Reader, mode fs.FileMode) error {
 			if dir := filepath.Dir(rel); dir != "." {
 				if err := skillRoot.MkdirAll(dir, 0o700); err != nil {
 					return err
@@ -282,4 +289,38 @@ func verifyOneStagedSkill(skillPath string, skillRoot *os.Root, expected plan.Sk
 		return fmt.Errorf("staged skill %q fingerprint %s doesn't match pinned sha256 %s", expected.Name, gotSHA, expected.PinnedSHA256)
 	}
 	return nil
+}
+
+func (f *Folders) StageCheckSkill(name string, content []byte) ([]StagedSkill, error) {
+	if err := f.verify(); err != nil {
+		return nil, err
+	}
+	if err := f.root.Mkdir("s", 0o700); err != nil {
+		return nil, fmt.Errorf("create staged skills parent: %w", err)
+	}
+	sum := sha256.Sum256(content)
+	fingerprint := plan.ComputeSkillFingerprint([]plan.SkillFile{{Rel: "SKILL.md", SHA256: hex.EncodeToString(sum[:]), Size: int64(len(content))}})
+	skill := plan.Skill{Name: name, FrontmatterName: name, Included: []string{"SKILL.md"}, SHA256: fingerprint}
+	return f.stageSkills([]plan.Skill{skill}, DefaultSkillsSubdir, func(_ plan.Skill, visit func(string, io.Reader, fs.FileMode) error) error {
+		return visit("SKILL.md", bytes.NewReader(content), 0o600)
+	})
+}
+
+func (f *Folders) WriteCheckAgents(content []byte) (string, error) {
+	if err := f.verify(); err != nil {
+		return "", err
+	}
+	const name = "agents.json"
+	file, err := f.root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", fmt.Errorf("create check agents file: %w", err)
+	}
+	_, writeErr := file.Write(content)
+	if err := errors.Join(writeErr, file.Close()); err != nil {
+		return "", err
+	}
+	if err := f.verify(); err != nil {
+		return "", err
+	}
+	return filepath.Join(f.Root, name), nil
 }

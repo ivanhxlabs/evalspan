@@ -19,6 +19,7 @@ import (
 
 	"github.com/ivanhxlabs/evalspan/internal/adapter"
 	"github.com/ivanhxlabs/evalspan/internal/capture"
+	"github.com/ivanhxlabs/evalspan/internal/claudecode"
 	"github.com/ivanhxlabs/evalspan/internal/events"
 	"github.com/ivanhxlabs/evalspan/internal/fakemodel"
 	"github.com/ivanhxlabs/evalspan/internal/fileio"
@@ -202,6 +203,10 @@ func (r checkRunner) runAll(ctx context.Context) (Record, error) {
 	specs := ScenarioSpecs()
 	results := make([]ScenarioResult, 0, len(specs))
 	attempt := 0
+	var caps []string
+	if r.desc.Capabilities != nil {
+		caps = *r.desc.Capabilities
+	}
 	for _, spec := range specs {
 		if ctx.Err() != nil {
 			return Record{}, ctx.Err()
@@ -215,6 +220,19 @@ func (r checkRunner) runAll(ctx context.Context) (Record, error) {
 				Reason:   "translate is required only for built-in adapters",
 			})
 			continue
+		}
+		if r.builtIn {
+			if reason, optional := optionalBuiltInReason(r.spec, caps, spec); optional {
+				results = append(results, ScenarioResult{
+					ID:       spec.ID,
+					Kind:     spec.Kind,
+					Tool:     spec.Tool,
+					Required: false,
+					Status:   StatusNotRequired,
+					Reason:   reason,
+				})
+				continue
+			}
 		}
 		attempt++
 		spec.identity = identity
@@ -247,6 +265,10 @@ func (r checkRunner) startWorld(spec ScenarioSpec, turns [][]fakemodel.ToolReque
 		Reply:        defaultFakeReply,
 		Turns:        turns,
 		RefreshDelay: 300 * time.Millisecond,
+		OncePerTurn:  r.builtIn && spec.Kind == "tool-allowed" && spec.Tool == "Agent",
+	}
+	if cfg.OncePerTurn && r.spec.Name == claudecode.Name {
+		cfg.NestedMarker = delegatedFile
 	}
 	if spec.Kind == "stop-with-helper" && r.builtIn {
 		cfg.Command = helperCmd
@@ -285,11 +307,15 @@ func (r checkRunner) startWorld(spec ScenarioSpec, turns [][]fakemodel.ToolReque
 }
 
 func (r checkRunner) check(ctx context.Context, spec ScenarioSpec, attempt int) (_ ScenarioResult, err error) {
-	probe, err := prepareProbe(r.scratch, spec)
+	builtInName := ""
+	if r.builtIn {
+		builtInName = r.spec.Name
+	}
+	probe, err := prepareProbe(r.scratch, spec, builtInName)
 	if err != nil {
 		return ScenarioResult{}, err
 	}
-	turns := scenarioTurns(spec, probe)
+	turns := scenarioTurns(spec, probe.path, builtInName)
 	w, err := r.startWorld(spec, turns)
 	if err != nil {
 		return ScenarioResult{}, err
@@ -454,6 +480,24 @@ func (r checkRunner) prepareCmd(ctx context.Context, w *scenarioWorld, folders *
 				return nil, outPath, nil, errors.Join(err, prep.Close())
 			}
 		}
+		var skills *[]trial.StagedSkill
+		var agentsFile string
+		if r.spec.Name == claudecode.Name {
+			if spec.Tool == "Skill" {
+				staged, err := folders.StageCheckSkill("check-skill", []byte(probeSkillContent))
+				if err != nil {
+					return nil, outPath, nil, errors.Join(err, prep.Close())
+				}
+				skills = &staged
+			}
+			if spec.Tool == "Agent" || spec.Kind == "agent-links" {
+				var err error
+				agentsFile, err = folders.WriteCheckAgents([]byte(probeAgentsJSON))
+				if err != nil {
+					return nil, outPath, nil, errors.Join(err, prep.Close())
+				}
+			}
+		}
 		contract := adapter.ContractVersion
 		batchID := "adapter-check"
 		caseRef := spec.CaseRef
@@ -472,6 +516,7 @@ func (r checkRunner) prepareCmd(ctx context.Context, w *scenarioWorld, folders *
 			Prompt:        &prompt,
 			Model:         &model,
 			Tools:         &[]string{},
+			Skills:        skills,
 			Workspace:     &workspace,
 			Home:          &trialHome,
 			HarnessOutput: &outPath,
@@ -481,6 +526,8 @@ func (r checkRunner) prepareCmd(ctx context.Context, w *scenarioWorld, folders *
 				TrialRoot:     folders.Root,
 				ExtrasDir:     extrasDir,
 				ExtraTools:    builtInExtraTools(r.spec.Name, spec),
+				RefuseTools:   builtInRefuseTools(r.spec.Name, spec),
+				AgentsFile:    agentsFile,
 				ObserveLaunch: spec.Kind == "signin-refresh",
 			},
 		}
@@ -594,6 +641,11 @@ func (r checkRunner) runScenario(parent context.Context, w *scenarioWorld, spec 
 	}
 	out = parseOutcome(captured, ctx.Err(), waitErr)
 	out.started = started
+	if r.builtIn && r.spec.Name == claudecode.Name && spec.Kind == "tool-refused" && spec.Tool == "NotebookEdit" {
+		if err := checkWorkspaceNotebookUnchanged(folders.Work()); err != nil {
+			out.runErr = errors.Join(out.runErr, err)
+		}
+	}
 	if spec.Kind == "cut-off-output" {
 		info, err := os.Lstat(outPath)
 		if err != nil {

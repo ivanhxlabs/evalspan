@@ -47,23 +47,31 @@ func settings(req harness.Request) string {
 		realHome = home
 	}
 	projects := "/.claude/projects/" + notAlphanumeric.ReplaceAllString(workspace, "-")
-	allow := []string{"Bash"}
-	if len(req.Skills) > 0 {
+	refuse := func(tool string) bool { return slices.Contains(req.RefuseTools, tool) }
+	allow := []string{}
+	if !refuse("Bash") {
+		allow = append(allow, "Bash")
+	}
+	if len(req.Skills) > 0 && !refuse("Skill") {
 		allow = append(allow, "Skill")
 	}
-	if root != "" {
-		allow = append(allow, "Read(/"+root+"/**)")
-	} else {
-		allow = append(allow, "Read(/"+workspace+"/**)", "Read(/"+home+"/**)")
-		for _, s := range req.Skills {
-			if s.Dir != "" {
-				allow = append(allow, "Read(/"+s.Dir+"/**)")
+	if !refuse("Read") && !refuse("Grep") {
+		if root != "" {
+			allow = append(allow, "Read(/"+root+"/**)")
+		} else {
+			allow = append(allow, "Read(/"+workspace+"/**)", "Read(/"+home+"/**)")
+			for _, s := range req.Skills {
+				if s.Dir != "" {
+					allow = append(allow, "Read(/"+s.Dir+"/**)")
+				}
 			}
 		}
+		if req.PrivateTemp != "" {
+			allow = append(allow, "Read(/"+req.PrivateTemp+"/**)")
+		}
 	}
-	allow = append(allow, "Edit(/"+workspace+"/**)")
-	if req.PrivateTemp != "" {
-		allow = append(allow, "Read(/"+req.PrivateTemp+"/**)")
+	if !refuse("Edit") && !refuse("Write") && !refuse("NotebookEdit") {
+		allow = append(allow, "Edit(/"+workspace+"/**)")
 	}
 	var deny []string
 	for _, d := range []string{"tasks", "teams", "agent-memory"} {
@@ -72,6 +80,10 @@ func settings(req harness.Request) string {
 	allowRead := []string{realHome + projects}
 	if home != realHome {
 		allowRead = append(allowRead, home+projects)
+	}
+	permissions := map[string]any{"allow": allow, "deny": deny}
+	if len(req.RefuseTools) > 0 {
+		permissions["ask"] = slices.Clone(req.RefuseTools)
 	}
 	s := map[string]any{
 		"sandbox": map[string]any{
@@ -82,7 +94,7 @@ func settings(req harness.Request) string {
 				"allowRead": allowRead,
 			},
 		},
-		"permissions": map[string]any{"allow": allow, "deny": deny},
+		"permissions": permissions,
 	}
 	data, _ := json.Marshal(s)
 	return string(data)

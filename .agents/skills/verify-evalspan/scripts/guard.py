@@ -55,7 +55,7 @@ elif action == 'tmp':
     if open(marker).read() != run + '\n':
         fail('temporary directory does not belong to this run; refusing cleanup')
     print(tmp)
-elif action in ('ready', 'spy', 'codex-spy'):
+elif action in ('ready', 'spy', 'compat-spy', 'codex-spy'):
     process()
     ready = base + '/ready'
     owned_file(ready)
@@ -94,21 +94,36 @@ elif action in ('ready', 'spy', 'codex-spy'):
                 fail('conflicting Codex proxy: ' + name)
             if key == 'NO_PROXY' and value and any(h.strip() not in ('127.0.0.1', 'localhost') for h in value.split(',')):
                 fail('unsafe Codex NO_PROXY: ' + value)
-    elif action == 'spy':
-        if os.getenv('HTTPS_PROXY') != data['proxy'] or os.getenv('NODE_EXTRA_CA_CERTS') != data['ca']:
+    elif action in ('spy', 'compat-spy'):
+        proxy_url = data['proxy']
+        if action == 'compat-spy':
+            proxy_url = os.getenv('HTTPS_PROXY', '')
+            match = re.fullmatch(r'http://127\.0\.0\.1:([1-9][0-9]{0,4})', proxy_url)
+            if not match or int(match[1]) > 65535:
+                fail('compatibility probe requires a loopback proxy')
+            tmp_file = base + '/tmpdir'
+            owned_file(tmp_file)
+            tmp = os.path.realpath(open(tmp_file).read().strip())
+            ca = os.getenv('NODE_EXTRA_CA_CERTS', '')
+            owned_file(ca)
+            if not re.fullmatch(re.escape(tmp) + r'/ac-[0-9]+/ca-[a-z0-9-]+\.pem', os.path.realpath(ca)):
+                fail('compatibility CA is not in this run’s scratch folder')
+            if subprocess.run(['/usr/bin/openssl', 'x509', '-in', ca, '-noout'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+                fail('invalid compatibility CA')
+        elif os.getenv('HTTPS_PROXY') != proxy_url or os.getenv('NODE_EXTRA_CA_CERTS') != data['ca']:
             fail('unsafe harness environment')
         # EvalSpan's launch check points Claude Code at its own loopback fake
         # model with a throwaway key; nothing else may route it elsewhere.
         loopback = lambda v: all(h.strip() in ('127.0.0.1', 'localhost') for h in v.split(','))
         check = os.getenv('ANTHROPIC_API_KEY', '').startswith('launch-check-') and re.fullmatch(r'http://127\.0\.0\.1:[1-9][0-9]{0,4}', os.getenv('ANTHROPIC_BASE_URL', '')) and loopback(os.getenv('NO_PROXY', '')) and loopback(os.getenv('no_proxy', '127.0.0.1'))
-        allowed = ('ANTHROPIC_BASE_URL', 'ANTHROPIC_API_KEY', 'NO_PROXY') if check else ()
+        allowed = ('ANTHROPIC_BASE_URL', 'ANTHROPIC_API_KEY', 'NO_PROXY') if check and action == 'spy' else ()
         for name, value in os.environ.items():
             key = name.upper()
             if key in allowed:
                 continue
             if value and key in ('NO_PROXY', 'OPENAI_BASE_URL', 'OPENAI_API_KEY', 'NODE_OPTIONS', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'):
                 fail('unsafe harness routing variable: ' + name)
-            if key in ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY') and value != data['proxy']:
+            if key in ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY') and value != proxy_url:
                 fail('conflicting harness proxy: ' + name)
     else:
         print(data['proxy'])

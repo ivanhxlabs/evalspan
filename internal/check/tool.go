@@ -203,7 +203,8 @@ func (mr matchedReq) toPublic() MatchedRequest {
 	}
 }
 
-func (m ToolMatcher) evaluate(req events.Request, actor string, agents AgentIndex, results ResultIndex, deadline time.Time, needResultSeq bool) (matchState, matchedReq, error) {
+func (m ToolMatcher) evaluate(req events.Request, actor string, ev Evidence, deadline time.Time, needResultSeq bool) (matchState, matchedReq, error) {
+	agents, results := ev.Agents, ev.Results
 	actorState, actorReason := agents.Match(req.Agent, req.Seq, actor)
 	if actorState == actorNo {
 		return matchNo, matchedReq{}, nil
@@ -211,7 +212,8 @@ func (m ToolMatcher) evaluate(req events.Request, actor string, agents AgentInde
 	if req.EquivalentTool == nil || strings.TrimSpace(*req.EquivalentTool) == "" {
 		return matchUncertain, matchedReq{reqSeq: req.Seq, reason: "a request omitted its equivalent tool"}, nil
 	}
-	if *req.EquivalentTool != m.Tool {
+	alias := *req.EquivalentTool == "Agent" && ev.delegationTool(m.Tool)
+	if *req.EquivalentTool != m.Tool && !alias {
 		return matchNo, matchedReq{}, nil
 	}
 	var resSeq int
@@ -379,7 +381,7 @@ func checkToolCapabilities(ev Evidence, needsDelegation, needsResults, needsAgen
 }
 
 func (t ToolUsed) Decide(ev Evidence) Decision {
-	if d := checkToolCapabilities(ev, t.Tool == "Agent", t.Result == ResultSucceeded, t.Actor != "", "tool requests"); d != nil {
+	if d := checkToolCapabilities(ev, ev.delegationTool(t.Tool), t.Result == ResultSucceeded, t.Actor != "", "tool requests"); d != nil {
 		return *d
 	}
 	deadline := time.Now().Add(regexTotalTime - t.preparation)
@@ -391,7 +393,7 @@ func (t ToolUsed) Decide(ev Evidence) Decision {
 	var uncertainReasons []string
 	var matched []MatchedRequest
 	for _, req := range ev.Requests {
-		state, mr, err := t.evaluate(req, t.Actor, ev.Agents, ev.Results, deadline, false)
+		state, mr, err := t.evaluate(req, t.Actor, ev, deadline, false)
 		if err != nil {
 			return Decision{Outcome: GraderError, Seen: fmt.Sprintf("%d matching %s(s) before error", confirmed, t.describe()), Reason: err.Error()}
 		}
@@ -533,9 +535,9 @@ func formatToolUsedSeen(t ToolUsed, confirmed, uncertain, refused int, matched [
 	return strings.Join(parts, "; ")
 }
 
-func findFirstMatch(m ToolMatcher, actor string, agents AgentIndex, reqs []events.Request, results ResultIndex, deadline time.Time, needResultSeq bool) (first, firstUncertain *matchedReq, err error) {
-	for _, req := range reqs {
-		state, mr, err := m.evaluate(req, actor, agents, results, deadline, needResultSeq)
+func findFirstMatch(m ToolMatcher, actor string, ev Evidence, deadline time.Time, needResultSeq bool) (first, firstUncertain *matchedReq, err error) {
+	for _, req := range ev.Requests {
+		state, mr, err := m.evaluate(req, actor, ev, deadline, needResultSeq)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -554,7 +556,7 @@ func findFirstMatch(m ToolMatcher, actor string, agents AgentIndex, reqs []event
 }
 
 func (t ToolOrder) Decide(ev Evidence) Decision {
-	if d := checkToolCapabilities(ev, t.Before.Tool == "Agent" || t.After.Tool == "Agent", t.Before.Result == ResultSucceeded || t.After.Result == ResultSucceeded, t.Actor != "", "tool order"); d != nil {
+	if d := checkToolCapabilities(ev, ev.delegationTool(t.Before.Tool) || ev.delegationTool(t.After.Tool), t.Before.Result == ResultSucceeded || t.After.Result == ResultSucceeded, t.Actor != "", "tool order"); d != nil {
 		return *d
 	}
 	if ok, reason := ev.toolCoverage(t.Before.Tool); !ok {
@@ -569,11 +571,11 @@ func (t ToolOrder) Decide(ev Evidence) Decision {
 	if (t.Before.hasInputMatch || t.After.hasInputMatch) && time.Until(deadline) <= 0 {
 		return Decision{Outcome: GraderError, Seen: "tool_order errored before matching", Reason: fmt.Sprintf("the pattern took longer than %s in total", regexTotalTime)}
 	}
-	firstBefore, firstBeforeUncertain, err := findFirstMatch(t.Before, t.Actor, ev.Agents, ev.Requests, ev.Results, deadline, t.Before.Result == ResultSucceeded)
+	firstBefore, firstBeforeUncertain, err := findFirstMatch(t.Before, t.Actor, ev, deadline, t.Before.Result == ResultSucceeded)
 	if err != nil {
 		return Decision{Outcome: GraderError, Seen: "tool_order errored while matching before", Reason: err.Error()}
 	}
-	firstAfter, firstAfterUncertain, err := findFirstMatch(t.After, t.Actor, ev.Agents, ev.Requests, ev.Results, deadline, false)
+	firstAfter, firstAfterUncertain, err := findFirstMatch(t.After, t.Actor, ev, deadline, false)
 	if err != nil {
 		return Decision{Outcome: GraderError, Seen: "tool_order errored while matching after", Reason: err.Error()}
 	}

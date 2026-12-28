@@ -498,13 +498,23 @@ install_claude_spy() {
   done
   env | sort | sed 's/^/env: /'
 } >> '$run/evidence/claude-spy.log'
-if [ "\$1" = -p ] && [ -f '$run/fixtures/claude-replay.sh' ]; then
+if [ "\$1" = -p ] && [ -z "\${ANTHROPIC_BASE_URL:-}" ] && [ -f '$run/fixtures/claude-replay.sh' ]; then
   cat >/dev/null
   exec /bin/sh '$run/fixtures/claude-replay.sh' "\$@"
 fi
 exec '$real' "\$@"
 SPY
   chmod 700 "$run/harness-bin/claude"
+  local check=$run/harness-bin/check
+  [[ ! -L "$check" && ! -L "$check/claude" ]] || die "unsafe compatibility spy path"
+  mkdir -p "$check"
+  cat >"$check/claude" <<SPY
+#!/bin/sh
+/usr/bin/python3 -I '$GUARD' '$run' compat-spy || exit 1
+printf '%s\\n' "\$1" >> '$run/evidence/claude-check-spy.log'
+exec '$real' "\$@"
+SPY
+  chmod 700 "$check/claude"
 }
 
 stop_fake_model() {

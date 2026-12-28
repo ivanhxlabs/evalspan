@@ -11,6 +11,8 @@ import (
 	"strings"
 
 	"github.com/ivanhxlabs/evalspan/internal/adapter"
+	"github.com/ivanhxlabs/evalspan/internal/builtin"
+	"github.com/ivanhxlabs/evalspan/internal/harness"
 	"github.com/ivanhxlabs/evalspan/internal/home"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
@@ -117,8 +119,7 @@ func validateRecord(rec Record) error {
 		if !ok || seen[s.ID] || s.Kind != spec.Kind || s.Tool != spec.Tool || strings.TrimSpace(s.Reason) == "" {
 			return fmt.Errorf("check for %q has an invalid scenario %q", rec.Name, s.ID)
 		}
-		wantRequired := rec.BuiltIn || spec.Kind != "translate"
-		if s.Required != wantRequired {
+		if !validScenarioRequired(rec, spec, s.Required) {
 			return fmt.Errorf("check for %q has unexpected required flag on scenario %q", rec.Name, s.ID)
 		}
 		if s.Required {
@@ -135,6 +136,21 @@ func validateRecord(rec Record) error {
 		return fmt.Errorf("check for %q has inconsistent counts or pass status", rec.Name)
 	}
 	return nil
+}
+
+func validScenarioRequired(rec Record, spec ScenarioSpec, required bool) bool {
+	if !rec.BuiltIn {
+		return required == (spec.Kind != "translate")
+	}
+	h, ok := builtin.Lookup(rec.Name)
+	if !ok {
+		return false
+	}
+	if rec.Adapter.Version != h.AdapterVersion {
+		return required || spec.Kind == "agent-links" || spec.Kind == "tool-allowed" || spec.Kind == "tool-refused"
+	}
+	_, optional := optionalBuiltInReason(h, harness.EffectiveCapabilities(h), spec)
+	return required == !optional
 }
 
 func Find(records []Record, name string) (*Record, bool) {

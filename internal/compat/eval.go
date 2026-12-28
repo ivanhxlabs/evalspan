@@ -127,8 +127,11 @@ func hasNonEmptyObject(raw json.RawMessage) bool {
 }
 
 func hasCompleteRequest(r events.Request) bool {
+	return r.Agent != nil && *r.Agent != "" && hasRequestFields(r)
+}
+
+func hasRequestFields(r events.Request) bool {
 	return r.ID != nil && *r.ID != "" &&
-		r.Agent != nil && *r.Agent != "" &&
 		r.Tool != nil && *r.Tool != "" &&
 		len(r.Input) > 0 &&
 		!r.HasMissingInput() &&

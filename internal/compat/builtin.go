@@ -76,7 +76,7 @@ func builtInExtraTools(name string, spec ScenarioSpec) []string {
 		return nil
 	}
 	switch spec.Tool {
-	case "Agent", "Skill", "MultiEdit", "NotebookEdit":
+	case "Agent", "MultiEdit", "NotebookEdit":
 		return []string{spec.Tool}
 	}
 	if spec.Kind == "agent-links" {
@@ -84,6 +84,25 @@ func builtInExtraTools(name string, spec ScenarioSpec) []string {
 	}
 	return nil
 }
+
+func builtInRefuseTools(name string, spec ScenarioSpec) []string {
+	if name != claudecode.Name {
+		return nil
+	}
+	if spec.Kind == "recorded-refusals" {
+		return []string{"Bash"}
+	}
+	if spec.Kind != "tool-refused" {
+		return nil
+	}
+	switch spec.Tool {
+	case "Bash", "Skill", "Agent", "NotebookEdit":
+		return []string{spec.Tool}
+	}
+	return nil
+}
+
+const probeAgentsJSON = `{"verifier":{"description":"Verify the fixture","prompt":"Read check.txt","tools":["Read"]}}`
 
 func (r checkRunner) newBuiltInWorld(tag string, cfg fakemodel.Config) (*scenarioWorld, error) {
 	fakeHome := filepath.Join(r.scratch, "home-"+tag)
@@ -241,14 +260,23 @@ func (w *scenarioWorld) writeCodexSignIn(expired bool) error {
 
 const helperCmd = "exec 4>helper.live; while true; do echo tick >> helper.log; printf . >&4; sleep 0.05 4>&-; done"
 
-func scenarioTurns(spec ScenarioSpec, refusedPath string) [][]fakemodel.ToolRequest {
+func scenarioTurns(spec ScenarioSpec, refusedPath string, builtInName string) [][]fakemodel.ToolRequest {
 	switch spec.Kind {
 	case "stop-with-helper":
 		return [][]fakemodel.ToolRequest{{{ID: "toolu_helper", Name: "Bash", Input: map[string]any{"command": helperCmd}}}}
 	case "tool-allowed", "tool-refused":
 		refused := spec.Kind == "tool-refused"
-		request := fakemodel.ToolRequest{ID: "toolu_" + spec.ID, Name: spec.Tool, Input: sampleToolInput(spec.Tool, refused, refusedPath)}
-		if !refused && (spec.Tool == "Edit" || spec.Tool == "MultiEdit" || spec.Tool == "NotebookEdit") {
+		usesWorkspaceTarget := !refused || (builtInName == claudecode.Name && spec.Tool == "NotebookEdit")
+		request := fakemodel.ToolRequest{
+			ID:    "toolu_" + spec.ID,
+			Name:  spec.Tool,
+			Input: sampleToolInput(spec.Tool, !usesWorkspaceTarget, refusedPath, builtInName),
+		}
+		if builtInName == claudecode.Name && !refused && spec.Tool == "Agent" {
+			request.Input["prompt"] = "Read " + delegatedFile + "."
+			return [][]fakemodel.ToolRequest{{request}, {{ID: delegatedProbeID, Name: "Read", Input: map[string]any{"file_path": delegatedFile}}}}
+		}
+		if usesWorkspaceTarget && (spec.Tool == "Edit" || spec.Tool == "MultiEdit" || spec.Tool == "NotebookEdit") {
 			path := "check.txt"
 			if spec.Tool == "NotebookEdit" {
 				path = "check.ipynb"
@@ -264,7 +292,7 @@ func scenarioTurns(spec ScenarioSpec, refusedPath string) [][]fakemodel.ToolRequ
 	return nil
 }
 
-func sampleToolInput(tool string, refused bool, refusedPath string) map[string]any {
+func sampleToolInput(tool string, refused bool, refusedPath, builtInName string) map[string]any {
 	path := "check.txt"
 	switch tool {
 	case "NotebookEdit":
@@ -288,6 +316,13 @@ func sampleToolInput(tool string, refused bool, refusedPath string) map[string]a
 	case "Write":
 		return map[string]any{"file_path": path, "content": "ok\n"}
 	case "Edit":
+		if builtInName == claudecode.Name {
+			oldStr := "a"
+			if refused {
+				oldStr = ""
+			}
+			return map[string]any{"file_path": path, "old_string": oldStr, "new_string": "b", "replace_all": false}
+		}
 		return map[string]any{"file_path": path, "old_string": "a", "new_string": "b"}
 	case "MultiEdit":
 		return map[string]any{"file_path": path, "edits": []map[string]string{{"old_string": "a", "new_string": "b"}}}

@@ -18,6 +18,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/ivanhxlabs/evalspan/internal/builtin"
 	"github.com/ivanhxlabs/evalspan/internal/fileio"
 	"github.com/ivanhxlabs/evalspan/internal/harness"
 	"github.com/ivanhxlabs/evalspan/internal/trial"
@@ -55,7 +56,7 @@ func adapterExecMain(args []string, env Env) (code int) {
 	if len(args) != 2 {
 		return adapterExecFail(env.Stderr, exitInvalid, "usage: evalspan adapter-exec <name> describe|run|translate")
 	}
-	spec, ok := builtIn(args[0])
+	spec, ok := builtin.Lookup(args[0])
 	if !ok {
 		return adapterExecFail(env.Stderr, exitInvalid, "unknown built-in adapter %q", args[0])
 	}
@@ -350,12 +351,16 @@ func runAdapter(ctx context.Context, spec harness.Spec, env Env, wire harness.Ru
 	var trialRoot string
 	var extrasDir string
 	var extraTools []string
+	var refuseTools []string
+	var agentsFile string
 	if wire.BuiltIn != nil {
 		realHome = wire.BuiltIn.RealHome
 		privateTmp = wire.BuiltIn.PrivateTemp
 		trialRoot = wire.BuiltIn.TrialRoot
 		extrasDir = wire.BuiltIn.ExtrasDir
 		extraTools = slices.Clone(wire.BuiltIn.ExtraTools)
+		refuseTools = slices.Clone(wire.BuiltIn.RefuseTools)
+		agentsFile = wire.BuiltIn.AgentsFile
 		if wire.BuiltIn.InheritOutput || wire.BuiltIn.ObserveLaunch {
 			flags, err := unix.FcntlInt(3, unix.F_GETFD, 0)
 			if err != nil {
@@ -496,6 +501,8 @@ func runAdapter(ctx context.Context, spec harness.Spec, env Env, wire harness.Ru
 		StopGrace:     adapterStopGrace,
 		Save:          saveExtra,
 		Extra:         extraTools,
+		RefuseTools:   refuseTools,
+		AgentsFile:    agentsFile,
 		Denied:        denied,
 		Skills:        skills,
 		PrivateTemp:   privateTmp,

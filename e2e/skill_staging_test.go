@@ -2096,7 +2096,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
 		s.writeFile("bin/pi", "#!/bin/sh\necho '1.12.0'\n", 0o700)
 		s.writeFile("bin/codex", "#!/bin/sh\necho 'codex-cli 0.177.4'\n", 0o700)
 		for adapterName, wantVer := range map[string]string{
-			"claude-code": "0.1.2",
+			"claude-code": "0.1.3",
 			"pi":          "0.1.1",
 			"codex-cli":   "0.1.1",
 		} {

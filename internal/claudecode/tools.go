@@ -1,0 +1,179 @@
+package claudecode
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+	"strings"
+
+	"github.com/ivanhxlabs/evalspan/internal/strictjson"
+)
+
+type permissionDenial struct {
+	id, name string
+	input    map[string]json.RawMessage
+}
+
+type observedRequest struct {
+	kind, name, parent                              string
+	input                                           [sha256.Size]byte
+	partial, background, succeeded, failed, refused bool
+}
+
+func (r *observedRequest) delegation() bool {
+	return r != nil && r.kind == "tool_use" && equivalentTool(r.kind, r.name) == "Agent"
+}
+
+func (r *observedRequest) accepts(kind string) bool {
+	switch r.kind {
+	case "tool_use":
+		return kind == "tool_result"
+	case "mcp_tool_use":
+		return kind == "mcp_tool_result"
+	case "server_tool_use":
+		return kind == r.name+"_tool_result"
+	}
+	return false
+}
+
+func (t *translator) inputDigest(kind, name string, fields map[string]json.RawMessage) ([sha256.Size]byte, error) {
+	if kind == "tool_use" && name == "NotebookEdit" && fields["notebook_path"] != nil {
+		path, err := decodeRequiredString(fields, "notebook_path", "NotebookEdit input")
+		if err != nil {
+			return [sha256.Size]byte{}, err
+		}
+		cwd, err := decodeOptionalString(t.init, "cwd", "Claude Code init")
+		if err != nil {
+			return [sha256.Size]byte{}, err
+		}
+		if !filepath.IsAbs(path) && filepath.IsAbs(cwd) {
+			fields["notebook_path"], err = json.Marshal(filepath.Join(cwd, path))
+			if err != nil {
+				return [sha256.Size]byte{}, err
+			}
+		}
+	}
+	data, err := json.Marshal(fields)
+	if err != nil {
+		return [sha256.Size]byte{}, err
+	}
+	return sha256.Sum256(data), nil
+}
+
+var requiredToolInputs = map[string][]string{
+	"Bash": {"command"}, "Skill": {"skill"}, "Agent": {"prompt"},
+	"Read": {"file_path"}, "Grep": {"pattern"}, "Write": {"file_path", "content"},
+	"Edit": {"file_path", "old_string", "new_string"}, "MultiEdit": {"file_path", "edits"},
+	"NotebookEdit": {"notebook_path", "new_source"},
+}
+
+func (t *translator) recordDenial(d permissionDenial) error {
+	req := t.requests[d.id]
+	if req == nil {
+		return fmt.Errorf("a Claude Code refusal references unknown tool_use_id %q", d.id)
+	}
+	if d.name != "" && equivalentTool(req.kind, d.name) != equivalentTool(req.kind, req.name) {
+		return fmt.Errorf("permission_denials tool_name conflicts with request %q", d.id)
+	}
+	if len(d.input) > 0 {
+		digest, err := t.inputDigest(req.kind, req.name, d.input)
+		if err != nil {
+			return err
+		}
+		if !req.partial && req.input != digest {
+			t.addBlindSpot("inconsistent-tool-input")
+		}
+	}
+	t.emitRefusal(d.id)
+	return t.streamErr
+}
+
+func asyncToolResult(record map[string]json.RawMessage, results []parsedResult) (bool, error) {
+	raw, ok := record["tool_use_result"]
+	if !ok {
+		return false, nil
+	}
+	if len(results) == 1 && results[0].failed && len(raw) > 0 && raw[0] == '"' {
+		_, err := decodeRequiredString(record, "tool_use_result", "a Claude Code user turn")
+		return false, err
+	}
+	_, metadata, err := decodeRequiredObject(record, "tool_use_result", "a Claude Code user turn")
+	if err != nil {
+		return false, err
+	}
+	async, err := decodeOptionalBool(metadata, "isAsync", "a Claude Code user tool_use_result")
+	if err != nil {
+		return false, err
+	}
+	status, err := decodeOptionalString(metadata, "status", "a Claude Code user tool_use_result")
+	if err != nil {
+		return false, err
+	}
+	return async || status == "async_launched", nil
+}
+
+func serverResultError(kind string, content json.RawMessage, label string) (bool, error) {
+	if len(content) == 0 {
+		return false, fmt.Errorf("%s is missing content", label)
+	}
+	if content[0] == '[' {
+		if kind != "web_search_tool_result" && kind != "mcp_tool_result" {
+			return false, fmt.Errorf("%s has unsupported array content", label)
+		}
+		var blocks []map[string]json.RawMessage
+		if err := strictjson.DecodeOpen(content, &blocks); err != nil {
+			return false, fmt.Errorf("%s.content: %w", label, err)
+		}
+		for i, block := range blocks {
+			item := fmt.Sprintf("%s.content[%d]", label, i)
+			name, err := decodeRequiredString(block, "type", item)
+			if err != nil {
+				return false, err
+			}
+			switch kind {
+			case "web_search_tool_result":
+				if name != "web_search_result" {
+					return false, fmt.Errorf("%s has unexpected type %q", item, name)
+				}
+				if _, err := decodeRequiredString(block, "url", item); err != nil {
+					return false, err
+				}
+			case "mcp_tool_result":
+				switch name {
+				case "text":
+					if _, err := decodeRequiredString(block, "text", item); err != nil {
+						return false, err
+					}
+				case "image":
+					if _, _, err := decodeRequiredObject(block, "source", item); err != nil {
+						return false, err
+					}
+				default:
+					return false, fmt.Errorf("%s has unexpected type %q", item, name)
+				}
+			}
+		}
+		return false, nil
+	}
+	var obj map[string]json.RawMessage
+	if err := strictjson.DecodeOpen(content, &obj); err != nil || obj == nil {
+		return false, fmt.Errorf("%s.content must be a result object or array", label)
+	}
+	name, err := decodeRequiredString(obj, "type", label+".content.type")
+	if err != nil {
+		return false, err
+	}
+	if name == kind+"_error" {
+		if _, present := obj["error_code"]; present {
+			if _, err := decodeRequiredString(obj, "error_code", label+".content"); err != nil {
+				return false, err
+			}
+		}
+		return true, nil
+	}
+	if name != strings.TrimSuffix(kind, "_tool_result")+"_result" || kind == "web_search_tool_result" || kind == "mcp_tool_result" {
+		return false, fmt.Errorf("%s.content has unexpected type %q", label, name)
+	}
+	return false, nil
+}
