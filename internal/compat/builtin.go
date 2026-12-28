@@ -2,6 +2,8 @@ package compat
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -76,13 +78,61 @@ func builtInExtraTools(name string, spec ScenarioSpec) []string {
 		return nil
 	}
 	switch spec.Tool {
-	case "Agent", "Skill", "MultiEdit", "NotebookEdit":
+	case "Agent", "MultiEdit", "NotebookEdit":
 		return []string{spec.Tool}
 	}
 	if spec.Kind == "agent-links" {
 		return []string{"Agent"}
 	}
 	return nil
+}
+
+func builtInRefuseTools(name string, spec ScenarioSpec) []string {
+	if name != claudecode.Name {
+		return nil
+	}
+	if spec.Kind == "recorded-refusals" {
+		return []string{"Bash"}
+	}
+	if spec.Kind != "tool-refused" {
+		return nil
+	}
+	switch spec.Tool {
+	case "Bash", "Skill", "Agent", "NotebookEdit":
+		return []string{spec.Tool}
+	}
+	return nil
+}
+
+const probeSkillContent = "---\nname: check-skill\ndescription: Check fixture\n---\nCheck fixture.\n"
+const probeAgentsJSON = `{"verifier":{"description":"Verify the fixture","prompt":"Read check.txt","tools":["Read"]}}`
+
+func stageBuiltInCheckSkill(folders *trial.Folders) ([]trial.StagedSkill, error) {
+	skillDir := filepath.Join(folders.Root, "s", "skills", "check-skill")
+	if err := os.MkdirAll(skillDir, 0o700); err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte(probeSkillContent), 0o600); err != nil {
+		return nil, err
+	}
+	fileSum := sha256.Sum256([]byte(probeSkillContent))
+	rec := fmt.Sprintf("SKILL.md\x000\x00%d\x00%s\n", len(probeSkillContent), hex.EncodeToString(fileSum[:]))
+	treeSum := sha256.Sum256([]byte(rec))
+	return []trial.StagedSkill{{
+		Name:            "check-skill",
+		FrontmatterName: "check-skill",
+		Dir:             skillDir,
+		Files:           []string{"SKILL.md"},
+		SHA256:          hex.EncodeToString(treeSum[:]),
+	}}, nil
+}
+
+func writeBuiltInAgentsFile(scratch string, attempt int) (string, error) {
+	path := filepath.Join(scratch, fmt.Sprintf("agents-%d.json", attempt))
+	if err := os.WriteFile(path, []byte(probeAgentsJSON), 0o600); err != nil {
+		return "", err
+	}
+	return path, nil
 }
 
 func (r checkRunner) newBuiltInWorld(tag string, cfg fakemodel.Config) (*scenarioWorld, error) {
@@ -241,12 +291,16 @@ func (w *scenarioWorld) writeCodexSignIn(expired bool) error {
 
 const helperCmd = "exec 4>helper.live; while true; do echo tick >> helper.log; printf . >&4; sleep 0.05 4>&-; done"
 
-func scenarioTurns(spec ScenarioSpec, refusedPath string) [][]fakemodel.ToolRequest {
+func scenarioTurns(spec ScenarioSpec, refusedPath string, builtInName string) [][]fakemodel.ToolRequest {
 	switch spec.Kind {
 	case "stop-with-helper":
 		return [][]fakemodel.ToolRequest{{{ID: "toolu_helper", Name: "Bash", Input: map[string]any{"command": helperCmd}}}}
 	case "tool-allowed", "tool-refused":
 		refused := spec.Kind == "tool-refused"
+		if refused && builtInName == claudecode.Name && spec.Tool == "NotebookEdit" {
+			request := fakemodel.ToolRequest{ID: "toolu_" + spec.ID, Name: spec.Tool, Input: sampleToolInput(spec.Tool, false, "")}
+			return [][]fakemodel.ToolRequest{{{ID: "toolu_read_" + spec.ID, Name: "Read", Input: map[string]any{"file_path": "check.ipynb"}}}, {request}}
+		}
 		request := fakemodel.ToolRequest{ID: "toolu_" + spec.ID, Name: spec.Tool, Input: sampleToolInput(spec.Tool, refused, refusedPath)}
 		if !refused && (spec.Tool == "Edit" || spec.Tool == "MultiEdit" || spec.Tool == "NotebookEdit") {
 			path := "check.txt"
@@ -288,7 +342,11 @@ func sampleToolInput(tool string, refused bool, refusedPath string) map[string]a
 	case "Write":
 		return map[string]any{"file_path": path, "content": "ok\n"}
 	case "Edit":
-		return map[string]any{"file_path": path, "old_string": "a", "new_string": "b"}
+		oldStr := "a"
+		if refused {
+			oldStr = ""
+		}
+		return map[string]any{"file_path": path, "old_string": oldStr, "new_string": "b", "replace_all": false}
 	case "MultiEdit":
 		return map[string]any{"file_path": path, "edits": []map[string]string{{"old_string": "a", "new_string": "b"}}}
 	case "Read":

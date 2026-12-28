@@ -863,9 +863,10 @@ auth)
     test -s .claude/agents/verifier.md
     grep -q '^a ok' check.txt
     grep -q '"id":"probe"' check.ipynb
+    echo "$*" >> '`+probes+`.args'
     echo "$prompt" >> '`+probes+`.staged'
     ;;
-  *"one refused Write "*|*"one refused Edit "*|*"one refused MultiEdit "*|*"one refused NotebookEdit "*)
+  *"one refused Read "*|*"one refused Grep "*|*"one refused Write "*|*"one refused Edit "*)
     curl --fail -sS --cacert "$SSL_CERT_FILE" -x "$HTTPS_PROXY" -X POST https://api.anthropic.com/v1/messages \
       -H 'Content-Type: application/json' -H 'Authorization: Bearer sk-ant-oat01-fake-access-1' \
       -d '{"model":"claude-veloria-1","stream":false,"tools":[{"name":"Write"}]}' >> '`+probes+`.requests'
@@ -926,8 +927,12 @@ exit 2
 		t.Fatalf("harness never received a graceful stop: %q, %v", data, err)
 	}
 	staged, err := os.ReadFile(probes + ".staged")
-	if err != nil || bytes.Count(staged, []byte("\n")) != len(allCheckTools) {
+	if err != nil || bytes.Count(staged, []byte("\n")) != len(allCheckTools)-1 {
 		t.Fatalf("allowed controls: %s %v", staged, err)
+	}
+	argsData, err := os.ReadFile(probes + ".args")
+	if err != nil || !strings.Contains(string(argsData), `"enabled":true`) || !strings.Contains(string(argsData), `"failIfUnavailable":true`) {
+		t.Fatalf("expected sandbox enabled in args: %s %v", argsData, err)
 	}
 	requests, err := os.ReadFile(probes + ".requests")
 	if err != nil {
@@ -941,8 +946,8 @@ exit 2
 		var raw struct {
 			Content []struct {
 				Input struct {
-					File     string `json:"file_path"`
-					Notebook string `json:"notebook_path"`
+					File string `json:"file_path"`
+					Path string `json:"path"`
 				}
 			}
 		}
@@ -950,7 +955,7 @@ exit 2
 			t.Fatalf("refusal probe: %s %v", line, err)
 		}
 		input := raw.Content[0].Input
-		path := input.File + input.Notebook
+		path := input.File + input.Path
 		if !filepath.IsAbs(path) || !strings.HasPrefix(filepath.Base(filepath.Dir(path)), "private-") {
 			t.Fatalf("not a disposable probe: %q", path)
 		}
@@ -974,10 +979,16 @@ exit 2
 			t.Errorf("%s: status=%q required=%v reason=%q", id, st, req, reason)
 		}
 	}
-	for _, id := range []string{"tool-bash-allowed", "tool-bash-refused", "agent-links", "recorded-refusals"} {
+	for _, id := range []string{"tool-bash-allowed", "tool-bash-refused", "recorded-refusals"} {
 		st, _, req := report.scenario(t, id)
 		if st != "failed" || !req {
-			t.Errorf("%s: status=%q required=%v, want failed while tool events are unbuilt", id, st, req)
+			t.Errorf("%s: status=%q required=%v, want failed when fake claude hides tool events", id, st, req)
+		}
+	}
+	for _, id := range []string{"tool-multiedit-allowed", "tool-multiedit-refused", "agent-links"} {
+		st, _, req := report.scenario(t, id)
+		if st != "not required" || req {
+			t.Errorf("%s: status=%q required=%v, want not required", id, st, req)
 		}
 	}
 
@@ -1018,15 +1029,33 @@ func TestAdapterCheckRealClaudeCode(t *testing.T) {
 	s.env["SSL_CERT_DIR"] = "/nonexistent/certs"
 
 	env, res := s.runJSON("adapter", "check", "claude-code")
-	if res.exit != 1 || !env.OK {
+	if res.exit != 0 || !env.OK {
 		t.Fatalf("real claude-code check: exit %d\nstdout: %s\nstderr: %s", res.exit, res.stdout, res.stderr)
 	}
 	var report checkReport
 	decodeData(t, env, &report)
-	for _, id := range []string{"translate-matches-run", "cut-off-output", "stop-with-helper", "signin-refresh"} {
-		st, reason, _ := report.scenario(t, id)
-		if st != "passed" {
-			t.Errorf("%s: status=%q reason=%q", id, st, reason)
+	if !report.BuiltIn || !report.Passed || report.Counts.Passed != 21 || report.Counts.Failed != 0 || report.Counts.NotRequired != 3 {
+		t.Fatalf("real claude-code report = %+v, failed=%v", report, report.failedIDs())
+	}
+	for _, tool := range []string{"skill", "agent", "bash", "write", "edit", "read", "grep", "notebookedit"} {
+		for _, kind := range []string{"allowed", "refused"} {
+			id := "tool-" + tool + "-" + kind
+			st, reason, req := report.scenario(t, id)
+			if st != "passed" || !req {
+				t.Errorf("%s: status=%q required=%v reason=%q", id, st, req, reason)
+			}
+		}
+	}
+	for _, id := range []string{"recorded-refusals", "translate-matches-run", "cut-off-output", "stop-with-helper", "signin-refresh"} {
+		st, reason, req := report.scenario(t, id)
+		if st != "passed" || !req {
+			t.Errorf("%s: status=%q required=%v reason=%q", id, st, req, reason)
+		}
+	}
+	for _, id := range []string{"tool-multiedit-allowed", "tool-multiedit-refused", "agent-links"} {
+		st, _, req := report.scenario(t, id)
+		if st != "not required" || req {
+			t.Errorf("%s: status=%q required=%v, want not required", id, st, req)
 		}
 	}
 	if _, err := os.Stat(filepath.Join(s.home(), ".claude")); !os.IsNotExist(err) {

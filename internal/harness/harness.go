@@ -26,6 +26,7 @@ import (
 
 type Spec struct {
 	Name, AdapterVersion, Label, Binary string
+	Capabilities, UnavailableTools      []string
 	Efforts, ShortModelNames            []string
 	Links, Inherit, Environment         []string
 	PrivateTempVar                      string
@@ -92,6 +93,8 @@ type Request struct {
 	StopGrace           time.Duration
 	Save                func(name string, src io.Reader) error
 	Extra               []string
+	RefuseTools         []string
+	AgentsFile          string
 	Denied              []string
 	VerbatimDeniedReads []string
 	Skills              []trial.StagedSkill

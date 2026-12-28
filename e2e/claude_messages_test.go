@@ -566,7 +566,8 @@ func TestClaudeCodeCallerMessagesInlineTool(t *testing.T) {
 	t.Parallel()
 	const first = `{"type":"text","text":"Checking "}`
 	const last = `{"type":"text","text":"file."}`
-	const tool = `{"type":"tool_use"}`
+	const tool = `{"type":"tool_use","id":"toolu_1","name":"Read","input":{"file_path":"a.txt"}}`
+	const tool2 = `{"type":"tool_use","id":"toolu_2","name":"Read","input":{"file_path":"b.txt"}}`
 	const result = `{"type":"result","is_error":false,"result":"Port Amsel"}`
 	reply := func(blocks ...string) string {
 		return `{"type":"assistant","message":{"id":"shared","content":[` + strings.Join(blocks, ",") + `]}}`
@@ -582,7 +583,7 @@ func TestClaudeCodeCallerMessagesInlineTool(t *testing.T) {
 			t.Errorf("%v: exit %d end=%+v messages=%+v", stream, tr.out.exit, tr.end, tr.messages)
 		}
 	}
-	separate := translateClaudeStream(t, reply(first), reply(tool, last, tool), result)
+	separate := translateClaudeStream(t, reply(first), reply(tool, last, tool2), result)
 	wantSeparate := []wireMessage{{Agent: "caller", Text: "Checking "}, {Agent: "caller", Text: "file."}, want[1]}
 	if separate.out.exit != 0 || !reflect.DeepEqual(separate.messages, wantSeparate) {
 		t.Fatalf("intervening tool: exit %d messages=%+v", separate.out.exit, separate.messages)
@@ -883,7 +884,7 @@ func TestClaudeCodeCallerMessagesSizeLimit(t *testing.T) {
 		return `{"type":"assistant","message":{"id":"shared","content":[{"type":"text","text":"` + text + `"}]}}`
 	}
 	const result = `{"type":"result","is_error":false,"result":"Port Amsel"}`
-	const tool = `{"type":"assistant","message":{"id":"shared","content":[{"type":"tool_use"}]}}`
+	const tool = `{"type":"assistant","message":{"id":"shared","content":[{"type":"tool_use","id":"toolu_limit","name":"Read","input":{"file_path":"a.txt"}}]}}`
 	const half = budget / 12
 	first := fragment(strings.Repeat("<", half))
 	last := strings.Repeat("&", half) + strings.Repeat("x", budget%12)
@@ -1207,8 +1208,8 @@ func TestClaudeCodeCallerMessagesHardening(t *testing.T) {
 		}
 		startAdapter, _ := tr.rawLines[0]["adapter"].(map[string]any)
 		startVersion, _ := startAdapter["version"].(string)
-		if desc.Adapter.Version != "0.1.2" || startVersion != "0.1.2" {
-			t.Fatalf("adapter version describe=%q start=%q, want 0.1.2", desc.Adapter.Version, startVersion)
+		if desc.Adapter.Version != "0.1.3" || startVersion != "0.1.3" {
+			t.Fatalf("adapter version describe=%q start=%q, want 0.1.3", desc.Adapter.Version, startVersion)
 		}
 	})
 }

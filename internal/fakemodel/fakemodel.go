@@ -41,17 +41,20 @@ type Config struct {
 	RefreshDelay time.Duration
 	RefuseModel  bool
 	CutOff       bool
+	Once         bool
 	Command      string
 	Turns        [][]ToolRequest
 	Log          io.Writer
 }
 
 type Service struct {
-	cfg      Config
-	listener net.Listener
-	done     chan error
-	tls      *tls.Config
-	CAPEM    []byte
+	cfg        Config
+	listener   net.Listener
+	done       chan error
+	tls        *tls.Config
+	CAPEM      []byte
+	issuedTurn map[int]bool
+	msgSeq     int
 
 	*signIn
 	logMu  sync.Mutex
@@ -83,7 +86,7 @@ func listen(cfg Config, auth *signIn, caPEM []byte, config *tls.Config) (*Servic
 	if err != nil {
 		return nil, err
 	}
-	s := &Service{cfg: cfg, listener: l, done: make(chan error, 1), CAPEM: caPEM, signIn: auth, tls: config}
+	s := &Service{cfg: cfg, listener: l, done: make(chan error, 1), CAPEM: caPEM, signIn: auth, tls: config, issuedTurn: map[int]bool{}}
 	go func() { s.done <- s.serve() }()
 	return s, nil
 }
@@ -334,7 +337,22 @@ func (s *Service) messages(host string, r *http.Request, body []byte) (int, stri
 	if err := json.Unmarshal(body, &scripted); err != nil {
 		return jsonReply(http.StatusBadRequest, map[string]string{"error": "invalid messages or tools"})
 	}
-	id, requests := turns{requests: s.cfg.Turns}.next(scripted)
+	var id string
+	var requests []ToolRequest
+	if s.cfg.Once {
+		answered, _ := scripted.results()
+		s.mu.Lock()
+		seq := s.msgSeq
+		s.msgSeq++
+		if len(scripted.Tools) > 0 && answered < len(s.cfg.Turns) && !s.issuedTurn[answered] {
+			s.issuedTurn[answered] = true
+			requests = s.cfg.Turns[answered]
+		}
+		s.mu.Unlock()
+		id = "msg_fake_" + strconv.Itoa(seq)
+	} else {
+		id, requests = turns{requests: s.cfg.Turns}.next(scripted)
+	}
 	if len(requests) > 0 && !s.record(map[string]any{"kind": "tools", "issued": requests}) {
 		return jsonReply(http.StatusInternalServerError, unrecorded)
 	}

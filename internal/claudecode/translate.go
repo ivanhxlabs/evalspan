@@ -1,11 +1,13 @@
 package claudecode
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -28,14 +30,19 @@ type translator struct {
 	stagedSkills   []trial.StagedSkill
 	err            error
 
-	init           map[string]json.RawMessage
-	model          string
-	modelConflict  error
-	answerConflict error
-	answer         *string
-	pendingMessage *pendingMessage
-	streamErr      error
-	result         *streamResult
+	init            map[string]json.RawMessage
+	model           string
+	modelConflict   error
+	answerConflict  error
+	answer          *string
+	pendingMessage  *pendingMessage
+	streamErr       error
+	result          *streamResult
+	seenRequests    map[string]bool
+	reqBgAgent      map[string]bool
+	reqFailed       map[string]bool
+	emittedRefusals map[string]bool
+	blindSpots      map[string]bool
 }
 
 const (
@@ -148,12 +155,14 @@ func (p *pendingMessage) matches(result string) bool {
 }
 
 type streamResult struct {
-	IsError    *bool                 `json:"is_error"`
-	Result     *string               `json:"result"`
-	TotalCost  *float64              `json:"total_cost_usd"`
-	Terminal   string                `json:"terminal_reason"`
-	ModelUsage map[string]modelUsage `json:"modelUsage"`
-	Usage      struct {
+	IsError             *bool                 `json:"is_error"`
+	Result              *string               `json:"result"`
+	TotalCost           *float64              `json:"total_cost_usd"`
+	Terminal            string                `json:"terminal_reason"`
+	ModelUsage          map[string]modelUsage `json:"modelUsage"`
+	PermissionDenials   []string
+	StartedInBackground int64
+	Usage               struct {
 		InputTokens         *int64 `json:"input_tokens"`
 		OutputTokens        *int64 `json:"output_tokens"`
 		CacheCreationTokens *int64 `json:"cache_creation_input_tokens"`
@@ -186,13 +195,18 @@ func newTranslator(harnessVersion string, req harness.Request, out io.Writer) ha
 		denied = DeniedReads(req)
 	}
 	t := &translator{
-		out:            out,
-		harnessVersion: harnessVersion,
-		prompt:         req.Prompt,
-		promptOmitted:  req.PromptOmitted,
-		effort:         req.Effort,
-		deniedReads:    denied,
-		stagedSkills:   slices.Clone(req.Skills),
+		out:             out,
+		harnessVersion:  harnessVersion,
+		prompt:          req.Prompt,
+		promptOmitted:   req.PromptOmitted,
+		effort:          req.Effort,
+		deniedReads:     denied,
+		stagedSkills:    slices.Clone(req.Skills),
+		seenRequests:    map[string]bool{},
+		reqBgAgent:      map[string]bool{},
+		reqFailed:       map[string]bool{},
+		emittedRefusals: map[string]bool{},
+		blindSpots:      map[string]bool{},
 	}
 	t.start()
 	return t
@@ -202,7 +216,16 @@ func (t *translator) emit(v map[string]any) {
 	if t.err != nil {
 		return
 	}
-	t.err = json.NewEncoder(t.out).Encode(v)
+	data, err := json.Marshal(v)
+	if err != nil {
+		t.err = err
+		return
+	}
+	if len(data)+1 > events.MaxLineBytes {
+		t.err = fmt.Errorf("a Claude Code event exceeds the %d-byte event limit", events.MaxLineBytes)
+		return
+	}
+	_, t.err = t.out.Write(append(data, '\n'))
 }
 
 func (t *translator) start() {
@@ -239,10 +262,79 @@ func (t *translator) flushPendingMessage() {
 	t.emitMessage(text, false)
 }
 
+type parsedRequest struct {
+	id      string
+	name    string
+	input   json.RawMessage
+	bgAgent bool
+}
+
+type parsedResult struct {
+	toolUseID string
+	failed    bool
+}
+
+type assistantItem struct {
+	preText string
+	req     *parsedRequest
+	res     *parsedResult
+}
+
 type assistantContent struct {
-	preTool       []string
+	items         []assistantItem
 	trailing      string
 	hasOtherBlock bool
+}
+
+func equivalentTool(name string) string {
+	if name == "Task" {
+		return "Agent"
+	}
+	return name
+}
+
+func isAgentTask(taskType, subagentType string) bool {
+	if subagentType != "" {
+		return true
+	}
+	lower := strings.ToLower(taskType)
+	return strings.Contains(lower, "agent") || strings.Contains(lower, "teammate")
+}
+
+func decodeRequiredString(obj map[string]json.RawMessage, key, label string) (string, error) {
+	raw, ok := obj[key]
+	if !ok {
+		return "", fmt.Errorf("%s is missing its %s field", label, key)
+	}
+	var s *string
+	if err := json.Unmarshal(raw, &s); err != nil || s == nil || *s == "" {
+		return "", fmt.Errorf("%s has a non-string or empty %s field", label, key)
+	}
+	return *s, nil
+}
+
+func decodeRequiredObject(obj map[string]json.RawMessage, key, label string) (json.RawMessage, map[string]json.RawMessage, error) {
+	raw, ok := obj[key]
+	if !ok {
+		return nil, nil, fmt.Errorf("%s is missing its %s field", label, key)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil || fields == nil {
+		return nil, nil, fmt.Errorf("%s has a non-object %s field", label, key)
+	}
+	return raw, fields, nil
+}
+
+func decodeOptionalBool(obj map[string]json.RawMessage, key, label string) (bool, error) {
+	raw, ok := obj[key]
+	if !ok {
+		return false, nil
+	}
+	var b *bool
+	if err := json.Unmarshal(raw, &b); err != nil || b == nil {
+		return false, fmt.Errorf("%s has a non-boolean %s field", label, key)
+	}
+	return *b, nil
 }
 
 func decodeField(raw json.RawMessage, path string, dst any) error {
@@ -300,6 +392,36 @@ func decodeStreamResult(record map[string]json.RawMessage) (streamResult, error)
 			return r, err
 		}
 	}
+	if rawDenials, ok := record["permission_denials"]; ok {
+		var denials []json.RawMessage
+		if err := json.Unmarshal(rawDenials, &denials); err != nil || denials == nil {
+			return r, errors.New("permission_denials must be a JSON array")
+		}
+		for i, rawEntry := range denials {
+			var entry map[string]json.RawMessage
+			if err := json.Unmarshal(rawEntry, &entry); err != nil || entry == nil {
+				return r, fmt.Errorf("permission_denials[%d] must be a JSON object", i)
+			}
+			id, err := decodeRequiredString(entry, "tool_use_id", fmt.Sprintf("permission_denials[%d]", i))
+			if err != nil {
+				return r, err
+			}
+			r.PermissionDenials = append(r.PermissionDenials, id)
+		}
+	}
+	if rawStats, ok := record["subagent_stats"]; ok && !bytes.Equal(bytes.TrimSpace(rawStats), []byte("null")) {
+		var stats map[string]json.RawMessage
+		if err := json.Unmarshal(rawStats, &stats); err != nil || stats == nil {
+			return r, errors.New("subagent_stats must be a JSON object")
+		}
+		if rawStarted, ok := stats["started_in_background"]; ok && !bytes.Equal(bytes.TrimSpace(rawStarted), []byte("null")) {
+			var n *int64
+			if err := json.Unmarshal(rawStarted, &n); err != nil || n == nil || *n < 0 {
+				return r, errors.New("subagent_stats.started_in_background must be a non-negative integer")
+			}
+			r.StartedInBackground = *n
+		}
+	}
 	return r, nil
 }
 
@@ -335,8 +457,9 @@ func parseAssistantContent(raw json.RawMessage) (assistantContent, error) {
 		if blockType == nil || *blockType == "" {
 			return assistantContent{}, errors.New("a Claude Code assistant content block has a non-string or empty type")
 		}
-		switch *blockType {
-		case "text":
+		label := fmt.Sprintf("the Claude Code message.content[%d] %s block", i, *blockType)
+		switch {
+		case *blockType == "text":
 			rawText, ok := obj["text"]
 			if !ok {
 				return assistantContent{}, errors.New("a Claude Code assistant text block is missing its text field")
@@ -349,15 +472,247 @@ func parseAssistantContent(raw json.RawMessage) (assistantContent, error) {
 				return assistantContent{}, errors.New("a Claude Code assistant text block has a non-string text field")
 			}
 			buf.WriteString(*s)
-		case "tool_use", "server_tool_use", "mcp_tool_use":
-			out.preTool = append(out.preTool, buf.String())
+		case *blockType == "tool_use" || *blockType == "server_tool_use" || *blockType == "mcp_tool_use":
+			id, err := decodeRequiredString(obj, "id", label)
+			if err != nil {
+				return assistantContent{}, err
+			}
+			name, err := decodeRequiredString(obj, "name", label)
+			if err != nil {
+				return assistantContent{}, err
+			}
+			rawInput, inputFields, err := decodeRequiredObject(obj, "input", label)
+			if err != nil {
+				return assistantContent{}, err
+			}
+			bgAgent := false
+			if equivalentTool(name) == "Agent" {
+				if rawBG, ok := inputFields["run_in_background"]; ok {
+					var b bool
+					if json.Unmarshal(rawBG, &b) == nil && b {
+						bgAgent = true
+					}
+				}
+			}
+			req := parsedRequest{id: id, name: name, input: rawInput, bgAgent: bgAgent}
+			out.items = append(out.items, assistantItem{preText: buf.String(), req: &req})
 			buf.Reset()
+		case strings.HasSuffix(*blockType, "_tool_result"):
+			id, err := decodeRequiredString(obj, "tool_use_id", label)
+			if err != nil {
+				return assistantContent{}, err
+			}
+			failed, err := decodeOptionalBool(obj, "is_error", label)
+			if err != nil {
+				return assistantContent{}, err
+			}
+			if !failed {
+				if rawContent, ok := obj["content"]; ok {
+					var contentObj struct {
+						Type string `json:"type"`
+					}
+					if json.Unmarshal(rawContent, &contentObj) == nil && strings.HasSuffix(contentObj.Type, "_error") {
+						failed = true
+					}
+				}
+			}
+			res := parsedResult{toolUseID: id, failed: failed}
+			out.items = append(out.items, assistantItem{res: &res})
+			out.hasOtherBlock = true
 		default:
 			out.hasOtherBlock = true
 		}
 	}
 	out.trailing = buf.String()
 	return out, nil
+}
+
+func parseUserToolResults(raw json.RawMessage) ([]parsedResult, error) {
+	if len(raw) == 0 {
+		return nil, nil
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) > 0 && trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(raw, &s); err != nil {
+			return nil, fmt.Errorf("a Claude Code user message.content must be a JSON string or array: %w", err)
+		}
+		return nil, nil
+	}
+	var blocks []json.RawMessage
+	if err := json.Unmarshal(raw, &blocks); err != nil || blocks == nil {
+		return nil, errors.New("a Claude Code user message.content must be a JSON string or array")
+	}
+	var results []parsedResult
+	for i, blockRaw := range blocks {
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(blockRaw, &obj); err != nil || obj == nil {
+			return nil, fmt.Errorf("the Claude Code user message.content[%d] block must be a JSON object", i)
+		}
+		label := fmt.Sprintf("the Claude Code user message.content[%d] block", i)
+		blockType, err := decodeRequiredString(obj, "type", label)
+		if err != nil {
+			return nil, err
+		}
+		if blockType != "tool_result" {
+			continue
+		}
+		id, err := decodeRequiredString(obj, "tool_use_id", label)
+		if err != nil {
+			return nil, err
+		}
+		failed, err := decodeOptionalBool(obj, "is_error", label)
+		if err != nil {
+			return nil, err
+		}
+		results = append(results, parsedResult{toolUseID: id, failed: failed})
+	}
+	return results, nil
+}
+
+func parseToolResultMetaRefusals(raw json.RawMessage) ([]string, error) {
+	if len(raw) == 0 || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return nil, nil
+	}
+	var entries []json.RawMessage
+	if err := json.Unmarshal(raw, &entries); err != nil || entries == nil {
+		return nil, errors.New("a Claude Code user tool_result_meta must be a JSON array")
+	}
+	var refused []string
+	for i, rawEntry := range entries {
+		var entry map[string]json.RawMessage
+		if err := json.Unmarshal(rawEntry, &entry); err != nil || entry == nil {
+			return nil, fmt.Errorf("the Claude Code tool_result_meta[%d] entry must be a JSON object", i)
+		}
+		rawDecision, ok := entry["permission_decision"]
+		if !ok || bytes.Equal(bytes.TrimSpace(rawDecision), []byte("null")) {
+			continue
+		}
+		var dec map[string]json.RawMessage
+		if err := json.Unmarshal(rawDecision, &dec); err != nil || dec == nil {
+			return nil, fmt.Errorf("the Claude Code tool_result_meta[%d].permission_decision must be a JSON object", i)
+		}
+		var decision string
+		if err := decodeField(dec["decision"], fmt.Sprintf("tool_result_meta[%d].permission_decision.decision", i), &decision); err != nil {
+			return nil, err
+		}
+		if decision != "reject" {
+			continue
+		}
+		id, err := decodeRequiredString(entry, "id", fmt.Sprintf("the Claude Code tool_result_meta[%d] entry", i))
+		if err != nil {
+			return nil, err
+		}
+		refused = append(refused, id)
+	}
+	return refused, nil
+}
+
+func (t *translator) addBlindSpot(name string) {
+	t.blindSpots[name] = true
+}
+
+func (t *translator) emitRequest(req parsedRequest, isCaller bool) {
+	if t.seenRequests[req.id] {
+		t.streamErr = fmt.Errorf("duplicate Claude Code tool_use id %q", req.id)
+		return
+	}
+	t.seenRequests[req.id] = true
+	if req.bgAgent {
+		t.reqBgAgent[req.id] = true
+	}
+	ev := map[string]any{
+		"type":  "request",
+		"id":    req.id,
+		"tool":  req.name,
+		"input": req.input,
+		"equivalent": map[string]any{
+			"tool":  equivalentTool(req.name),
+			"input": req.input,
+		},
+	}
+	if isCaller {
+		ev["agent"] = events.Caller
+	} else {
+		ev["missing"] = []string{"agent"}
+	}
+	t.emit(ev)
+}
+
+func (t *translator) emitResult(res parsedResult) {
+	if !t.seenRequests[res.toolUseID] {
+		t.streamErr = fmt.Errorf("a Claude Code tool_result references unknown tool_use_id %q", res.toolUseID)
+		return
+	}
+	status := "succeeded"
+	if res.failed {
+		status = "failed"
+		t.reqFailed[res.toolUseID] = true
+	}
+	t.emit(map[string]any{"type": "result", "request": res.toolUseID, "status": status})
+}
+
+func (t *translator) emitRefusal(toolUseID string) {
+	if !t.seenRequests[toolUseID] {
+		t.streamErr = fmt.Errorf("a Claude Code refusal references unknown tool_use_id %q", toolUseID)
+		return
+	}
+	if t.emittedRefusals[toolUseID] {
+		return
+	}
+	t.emittedRefusals[toolUseID] = true
+	t.emit(map[string]any{"type": "refusal", "request": toolUseID})
+}
+
+func (t *translator) handleSystem(subtype string, record map[string]json.RawMessage) {
+	switch subtype {
+	case "init":
+		t.init = record
+	case "permission_denied":
+		id, err := decodeRequiredString(record, "tool_use_id", "a Claude Code permission_denied event")
+		if err != nil {
+			t.streamErr = err
+			return
+		}
+		t.emitRefusal(id)
+	case "task_started":
+		bg, err := decodeOptionalBool(record, "is_backgrounded", "a Claude Code task_started event")
+		if err != nil {
+			t.streamErr = err
+			return
+		}
+		var taskType, subagentType string
+		if err := decodeField(record["task_type"], "task_started.task_type", &taskType); err != nil {
+			t.streamErr = err
+			return
+		}
+		if err := decodeField(record["subagent_type"], "task_started.subagent_type", &subagentType); err != nil {
+			t.streamErr = err
+			return
+		}
+		if bg && isAgentTask(taskType, subagentType) {
+			t.addBlindSpot("background-agents")
+		}
+	case "background_tasks_changed":
+		rawTasks, ok := record["tasks"]
+		if !ok || bytes.Equal(bytes.TrimSpace(rawTasks), []byte("null")) {
+			return
+		}
+		var tasks []struct {
+			TaskType     string `json:"task_type"`
+			SubagentType string `json:"subagent_type"`
+		}
+		if err := json.Unmarshal(rawTasks, &tasks); err != nil {
+			t.streamErr = fmt.Errorf("invalid Claude Code background_tasks_changed.tasks: %w", err)
+			return
+		}
+		for _, task := range tasks {
+			if isAgentTask(task.TaskType, task.SubagentType) {
+				t.addBlindSpot("background-agents")
+				break
+			}
+		}
+	}
 }
 
 func (t *translator) Line(raw []byte) {
@@ -369,9 +724,8 @@ func (t *translator) Line(raw []byte) {
 		t.streamErr = fmt.Errorf("invalid Claude Code stream record: %w", err)
 		return
 	}
-	var recordType, subtype, m string
+	var recordType, subtype string
 	var parent *string
-	var msg map[string]json.RawMessage
 	for _, field := range []struct {
 		key string
 		dst any
@@ -379,35 +733,100 @@ func (t *translator) Line(raw []byte) {
 		{"type", &recordType},
 		{"subtype", &subtype},
 		{"parent_tool_use_id", &parent},
-		{"message", &msg},
 	} {
 		if err := decodeField(record[field.key], field.key, field.dst); err != nil {
 			t.streamErr = fmt.Errorf("invalid Claude Code stream record: %w", err)
 			return
 		}
 	}
-	if err := decodeField(msg["model"], "message.model", &m); err != nil {
-		t.streamErr = fmt.Errorf("invalid Claude Code stream record: %w", err)
-		return
-	}
 	switch recordType {
 	case "":
 		t.streamErr = errors.New("a Claude Code stream record has no type")
 	case "system":
-		if subtype == "init" {
-			t.init = record
-		}
+		t.handleSystem(subtype, record)
 	case "user":
+		var msg map[string]json.RawMessage
+		if err := decodeField(record["message"], "message", &msg); err != nil {
+			t.streamErr = fmt.Errorf("invalid Claude Code stream record: %w", err)
+			return
+		}
+		if msg == nil {
+			t.streamErr = errors.New("a Claude Code user turn needs a message object")
+			return
+		}
+		var m string
+		if err := decodeField(msg["model"], "message.model", &m); err != nil {
+			t.streamErr = fmt.Errorf("invalid Claude Code stream record: %w", err)
+			return
+		}
 		if parent == nil {
-			if msg == nil {
-				t.streamErr = errors.New("a Claude Code user turn needs a message object")
-				return
-			}
 			t.result = nil
 			t.flushPendingMessage()
 		}
+		results, err := parseUserToolResults(msg["content"])
+		if err != nil {
+			t.streamErr = err
+			return
+		}
+		for _, res := range results {
+			t.emitResult(res)
+			if t.streamErr != nil || t.err != nil {
+				return
+			}
+		}
+		refused, err := parseToolResultMetaRefusals(record["tool_result_meta"])
+		if err != nil {
+			t.streamErr = err
+			return
+		}
+		for _, id := range refused {
+			t.emitRefusal(id)
+			if t.streamErr != nil || t.err != nil {
+				return
+			}
+		}
+		if rawTUR, ok := record["tool_use_result"]; ok {
+			if trimmed := bytes.TrimSpace(rawTUR); len(trimmed) > 0 && trimmed[0] == '{' {
+				var tur struct {
+					IsAsync *bool  `json:"isAsync"`
+					Status  string `json:"status"`
+				}
+				if json.Unmarshal(rawTUR, &tur) == nil && ((tur.IsAsync != nil && *tur.IsAsync) || tur.Status == "async_launched") {
+					t.addBlindSpot("background-agents")
+				}
+			}
+		}
 	case "assistant":
-		if parent != nil || msg == nil || m == "<synthetic>" {
+		var msg map[string]json.RawMessage
+		if err := decodeField(record["message"], "message", &msg); err != nil {
+			t.streamErr = fmt.Errorf("invalid Claude Code stream record: %w", err)
+			return
+		}
+		var m string
+		if err := decodeField(msg["model"], "message.model", &m); err != nil {
+			t.streamErr = fmt.Errorf("invalid Claude Code stream record: %w", err)
+			return
+		}
+		if msg == nil || m == "<synthetic>" {
+			break
+		}
+		if parent != nil {
+			content, err := parseAssistantContent(msg["content"])
+			if err != nil {
+				t.streamErr = err
+				return
+			}
+			for _, item := range content.items {
+				if item.req != nil {
+					t.emitRequest(*item.req, false)
+				}
+				if item.res != nil {
+					t.emitResult(*item.res)
+				}
+				if t.streamErr != nil || t.err != nil {
+					return
+				}
+			}
 			break
 		}
 		if m != "" {
@@ -430,14 +849,23 @@ func (t *translator) Line(raw []byte) {
 			t.result = nil
 			t.flushPendingMessage()
 		}
-		for _, seg := range content.preTool {
-			if strings.TrimSpace(seg) != "" {
-				if err := t.addText(msgID, seg); err != nil {
-					t.streamErr = err
-					return
+		for _, item := range content.items {
+			if item.req != nil {
+				if strings.TrimSpace(item.preText) != "" {
+					if err := t.addText(msgID, item.preText); err != nil {
+						t.streamErr = err
+						return
+					}
 				}
+				t.flushPendingMessage()
+				t.emitRequest(*item.req, true)
 			}
-			t.flushPendingMessage()
+			if item.res != nil {
+				t.emitResult(*item.res)
+			}
+			if t.streamErr != nil || t.err != nil {
+				return
+			}
 		}
 		if strings.TrimSpace(content.trailing) != "" {
 			t.streamErr = t.addText(msgID, content.trailing)
@@ -450,6 +878,15 @@ func (t *translator) Line(raw []byte) {
 		if err != nil {
 			t.streamErr = fmt.Errorf("invalid Claude Code result.%w", err)
 			return
+		}
+		for _, id := range r.PermissionDenials {
+			t.emitRefusal(id)
+			if t.streamErr != nil || t.err != nil {
+				return
+			}
+		}
+		if r.StartedInBackground > 0 {
+			t.addBlindSpot("background-agents")
 		}
 		if !*r.IsError && r.Result != nil {
 			if escapedTextBytes(*r.Result) > maxMessageText+1 {
@@ -588,7 +1025,16 @@ func (t *translator) finish(ctxErr, scanErr, waitErr error) {
 		t.err = errors.Join(t.err, conflict, scanErr, t.streamErr)
 		return
 	}
-	end := map[string]any{"type": "end", "blindSpots": []string{}}
+	for id := range t.reqBgAgent {
+		if !t.reqFailed[id] {
+			t.addBlindSpot("background-agents")
+		}
+	}
+	blindSpots := []string{}
+	if len(t.blindSpots) > 0 {
+		blindSpots = slices.Sorted(maps.Keys(t.blindSpots))
+	}
+	end := map[string]any{"type": "end", "blindSpots": blindSpots}
 	switch {
 	case errors.Is(ctxErr, context.Canceled):
 		end["status"], end["reason"], end["captured"] = "stopped", "the attempt was interrupted", false

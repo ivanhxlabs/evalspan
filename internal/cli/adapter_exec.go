@@ -350,12 +350,16 @@ func runAdapter(ctx context.Context, spec harness.Spec, env Env, wire harness.Ru
 	var trialRoot string
 	var extrasDir string
 	var extraTools []string
+	var refuseTools []string
+	var agentsFile string
 	if wire.BuiltIn != nil {
 		realHome = wire.BuiltIn.RealHome
 		privateTmp = wire.BuiltIn.PrivateTemp
 		trialRoot = wire.BuiltIn.TrialRoot
 		extrasDir = wire.BuiltIn.ExtrasDir
 		extraTools = slices.Clone(wire.BuiltIn.ExtraTools)
+		refuseTools = slices.Clone(wire.BuiltIn.RefuseTools)
+		agentsFile = wire.BuiltIn.AgentsFile
 		if wire.BuiltIn.InheritOutput || wire.BuiltIn.ObserveLaunch {
 			flags, err := unix.FcntlInt(3, unix.F_GETFD, 0)
 			if err != nil {
@@ -496,6 +500,8 @@ func runAdapter(ctx context.Context, spec harness.Spec, env Env, wire harness.Ru
 		StopGrace:     adapterStopGrace,
 		Save:          saveExtra,
 		Extra:         extraTools,
+		RefuseTools:   refuseTools,
+		AgentsFile:    agentsFile,
 		Denied:        denied,
 		Skills:        skills,
 		PrivateTemp:   privateTmp,

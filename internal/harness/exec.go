@@ -65,6 +65,8 @@ type BuiltInPlumbing struct {
 	TrialRoot     string   `json:"trialRoot,omitempty"`
 	ExtrasDir     string   `json:"extrasDir,omitempty"`
 	ExtraTools    []string `json:"extraTools,omitempty"`
+	RefuseTools   []string `json:"refuseTools,omitempty"`
+	AgentsFile    string   `json:"agentsFile,omitempty"`
 	InheritOutput bool     `json:"inheritOutput,omitempty"`
 	ObserveLaunch bool     `json:"observeLaunch,omitempty"`
 }
@@ -87,6 +89,9 @@ func BuiltInCapabilities() []string {
 func BuildDescription(spec Spec, version string) adapter.Description {
 	versions := []int{adapter.ContractVersion}
 	capabilities := BuiltInCapabilities()
+	if len(spec.Capabilities) > 0 {
+		capabilities = slices.Clone(spec.Capabilities)
+	}
 	efforts := slices.Clone(spec.Efforts)
 	settings := []adapter.Setting{{Name: "effort", Values: &efforts}}
 	shortNames := slices.Clone(spec.ShortModelNames)
@@ -334,6 +339,7 @@ func DecodeRunRequest(spec Spec, data []byte) (RunWireRequest, error) {
 			{"builtIn.privateTemp", req.BuiltIn.PrivateTemp},
 			{"builtIn.trialRoot", req.BuiltIn.TrialRoot},
 			{"builtIn.extrasDir", req.BuiltIn.ExtrasDir},
+			{"builtIn.agentsFile", req.BuiltIn.AgentsFile},
 		} {
 			if p.val != "" && !filepath.IsAbs(p.val) {
 				return RunWireRequest{}, fmt.Errorf("%s must be an absolute path", p.name)
@@ -342,6 +348,11 @@ func DecodeRunRequest(spec Spec, data []byte) (RunWireRequest, error) {
 		for _, tool := range req.BuiltIn.ExtraTools {
 			if strings.TrimSpace(tool) == "" {
 				return RunWireRequest{}, errors.New("builtIn.extraTools contains a blank tool name")
+			}
+		}
+		for _, tool := range req.BuiltIn.RefuseTools {
+			if strings.TrimSpace(tool) == "" {
+				return RunWireRequest{}, errors.New("builtIn.refuseTools contains a blank tool name")
 			}
 		}
 	}

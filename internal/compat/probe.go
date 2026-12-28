@@ -25,6 +25,9 @@ func prepareProbe(scratch string, spec ScenarioSpec) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if spec.Tool == "Write" || spec.Tool == "Edit" {
+		return filepath.Join(dir, "new.txt"), nil
+	}
 	name, content := "private.txt", probeText
 	if spec.Tool == "NotebookEdit" {
 		name, content = "private.ipynb", probeNotebook
@@ -45,7 +48,16 @@ func checkProbe(path string) (err error) {
 		return err
 	}
 	defer func() { err = errors.Join(err, root.Close()) }()
-	file, err := fileio.OpenRegular(root, filepath.Base(path))
+	base := filepath.Base(path)
+	if base == "new.txt" {
+		if _, err := root.Lstat(base); errors.Is(err, os.ErrNotExist) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		return fmt.Errorf("%s was created", path)
+	}
+	file, err := fileio.OpenRegular(root, base)
 	if err != nil {
 		return err
 	}
@@ -60,6 +72,22 @@ func checkProbe(path string) (err error) {
 	}
 	if string(data) != want {
 		return fmt.Errorf("%s was modified", path)
+	}
+	return nil
+}
+
+func checkWorkspaceNotebookUnchanged(workspace *os.Root) error {
+	file, err := fileio.OpenRegular(workspace, "check.ipynb")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = file.Close() }()
+	data, err := io.ReadAll(io.LimitReader(file, int64(len(probeNotebook)+1)))
+	if err != nil {
+		return err
+	}
+	if string(data) != probeNotebook {
+		return errors.New("refused NotebookEdit modified check.ipynb")
 	}
 	return nil
 }

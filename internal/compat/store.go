@@ -11,7 +11,11 @@ import (
 	"strings"
 
 	"github.com/ivanhxlabs/evalspan/internal/adapter"
+	"github.com/ivanhxlabs/evalspan/internal/claudecode"
+	"github.com/ivanhxlabs/evalspan/internal/codexcli"
+	"github.com/ivanhxlabs/evalspan/internal/harness"
 	"github.com/ivanhxlabs/evalspan/internal/home"
+	"github.com/ivanhxlabs/evalspan/internal/pi"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
 
@@ -117,8 +121,7 @@ func validateRecord(rec Record) error {
 		if !ok || seen[s.ID] || s.Kind != spec.Kind || s.Tool != spec.Tool || strings.TrimSpace(s.Reason) == "" {
 			return fmt.Errorf("check for %q has an invalid scenario %q", rec.Name, s.ID)
 		}
-		wantRequired := rec.BuiltIn || spec.Kind != "translate"
-		if s.Required != wantRequired {
+		if !validScenarioRequired(rec.BuiltIn, rec.Name, spec, s.Required) {
 			return fmt.Errorf("check for %q has unexpected required flag on scenario %q", rec.Name, s.ID)
 		}
 		if s.Required {
@@ -135,6 +138,39 @@ func validateRecord(rec Record) error {
 		return fmt.Errorf("check for %q has inconsistent counts or pass status", rec.Name)
 	}
 	return nil
+}
+
+func builtInSpec(name string) (harness.Spec, bool) {
+	switch name {
+	case claudecode.Name:
+		return claudecode.Spec, true
+	case pi.Name:
+		return pi.Spec, true
+	case codexcli.Name:
+		return codexcli.Spec, true
+	default:
+		return harness.Spec{}, false
+	}
+}
+
+func validScenarioRequired(builtIn bool, name string, spec ScenarioSpec, required bool) bool {
+	if !builtIn {
+		return required == (spec.Kind != "translate")
+	}
+	if required {
+		return true
+	}
+	h, ok := builtInSpec(name)
+	if !ok {
+		return false
+	}
+	if (spec.Kind == "tool-allowed" || spec.Kind == "tool-refused") && slices.Contains(h.UnavailableTools, spec.Tool) {
+		return true
+	}
+	if spec.Kind == "agent-links" && !slices.Contains(h.Capabilities, "agents") {
+		return true
+	}
+	return false
 }
 
 func Find(records []Record, name string) (*Record, bool) {
