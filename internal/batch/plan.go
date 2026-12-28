@@ -85,17 +85,19 @@ type savedSkill struct {
 }
 
 type savedInput struct {
-	Entry string `json:"entry"`
-	Root  string `json:"root" added:"214"`
-	From  string `json:"from"`
-	To    string `json:"to"`
-	Dir   bool   `json:"dir"`
+	Entry  string  `json:"entry"`
+	Root   string  `json:"root" added:"214"`
+	From   string  `json:"from"`
+	To     string  `json:"to"`
+	Dir    bool    `json:"dir"`
+	SHA256 *string `json:"sha256" added:"297" nullable:"no"`
 }
 
 type savedSetup struct {
-	Entry string `json:"entry"`
-	Root  string `json:"root" added:"214"`
-	Path  string `json:"path"`
+	Entry  string  `json:"entry"`
+	Root   string  `json:"root" added:"214"`
+	Path   string  `json:"path"`
+	SHA256 *string `json:"sha256" added:"297" nullable:"no"`
 }
 
 type savedCase struct {
@@ -132,20 +134,40 @@ func (c savedCase) ref() string {
 	return c.Suite + ":" + strconv.FormatInt(c.ID, 10)
 }
 
-func validateSavedSetup(raw json.RawMessage) error {
+type savedSetupInfo struct {
+	present   bool
+	entry     string
+	sha256    string
+	hasSHA256 bool
+}
+
+func parseSavedSetup(raw json.RawMessage) (savedSetupInfo, error) {
 	trimmed := bytes.TrimSpace(raw)
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return nil
+		return savedSetupInfo{}, nil
 	}
 	var legacyPath string
 	if err := strictjson.Decode(trimmed, &legacyPath); err == nil {
-		return nil
+		return savedSetupInfo{present: legacyPath != "", entry: legacyPath}, nil
 	}
 	var setup savedSetup
 	if err := strictjson.DecodeRecord(trimmed, &setup); err != nil {
-		return err
+		return savedSetupInfo{}, err
 	}
-	return nil
+	if setup.SHA256 != nil && !plan.IsValidSHA256(*setup.SHA256) {
+		return savedSetupInfo{}, fmt.Errorf("invalid sha256 %q", *setup.SHA256)
+	}
+	info := savedSetupInfo{present: true, entry: setup.Entry}
+	if setup.SHA256 != nil {
+		info.sha256 = *setup.SHA256
+		info.hasSHA256 = true
+	}
+	return info, nil
+}
+
+func validateSavedSetup(raw json.RawMessage) error {
+	_, err := parseSavedSetup(raw)
+	return err
 }
 
 func readSavedPlan(folder *home.Folder) (*savedPlan, error) {
@@ -304,6 +326,11 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 		}
 		if err := validateSavedSetup(c.Setup); err != nil {
 			return nil, fmt.Errorf("saved plan case %q has invalid setup: %w", ref, err)
+		}
+		for _, in := range c.Inputs {
+			if in.SHA256 != nil && !plan.IsValidSHA256(*in.SHA256) {
+				return nil, fmt.Errorf("saved plan case %q input %q has invalid sha256", ref, in.Entry)
+			}
 		}
 		if len(c.History) > 0 {
 			history, err := decodeHistory(c.History)

@@ -621,17 +621,33 @@ func Read(path string, getenv func(string) string) (*Plan, error) {
 	}
 
 	privateFiles := privateInfos(p.PrivateFiles)
-	for _, c := range p.Cases {
-		if c.Setup != nil && reader.isSignIn(c.Setup.info) {
-			return fail("case %s: setup script is a sign-in file", c.Ref())
-		}
-		for i := range c.Inputs {
-			if err := c.Inputs[i].protect(protected); err != nil {
+	for i := range p.Cases {
+		c := &p.Cases[i]
+		if c.Setup != nil {
+			if reader.isSignIn(c.Setup.info) {
+				return fail("case %s: setup script is a sign-in file", c.Ref())
+			}
+			if err := c.Setup.protect(protected); err != nil {
 				return fail("case %s: %v", c.Ref(), err)
 			}
-			if private := c.Inputs[i].touches(p.PrivateFiles, privateFiles); private != "" {
+			if private := c.Setup.touches(p.PrivateFiles, privateFiles); private != "" {
 				return nil, &Error{Code: "case_needs_private_file", Field: "privateFiles",
-					Message: fmt.Sprintf("plan %s: case %s needs input %q, which holds or sits in %s, a file the plan marks private. A trial is never given a private file", path, c.Ref(), c.Inputs[i].Entry, private)}
+					Message: fmt.Sprintf("plan %s: case %s needs setup script %q, which holds or sits in %s, a file the plan marks private. A trial is never given a private file", path, c.Ref(), c.Setup.Entry, private)}
+			}
+			if err := c.Setup.fingerprint(); err != nil {
+				return fail("case %s: setup script %q: %v", c.Ref(), c.Setup.Entry, err)
+			}
+		}
+		for j := range c.Inputs {
+			if err := c.Inputs[j].protect(protected); err != nil {
+				return fail("case %s: %v", c.Ref(), err)
+			}
+			if private := c.Inputs[j].touches(p.PrivateFiles, privateFiles); private != "" {
+				return nil, &Error{Code: "case_needs_private_file", Field: "privateFiles",
+					Message: fmt.Sprintf("plan %s: case %s needs input %q, which holds or sits in %s, a file the plan marks private. A trial is never given a private file", path, c.Ref(), c.Inputs[j].Entry, private)}
+			}
+			if err := c.Inputs[j].fingerprint(); err != nil {
+				return fail("case %s: input %q: %v", c.Ref(), c.Inputs[j].Entry, err)
 			}
 		}
 	}

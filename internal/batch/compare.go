@@ -1828,44 +1828,207 @@ func checkHistory(caseRef, change string, controlled bool, bSide, cSide *sideCas
 	}
 }
 
-func caseInputSignature(c savedCase) (string, error) {
-	type normInput struct {
-		Entry string `json:"entry"`
-		To    string `json:"to"`
-		Dir   bool   `json:"dir"`
-	}
-	inputs := make([]normInput, 0, len(c.Inputs))
-	for _, in := range c.Inputs {
-		inputs = append(inputs, normInput{Entry: in.Entry, To: in.To, Dir: in.Dir})
-	}
-	var setupEntry string
-	if !isBlankOrNullJSON(c.Setup) {
-		var legacy string
-		if err := strictjson.Decode(c.Setup, &legacy); err == nil {
-			setupEntry = legacy
-		} else {
-			var s savedSetup
-			if err := strictjson.DecodeRecord(c.Setup, &s); err != nil {
-				return "", fmt.Errorf("invalid saved setup for case %s: %w", c.ref(), err)
+type inputSnapshot struct {
+	Entry  string `json:"entry"`
+	To     string `json:"to"`
+	Dir    bool   `json:"dir"`
+	SHA256 string `json:"sha256,omitempty"`
+}
+
+type setupSnapshot struct {
+	Entry  string `json:"entry"`
+	SHA256 string `json:"sha256,omitempty"`
+}
+
+func sortSavedInputs(inputs []savedInput) []savedInput {
+	ordered := slices.Clone(inputs)
+	slices.SortFunc(ordered, func(a, b savedInput) int {
+		if c := strings.Compare(a.Entry, b.Entry); c != 0 {
+			return c
+		}
+		if c := strings.Compare(a.To, b.To); c != 0 {
+			return c
+		}
+		if a.Dir != b.Dir {
+			if a.Dir {
+				return 1
 			}
-			setupEntry = s.Entry
+			return -1
+		}
+		var aSHA, bSHA string
+		if a.SHA256 != nil {
+			aSHA = *a.SHA256
+		}
+		if b.SHA256 != nil {
+			bSHA = *b.SHA256
+		}
+		return strings.Compare(aSHA, bSHA)
+	})
+	return ordered
+}
+
+func snapshotSavedInputs(inputs []savedInput) []inputSnapshot {
+	out := make([]inputSnapshot, 0, len(inputs))
+	for _, in := range inputs {
+		snap := inputSnapshot{Entry: in.Entry, To: in.To, Dir: in.Dir}
+		if in.SHA256 != nil {
+			snap.SHA256 = *in.SHA256
+		}
+		out = append(out, snap)
+	}
+	return out
+}
+
+func formatInputEntries(inputs []savedInput) string {
+	if len(inputs) == 0 {
+		return "none"
+	}
+	parts := make([]string, 0, len(inputs))
+	for _, in := range inputs {
+		if in.To != in.Entry {
+			parts = append(parts, fmt.Sprintf("%q->%q", in.Entry, in.To))
+		} else {
+			parts = append(parts, fmt.Sprintf("%q", in.Entry))
 		}
 	}
+	return strings.Join(parts, ", ")
+}
+
+func compareSavedInputs(caseRef string, crossBatch, controlled bool, bInputs, cInputs []savedInput, res *casePairCheck, excludeControlled func(string)) {
+	if len(bInputs) == 0 && len(cInputs) == 0 {
+		return
+	}
+	bSorted := sortSavedInputs(bInputs)
+	cSorted := sortSavedInputs(cInputs)
+	bSnap := snapshotSavedInputs(bSorted)
+	cSnap := snapshotSavedInputs(cSorted)
+
+	sameShape := len(bSorted) == len(cSorted)
+	if sameShape {
+		for i := range bSorted {
+			if bSorted[i].Entry != cSorted[i].Entry || bSorted[i].To != cSorted[i].To || bSorted[i].Dir != cSorted[i].Dir {
+				sameShape = false
+				break
+			}
+		}
+	}
+	if !sameShape {
+		summary := fmt.Sprintf("case %s inputs changed (baseline: %s; candidate: %s)", caseRef, formatInputEntries(bSorted), formatInputEntries(cSorted))
+		res.changed = append(res.changed, ComparisonFact{
+			Field:     "inputs",
+			Summary:   summary,
+			Baseline:  bSnap,
+			Candidate: cSnap,
+			Case:      caseRef,
+		})
+		if controlled {
+			excludeControlled(summary)
+		}
+		return
+	}
+
+	var changedParts []string
+	var missingEntries []string
+	for i := range bSorted {
+		b, c := bSorted[i], cSorted[i]
+		if b.SHA256 != nil && c.SHA256 != nil {
+			if *b.SHA256 != *c.SHA256 {
+				changedParts = append(changedParts, fmt.Sprintf("%q (sha256 %s -> %s)", b.Entry, *b.SHA256, *c.SHA256))
+			}
+		} else if crossBatch {
+			missingEntries = append(missingEntries, fmt.Sprintf("%q", b.Entry))
+		}
+	}
+	if len(changedParts) > 0 {
+		summary := fmt.Sprintf("case %s input content changed: %s", caseRef, strings.Join(changedParts, "; "))
+		res.changed = append(res.changed, ComparisonFact{
+			Field:     "inputs",
+			Summary:   summary,
+			Baseline:  bSnap,
+			Candidate: cSnap,
+			Case:      caseRef,
+		})
+		if controlled {
+			excludeControlled(summary)
+		}
+	}
+	if len(missingEntries) > 0 {
+		msg := fmt.Sprintf("case %s input %s has no saved sha256 fingerprint on one or both evaluations; file contents can't be verified across batches", caseRef, strings.Join(missingEntries, ", "))
+		res.unverifiable = append(res.unverifiable, msg)
+		if controlled {
+			excludeControlled(msg)
+		}
+	}
+}
+
+func compareSavedSetup(caseRef string, crossBatch, controlled bool, bRaw, cRaw json.RawMessage, res *casePairCheck, excludeControlled func(string)) error {
+	bSetup, err := parseSavedSetup(bRaw)
+	if err != nil {
+		return fmt.Errorf("invalid saved setup for case %s: %w", caseRef, err)
+	}
+	cSetup, err := parseSavedSetup(cRaw)
+	if err != nil {
+		return fmt.Errorf("invalid saved setup for case %s: %w", caseRef, err)
+	}
+	if !bSetup.present && !cSetup.present {
+		return nil
+	}
+	var bSnap, cSnap *setupSnapshot
+	if bSetup.present {
+		bSnap = &setupSnapshot{Entry: bSetup.entry, SHA256: bSetup.sha256}
+	}
+	if cSetup.present {
+		cSnap = &setupSnapshot{Entry: cSetup.entry, SHA256: cSetup.sha256}
+	}
+	switch {
+	case bSetup.present && !cSetup.present:
+		summary := fmt.Sprintf("case %s setup script %q was removed on candidate", caseRef, bSetup.entry)
+		res.changed = append(res.changed, ComparisonFact{Field: "setup", Summary: summary, Baseline: bSnap, Case: caseRef})
+		if controlled {
+			excludeControlled(summary)
+		}
+	case !bSetup.present && cSetup.present:
+		summary := fmt.Sprintf("case %s setup script %q was added on candidate", caseRef, cSetup.entry)
+		res.changed = append(res.changed, ComparisonFact{Field: "setup", Summary: summary, Candidate: cSnap, Case: caseRef})
+		if controlled {
+			excludeControlled(summary)
+		}
+	case bSetup.entry != cSetup.entry:
+		summary := fmt.Sprintf("case %s setup script changed from %q to %q", caseRef, bSetup.entry, cSetup.entry)
+		res.changed = append(res.changed, ComparisonFact{Field: "setup", Summary: summary, Baseline: bSnap, Candidate: cSnap, Case: caseRef})
+		if controlled {
+			excludeControlled(summary)
+		}
+	case bSetup.hasSHA256 && cSetup.hasSHA256:
+		if bSetup.sha256 != cSetup.sha256 {
+			summary := fmt.Sprintf("case %s setup script %q content changed (sha256 %s -> %s)", caseRef, bSetup.entry, bSetup.sha256, cSetup.sha256)
+			res.changed = append(res.changed, ComparisonFact{Field: "setup", Summary: summary, Baseline: bSnap, Candidate: cSnap, Case: caseRef})
+			if controlled {
+				excludeControlled(summary)
+			}
+		}
+	case crossBatch:
+		msg := fmt.Sprintf("case %s setup script %q has no saved sha256 fingerprint on one or both evaluations; file contents can't be verified across batches", caseRef, bSetup.entry)
+		res.unverifiable = append(res.unverifiable, msg)
+		if controlled {
+			excludeControlled(msg)
+		}
+	}
+	return nil
+}
+
+func caseSettingsSignature(c savedCase) (string, error) {
 	payload := struct {
-		Prompt             string      `json:"prompt"`
-		SkillName          string      `json:"skillName,omitempty"`
-		Plugins            []string    `json:"plugins,omitempty"`
-		MaxTurns           *int        `json:"maxTurns,omitempty"`
-		TimeoutSeconds     *int        `json:"timeoutSeconds,omitempty"`
-		AllowedTools       *[]string   `json:"allowedTools,omitempty"`
-		DisallowedTools    []string    `json:"disallowedTools,omitempty"`
-		AppendSystemPrompt string      `json:"appendSystemPrompt,omitempty"`
-		AddDirs            []string    `json:"addDirs,omitempty"`
-		EnvNames           *[]string   `json:"env,omitempty"`
-		Inputs             []normInput `json:"inputs"`
-		Setup              string      `json:"setup,omitempty"`
+		SkillName          string    `json:"skillName,omitempty"`
+		Plugins            []string  `json:"plugins,omitempty"`
+		MaxTurns           *int      `json:"maxTurns,omitempty"`
+		TimeoutSeconds     *int      `json:"timeoutSeconds,omitempty"`
+		AllowedTools       *[]string `json:"allowedTools,omitempty"`
+		DisallowedTools    []string  `json:"disallowedTools,omitempty"`
+		AppendSystemPrompt string    `json:"appendSystemPrompt,omitempty"`
+		AddDirs            []string  `json:"addDirs,omitempty"`
+		EnvNames           *[]string `json:"env,omitempty"`
 	}{
-		Prompt:             c.Prompt,
 		SkillName:          c.SkillName,
 		Plugins:            c.Plugins,
 		MaxTurns:           c.MaxTurns,
@@ -1875,8 +2038,6 @@ func caseInputSignature(c savedCase) (string, error) {
 		AppendSystemPrompt: c.AppendSystemPrompt,
 		AddDirs:            c.AddDirs,
 		EnvNames:           c.EnvNames,
-		Inputs:             inputs,
-		Setup:              setupEntry,
 	}
 	b, err := json.Marshal(payload)
 	if err != nil {
@@ -1903,25 +2064,27 @@ func checkCaseInputs(caseRef string, crossBatch, controlled bool, bSide, cSide *
 		})
 		exclude(fmt.Sprintf("case %s prompt changed between baseline and candidate", caseRef))
 	}
-	bSig, err := caseInputSignature(*bSide.savedCase)
+	compareSavedInputs(caseRef, crossBatch, controlled, bSide.savedCase.Inputs, cSide.savedCase.Inputs, res, excludeControlled)
+	if err := compareSavedSetup(caseRef, crossBatch, controlled, bSide.savedCase.Setup, cSide.savedCase.Setup, res, excludeControlled); err != nil {
+		return err
+	}
+	bSig, err := caseSettingsSignature(*bSide.savedCase)
 	if err != nil {
 		return err
 	}
-	cSig, err := caseInputSignature(*cSide.savedCase)
+	cSig, err := caseSettingsSignature(*cSide.savedCase)
 	if err != nil {
 		return err
 	}
 	if bSig != cSig && bSide.savedCase.Prompt == cSide.savedCase.Prompt {
 		res.changed = append(res.changed, ComparisonFact{
 			Field:   "case",
-			Summary: fmt.Sprintf("case %s inputs or run settings changed between baseline and candidate", caseRef),
+			Summary: fmt.Sprintf("case %s run settings changed between baseline and candidate", caseRef),
 			Case:    caseRef,
 		})
 		if controlled {
-			excludeControlled(fmt.Sprintf("case %s inputs or run settings changed between baseline and candidate", caseRef))
+			excludeControlled(fmt.Sprintf("case %s run settings changed between baseline and candidate", caseRef))
 		}
-	} else if crossBatch && bSig == cSig && (len(bSide.savedCase.Inputs) > 0 || !isBlankOrNullJSON(bSide.savedCase.Setup)) {
-		res.unverifiable = append(res.unverifiable, fmt.Sprintf("case %s input or setup paths stayed fixed; file contents aren't fingerprinted yet", caseRef))
 	}
 	return nil
 }
