@@ -433,7 +433,10 @@ func TestShowOpensEveryIDKindAndExitsZeroOnFailedResult(t *testing.T) {
 	assertProviderWarning(t, findingEnv, plainFinding.stdout)
 	for _, leaked := range []string{"PROMPT_CANARY_7788", "ANSWER_CANARY_9911", "TRACE_CANARY_4455", "FILE_CANARY_6622", "names-capital"} {
 		if strings.Contains(findingRes.stdout, leaked) {
-			t.Errorf("show finding leaked %q:\n%s", leaked, findingRes.stdout)
+			t.Errorf("show finding JSON leaked %q:\n%s", leaked, findingRes.stdout)
+		}
+		if strings.Contains(plainFinding.stdout, leaked) {
+			t.Errorf("show finding plain text leaked %q:\n%s", leaked, plainFinding.stdout)
 		}
 	}
 	var findingView struct {
@@ -642,7 +645,6 @@ func TestShowFiltersAloneAndTogetherIncludingTagAndChange(t *testing.T) {
 
 	replay := s.newReplayAdapter("replay", nil, "", 0)
 	actorDescribe := `{"contractVersions":[1],"adapter":{"name":"scripted","version":"0.3.1"},"harness":{"name":"Replay Harness","version":"7.2.0"},"capabilities":["answer","requests","results","delegation","agents"],"settings":[{"name":"effort","values":["low","high"]}],"shortModelNames":["swift","steady"]}`
-	replay.writeFixture(`{"describe":` + actorDescribe + `}`)
 	fx := map[string]any{
 		"describe": json.RawMessage(actorDescribe),
 		"runs": []map[string]any{
@@ -699,15 +701,30 @@ func TestShowFiltersAloneAndTogetherIncludingTagAndChange(t *testing.T) {
 	if len(dCase.Findings) != 2 {
 		t.Errorf("--case geo:2 = %d findings, want 2: %+v", len(dCase.Findings), dCase.Findings)
 	}
+	for _, f := range dCase.Findings {
+		if f.Case != "geo:2" {
+			t.Errorf("--case geo:2 matched %q", f.Case)
+		}
+	}
 
 	dTarget, _ := query("--target", "alpha")
 	if len(dTarget.Findings) != 3 {
 		t.Errorf("--target alpha = %d findings, want 3", len(dTarget.Findings))
 	}
+	for _, f := range dTarget.Findings {
+		if f.Target != "alpha" {
+			t.Errorf("--target alpha matched %q", f.Target)
+		}
+	}
 
 	dModelPlanned, _ := query("--model", "model-alpha")
 	if len(dModelPlanned.Findings) != 3 {
 		t.Errorf("--model model-alpha = %d findings, want 3", len(dModelPlanned.Findings))
+	}
+	for _, f := range dModelPlanned.Findings {
+		if f.Model != "model-alpha" {
+			t.Errorf("--model model-alpha matched model %q", f.Model)
+		}
 	}
 	dModelReported, _ := query("--model", "model-rogue")
 	if len(dModelReported.Findings) != 1 || dModelReported.Findings[0].Case != "geo:2" || dModelReported.Findings[0].Target != "beta" {
@@ -737,6 +754,11 @@ func TestShowFiltersAloneAndTogetherIncludingTagAndChange(t *testing.T) {
 	if len(dTag.Findings) != 4 {
 		t.Errorf("--tag smoke = %d findings, want 4", len(dTag.Findings))
 	}
+	for _, f := range dTag.Findings {
+		if f.Case != "geo:1" {
+			t.Errorf("--tag smoke matched %q", f.Case)
+		}
+	}
 	dTagOr, _ := query("--tag", "smoke", "--tag", "hydro")
 	if len(dTagOr.Findings) != 6 {
 		t.Errorf("--tag smoke --tag hydro = %d findings, want 6", len(dTagOr.Findings))
@@ -750,10 +772,20 @@ func TestShowFiltersAloneAndTogetherIncludingTagAndChange(t *testing.T) {
 	if len(dCheck.Findings) != 2 {
 		t.Errorf("--check names-river = %d findings, want 2", len(dCheck.Findings))
 	}
+	for _, f := range dCheck.Findings {
+		if f.Check != "names-river" {
+			t.Errorf("--check names-river matched %q", f.Check)
+		}
+	}
 
 	dOutcome, _ := query("--outcome", "failed")
 	if len(dOutcome.Findings) != 2 {
 		t.Errorf("--outcome failed = %d findings, want 2: %+v", len(dOutcome.Findings), dOutcome.Findings)
+	}
+	for _, f := range dOutcome.Findings {
+		if f.Outcome != "failed" {
+			t.Errorf("--outcome failed matched %q", f.Outcome)
+		}
 	}
 
 	dStatus, _ := query("--status", "set aside")
@@ -1099,4 +1131,70 @@ func TestShowEvidenceSafetyBinaryAndTamperedIDs(t *testing.T) {
 	})
 	tamperEnv, tamperRes := s.runJSON("show", ran.Batch)
 	expectError(t, tamperEnv, tamperRes, 6, "batch_unreadable")
+}
+
+func TestShowEvaluationAndTrialPlainTextMatchesBatchFields(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	suite := `{
+  "version": 1,
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Check metadata parity.",
+      "checks": [
+        {"name": "weighted-check", "type": "regex", "pattern": "Port Amsel", "weight": 2, "arm": "with-only"}
+      ]
+    }
+  ]
+}`
+	s.writeSuite("evals/meta.json", suite)
+	planPath := s.writePlan("plan.json", planFor("evals/meta.json", "replay"))
+	events := []string{
+		`{"type":"start","contract":1,"adapter":{"name":"scripted","version":"0.3.1"},"harness":{"name":"Replay Harness","version":"7.2.0"}}`,
+		`{"type":"settings","effort":"high","tools":[],"skills":[],"permissionMode":"default","invokedSkills":["release-notes"],"missing":["model"]}`,
+		`{"type":"request","id":"r-1","agent":"caller","tool":"bash","input":{"command":"deploy"},"equivalent":{"tool":"Bash","input":{"command":"deploy"}}}`,
+		`{"type":"result","request":"r-1","status":"failed"}`,
+		`{"type":"refusal","request":"r-1"}`,
+		`{"type":"message","agent":"caller","text":"Port Amsel","final":true}`,
+		`{"type":"end","status":"completed","reason":"finished","captured":true,"blindSpots":[]}`,
+	}
+	replay := s.newReplayAdapter("replay", events, "", 0)
+	replay.register("replay")
+
+	res := s.runAnswering("y\n", "--json", "1", "run", planPath)
+	if res.exit != 0 {
+		t.Fatalf("run: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
+	}
+	ran := decodeResult(t, res.stdout)
+	batchEnv, _ := s.runJSON("show", ran.Batch)
+	var bd showBatchData
+	decodeData(t, batchEnv, &bd)
+	evalID := bd.Evaluations[0].ID
+	trialID := bd.Evaluations[0].Trials[0].ID
+
+	for _, tc := range []struct {
+		label string
+		id    string
+	}{
+		{"evaluation", evalID},
+		{"trial", trialID},
+	} {
+		plain := s.run("show", tc.id)
+		if plain.exit != 0 {
+			t.Fatalf("plain show %s: exit %d\n%s", tc.label, plain.exit, plain.stderr)
+		}
+		for _, want := range []string{
+			"weight 2",
+			"arm with-only",
+			"prompt invoked skills: release-notes",
+			"refusals (enforcement that worked): 1",
+			"model: not reported",
+			"effort: high",
+		} {
+			if !strings.Contains(plain.stdout, want) {
+				t.Errorf("plain show %s missing %q:\n%s", tc.label, want, plain.stdout)
+			}
+		}
+	}
 }

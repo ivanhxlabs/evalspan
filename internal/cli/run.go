@@ -1049,76 +1049,7 @@ func formatResult(r batch.Result) string {
 	var b strings.Builder
 	for _, e := range r.Evaluations {
 		for _, t := range e.Trials {
-			fmt.Fprintf(&b, "%s on %s, trial %d\n", terminalText(t.Case), terminalText(e.Target), t.Trial)
-			fmt.Fprintf(&b, "  asked: %s\n", terminalText(t.Asked))
-			if t.InvokedSkills != nil && len(*t.InvokedSkills) > 0 {
-				fmt.Fprintf(&b, "  prompt invoked skills: %s\n", terminalText(strings.Join(*t.InvokedSkills, ", ")))
-			}
-			for _, f := range t.Findings {
-				meta := []string{f.Category}
-				if f.Actor != "" {
-					meta = append(meta, "actor "+terminalText(f.Actor))
-				}
-				if f.Weight != nil && *f.Weight != 1 {
-					meta = append(meta, "weight "+formatFloat(*f.Weight))
-				}
-				if f.Arm != "" {
-					meta = append(meta, "arm "+f.Arm)
-				}
-				fmt.Fprintf(&b, "  check %s (%s)\n", terminalText(f.Check), strings.Join(meta, ", "))
-				fmt.Fprintf(&b, "    expected: %s\n", terminalText(f.Expected))
-				fmt.Fprintf(&b, "    seen: %s\n", terminalText(f.Seen))
-				fmt.Fprintf(&b, "    finding: %s, %s\n", strings.ToUpper(string(f.Outcome)), terminalText(f.Reason))
-			}
-			if t.Refusals != nil && len(*t.Refusals) > 0 {
-				fmt.Fprintf(&b, "  refusals (enforcement that worked): %d\n", len(*t.Refusals))
-				for _, ref := range *t.Refusals {
-					reqLabel := "unknown request"
-					if ref.Request != nil {
-						reqLabel = "request " + terminalText(*ref.Request)
-					}
-					if ref.Tool != nil {
-						reqLabel += " (" + terminalText(*ref.Tool) + ")"
-					}
-					by := ""
-					if ref.Agent != nil {
-						by = " (by " + terminalText(*ref.Agent)
-						if ref.Actor != nil && *ref.Actor != *ref.Agent {
-							by += " [" + terminalText(*ref.Actor) + "]"
-						}
-						by += ")"
-					}
-					fmt.Fprintf(&b, "    %s: %s%s\n", reqLabel, terminalText(ref.Enforcement), by)
-				}
-			}
-			fmt.Fprintf(&b, "  trial: %s\n", t.Status)
-			if t.Problem != "" {
-				fmt.Fprintf(&b, "  problem: %s\n", terminalText(t.Problem))
-			}
-			if t.ReportedModel != nil && *t.ReportedModel != e.Model {
-				fmt.Fprintf(&b, "  model: the plan named %s and the adapter reported %s\n", terminalText(e.Model), terminalText(*t.ReportedModel))
-			} else if t.ReportedModel != nil {
-				fmt.Fprintf(&b, "  model: %s\n", terminalText(*t.ReportedModel))
-			} else if t.Status != batch.SetupError && t.Status != batch.AdapterError {
-				b.WriteString("  model: not reported\n")
-			}
-			if t.PinnedModel != nil {
-				if t.PinnedModelNote != "" {
-					fmt.Fprintf(&b, "  pinned model: %s (target model %s; %s)\n", terminalText(*t.PinnedModel), terminalText(e.Model), t.PinnedModelNote)
-				} else {
-					fmt.Fprintf(&b, "  pinned model: %s (matches target model %s)\n", terminalText(*t.PinnedModel), terminalText(e.Model))
-				}
-			}
-			if t.Effort != nil && t.EffortSource != nil {
-				fmt.Fprintf(&b, "  effort: %s (%s)\n", terminalText(*t.Effort), terminalText(*t.EffortSource))
-			} else if t.Effort != nil {
-				fmt.Fprintf(&b, "  effort: %s\n", terminalText(*t.Effort))
-			}
-			if u := trialusage.Read(t.Usage, t.CostUnknown); u.Reported {
-				fmt.Fprintf(&b, "  usage: %s input and %s output tokens, cost %s\n", count(u.Totals.InputTokens), count(u.Totals.OutputTokens), cost(u))
-			} else if u.Recorded {
-				fmt.Fprintf(&b, "  usage: unknown: %s\n", terminalText(u.CostUnknown))
-			}
+			formatTrialDetails(&b, e.Target, e.Model, t, false)
 		}
 	}
 	if len(r.Evaluations) > 1 {
@@ -1140,6 +1071,87 @@ func formatResult(r batch.Result) string {
 	}
 	fmt.Fprintf(&b, "  open it again with: evalspan show %s\n", r.Batch)
 	return b.String()
+}
+
+func formatTrialDetails(b *strings.Builder, target, plannedModel string, t batch.Trial, showIDs bool) {
+	if showIDs && t.ID != "" {
+		fmt.Fprintf(b, "%s on %s, trial %d (%s)\n", terminalText(t.Case), terminalText(target), t.Trial, t.ID)
+	} else {
+		fmt.Fprintf(b, "%s on %s, trial %d\n", terminalText(t.Case), terminalText(target), t.Trial)
+	}
+	fmt.Fprintf(b, "  asked: %s\n", terminalText(t.Asked))
+	if t.InvokedSkills != nil && len(*t.InvokedSkills) > 0 {
+		fmt.Fprintf(b, "  prompt invoked skills: %s\n", terminalText(strings.Join(*t.InvokedSkills, ", ")))
+	}
+	for _, f := range t.Findings {
+		meta := []string{f.Category}
+		if f.Actor != "" {
+			meta = append(meta, "actor "+terminalText(f.Actor))
+		}
+		if f.Weight != nil && *f.Weight != 1 {
+			meta = append(meta, "weight "+formatFloat(*f.Weight))
+		}
+		if f.Arm != "" {
+			meta = append(meta, "arm "+f.Arm)
+		}
+		if showIDs && f.ID != "" {
+			fmt.Fprintf(b, "  check %s (%s) [%s]\n", terminalText(f.Check), strings.Join(meta, ", "), f.ID)
+		} else {
+			fmt.Fprintf(b, "  check %s (%s)\n", terminalText(f.Check), strings.Join(meta, ", "))
+		}
+		fmt.Fprintf(b, "    expected: %s\n", terminalText(f.Expected))
+		fmt.Fprintf(b, "    seen: %s\n", terminalText(f.Seen))
+		fmt.Fprintf(b, "    finding: %s, %s\n", strings.ToUpper(string(f.Outcome)), terminalText(f.Reason))
+	}
+	if t.Refusals != nil && len(*t.Refusals) > 0 {
+		fmt.Fprintf(b, "  refusals (enforcement that worked): %d\n", len(*t.Refusals))
+		for _, ref := range *t.Refusals {
+			reqLabel := "unknown request"
+			if ref.Request != nil {
+				reqLabel = "request " + terminalText(*ref.Request)
+			}
+			if ref.Tool != nil {
+				reqLabel += " (" + terminalText(*ref.Tool) + ")"
+			}
+			by := ""
+			if ref.Agent != nil {
+				by = " (by " + terminalText(*ref.Agent)
+				if ref.Actor != nil && *ref.Actor != *ref.Agent {
+					by += " [" + terminalText(*ref.Actor) + "]"
+				}
+				by += ")"
+			}
+			fmt.Fprintf(b, "    %s: %s%s\n", reqLabel, terminalText(ref.Enforcement), by)
+		}
+	}
+	fmt.Fprintf(b, "  trial: %s\n", t.Status)
+	if t.Problem != "" {
+		fmt.Fprintf(b, "  problem: %s\n", terminalText(t.Problem))
+	}
+	if t.ReportedModel != nil && *t.ReportedModel != plannedModel {
+		fmt.Fprintf(b, "  model: the plan named %s and the adapter reported %s\n", terminalText(plannedModel), terminalText(*t.ReportedModel))
+	} else if t.ReportedModel != nil {
+		fmt.Fprintf(b, "  model: %s\n", terminalText(*t.ReportedModel))
+	} else if t.Status != batch.SetupError && t.Status != batch.AdapterError {
+		b.WriteString("  model: not reported\n")
+	}
+	if t.PinnedModel != nil {
+		if t.PinnedModelNote != "" {
+			fmt.Fprintf(b, "  pinned model: %s (target model %s; %s)\n", terminalText(*t.PinnedModel), terminalText(plannedModel), t.PinnedModelNote)
+		} else {
+			fmt.Fprintf(b, "  pinned model: %s (matches target model %s)\n", terminalText(*t.PinnedModel), terminalText(plannedModel))
+		}
+	}
+	if t.Effort != nil && t.EffortSource != nil {
+		fmt.Fprintf(b, "  effort: %s (%s)\n", terminalText(*t.Effort), terminalText(*t.EffortSource))
+	} else if t.Effort != nil {
+		fmt.Fprintf(b, "  effort: %s\n", terminalText(*t.Effort))
+	}
+	if u := trialusage.Read(t.Usage, t.CostUnknown); u.Reported {
+		fmt.Fprintf(b, "  usage: %s input and %s output tokens, cost %s\n", count(u.Totals.InputTokens), count(u.Totals.OutputTokens), cost(u))
+	} else if u.Recorded {
+		fmt.Fprintf(b, "  usage: unknown: %s\n", terminalText(u.CostUnknown))
+	}
 }
 
 func writeSuiteSummaries(b *strings.Builder, suites []batch.SuiteSummary) {

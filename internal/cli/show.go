@@ -12,7 +12,6 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/check"
 	"github.com/ivanhxlabs/evalspan/internal/events"
 	"github.com/ivanhxlabs/evalspan/internal/home"
-	trialusage "github.com/ivanhxlabs/evalspan/internal/usage"
 )
 
 const codingAgentWarning = "Evidence shown to a coding agent reaches its model provider. Saved evidence is not scrubbed."
@@ -776,7 +775,7 @@ func formatEvaluationView(ev evaluationView, page *PageInfo, warnings []string) 
 	fmt.Fprintf(&b, "Evaluation %s (%s, %s, %s)\n", ev.ID, terminalText(ev.Target), terminalText(ev.Adapter), terminalText(ev.Model))
 	fmt.Fprintf(&b, "Batch: %s\n\n", ev.Batch)
 	for _, t := range ev.Trials {
-		formatTrialBlock(&b, ev.Target, ev.Model, t)
+		formatTrialDetails(&b, ev.Target, ev.Model, t, true)
 	}
 	if ev.Counts != nil {
 		b.WriteString("\nSummary:\n")
@@ -796,7 +795,7 @@ func formatEvaluationView(ev evaluationView, page *PageInfo, warnings []string) 
 func formatTrialView(tv trialView, page *PageInfo, warnings []string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Trial %s (batch %s, evaluation %s)\n", tv.ID, tv.Batch, tv.EvaluationID)
-	formatTrialBlock(&b, tv.Target, tv.Model, tv.Trial)
+	formatTrialDetails(&b, tv.Target, tv.Model, tv.Trial, true)
 	if len(tv.Evidence) > 0 {
 		b.WriteString("\nEvidence:\n")
 		for _, ref := range tv.Evidence {
@@ -806,31 +805,6 @@ func formatTrialView(tv trialView, page *PageInfo, warnings []string) string {
 	formatPageFooter(&b, page)
 	formatWarnings(&b, warnings)
 	return b.String()
-}
-
-func formatTrialBlock(b *strings.Builder, target, plannedModel string, t batch.Trial) {
-	fmt.Fprintf(b, "%s on %s, trial %d (%s)\n", terminalText(t.Case), terminalText(target), t.Trial, t.ID)
-	fmt.Fprintf(b, "  asked: %s\n", terminalText(t.Asked))
-	for _, f := range t.Findings {
-		fmt.Fprintf(b, "  check %s (%s) [%s]\n", terminalText(f.Check), f.Category, f.ID)
-		fmt.Fprintf(b, "    expected: %s\n", terminalText(f.Expected))
-		fmt.Fprintf(b, "    seen: %s\n", terminalText(f.Seen))
-		fmt.Fprintf(b, "    finding: %s, %s\n", strings.ToUpper(string(f.Outcome)), terminalText(f.Reason))
-	}
-	fmt.Fprintf(b, "  trial: %s\n", t.Status)
-	if t.Problem != "" {
-		fmt.Fprintf(b, "  problem: %s\n", terminalText(t.Problem))
-	}
-	if t.ReportedModel != nil && *t.ReportedModel != plannedModel {
-		fmt.Fprintf(b, "  model: the plan named %s and the adapter reported %s\n", terminalText(plannedModel), terminalText(*t.ReportedModel))
-	} else if t.ReportedModel != nil {
-		fmt.Fprintf(b, "  model: %s\n", terminalText(*t.ReportedModel))
-	}
-	if u := trialusage.Read(t.Usage, t.CostUnknown); u.Reported {
-		fmt.Fprintf(b, "  usage: %s input and %s output tokens, cost %s\n", count(u.Totals.InputTokens), count(u.Totals.OutputTokens), cost(u))
-	} else if u.Recorded {
-		fmt.Fprintf(b, "  usage: unknown: %s\n", terminalText(u.CostUnknown))
-	}
 }
 
 func formatFindingView(fv findingView, warnings []string) string {
