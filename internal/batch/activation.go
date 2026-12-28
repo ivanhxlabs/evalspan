@@ -30,6 +30,7 @@ type savedCheck struct {
 	Name       string            `json:"name"`
 	Type       string            `json:"type"`
 	Category   string            `json:"category"`
+	Actor      string            `json:"actor,omitempty" added:"140"`
 	Expected   string            `json:"expected" added:"129"`
 	Weight     float64           `json:"weight,omitempty"`
 	Arm        string            `json:"arm,omitempty" added:"132"`
@@ -48,8 +49,12 @@ type savedCheck struct {
 	Exists     bool              `json:"exists,omitempty"`
 }
 
+func (ch savedCheck) matchesInRange(n int) bool {
+	return n >= *ch.Min && (ch.Max == nil || n <= *ch.Max)
+}
+
 func (f *Finding) validateActivation(ch savedCheck, requests int, current bool) error {
-	if ch.Type != f.Type || ch.Category != f.Category || ch.Expected != f.Expected || strings.TrimSpace(ch.Tool) == "" || ch.Min == nil || *ch.Min < 0 || ch.Max != nil && *ch.Max < *ch.Min {
+	if ch.Type != f.Type || ch.Category != f.Category || ch.Expected != f.Expected || strings.TrimSpace(ch.Tool) == "" {
 		return errors.New("invalid or inconsistent tool check in saved plan")
 	}
 	saved := f.Activation
@@ -63,8 +68,7 @@ func (f *Finding) validateActivation(ch savedCheck, requests int, current bool) 
 	if f.Matches == nil || *f.Matches > requests {
 		return errors.New("missing or impossible activation match count")
 	}
-	inRange := *f.Matches >= *ch.Min && (ch.Max == nil || *f.Matches <= *ch.Max)
-	if inRange != (f.Outcome == check.Passed) {
+	if ch.matchesInRange(*f.Matches) != (f.Outcome == check.Passed) {
 		return errors.New("activation matches contradict the finding")
 	}
 	return nil

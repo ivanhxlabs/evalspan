@@ -31,6 +31,7 @@ const (
 	Requests   Capability = "requests"
 	Results    Capability = "results"
 	Delegation Capability = "delegation"
+	Agents     Capability = "agents"
 )
 
 const (
@@ -61,6 +62,7 @@ type Base struct {
 	Name     string  `json:"name"`
 	Type     string  `json:"type"`
 	Category string  `json:"category"`
+	Actor    string  `json:"actor,omitempty"`
 	Weight   float64 `json:"weight"`
 	Arm      string  `json:"arm,omitempty"`
 	Expected string  `json:"expected"`
@@ -79,10 +81,11 @@ const (
 )
 
 type Decision struct {
-	Outcome Outcome
-	Matches *int
-	Seen    string
-	Reason  string
+	Outcome  Outcome
+	Matches  *int
+	Seen     string
+	Reason   string
+	Requests []MatchedRequest
 }
 
 type CoverageCheck struct {
@@ -91,14 +94,18 @@ type CoverageCheck struct {
 }
 
 type Evidence struct {
-	Capabilities map[Capability]bool
-	Coverage     CoverageCheck
-	Answer       *string
-	Trace        *string
-	TraceErr     error
-	Workspace    *Workspace
-	Requests     []events.Request
-	Results      ResultIndex
+	Capabilities            map[Capability]bool
+	Coverage                CoverageCheck
+	AttemptComplete         bool
+	AttemptIncompleteReason string
+	Answer                  *string
+	Messages                []events.Message
+	Agents                  AgentIndex
+	Trace                   *string
+	TraceErr                error
+	Workspace               *Workspace
+	Requests                []events.Request
+	Results                 ResultIndex
 }
 
 func (e Evidence) HasCapability(c Capability) bool {

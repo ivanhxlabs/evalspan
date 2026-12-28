@@ -83,6 +83,7 @@ type Summary struct {
 	Settings         *Settings
 	Usage            *Usage
 	Agents           []Agent
+	Messages         []Message
 	Requests         []Request
 	Results          []Result
 	Refusals         []Refusal
@@ -94,9 +95,17 @@ type Summary struct {
 }
 
 type Agent struct {
+	Seq       int
 	ID        *string
 	Name      *string
 	CreatedBy *string
+}
+
+type Message struct {
+	Seq   int
+	Agent *string
+	Text  *string
+	Final *bool
 }
 
 type Request struct {
@@ -302,7 +311,11 @@ func Read(r io.Reader) (Summary, error) {
 				summary.Model = m
 			}
 		case "agent":
-			summary.Agents = append(summary.Agents, Agent{ID: event.ID, Name: event.Name, CreatedBy: event.CreatedBy})
+			if event.ID != nil && *event.ID == Caller {
+				summary.Answer = nil
+				return fail("(agent) uses reserved id %q", Caller)
+			}
+			summary.Agents = append(summary.Agents, Agent{Seq: line, ID: event.ID, Name: event.Name, CreatedBy: event.CreatedBy})
 		case "request":
 			if event.ID != nil {
 				id := *event.ID
@@ -343,6 +356,12 @@ func Read(r io.Reader) (Summary, error) {
 			}
 			summary.Refusals = append(summary.Refusals, Refusal{Seq: line, Request: event.Request})
 		case "message":
+			var finalPtr *bool
+			if !missing["final"] {
+				f := event.Final
+				finalPtr = &f
+			}
+			summary.Messages = append(summary.Messages, Message{Seq: line, Agent: event.Agent, Text: event.Text, Final: finalPtr})
 			agentName := ""
 			if event.Agent != nil {
 				agentName = *event.Agent

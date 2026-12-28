@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/ivanhxlabs/evalspan/internal/check"
+	"github.com/ivanhxlabs/evalspan/internal/events"
 	"github.com/ivanhxlabs/evalspan/internal/fileio"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
@@ -58,7 +59,7 @@ type rawCheck struct {
 	Target     json.RawMessage `json:"target" only:"regex"`
 	Weight     *float64        `json:"weight"`
 	Arm        *string         `json:"arm"`
-	Actor      json.RawMessage `json:"actor" built:"no"`
+	Actor      *string         `json:"actor"`
 	Result     *string         `json:"result" only:"tool_used"`
 	Tool       *string         `json:"tool" only:"tool_used"`
 	InputMatch *string         `json:"input_match" only:"tool_used"`
@@ -350,8 +351,21 @@ func readCheck(rc rawCheck, at string, allowResult bool) (check.Check, error) {
 		}
 		arm = *rc.Arm
 	}
+	actor := ""
+	if rc.Actor != nil {
+		if strings.TrimSpace(*rc.Actor) == "" {
+			return fail(`"actor" must be "caller" or a defined agent's name, not blank`)
+		}
+		if *rc.Actor != events.Caller && !ValidName(*rc.Actor) {
+			return fail(`"actor" %q must be "caller" or an agent name (letters, digits, hyphens and underscores)`, *rc.Actor)
+		}
+		actor = *rc.Actor
+	}
 	switch typ {
 	case "file_exists":
+		if actor != "" {
+			return fail(`"actor" isn't allowed on checks that read files`)
+		}
 		if rc.Path == nil {
 			return fail(`needs a "path"`)
 		}
@@ -375,6 +389,7 @@ func readCheck(rc rawCheck, at string, allowResult bool) (check.Check, error) {
 		tu, err := check.NewToolUsed(check.ToolUsedOptions{
 			Name:       *rc.Name,
 			Category:   category,
+			Actor:      actor,
 			Weight:     weight,
 			Arm:        arm,
 			Tool:       *rc.Tool,
@@ -402,7 +417,7 @@ func readCheck(rc rawCheck, at string, allowResult bool) (check.Check, error) {
 		if err != nil {
 			return fail("%v", err)
 		}
-		return check.NewToolOrder(*rc.Name, category, weight, arm, before, after), nil
+		return check.NewToolOrder(*rc.Name, category, actor, weight, arm, before, after), nil
 	}
 	var target check.Target
 	if rc.Target != nil {
@@ -439,6 +454,14 @@ func readCheck(rc rawCheck, at string, allowResult bool) (check.Check, error) {
 			return fail("target: %v", objectErr)
 		}
 	}
+	if actor != "" {
+		if target.File != "" {
+			return fail(`"actor" isn't allowed on checks that read files`)
+		}
+		if target.Trace {
+			return fail(`"actor" isn't allowed on trace checks`)
+		}
+	}
 	if rc.Pattern == nil {
 		return fail(`needs a "pattern"`)
 	}
@@ -449,7 +472,7 @@ func readCheck(rc rawCheck, at string, allowResult bool) (check.Check, error) {
 	if rc.Match != nil {
 		match = *rc.Match
 	}
-	r, err := check.NewRegex(check.RegexOptions{Name: *rc.Name, Category: category, Weight: weight, Arm: arm, Pattern: *rc.Pattern, Flags: flags, Match: match, Target: target})
+	r, err := check.NewRegex(check.RegexOptions{Name: *rc.Name, Category: category, Actor: actor, Weight: weight, Arm: arm, Pattern: *rc.Pattern, Flags: flags, Match: match, Target: target})
 	if err != nil {
 		return fail("%v", err)
 	}

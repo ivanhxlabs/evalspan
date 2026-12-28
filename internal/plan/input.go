@@ -136,15 +136,15 @@ func (in Input) checkProtected(info os.FileInfo) error {
 	return nil
 }
 
-func checkSkillInputs(cases []Case, skillPaths []string) error {
-	if len(skillPaths) == 0 {
-		return nil
-	}
-	type inputFile struct {
-		ref, entry string
-		info       os.FileInfo
-	}
-	byInode := map[uint64][]inputFile{}
+type inputFile struct {
+	ref, entry string
+	info       os.FileInfo
+}
+
+type inputIndex map[uint64][]inputFile
+
+func indexInputs(cases []Case) inputIndex {
+	byInode := inputIndex{}
 	for _, c := range cases {
 		for _, in := range c.Inputs {
 			for _, info := range in.previewed {
@@ -153,9 +153,19 @@ func checkSkillInputs(cases []Case, skillPaths []string) error {
 			}
 		}
 	}
-	if len(byInode) == 0 {
-		return nil
+	return byInode
+}
+
+func (idx inputIndex) lookup(info os.FileInfo) (inputFile, bool) {
+	for _, in := range idx[info.Sys().(*syscall.Stat_t).Ino] {
+		if os.SameFile(info, in.info) {
+			return in, true
+		}
 	}
+	return inputFile{}, false
+}
+
+func (idx inputIndex) checkSkillInputs(skillPaths []string) error {
 	for _, dir := range skillPaths {
 		err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
@@ -165,10 +175,8 @@ func checkSkillInputs(cases []Case, skillPaths []string) error {
 			if err != nil {
 				return err
 			}
-			for _, in := range byInode[info.Sys().(*syscall.Stat_t).Ino] {
-				if os.SameFile(info, in.info) {
-					return fmt.Errorf("case %s: input %q overlaps skill source %q; skill files must only be supplied through skills", in.ref, in.entry, path)
-				}
+			if in, ok := idx.lookup(info); ok {
+				return fmt.Errorf("case %s: input %q overlaps skill source %q; skill files must only be supplied through skills", in.ref, in.entry, path)
 			}
 			return nil
 		})

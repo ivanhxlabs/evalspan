@@ -393,7 +393,6 @@ func TestDefaultsValidationAndShortModelNames(t *testing.T) {
 	}`, "plan_invalid", "turnLimit")
 
 	for _, unbuilt := range []struct{ field, val string }{
-		{"agents", `{}`},
 		{"contextFiles", `[]`},
 	} {
 		checkErr("unbuilt-"+unbuilt.field, `{

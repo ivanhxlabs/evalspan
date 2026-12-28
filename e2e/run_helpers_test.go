@@ -186,6 +186,8 @@ type resultTrial struct {
 type resultRefusal struct {
 	Request     *string `json:"request"`
 	Tool        *string `json:"tool"`
+	Agent       *string `json:"agent"`
+	Actor       *string `json:"actor"`
 	Enforcement string  `json:"enforcement"`
 }
 
@@ -220,16 +222,26 @@ func (s *sandbox) runBuiltIn(planPath string) (confirmedOutput, builtInTrial) {
 	return res, data.Evaluations[0].Trials[0]
 }
 
+type resultMatchedRequest struct {
+	Request *string `json:"request"`
+	Agent   *string `json:"agent"`
+	Actor   *string `json:"actor"`
+	Tool    string  `json:"tool"`
+	Refused bool    `json:"refused"`
+}
+
 type resultFinding struct {
-	Check    string `json:"check"`
-	Type     string `json:"type"`
-	Category string `json:"category"`
-	Reads    string `json:"reads"`
-	Expected string `json:"expected"`
-	Seen     string `json:"seen"`
-	Outcome  string `json:"outcome"`
-	Reason   string `json:"reason"`
-	Matches  *int   `json:"matches"`
+	Check    string                 `json:"check"`
+	Type     string                 `json:"type"`
+	Category string                 `json:"category"`
+	Actor    string                 `json:"actor"`
+	Reads    string                 `json:"reads"`
+	Expected string                 `json:"expected"`
+	Seen     string                 `json:"seen"`
+	Outcome  string                 `json:"outcome"`
+	Reason   string                 `json:"reason"`
+	Matches  *int                   `json:"matches"`
+	Requests []resultMatchedRequest `json:"requests"`
 }
 
 func decodeResult(t *testing.T, stdout string) runResult {

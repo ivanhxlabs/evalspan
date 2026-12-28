@@ -325,6 +325,8 @@ type Trial struct {
 type Refusal struct {
 	Request     *string `json:"request"`
 	Tool        *string `json:"tool"`
+	Agent       *string `json:"agent" added:"140"`
+	Actor       *string `json:"actor" added:"140"`
 	Enforcement string  `json:"enforcement"`
 }
 
@@ -345,6 +347,7 @@ type Finding struct {
 	Check         string                    `json:"check"`
 	Type          string                    `json:"type"`
 	Category      string                    `json:"category"`
+	Actor         string                    `json:"actor,omitempty" added:"140"`
 	Weight        *float64                  `json:"weight" group:"summary" nullable:"no"`
 	Arm           string                    `json:"arm,omitempty" added:"132"`
 	Activation    *check.ActivationPolarity `json:"activation" group:"summary"`
@@ -352,6 +355,7 @@ type Finding struct {
 	Outcome       check.Outcome             `json:"outcome"`
 	Reason        string                    `json:"reason"`
 	Matches       *int                      `json:"matches,omitempty"`
+	Requests      []check.MatchedRequest    `json:"requests,omitempty" added:"140"`
 	activationMin int
 }
 
@@ -592,8 +596,17 @@ func (t Trial) supports(f Finding) bool {
 	if f.Outcome == check.Ungraded {
 		return f.Reads != check.Files || t.Created != nil
 	}
-	if f.Reads == check.Answer && t.Answer == nil {
-		return f.Outcome == check.Inconclusive
+	if f.Reads == check.Answer {
+		if f.Actor == "" || f.Actor == events.Caller {
+			if t.Answer == nil {
+				return f.Outcome == check.Inconclusive
+			}
+		} else if t.Events["message"] == 0 || t.Events["agent"] == 0 {
+			return f.Outcome == check.Inconclusive
+		}
+	}
+	if f.Type == "tool_order" && f.Actor != "" && f.Actor != events.Caller && t.Events["agent"] == 0 && f.Outcome == check.Passed {
+		return false
 	}
 	if f.Reads == check.Files && t.Created == nil {
 		return f.Outcome == check.GraderError || t.Status == SetAside && f.Outcome == check.Inconclusive
@@ -783,6 +796,9 @@ func (r *Result) validate(id string, folder *home.Folder) error {
 					if strings.TrimSpace(ref.Enforcement) == "" {
 						return fmt.Errorf("invalid refusal at trial %d", recorded)
 					}
+					if err := validateAgentActor(ref.Agent, ref.Actor, t.Events["agent"]); err != nil {
+						return fmt.Errorf("invalid refusal at trial %d: %w", recorded, err)
+					}
 				}
 			}
 			checks := map[string]bool{}
@@ -800,13 +816,70 @@ func (r *Result) validate(id string, folder *home.Folder) error {
 				if f.Arm != "" && !check.ValidArm(f.Arm) {
 					return fmt.Errorf("invalid check arm %q at trial %d", f.Arm, recorded)
 				}
+				if f.Actor != "" && sp == nil {
+					return fmt.Errorf("actor check %q at trial %d requires a saved plan", f.Check, recorded)
+				}
 				if sp != nil {
 					savedCh, ok := sp.checks[t.Case][f.Check]
 					if !ok {
 						return fmt.Errorf("check %q at trial %d is not in the saved plan for case %q", f.Check, recorded, t.Case)
 					}
+					if f.Type != savedCh.Type {
+						return fmt.Errorf("check %q type at trial %d does not match saved plan", f.Check, recorded)
+					}
 					if f.Arm != savedCh.Arm {
 						return fmt.Errorf("check %q arm %q at trial %d does not match saved plan %q", f.Check, f.Arm, recorded, savedCh.Arm)
+					}
+					if f.Actor != savedCh.Actor {
+						return fmt.Errorf("check %q actor %q at trial %d does not match saved plan %q", f.Check, f.Actor, recorded, savedCh.Actor)
+					}
+					if f.Type == "tool_used" && f.Actor != "" && (f.Outcome == check.Passed || f.Outcome == check.Failed) {
+						if f.Matches == nil {
+							return fmt.Errorf("missing match count on actor check %q at trial %d", f.Check, recorded)
+						}
+						if savedCh.matchesInRange(*f.Matches) != (f.Outcome == check.Passed) {
+							return fmt.Errorf("match count contradicts actor check %q at trial %d", f.Check, recorded)
+						}
+						if f.Actor != events.Caller && t.Events["agent"] == 0 && f.Outcome == check.Passed && (*savedCh.Min != 0 || savedCh.Max != nil) {
+							return fmt.Errorf("delegated tool_used check %q cannot pass without agent events at trial %d", f.Check, recorded)
+						}
+					}
+				}
+				if f.Actor != "" && (f.Type == "file_exists" || f.Reads == check.Files || f.Reads == check.Trace) {
+					return fmt.Errorf("invalid actor on check %q at trial %d", f.Check, recorded)
+				}
+				if f.Actor != "" && f.Actor != events.Caller && !plan.ValidName(f.Actor) {
+					return fmt.Errorf("invalid actor %q on check %q at trial %d", f.Actor, f.Check, recorded)
+				}
+				if f.Requests != nil && f.Type != "tool_used" && f.Type != "tool_order" {
+					return fmt.Errorf("unexpected requests on check %q at trial %d", f.Check, recorded)
+				}
+				if f.Type == "tool_used" && (f.Requests != nil || f.Actor != "") && f.Matches != nil && len(f.Requests) != *f.Matches {
+					return fmt.Errorf("requests count does not match matches on check %q at trial %d", f.Check, recorded)
+				}
+				if f.Actor != "" && f.Type == "tool_order" && f.Outcome == check.Passed && len(f.Requests) != 2 {
+					return fmt.Errorf("missing order evidence on actor check %q at trial %d", f.Check, recorded)
+				}
+				if len(f.Requests) > 0 {
+					if f.Type == "tool_used" && len(f.Requests) > t.Events["request"] {
+						return fmt.Errorf("requests count exceeds request events on check %q at trial %d", f.Check, recorded)
+					}
+					if f.Type == "tool_order" && (len(f.Requests) > 2 || t.Events["request"] == 0) {
+						return fmt.Errorf("invalid tool_order requests on check %q at trial %d", f.Check, recorded)
+					}
+					for _, mr := range f.Requests {
+						if strings.TrimSpace(mr.Tool) == "" || (mr.Request != nil && strings.TrimSpace(*mr.Request) == "") {
+							return fmt.Errorf("invalid matched request on check %q at trial %d", f.Check, recorded)
+						}
+						if mr.Refused && t.Events["refusal"] == 0 {
+							return fmt.Errorf("refused matched request without refusal events on check %q at trial %d", f.Check, recorded)
+						}
+						if f.Actor != "" && (mr.Actor == nil || *mr.Actor != f.Actor) {
+							return fmt.Errorf("matched request actor does not match check %q at trial %d", f.Check, recorded)
+						}
+						if err := validateAgentActor(mr.Agent, mr.Actor, t.Events["agent"]); err != nil {
+							return fmt.Errorf("invalid matched request on check %q at trial %d: %w", f.Check, recorded, err)
+						}
 					}
 				}
 				if f.Activation != nil && (f.Type != "tool_used" || f.Category != "activation") {
@@ -994,6 +1067,34 @@ func (r *Result) deriveLegacySuites(evalPlanned []int, evalRecordedBySuite []map
 		return nil, fmt.Errorf(`evaluation %q has missing trials across multiple suites without saved "suites" or plan.json`, e.Target)
 	}
 	return evalSuites, nil
+}
+
+func validateAgentActor(agent, actor *string, agentEvents int) error {
+	if agent != nil && strings.TrimSpace(*agent) == "" {
+		return errors.New("blank agent")
+	}
+	if actor == nil {
+		return nil
+	}
+	if strings.TrimSpace(*actor) == "" || strings.ContainsRune(*actor, 0) {
+		return fmt.Errorf("invalid actor %q", *actor)
+	}
+	if agent == nil {
+		return errors.New("actor without agent")
+	}
+	if *agent == events.Caller {
+		if *actor != events.Caller {
+			return fmt.Errorf("caller agent cannot resolve to actor %q", *actor)
+		}
+		return nil
+	}
+	if strings.EqualFold(*actor, events.Caller) {
+		return fmt.Errorf("delegated agent %q cannot resolve to actor %q", *agent, *actor)
+	}
+	if agentEvents == 0 {
+		return errors.New("delegated actor without agent events")
+	}
+	return nil
 }
 
 func validPathList(names []string) bool {
