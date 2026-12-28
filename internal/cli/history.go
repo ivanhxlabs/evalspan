@@ -15,7 +15,7 @@ type historyData struct {
 
 func historyCommand(c commandContext) int {
 	if len(c.args) != 0 || len(c.passthrough) != 0 {
-		return c.fail(usageError("invalid_arguments", "usage: evalspan history [--limit N] [--cursor TOKEN]"))
+		return c.fail(usageError("invalid_arguments", "usage: evalspan history"))
 	}
 	_, folder, err := home.Open(c.env.Getenv)
 	if err != nil {
@@ -24,7 +24,7 @@ func historyCommand(c commandContext) int {
 	if folder != nil {
 		defer func() { _ = folder.Close() }()
 	}
-	entries, snapshot, err := batch.List(folder)
+	entries, err := batch.List(folder)
 	if err != nil {
 		var unsafe *home.UnsafeError
 		if errors.As(err, &unsafe) {
@@ -32,28 +32,15 @@ func historyCommand(c commandContext) int {
 		}
 		return c.fail(internal("history_unreadable", "can't read saved batches: %v", err))
 	}
-	view, offset, limit, pageErr := resolvePage("history", "", "history", "", snapshot, len(entries), c.limit, c.cursor)
-	if pageErr != nil {
-		return c.fail(pageErr)
-	}
-	end := min(offset+limit, len(entries))
-	sliced := entries[offset:end]
-	if sliced == nil {
-		sliced = []batch.HistoryEntry{}
-	}
-	page, err2 := buildPageInfo("history", "", view, "", snapshot, offset, limit, len(sliced), len(entries))
-	if err2 != nil {
-		return c.fail(err2)
-	}
-	data := historyData{Batches: sliced}
+	data := historyData{Batches: entries}
 	var text string
 	if !c.out.json {
-		text = formatHistory(sliced, page)
+		text = formatHistory(entries)
 	}
-	return c.out.successWith(c.action, data, page, nil, text)
+	return c.out.success(c.action, data, text)
 }
 
-func formatHistory(entries []batch.HistoryEntry, page *PageInfo) string {
+func formatHistory(entries []batch.HistoryEntry) string {
 	if len(entries) == 0 {
 		return "No saved batches.\n"
 	}
@@ -75,6 +62,5 @@ func formatHistory(entries []batch.HistoryEntry, page *PageInfo) string {
 		}
 		b.WriteString(line + "\n")
 	}
-	formatPageFooter(&b, page)
 	return b.String()
 }

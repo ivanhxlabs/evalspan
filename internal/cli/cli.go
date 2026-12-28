@@ -18,7 +18,7 @@ Run:
                                         Show the preview, ask you to confirm, then run it
 
 Read:
-  history [--limit N] [--cursor TOKEN]  List saved batches and their status
+  history                               List saved batches and their status
   show ID [--case SUITE:ID]... [--target NAME]... [--model NAME]... [--agent NAME]... [--tag TAG]...
           [--check NAME]... [--outcome OUTCOME]... [--change KIND]... [--status STATUS]...
           [--limit N] [--cursor TOKEN]  Open a batch, evaluation, trial, finding or piece of evidence
@@ -135,7 +135,6 @@ func Main(args []string, env Env) (code int) {
 func validateCommandFlags(name string, req commandLine) *Error {
 	isRunOrPreview := name == "preview" || name == "run"
 	isShow := name == "show"
-	isHistory := name == "history"
 	if !isRunOrPreview && !isShow {
 		if len(req.cases) > 0 {
 			return usageError("invalid_flag", "--case is only supported by preview, run and show")
@@ -169,13 +168,11 @@ func validateCommandFlags(name string, req commandLine) *Error {
 		if len(req.statuses) > 0 {
 			return usageError("invalid_flag", "--status is only supported by show")
 		}
-	}
-	if !isShow && !isHistory {
 		if req.limit != nil {
-			return usageError("invalid_flag", "--limit is only supported by history and show")
+			return usageError("invalid_flag", "--limit is only supported by show")
 		}
 		if req.hasCursor {
-			return usageError("invalid_flag", "--cursor is only supported by history and show")
+			return usageError("invalid_flag", "--cursor is only supported by show")
 		}
 	}
 	return nil

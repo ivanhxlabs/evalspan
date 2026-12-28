@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -98,6 +99,75 @@ func TestHistoryListsEveryBatchWithItsStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	nullFmtID := "b-20260101-000003-00000003"
+	nullFmtDir := filepath.Join(s.env["EVALSPAN_HOME"], "batches", nullFmtID)
+	if err := os.MkdirAll(nullFmtDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nullFmtDir, "format.json"), []byte("{\"format\":null}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	badPlanID := "b-20260101-000004-00000004"
+	badPlanDir := filepath.Join(s.env["EVALSPAN_HOME"], "batches", badPlanID)
+	if err := os.MkdirAll(badPlanDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(badPlanDir, "format.json"), []byte("{\"format\":1}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(badPlanDir, "plan.json"), []byte("{broken"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	mismatchID := "b-20260101-000005-00000005"
+	mismatchDir := filepath.Join(s.env["EVALSPAN_HOME"], "batches", mismatchID)
+	if err := os.MkdirAll(mismatchDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	passResultBytes, err := os.ReadFile(filepath.Join(passBatch.Folder, "result.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mismatchResult := strings.ReplaceAll(string(passResultBytes), passBatch.Batch, mismatchID)
+	if err := os.WriteFile(filepath.Join(mismatchDir, "result.json"), []byte(mismatchResult), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	passPlanBytes, err := os.ReadFile(filepath.Join(passBatch.Folder, "plan.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mismatchDir, "plan.json"), passPlanBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mismatchDir, "format.json"), []byte("{\"format\":99}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	lockFile, err := os.Open(unfinishedDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = lockFile.Close()
+		t.Fatal(err)
+	}
+	lockedEnv, lockedRes := s.runJSON("history")
+	_ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN)
+	_ = lockFile.Close()
+	if lockedRes.exit != 0 || !lockedEnv.OK {
+		t.Fatalf("locked history: exit %d\n%s", lockedRes.exit, lockedRes.stdout)
+	}
+	var lockedGot historyData
+	decodeData(t, lockedEnv, &lockedGot)
+	lockedByID := map[string]historyEntry{}
+	for _, b := range lockedGot.Batches {
+		lockedByID[b.ID] = b
+	}
+	if b := lockedByID[unfinishedID]; b.Status != "running" {
+		t.Errorf("locked batch status = %q, want running (%+v)", b.Status, b)
+	}
+
 	launchesBefore := replay.runs()
 	describeBefore := replay.launches()
 
@@ -107,8 +177,8 @@ func TestHistoryListsEveryBatchWithItsStatus(t *testing.T) {
 	}
 	var got historyData
 	decodeData(t, env, &got)
-	if len(got.Batches) != 4 {
-		t.Fatalf("history len = %d, want 4: %+v", len(got.Batches), got.Batches)
+	if len(got.Batches) != 7 {
+		t.Fatalf("history len = %d, want 7: %+v", len(got.Batches), got.Batches)
 	}
 	byID := map[string]historyEntry{}
 	for _, b := range got.Batches {
@@ -126,6 +196,15 @@ func TestHistoryListsEveryBatchWithItsStatus(t *testing.T) {
 	if b := byID[corruptID]; b.Status != "unreadable" || b.Problem == "" {
 		t.Errorf("corrupt batch in history = %+v", b)
 	}
+	if b := byID[nullFmtID]; b.Status != "unreadable" || !strings.Contains(b.Problem, "null") {
+		t.Errorf("null format.json batch = %+v, want unreadable mentioning null", b)
+	}
+	if b := byID[badPlanID]; b.Status != "unreadable" || b.Problem == "" {
+		t.Errorf("corrupt plan.json batch = %+v, want unreadable with problem", b)
+	}
+	if b := byID[mismatchID]; b.Status != "unreadable" || b.Problem == "" {
+		t.Errorf("wrong-version format.json with valid result.json = %+v, want unreadable", b)
+	}
 	if replay.runs() != launchesBefore || replay.launches() != describeBefore {
 		t.Errorf("history invoked adapter: runs %d->%d, launches %d->%d", launchesBefore, replay.runs(), describeBefore, replay.launches())
 	}
@@ -135,40 +214,10 @@ func TestHistoryListsEveryBatchWithItsStatus(t *testing.T) {
 		t.Errorf("plain history:\n%s\nstderr:\n%s", plain.stdout, plain.stderr)
 	}
 
-	page1Env, page1Res := s.runJSON("history", "--limit", "2")
-	if page1Res.exit != 0 || !page1Env.OK {
-		t.Fatalf("history page 1: exit %d\n%s", page1Res.exit, page1Res.stdout)
-	}
-	var p1Data historyData
-	decodeData(t, page1Env, &p1Data)
-	p1 := decodePage(t, page1Env)
-	if len(p1Data.Batches) != 2 || p1.Limit != 2 || p1.Returned != 2 || p1.Total != 4 || p1.NextCursor == "" {
-		t.Fatalf("history page 1 = %+v page=%+v", p1Data, p1)
-	}
-
-	page2Env, page2Res := s.runJSON("history", "--limit", "2", "--cursor", p1.NextCursor)
-	if page2Res.exit != 0 || !page2Env.OK {
-		t.Fatalf("history page 2: exit %d\n%s", page2Res.exit, page2Res.stdout)
-	}
-	var p2Data historyData
-	decodeData(t, page2Env, &p2Data)
-	p2 := decodePage(t, page2Env)
-	if len(p2Data.Batches) != 2 || p2.Returned != 2 || p2.Total != 4 || p2.NextCursor != "" {
-		t.Fatalf("history page 2 = %+v page=%+v", p2Data, p2)
-	}
-	if p1Data.Batches[0].ID == p2Data.Batches[0].ID || p1Data.Batches[1].ID == p2Data.Batches[1].ID {
-		t.Errorf("duplicate entries across history pages: %+v / %+v", p1Data.Batches, p2Data.Batches)
-	}
-
-	extraID := "b-20260101-000003-00000003"
-	if err := os.MkdirAll(filepath.Join(s.env["EVALSPAN_HOME"], "batches", extraID), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	staleEnv, staleRes := s.runJSON("history", "--limit", "2", "--cursor", p1.NextCursor)
-	expectError(t, staleEnv, staleRes, 2, "results_changed")
-	if staleEnv.Error.NextAction == "" {
-		t.Errorf("stale history cursor has no nextAction: %s", staleRes.stdout)
-	}
+	limEnv, limRes := s.runJSON("history", "--limit", "2")
+	expectError(t, limEnv, limRes, 2, "invalid_flag")
+	curEnv, curRes := s.runJSON("history", "--cursor", "abc")
+	expectError(t, curEnv, curRes, 2, "invalid_flag")
 
 	if err := os.Chmod(unfinishedDir, 0o777); err != nil {
 		t.Fatal(err)
@@ -823,8 +872,6 @@ func TestShowPaginationDefaultLimit50BoundsAndTwoFindingsWithoutTrial(t *testing
 		{"show", ran.Batch, "--limit", "abc"},
 		{"show", ran.Batch, "--limit="},
 		{"show", ran.Batch, "--limit", "2", "--limit", "3"},
-		{"history", "--limit", "0"},
-		{"history", "--limit", "201"},
 	} {
 		bEnv, bRes := s.runJSON(bad...)
 		expectError(t, bEnv, bRes, 2, "invalid_flag")
