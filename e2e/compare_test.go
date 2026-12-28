@@ -1194,3 +1194,88 @@ func TestCompareMultiTrialMissingCaseAndUnsafeHome(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCompareStrictDecodingAndReviewFixes(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	s.writeSuite("evals/geo.json", oneCaseSuite)
+	adapter := s.newReplayAdapter("replay", answerEventsFor("replay-model-1", "low", "Port Amsel"), "", 0)
+	adapter.register("replay")
+
+	dupBaselinePlan := s.writePlan("dup-baseline.json", `{
+	  "version": 1,
+	  "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
+	  "defaults": {"adapter": "replay", "model": "replay-model-1"},
+	  "targets": {"alpha": {}, "beta": {}},
+	  "comparisons": [{"baseline": {"removeSkill": "a", "removeSkill": "b"}, "candidate": "beta", "change": "skill-availability"}]
+	}`)
+	dupEnv, dupRes := s.runJSON("preview", dupBaselinePlan)
+	expectError(t, dupEnv, dupRes, 2, "plan_invalid")
+
+	validPlan := s.writePlan("plan.json", `{
+	  "version": 1,
+	  "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
+	  "defaults": {"adapter": "replay", "model": "replay-model-1", "effort": "low"},
+	  "targets": {"alpha": {}, "beta": {}}
+	}`)
+	ran, out := runConfirmed(t, s, validPlan)
+	if out.exit != 0 {
+		t.Fatalf("run exit %d\n%s", out.exit, out.stdout)
+	}
+	ids := evalIDByTarget(t, ran)
+
+	eventsPath := filepath.Join(ran.Folder, "attempts", "1", "events.jsonl")
+	origEvents, err := os.ReadFile(eventsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(eventsPath, []byte("{corrupt\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	corruptEnv, corruptRes := s.runJSON("compare", ids["alpha"], ids["beta"], "--change", "skill-revision")
+	expectError(t, corruptEnv, corruptRes, 6, "batch_unreadable")
+	if err := os.WriteFile(eventsPath, origEvents, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	nullDetailAdapter := s.newReplayAdapter("replay-null", eventsWithSettings("Harness A", "1.0.0", "replay-model-1", "low", map[string]any{
+		"contextFiles": nil,
+	}, "Port Amsel"), "", 0)
+	nullDetailAdapter.register("replay-null")
+	nullPlan := s.writePlan("plan-null.json", `{
+	  "version": 1,
+	  "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
+	  "targets": {"gamma": {"adapter": "replay-null", "model": "replay-model-1", "effort": "low"}}
+	}`)
+	rNull, outNull := runConfirmed(t, s, nullPlan)
+	if outNull.exit != 0 {
+		t.Fatalf("null detail run exit %d\n%s", outNull.exit, outNull.stdout)
+	}
+	nullEnv, nullRes := s.runJSON("compare", ids["alpha"], rNull.Evaluations[0].ID, "--change", "context-delivery")
+	expectError(t, nullEnv, nullRes, 6, "batch_unreadable")
+
+	undocAdapter := s.newReplayAdapter("replay-undoc", eventsWithSettings("Harness A", "1.0.0", "replay-model-1", "low", map[string]any{
+		"conversationHistory": "should-be-ignored",
+	}, "Port Amsel"), "", 0)
+	undocAdapter.register("replay-undoc")
+	undocPlan := s.writePlan("plan-undoc.json", `{
+	  "version": 1,
+	  "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
+	  "targets": {"delta": {"adapter": "replay-undoc", "model": "replay-model-1", "effort": "low"}}
+	}`)
+	rUndoc, outUndoc := runConfirmed(t, s, undocPlan)
+	if outUndoc.exit != 0 {
+		t.Fatalf("undoc run exit %d\n%s", outUndoc.exit, outUndoc.stdout)
+	}
+	undocEnv, undocRes := s.runJSON("compare", ids["alpha"], rUndoc.Evaluations[0].ID, "--change", "full-configuration")
+	if undocRes.exit != 0 || !undocEnv.OK {
+		t.Fatalf("compare undoc: exit %d\n%s", undocRes.exit, undocRes.stdout)
+	}
+	var undocRep compareReport
+	decodeData(t, undocEnv, &undocRep)
+	for _, ch := range undocRep.Changed {
+		if ch.Field == "history" {
+			t.Errorf("undocumented conversationHistory should not be treated as history: %+v", undocRep.Changed)
+		}
+	}
+}

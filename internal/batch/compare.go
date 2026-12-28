@@ -279,7 +279,7 @@ func observeTrial(folder *home.Folder, t Trial) (trialObservation, error) {
 	}
 	summary, err := events.Read(bytes.NewReader(data))
 	if err != nil {
-		return obs, nil
+		return obs, fmt.Errorf("attempt %d events.jsonl is unreadable: %w", *t.Attempt, err)
 	}
 	obs.eventsRead = true
 	obs.adapter = summary.Adapter
@@ -290,28 +290,45 @@ func observeTrial(folder *home.Folder, t Trial) (trialObservation, error) {
 		obs.permissionMode = summary.Settings.PermissionMode
 		if len(summary.Settings.Details) > 0 {
 			var extra map[string]json.RawMessage
-			if err := strictjson.DecodeOpen(summary.Settings.Details, &extra); err == nil {
-				if obs.deniedReads == nil {
-					if rawDenied, ok := extra["deniedReads"]; ok && !isJSONNull(rawDenied) {
-						var denied []string
-						if err := strictjson.Decode(rawDenied, &denied); err == nil {
-							obs.deniedReads = &denied
-						}
+			if err := strictjson.DecodeOpen(summary.Settings.Details, &extra); err != nil {
+				return obs, fmt.Errorf("attempt %d settings details: %w", *t.Attempt, err)
+			}
+			if obs.deniedReads == nil {
+				if rawDenied, ok := extra["deniedReads"]; ok {
+					if isBlankOrNullJSON(rawDenied) {
+						return obs, fmt.Errorf(`attempt %d settings details "deniedReads" must be a list of strings, not null`, *t.Attempt)
 					}
-				}
-				if rawCtx, ok := extra["contextFiles"]; ok && !isJSONNull(rawCtx) {
-					if canon, val, err := canonicalizeJSON(rawCtx); err == nil {
-						obs.contextFiles = canon
-						obs.contextRaw = val
+					var denied []string
+					if err := strictjson.Decode(rawDenied, &denied); err != nil {
+						return obs, fmt.Errorf(`attempt %d settings details "deniedReads": %w`, *t.Attempt, err)
 					}
+					obs.deniedReads = &denied
 				}
-				for _, key := range []string{"history", "historyFile", "conversationHistory"} {
-					if rawHist, ok := extra[key]; ok && !isJSONNull(rawHist) {
-						if canon, val, err := canonicalizeJSON(rawHist); err == nil && canon != `""` {
-							obs.history = canon
-							obs.historyRaw = val
-							break
-						}
+			}
+			if rawCtx, ok := extra["contextFiles"]; ok {
+				if isBlankOrNullJSON(rawCtx) {
+					return obs, fmt.Errorf(`attempt %d settings details "contextFiles" must not be null`, *t.Attempt)
+				}
+				canon, val, err := canonicalizeJSON(rawCtx)
+				if err != nil {
+					return obs, fmt.Errorf(`attempt %d settings details "contextFiles": %w`, *t.Attempt, err)
+				}
+				obs.contextFiles = canon
+				obs.contextRaw = val
+			}
+			for _, key := range []string{"history", "historyFile"} {
+				if rawHist, ok := extra[key]; ok {
+					if isBlankOrNullJSON(rawHist) {
+						return obs, fmt.Errorf("attempt %d settings details %q must not be null", *t.Attempt, key)
+					}
+					canon, val, err := canonicalizeJSON(rawHist)
+					if err != nil {
+						return obs, fmt.Errorf("attempt %d settings details %q: %w", *t.Attempt, key, err)
+					}
+					if canon != `""` {
+						obs.history = canon
+						obs.historyRaw = val
+						break
 					}
 				}
 			}
@@ -320,7 +337,7 @@ func observeTrial(folder *home.Folder, t Trial) (trialObservation, error) {
 	return obs, nil
 }
 
-func isJSONNull(raw json.RawMessage) bool {
+func isBlankOrNullJSON(raw json.RawMessage) bool {
 	trimmed := bytes.TrimSpace(raw)
 	return len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null"))
 }
@@ -514,7 +531,10 @@ func compareSources(baseSrc, candSrc compareSource, opts CompareOptions) (Compar
 			continue
 		}
 
-		evalResult := evaluateCasePair(caseRef, opts.Change, baseSrc, candSrc, bSide, cSide)
+		evalResult, err := evaluateCasePair(caseRef, opts.Change, baseSrc, candSrc, bSide, cSide)
+		if err != nil {
+			return ComparisonReport{}, err
+		}
 		for _, ch := range evalResult.changed {
 			addChanged(ch)
 		}
@@ -538,7 +558,10 @@ func compareSources(baseSrc, candSrc compareSource, opts CompareOptions) (Compar
 			continue
 		}
 
-		comparedChecks, excludedChecks, caseRegressions, caseGains := compareCaseChecks(caseRef, baseSrc, candSrc, bSide, cSide, opts.Change, addUnverifiable, addFixed)
+		comparedChecks, excludedChecks, caseRegressions, caseGains, err := compareCaseChecks(caseRef, baseSrc, candSrc, bSide, cSide, opts.Change, addUnverifiable, addFixed)
+		if err != nil {
+			return ComparisonReport{}, err
+		}
 		report.Excluded = append(report.Excluded, excludedChecks...)
 		if len(comparedChecks) == 0 {
 			continue
@@ -593,7 +616,7 @@ type casePairCheck struct {
 	excludeReasons  []string
 }
 
-func evaluateCasePair(caseRef, change string, baseSrc, candSrc compareSource, bSide, cSide *sideCaseData) casePairCheck {
+func evaluateCasePair(caseRef, change string, baseSrc, candSrc compareSource, bSide, cSide *sideCaseData) (casePairCheck, error) {
 	var res casePairCheck
 	controlled := change != "full-configuration"
 	addExclusion := func(reason string) {
@@ -604,7 +627,7 @@ func evaluateCasePair(caseRef, change string, baseSrc, candSrc compareSource, bS
 
 	if !bSide.hasPlan || !cSide.hasPlan || bSide.savedCase == nil || cSide.savedCase == nil || bSide.target == nil || cSide.target == nil {
 		addExclusion("saved plan.json is missing or incomplete on one or both evaluations, so check versions and settings can't be verified")
-		return res
+		return res, nil
 	}
 
 	if bSide.setAside > 0 {
@@ -630,9 +653,11 @@ func evaluateCasePair(caseRef, change string, baseSrc, candSrc compareSource, bS
 	checkAgents(change, controlled, bSide, cSide, &res, addExclusion)
 	checkDeniedReads(caseRef, bSide, cSide, &res)
 	checkHistory(caseRef, change, controlled, bSide, cSide, &res, addExclusion)
-	checkCaseInputs(caseRef, controlled, bSide, cSide, &res, addExclusion)
+	if err := checkCaseInputs(caseRef, controlled, bSide, cSide, &res, addExclusion); err != nil {
+		return res, err
+	}
 
-	return res
+	return res, nil
 }
 
 func checkModel(change string, controlled bool, baseSrc, candSrc compareSource, bSide, cSide *sideCaseData, res *casePairCheck, exclude func(string)) {
@@ -1114,7 +1139,7 @@ func sortedSkillSnapshots(m map[string]skillSnapshot) []skillSnapshot {
 }
 
 func collectContextFiles(side *sideCaseData) (string, any, bool) {
-	if side.target != nil && !isJSONNull(side.target.ContextFiles) {
+	if side.target != nil && !isBlankOrNullJSON(side.target.ContextFiles) {
 		if canon, val, err := canonicalizeJSON(side.target.ContextFiles); err == nil && canon != "[]" {
 			return canon, val, false
 		}
@@ -1347,7 +1372,7 @@ func collectHistory(side *sideCaseData) (string, any, bool) {
 		if side.savedCase.HistoryFile != "" {
 			return "file:" + side.savedCase.HistoryFile, side.savedCase.HistoryFile, false
 		}
-		if !isJSONNull(side.savedCase.History) {
+		if !isBlankOrNullJSON(side.savedCase.History) {
 			if canon, val, err := canonicalizeJSON(side.savedCase.History); err == nil && canon != `""` {
 				return "case:" + canon, val, false
 			}
@@ -1408,7 +1433,7 @@ func checkHistory(caseRef, change string, controlled bool, bSide, cSide *sideCas
 	}
 }
 
-func caseInputSignature(c savedCase) string {
+func caseInputSignature(c savedCase) (string, error) {
 	type normInput struct {
 		Entry string `json:"entry"`
 		To    string `json:"to"`
@@ -1419,19 +1444,22 @@ func caseInputSignature(c savedCase) string {
 		inputs = append(inputs, normInput{Entry: in.Entry, To: in.To, Dir: in.Dir})
 	}
 	var setupEntry string
-	if !isJSONNull(c.Setup) {
+	if !isBlankOrNullJSON(c.Setup) {
 		var legacy string
 		if err := strictjson.Decode(c.Setup, &legacy); err == nil {
 			setupEntry = legacy
 		} else {
 			var s savedSetup
-			if err := strictjson.DecodeRecord(c.Setup, &s); err == nil {
-				setupEntry = s.Entry
+			if err := strictjson.DecodeRecord(c.Setup, &s); err != nil {
+				return "", fmt.Errorf("invalid saved setup for case %s: %w", c.ref(), err)
 			}
+			setupEntry = s.Entry
 		}
 	}
 	payload := struct {
 		Prompt             string      `json:"prompt"`
+		SkillName          string      `json:"skillName,omitempty"`
+		Plugins            []string    `json:"plugins,omitempty"`
 		MaxTurns           *int        `json:"maxTurns,omitempty"`
 		TimeoutSeconds     *int        `json:"timeoutSeconds,omitempty"`
 		AllowedTools       *[]string   `json:"allowedTools,omitempty"`
@@ -1443,6 +1471,8 @@ func caseInputSignature(c savedCase) string {
 		Setup              string      `json:"setup,omitempty"`
 	}{
 		Prompt:             c.Prompt,
+		SkillName:          c.SkillName,
+		Plugins:            c.Plugins,
 		MaxTurns:           c.MaxTurns,
 		TimeoutSeconds:     c.TimeoutSeconds,
 		AllowedTools:       c.AllowedTools,
@@ -1453,12 +1483,15 @@ func caseInputSignature(c savedCase) string {
 		Inputs:             inputs,
 		Setup:              setupEntry,
 	}
-	b, _ := json.Marshal(payload)
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
 	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])
+	return hex.EncodeToString(sum[:]), nil
 }
 
-func checkCaseInputs(caseRef string, controlled bool, bSide, cSide *sideCaseData, res *casePairCheck, exclude func(string)) {
+func checkCaseInputs(caseRef string, controlled bool, bSide, cSide *sideCaseData, res *casePairCheck, exclude func(string)) error {
 	if bSide.savedCase.Prompt != cSide.savedCase.Prompt {
 		res.changed = append(res.changed, ComparisonFact{
 			Field:   "prompt",
@@ -1466,9 +1499,16 @@ func checkCaseInputs(caseRef string, controlled bool, bSide, cSide *sideCaseData
 			Case:    caseRef,
 		})
 		exclude(fmt.Sprintf("case %s prompt changed between baseline and candidate", caseRef))
-		return
 	}
-	if caseInputSignature(*bSide.savedCase) != caseInputSignature(*cSide.savedCase) {
+	bSig, err := caseInputSignature(*bSide.savedCase)
+	if err != nil {
+		return err
+	}
+	cSig, err := caseInputSignature(*cSide.savedCase)
+	if err != nil {
+		return err
+	}
+	if bSig != cSig && bSide.savedCase.Prompt == cSide.savedCase.Prompt {
 		res.changed = append(res.changed, ComparisonFact{
 			Field:   "case",
 			Summary: fmt.Sprintf("case %s inputs or run settings changed between baseline and candidate", caseRef),
@@ -1478,16 +1518,19 @@ func checkCaseInputs(caseRef string, controlled bool, bSide, cSide *sideCaseData
 			exclude(fmt.Sprintf("case %s inputs or run settings changed between baseline and candidate", caseRef))
 		}
 	}
+	return nil
 }
 
-func checkVersionHash(ch savedCheck) string {
+func checkVersionHash(ch savedCheck) (string, error) {
 	weight := ch.Weight
 	if weight == 0 {
 		weight = 1
 	}
 	var target any
 	if len(bytes.TrimSpace(ch.Target)) > 0 {
-		_ = strictjson.DecodeOpen(ch.Target, &target)
+		if err := strictjson.DecodeOpen(ch.Target, &target); err != nil {
+			return "", fmt.Errorf("invalid saved check %q target: %w", ch.Name, err)
+		}
 	}
 	payload := struct {
 		Name       string            `json:"name"`
@@ -1530,9 +1573,12 @@ func checkVersionHash(ch savedCheck) string {
 		Path:       ch.Path,
 		Exists:     ch.Exists,
 	}
-	b, _ := json.Marshal(payload)
+	b, err := json.Marshal(payload)
+	if err != nil {
+		return "", err
+	}
 	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])
+	return hex.EncodeToString(sum[:]), nil
 }
 
 func latestAssessor(grades []GradeRecord, target, caseRef, checkName string, trials []Trial) []string {
@@ -1563,7 +1609,7 @@ func compareCaseChecks(
 	change string,
 	addUnverifiable func(string),
 	addFixed func(ComparisonFact),
-) ([]ComparedCheck, []ExcludedPair, []CheckDifference, []CheckDifference) {
+) ([]ComparedCheck, []ExcludedPair, []CheckDifference, []CheckDifference, error) {
 	bChecks := map[string]savedCheck{}
 	var order []string
 	for _, ch := range bSide.savedCase.Checks {
@@ -1604,7 +1650,15 @@ func compareCaseChecks(
 			})
 			continue
 		}
-		if checkVersionHash(bCh) != checkVersionHash(cCh) {
+		bHash, err := checkVersionHash(bCh)
+		if err != nil {
+			return nil, nil, nil, nil, err
+		}
+		cHash, err := checkVersionHash(cCh)
+		if err != nil {
+			return nil, nil, nil, nil, err
+		}
+		if bHash != cHash {
 			excluded = append(excluded, ExcludedPair{
 				Case:              caseRef,
 				Check:             checkName,
@@ -1671,7 +1725,7 @@ func compareCaseChecks(
 			}
 		}
 	}
-	return compared, excluded, regressions, gains
+	return compared, excluded, regressions, gains, nil
 }
 
 func summarizeCheckFindings(side *sideCaseData, checkName string) CheckOutcomeSummary {

@@ -68,6 +68,10 @@ func resolveComparisons(planPath string, raw json.RawMessage, targets []Target) 
 			return fail(`comparisons[%d] needs a "baseline"`, i)
 		}
 		if trimmedBase[0] == '{' {
+			var obj map[string]json.RawMessage
+			if err := strictjson.DecodeOpen(trimmedBase, &obj); err != nil {
+				return fail(`comparisons[%d].baseline: %v`, i, err)
+			}
 			return nil, &Error{
 				Code:    "plan_setting_not_built",
 				Field:   "baseline",

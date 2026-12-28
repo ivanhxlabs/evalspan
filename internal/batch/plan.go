@@ -190,6 +190,15 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 		if target.TurnLimit != nil && *target.TurnLimit != "use-time-limit" {
 			return nil, fmt.Errorf("saved plan target %q has invalid turnLimit", target.Name)
 		}
+		if len(target.ContextFiles) > 0 {
+			if bytes.Equal(bytes.TrimSpace(target.ContextFiles), []byte("null")) {
+				return nil, fmt.Errorf(`saved plan target %q "contextFiles" must not be null`, target.Name)
+			}
+			var v any
+			if err := strictjson.DecodeOpen(target.ContextFiles, &v); err != nil {
+				return nil, fmt.Errorf(`saved plan target %q "contextFiles": %w`, target.Name, err)
+			}
+		}
 		seenSkills := make(map[string]bool, len(target.Skills))
 		for _, skill := range target.Skills {
 			if !plan.ValidName(skill.Name) || !plan.IsValidSHA256(skill.SHA256) || strings.ContainsRune(skill.FrontmatterName, 0) {
@@ -301,6 +310,15 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 		caseOrder = append(caseOrder, ref)
 		if err := validateSavedSetup(c.Setup); err != nil {
 			return nil, fmt.Errorf("saved plan case %q has invalid setup: %w", ref, err)
+		}
+		if len(c.History) > 0 {
+			if bytes.Equal(bytes.TrimSpace(c.History), []byte("null")) {
+				return nil, fmt.Errorf(`saved plan case %q "history" must not be null`, ref)
+			}
+			var v any
+			if err := strictjson.DecodeOpen(c.History, &v); err != nil {
+				return nil, fmt.Errorf(`saved plan case %q "history": %w`, ref, err)
+			}
 		}
 		if c.Runs < 1 {
 			return nil, fmt.Errorf("saved plan case %q has invalid runs %d", ref, c.Runs)
