@@ -121,7 +121,21 @@ func TestThePlainResultLeadsWithWhatWasAskedExpectedAndSeen(t *testing.T) {
 	if res.exit != 1 {
 		t.Fatalf("run: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
 	}
-	shown := s.run("show", batchLine.FindStringSubmatch(res.stderr)[1])
+	history := s.run("history")
+	fields := strings.Fields(history.stdout)
+	if history.exit != 0 || len(fields) == 0 || fields[0] != batchLine.FindStringSubmatch(res.stderr)[1] {
+		t.Fatalf("plain history: %s", history.stdout)
+	}
+	shown := s.run("show", fields[0])
+	for _, kind := range []string{"evaluation", "trial", "finding"} {
+		id := regexp.MustCompile(kind + `-[0-9]{8}-[0-9]{6}-[0-9a-f]{8}-[0-9a-f]{16}`).FindString(shown.stdout)
+		if id == "" || strings.Contains(res.stdout, id) {
+			t.Fatalf("expected %s ID only in show, run=%s show=%s", kind, res.stdout, shown.stdout)
+		}
+		if detail := s.run("show", id); detail.exit != 0 || !strings.Contains(detail.stdout, "names-capital") || !strings.Contains(detail.stdout, "FAILED") {
+			t.Errorf("opening %s: %s%s", id, detail.stdout, detail.stderr)
+		}
+	}
 	for _, out := range []string{res.stdout, shown.stdout} {
 		asked := strings.Index(out, "asked: What is the capital")
 		expected := strings.Index(out, "expected: the final answer matches /Port Amsel/")

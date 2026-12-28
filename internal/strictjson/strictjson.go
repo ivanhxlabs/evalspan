@@ -20,6 +20,14 @@ func DecodeRecord(data []byte, v any) error {
 	return decode(data, v, true)
 }
 
+func IsTruncatedObject(data []byte) bool {
+	if !bytes.HasPrefix(bytes.TrimLeft(data, " \t\r\n"), []byte("{")) {
+		return false
+	}
+	var raw json.RawMessage
+	return errors.Is(json.NewDecoder(bytes.NewReader(data)).Decode(&raw), io.ErrUnexpectedEOF)
+}
+
 func DecodeOpen(data []byte, v any) error {
 	if err := validate(data, nil, false); err != nil {
 		return err

@@ -396,9 +396,13 @@ func homeError(err error) *Error {
 
 func unsafeHome(u *home.UnsafeError) *Error {
 	e := invalid("home_writable_by_others", "%v", u)
-	e.NextAction = fmt.Sprintf(`If it's yours, run: chmod go-w %s
-Otherwise set %s to a folder only you can write.
-Someone may already have changed the registrations. Before running another adapter command, inspect adapters.json or restore it from a trusted source.`, shellQuote(u.Path), home.EnvVar)
+	const guidance = `Otherwise set %s to a folder only you can write.
+Someone may already have changed the registrations. Before running another adapter command, inspect adapters.json or restore it from a trusted source.`
+	e.NextAction = fmt.Sprintf("If it's yours, run: chmod go-w %s\n"+guidance, shellQuote(u.Path), home.EnvVar)
+	e.terminalAction = e.NextAction
+	if terminalText(u.Path) != u.Path {
+		e.terminalAction = fmt.Sprintf("If it's yours, remove group and other write permissions from the path shown above.\n"+guidance, home.EnvVar)
+	}
 	return e
 }
 

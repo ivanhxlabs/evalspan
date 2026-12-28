@@ -8,12 +8,15 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"golang.org/x/sys/unix"
 )
 
 const EnvVar = "EVALSPAN_HOME"
+
+var ErrHardLink = errors.New("must have exactly one hard link")
 
 const (
 	dirMode  fs.FileMode = 0o700
@@ -192,7 +195,13 @@ func checkOpened(fd int, path string, folder bool) error {
 	if err := unix.Fstat(fd, &st); err != nil {
 		return &os.PathError{Op: "stat", Path: path, Err: err}
 	}
-	return checkOwnerAndMode(path, folder, &st)
+	if err := checkOwnerAndMode(path, folder, &st); err != nil {
+		return err
+	}
+	if !folder && st.Mode&unix.S_IFMT == unix.S_IFREG && st.Nlink != 1 {
+		return fmt.Errorf("%s %w", path, ErrHardLink)
+	}
+	return nil
 }
 
 func checkOwnerAndMode(path string, folder bool, st *unix.Stat_t) error {
@@ -457,4 +466,49 @@ func (f *Folder) Lock() (unlock func(), err error) {
 		return nil, fmt.Errorf("lock %s: %w", f.Dir, err)
 	}
 	return func() { _ = unix.Close(fd) }, nil
+}
+
+func (f *Folder) openDirSelf() (int, error) {
+	if err := f.check(); err != nil {
+		return -1, err
+	}
+	fd, err := unix.Openat(f.fd(), ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return -1, &os.PathError{Op: "open", Path: f.Dir, Err: err}
+	}
+	if err := checkOpened(fd, f.Dir, true); err != nil {
+		_ = unix.Close(fd)
+		return -1, err
+	}
+	return fd, nil
+}
+
+func (f *Folder) IsLocked() (bool, error) {
+	fd, err := f.openDirSelf()
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = unix.Close(fd) }()
+	if err := unix.Flock(fd, unix.LOCK_SH|unix.LOCK_NB); err != nil {
+		if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN) {
+			return true, nil
+		}
+		return false, fmt.Errorf("check lock %s: %w", f.Dir, err)
+	}
+	return false, nil
+}
+
+func (f *Folder) ReadDirNames() ([]string, error) {
+	fd, err := f.openDirSelf()
+	if err != nil {
+		return nil, err
+	}
+	dir := os.NewFile(uintptr(fd), f.Dir)
+	defer func() { _ = dir.Close() }()
+	names, err := dir.Readdirnames(-1)
+	if err != nil {
+		return nil, err
+	}
+	slices.Sort(names)
+	return names, nil
 }

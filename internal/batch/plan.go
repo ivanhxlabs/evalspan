@@ -22,6 +22,9 @@ import (
 type savedPlan struct {
 	checks       map[string]map[string]savedCheck
 	pinnedModels map[string]string
+	tags         map[string][]string
+	targets      []string
+	agentAliases map[string]map[string][]string
 	suites       []SuitePlan
 	suitePlanned map[string]int
 	totalTrials  int
@@ -144,6 +147,10 @@ func readSavedPlan(folder *home.Folder) (*savedPlan, error) {
 	if err != nil {
 		return nil, err
 	}
+	return parseSavedPlan(data)
+}
+
+func parseSavedPlan(data []byte) (*savedPlan, error) {
 	var saved savedPlanFile
 	if err := strictjson.DecodeRecord(data, &saved); err != nil {
 		return nil, fmt.Errorf("invalid saved plan: %w", err)
@@ -158,7 +165,19 @@ func readSavedPlan(folder *home.Folder) (*savedPlan, error) {
 		return nil, errors.New(`saved plan "targets" must not be empty`)
 	}
 	targetAgents := make([]map[string]bool, len(saved.Targets))
+	targetNames := make([]string, 0, len(saved.Targets))
+	agentAliases := make(map[string]map[string][]string, len(saved.Targets))
+	foldedTargets := make(map[string]bool, len(saved.Targets))
 	for i, target := range saved.Targets {
+		if !plan.ValidName(target.Name) {
+			return nil, fmt.Errorf("saved plan has invalid target name %q", target.Name)
+		}
+		folded := strings.ToLower(target.Name)
+		if foldedTargets[folded] {
+			return nil, fmt.Errorf("saved plan has duplicate target %q", target.Name)
+		}
+		foldedTargets[folded] = true
+		targetNames = append(targetNames, target.Name)
 		if target.TurnLimit != nil && *target.TurnLimit != "use-time-limit" {
 			return nil, fmt.Errorf("saved plan target %q has invalid turnLimit", target.Name)
 		}
@@ -226,6 +245,16 @@ func readSavedPlan(folder *home.Folder) (*savedPlan, error) {
 				return nil, fmt.Errorf("saved plan target %q agent %q has invalid pinnedSha256", target.Name, ag.Name)
 			}
 		}
+		for _, ag := range target.Agents {
+			if ag.FrontmatterName != "" && !strings.EqualFold(ag.FrontmatterName, events.Caller) && !definedAgents[ag.FrontmatterName] {
+				if agentAliases[target.Name] == nil {
+					agentAliases[target.Name] = map[string][]string{}
+				}
+				if !slices.Contains(agentAliases[target.Name][ag.FrontmatterName], ag.Name) {
+					agentAliases[target.Name][ag.FrontmatterName] = append(agentAliases[target.Name][ag.FrontmatterName], ag.Name)
+				}
+			}
+		}
 		targetAgents[i] = definedAgents
 	}
 	if len(saved.Cases) == 0 {
@@ -246,6 +275,7 @@ func readSavedPlan(folder *home.Folder) (*savedPlan, error) {
 	}
 	cases := make(map[string]map[string]savedCheck, len(saved.Cases))
 	pinnedModels := make(map[string]string, len(saved.Cases))
+	tagsByCase := make(map[string][]string, len(saved.Cases))
 	suitePlanned := make(map[string]int, len(saved.Suites))
 	totalTrials := 0
 	for _, c := range saved.Cases {
@@ -298,6 +328,14 @@ func readSavedPlan(folder *home.Folder) (*savedPlan, error) {
 		}
 		cases[ref] = checks
 		pinnedModels[ref] = c.PinnedModel
+		if len(c.Tags) > 0 {
+			for _, tag := range c.Tags {
+				if strings.TrimSpace(tag) == "" {
+					return nil, fmt.Errorf("saved plan case %q has blank tag", ref)
+				}
+			}
+			tagsByCase[ref] = slices.Clone(c.Tags)
+		}
 	}
 	emptySuite := ""
 	for _, s := range saved.Suites {
@@ -313,6 +351,9 @@ func readSavedPlan(folder *home.Folder) (*savedPlan, error) {
 	return &savedPlan{
 		checks:       cases,
 		pinnedModels: pinnedModels,
+		tags:         tagsByCase,
+		targets:      targetNames,
+		agentAliases: agentAliases,
 		suites:       suites,
 		suitePlanned: suitePlanned,
 		totalTrials:  totalTrials,

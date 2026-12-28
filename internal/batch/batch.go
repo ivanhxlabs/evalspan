@@ -352,33 +352,42 @@ func checkSuitePlans(suites []SuitePlan, recorded map[string]int) (int, error) {
 
 var ErrNotFound = errors.New("no such batch")
 
-func Load(h *home.Folder, id string) (Result, error) {
-	if h == nil || !ValidID(id) {
-		return Result{}, ErrNotFound
-	}
-	batches, err := h.Sub(batchesDir, home.OpenExisting)
+func readFormatFile(folder *home.Folder, id string) (*int, []byte, error) {
+	data, err := folder.ReadFile("format.json")
 	if errors.Is(err, os.ErrNotExist) {
-		return Result{}, ErrNotFound
+		return nil, nil, nil
 	}
 	if err != nil {
-		return Result{}, err
+		return nil, nil, err
 	}
-	defer func() { _ = batches.Close() }()
-	folder, err := batches.Sub(id, home.OpenExisting)
-	if errors.Is(err, os.ErrNotExist) {
-		return Result{}, ErrNotFound
+	var meta struct {
+		Format int `json:"format"`
 	}
-	if err != nil {
-		return Result{}, err
+	if err := strictjson.DecodeRecord(data, &meta); err != nil {
+		return nil, data, fmt.Errorf("invalid format.json: %w", err)
 	}
-	defer func() { _ = folder.Close() }()
-	data, err := folder.ReadFile("result.json")
-	if errors.Is(err, os.ErrNotExist) {
-		return Result{}, ErrUnfinished
+	v := meta.Format
+	if v != FormatVersion {
+		return &v, data, fmt.Errorf("batch %s has format %d, which this EvalSpan can't read", id, v)
 	}
-	if err != nil {
-		return Result{}, err
+	return &v, data, nil
+}
+
+func decodeAndValidateResult(id string, folder *home.Folder, data []byte) (Result, error) {
+	var cachedPlan *savedPlan
+	var planErr error
+	planLoaded := false
+	loadPlan := func() (*savedPlan, error) {
+		if !planLoaded {
+			cachedPlan, planErr = readSavedPlan(folder)
+			planLoaded = true
+		}
+		return cachedPlan, planErr
 	}
+	return decodeAndValidateResultWithPlan(id, data, loadPlan)
+}
+
+func decodeAndValidateResultWithPlan(id string, data []byte, loadPlan func() (*savedPlan, error)) (Result, error) {
 	var r Result
 	if err := strictjson.DecodeRecord(data, &r); err != nil {
 		return Result{}, fmt.Errorf("the result of batch %s can't be read: %w", id, err)
@@ -386,7 +395,7 @@ func Load(h *home.Folder, id string) (Result, error) {
 	if r.Format != FormatVersion {
 		return Result{}, fmt.Errorf("batch %s has format %d, which this EvalSpan can't read", id, r.Format)
 	}
-	if err := r.validate(id, folder); err != nil {
+	if err := r.validate(id, loadPlan); err != nil {
 		return Result{}, fmt.Errorf("invalid result of batch %s: %w", id, err)
 	}
 	return r, nil

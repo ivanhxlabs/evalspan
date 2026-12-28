@@ -5,19 +5,23 @@ import (
 	"io"
 	"os"
 	"runtime/debug"
+	"strconv"
 	"strings"
 )
 
 const usage = `Usage: evalspan [--json 1] COMMAND
 
 Run:
-  preview PLAN [--case SUITE:ID]... [--target NAME]... [--skill NAME]... [--agent NAME]...
+  preview PLAN [--case SUITE:ID]... [--target NAME]... [--skill NAME]... [--agent NAME]... [--tag TAG]...
                                         Show offline what a plan would run
-  run PLAN [--case SUITE:ID]... [--target NAME]... [--skill NAME]... [--agent NAME]...
+  run PLAN [--case SUITE:ID]... [--target NAME]... [--skill NAME]... [--agent NAME]... [--tag TAG]...
                                         Show the preview, ask you to confirm, then run it
 
 Read:
-  show ID                               Open a batch's result again
+  history                               List saved batches and their status
+  show ID [--case SUITE:ID]... [--target NAME]... [--model NAME]... [--agent NAME]... [--tag TAG]...
+          [--check NAME]... [--outcome OUTCOME]... [--change KIND]... [--status STATUS]...
+          [--limit N] [--cursor TOKEN]  Open a batch, evaluation, trial, finding or piece of evidence
 
 Adapters:
   adapter list                          List registered adapters and what each describes
@@ -42,13 +46,26 @@ func OSEnv() Env {
 	return Env{Getenv: os.Getenv, LookupEnv: os.LookupEnv, Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr}
 }
 
+type filterFlags struct {
+	cases    []string
+	targets  []string
+	skills   []string
+	agents   []string
+	tags     []string
+	models   []string
+	checks   []string
+	outcomes []string
+	changes  []string
+	statuses []string
+}
+
 type commandLine struct {
 	json        bool
 	help        bool
-	cases       []string
-	targets     []string
-	skills      []string
-	agents      []string
+	filters     filterFlags
+	limit       *int
+	cursor      string
+	hasCursor   bool
 	words       []string
 	passthrough []string
 	parseErr    *Error
@@ -94,27 +111,73 @@ func Main(args []string, env Env) (code int) {
 	if !ok {
 		return out.failure("", usageError("unknown_command", "unknown command %q", name))
 	}
-	if name != "preview" && name != "run" {
-		if len(req.cases) > 0 {
-			return out.failure("", usageError("invalid_flag", "--case is only supported by preview and run"))
-		}
-		if len(req.targets) > 0 {
-			return out.failure("", usageError("invalid_flag", "--target is only supported by preview and run"))
-		}
-		if len(req.skills) > 0 {
-			return out.failure("", usageError("invalid_flag", "--skill is only supported by preview and run"))
-		}
-		if len(req.agents) > 0 {
-			return out.failure("", usageError("invalid_flag", "--agent is only supported by preview and run"))
-		}
+	if e := validateCommandFlags(name, req); e != nil {
+		return out.failure("", e)
 	}
 	action = strings.Replace(name, " ", ".", 1)
-	return cmd(commandContext{env: env, out: out, action: action, args: args, passthrough: req.passthrough, cases: req.cases, targets: req.targets, skills: req.skills, agents: req.agents})
+	return cmd(commandContext{
+		env:         env,
+		out:         out,
+		action:      action,
+		args:        args,
+		passthrough: req.passthrough,
+		filters:     req.filters,
+		limit:       req.limit,
+		cursor:      req.cursor,
+	})
+}
+
+func validateCommandFlags(name string, req commandLine) *Error {
+	isRunOrPreview := name == "preview" || name == "run"
+	isShow := name == "show"
+	f := req.filters
+	if !isRunOrPreview && !isShow {
+		if len(f.cases) > 0 {
+			return usageError("invalid_flag", "--case is only supported by preview, run and show")
+		}
+		if len(f.targets) > 0 {
+			return usageError("invalid_flag", "--target is only supported by preview, run and show")
+		}
+		if len(f.agents) > 0 {
+			return usageError("invalid_flag", "--agent is only supported by preview, run and show")
+		}
+		if len(f.tags) > 0 {
+			return usageError("invalid_flag", "--tag is only supported by preview, run and show")
+		}
+	}
+	if !isRunOrPreview && len(f.skills) > 0 {
+		return usageError("invalid_flag", "--skill is only supported by preview and run")
+	}
+	if !isShow {
+		if len(f.models) > 0 {
+			return usageError("invalid_flag", "--model is only supported by show")
+		}
+		if len(f.checks) > 0 {
+			return usageError("invalid_flag", "--check is only supported by show")
+		}
+		if len(f.outcomes) > 0 {
+			return usageError("invalid_flag", "--outcome is only supported by show")
+		}
+		if len(f.changes) > 0 {
+			return usageError("invalid_flag", "--change is only supported by show")
+		}
+		if len(f.statuses) > 0 {
+			return usageError("invalid_flag", "--status is only supported by show")
+		}
+		if req.limit != nil {
+			return usageError("invalid_flag", "--limit is only supported by show")
+		}
+		if req.hasCursor {
+			return usageError("invalid_flag", "--cursor is only supported by show")
+		}
+	}
+	return nil
 }
 
 var commands = map[string]func(commandContext) int{
 	"preview": previewCommand,
 	"run":     runCommand,
+	"history": historyCommand,
 	"show":    showCommand,
 }
 
@@ -130,10 +193,9 @@ type commandContext struct {
 	action      string
 	args        []string
 	passthrough []string
-	cases       []string
-	targets     []string
-	skills      []string
-	agents      []string
+	filters     filterFlags
+	limit       *int
+	cursor      string
 }
 
 func (c commandContext) fail(e *Error) int { return c.out.failure(c.action, e) }
@@ -172,22 +234,73 @@ func parse(args []string) commandLine {
 		case arg == "--case" || strings.HasPrefix(arg, "--case="):
 			val, ok := flagValue(args, &i, "--case", setErr)
 			if ok {
-				req.cases = append(req.cases, val)
+				req.filters.cases = append(req.filters.cases, val)
 			}
 		case arg == "--target" || strings.HasPrefix(arg, "--target="):
 			val, ok := flagValue(args, &i, "--target", setErr)
 			if ok {
-				req.targets = append(req.targets, val)
+				req.filters.targets = append(req.filters.targets, val)
 			}
 		case arg == "--skill" || strings.HasPrefix(arg, "--skill="):
 			val, ok := flagValue(args, &i, "--skill", setErr)
 			if ok {
-				req.skills = append(req.skills, val)
+				req.filters.skills = append(req.filters.skills, val)
 			}
 		case arg == "--agent" || strings.HasPrefix(arg, "--agent="):
 			val, ok := flagValue(args, &i, "--agent", setErr)
 			if ok {
-				req.agents = append(req.agents, val)
+				req.filters.agents = append(req.filters.agents, val)
+			}
+		case arg == "--tag" || strings.HasPrefix(arg, "--tag="):
+			val, ok := flagValue(args, &i, "--tag", setErr)
+			if ok {
+				req.filters.tags = append(req.filters.tags, val)
+			}
+		case arg == "--model" || strings.HasPrefix(arg, "--model="):
+			val, ok := flagValue(args, &i, "--model", setErr)
+			if ok {
+				req.filters.models = append(req.filters.models, val)
+			}
+		case arg == "--check" || strings.HasPrefix(arg, "--check="):
+			val, ok := flagValue(args, &i, "--check", setErr)
+			if ok {
+				req.filters.checks = append(req.filters.checks, val)
+			}
+		case arg == "--outcome" || strings.HasPrefix(arg, "--outcome="):
+			val, ok := flagValue(args, &i, "--outcome", setErr)
+			if ok {
+				req.filters.outcomes = append(req.filters.outcomes, val)
+			}
+		case arg == "--change" || strings.HasPrefix(arg, "--change="):
+			val, ok := flagValue(args, &i, "--change", setErr)
+			if ok {
+				req.filters.changes = append(req.filters.changes, val)
+			}
+		case arg == "--status" || strings.HasPrefix(arg, "--status="):
+			val, ok := flagValue(args, &i, "--status", setErr)
+			if ok {
+				req.filters.statuses = append(req.filters.statuses, val)
+			}
+		case arg == "--limit" || strings.HasPrefix(arg, "--limit="):
+			val, ok := flagValue(args, &i, "--limit", setErr)
+			if ok {
+				if req.limit != nil {
+					setErr(usageError("invalid_flag", "--limit can only be set once"))
+				} else if n, err := strconv.Atoi(val); err != nil || n < minPageLimit || n > maxPageLimit {
+					setErr(usageError("invalid_flag", "--limit must be an integer from %d to %d", minPageLimit, maxPageLimit))
+				} else {
+					req.limit = &n
+				}
+			}
+		case arg == "--cursor" || strings.HasPrefix(arg, "--cursor="):
+			val, ok := flagValue(args, &i, "--cursor", setErr)
+			if ok {
+				if req.hasCursor {
+					setErr(usageError("invalid_flag", "--cursor can only be set once"))
+				} else {
+					req.cursor = val
+					req.hasCursor = true
+				}
 			}
 		case arg == "--help" || arg == "-h":
 			req.help = true

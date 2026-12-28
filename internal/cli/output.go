@@ -16,11 +16,12 @@ const (
 )
 
 type Error struct {
-	Exit       int
-	Code       string
-	Message    string
-	Details    map[string]any
-	NextAction string
+	Exit           int
+	Code           string
+	Message        string
+	Details        map[string]any
+	NextAction     string
+	terminalAction string
 }
 
 func (e *Error) Error() string { return e.Message }
@@ -39,12 +40,21 @@ type output struct {
 	stderr io.Writer
 }
 
+type PageInfo struct {
+	Limit      int    `json:"limit"`
+	Returned   int    `json:"returned"`
+	Total      int    `json:"total"`
+	NextCursor string `json:"nextCursor,omitempty"`
+}
+
 type envelope struct {
-	Version int        `json:"version"`
-	Action  *string    `json:"action"`
-	OK      bool       `json:"ok"`
-	Data    any        `json:"data,omitempty"`
-	Error   *errorBody `json:"error,omitempty"`
+	Version  int        `json:"version"`
+	Action   *string    `json:"action"`
+	OK       bool       `json:"ok"`
+	Data     any        `json:"data,omitempty"`
+	Error    *errorBody `json:"error,omitempty"`
+	Page     *PageInfo  `json:"page,omitempty"`
+	Warnings []string   `json:"warnings,omitempty"`
 }
 
 type errorBody struct {
@@ -55,8 +65,12 @@ type errorBody struct {
 }
 
 func (o output) success(action string, data any, text string) int {
+	return o.successWith(action, data, nil, nil, text)
+}
+
+func (o output) successWith(action string, data any, page *PageInfo, warnings []string, text string) int {
 	if o.json {
-		return o.writeJSON(envelope{Version: JSONVersion, Action: &action, OK: true, Data: data})
+		return o.writeJSON(envelope{Version: JSONVersion, Action: &action, OK: true, Data: data, Page: page, Warnings: warnings})
 	}
 	if _, err := io.WriteString(o.stdout, text); err != nil {
 		return exitInternal
@@ -77,9 +91,11 @@ func (o output) failure(action string, e *Error) int {
 		}
 		return e.Exit
 	}
-	o.diagnosticf("evalspan: %s\n", e.Message)
-	if e.NextAction != "" {
-		o.diagnosticf("%s\n", e.NextAction)
+	o.diagnosticf("evalspan: %s\n", terminalText(e.Message))
+	if e.terminalAction != "" {
+		o.diagnosticf("%s\n", e.terminalAction)
+	} else if e.NextAction != "" {
+		o.diagnosticf("%s\n", terminalText(e.NextAction))
 	}
 	return e.Exit
 }

@@ -213,9 +213,35 @@ func TestRegexMatchesRegexEngineExperimentTableAsJavaScriptDoes(t *testing.T) {
 	if r.Counts["graderErrors"] != 0 || r.Counts["inconclusive"] != 0 {
 		t.Errorf("unexpected errors in counts: %+v", r.Counts)
 	}
-	showEnv, showRes := s.runJSON("show", r.Batch)
-	if showRes.exit != 0 || !showEnv.OK || string(showEnv.Data) != string(r.rawData) {
-		t.Fatalf("show %s: exit %d, ok %v, data differs from run", r.Batch, showRes.exit, showEnv.OK)
+	shownCount := 0
+	cursor := ""
+	for {
+		args := []string{"show", r.Batch}
+		if cursor != "" {
+			args = append(args, "--cursor", cursor)
+		}
+		showEnv, showRes := s.runJSON(args...)
+		if showRes.exit != 0 || !showEnv.OK {
+			t.Fatalf("show %s: exit %d, ok %v\n%s", r.Batch, showRes.exit, showEnv.OK, showRes.stdout)
+		}
+		page := decodePage(t, showEnv)
+		var sr runResult
+		decodeData(t, showEnv, &sr)
+		if sr.Batch != r.Batch || sr.Outcome != r.Outcome || sr.ExitCode != r.ExitCode || sr.Counts["checks"] != r.Counts["checks"] {
+			t.Fatalf("show %s summary differs from run: %+v vs %+v", r.Batch, sr.Counts, r.Counts)
+		}
+		for _, ev := range sr.Evaluations {
+			for _, tr := range ev.Trials {
+				shownCount += len(tr.Findings)
+			}
+		}
+		if page.NextCursor == "" {
+			break
+		}
+		cursor = page.NextCursor
+	}
+	if shownCount != r.Counts["checks"] {
+		t.Fatalf("show %s paged %d findings, want %d", r.Batch, shownCount, r.Counts["checks"])
 	}
 }
 

@@ -172,7 +172,7 @@ func (p *Plan) TimeoutSource(c Case) Source {
 	return SourceDefault
 }
 
-func (p *Plan) Select(cases, targets, skills, agents []string) error {
+func (p *Plan) Select(cases, targets, skills, agents, tags []string) error {
 	hasTargetSkills := false
 	hasTargetAgents := false
 	for _, t := range p.Targets {
@@ -208,6 +208,15 @@ func (p *Plan) Select(cases, targets, skills, agents []string) error {
 		var selected []Case
 		for _, c := range p.Cases {
 			if slices.Contains(cases, c.Ref()) {
+				selected = append(selected, c)
+			}
+		}
+		p.Cases = selected
+	}
+	if len(tags) > 0 {
+		var selected []Case
+		for _, c := range p.Cases {
+			if caseMatchesTag(c, tags) {
 				selected = append(selected, c)
 			}
 		}
@@ -300,9 +309,21 @@ func (p *Plan) Select(cases, targets, skills, agents []string) error {
 		if len(agents) > 0 {
 			filters = append(filters, "--agent "+strings.Join(agents, ", "))
 		}
+		if len(tags) > 0 {
+			filters = append(filters, "--tag "+strings.Join(tags, ", "))
+		}
 		return &Error{Code: "selection_empty", Message: fmt.Sprintf("plan %s: no case-target pairing matched %s", p.Path, strings.Join(filters, " and "))}
 	}
 	return nil
+}
+
+func caseMatchesTag(c Case, wanted []string) bool {
+	for _, tag := range c.Tags {
+		if slices.Contains(wanted, tag) {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *Plan) ValidateActors() error {

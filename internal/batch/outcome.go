@@ -12,7 +12,6 @@ import (
 
 	"github.com/ivanhxlabs/evalspan/internal/check"
 	"github.com/ivanhxlabs/evalspan/internal/events"
-	"github.com/ivanhxlabs/evalspan/internal/home"
 	"github.com/ivanhxlabs/evalspan/internal/plan"
 	"github.com/ivanhxlabs/evalspan/internal/usage"
 )
@@ -280,6 +279,7 @@ func (s SuiteSummary) Summary() Summary {
 }
 
 type Evaluation struct {
+	ID                  string             `json:"id,omitempty" added:"160"`
 	Target              string             `json:"target"`
 	Adapter             string             `json:"adapter"`
 	Model               string             `json:"model"`
@@ -294,9 +294,11 @@ type Evaluation struct {
 const PinnedModelDifferentNote = "a run on another model doesn't reproduce a failure specific to the pinned model"
 
 type Trial struct {
+	ID              string         `json:"id,omitempty" added:"160"`
 	Asked           string         `json:"asked"`
 	Case            string         `json:"case"`
 	CaseName        string         `json:"caseName,omitempty"`
+	Tags            []string       `json:"tags,omitempty" added:"160"`
 	Trial           int            `json:"trial"`
 	Setup           int            `json:"setup"`
 	Attempt         *int           `json:"attempt"`
@@ -342,6 +344,7 @@ const (
 )
 
 type Finding struct {
+	ID            string                    `json:"id,omitempty" added:"160"`
 	Expected      string                    `json:"expected"`
 	Seen          string                    `json:"seen"`
 	Check         string                    `json:"check"`
@@ -501,7 +504,23 @@ func trialSuite(caseRef string) (string, bool) {
 	return suite, true
 }
 
+func (r *Result) populateIDs() {
+	for i := range r.Evaluations {
+		e := &r.Evaluations[i]
+		e.ID = EvaluationID(r.Batch, e.Target)
+		for j := range e.Trials {
+			t := &e.Trials[j]
+			t.ID = TrialID(r.Batch, e.Target, t.Case, t.Trial)
+			for k := range t.Findings {
+				f := &t.Findings[k]
+				f.ID = FindingID(r.Batch, e.Target, t.Case, t.Trial, f.Check)
+			}
+		}
+	}
+}
+
 func (r *Result) summarize(evalSuites [][]SuitePlan) {
+	r.populateIDs()
 	var allTrials []Trial
 	planned := 0
 	for i := range r.Evaluations {
@@ -635,7 +654,7 @@ func legacyCountsEqual(a, b Counts) bool {
 		a.GraderErrors == b.GraderErrors
 }
 
-func (r *Result) validate(id string, folder *home.Folder) error {
+func (r *Result) validate(id string, loadPlan func() (*savedPlan, error)) error {
 	if r.Batch != id || !filepath.IsAbs(r.Folder) || filepath.Base(r.Folder) != id || r.Status != "finished" || len(r.Evaluations) == 0 {
 		return errors.New("expected a finished batch with the requested ID and evaluations")
 	}
@@ -647,23 +666,17 @@ func (r *Result) validate(id string, folder *home.Folder) error {
 	if hasSuites && !hasSummary {
 		return errors.New(`saved "suites" requires summary fields`)
 	}
-	var cachedPlan *savedPlan
-	var planErr error
-	planLoaded := false
-	loadPlan := func() (*savedPlan, error) {
-		if !planLoaded {
-			cachedPlan, planErr = readSavedPlan(folder)
-			planLoaded = true
-		}
-		return cachedPlan, planErr
-	}
 	evalRecordedBySuite := make([]map[string]int, len(r.Evaluations))
 	targets := map[string]bool{}
 	recorded := 0
 	attempt := 0
-	for evalIdx, e := range r.Evaluations {
+	for evalIdx := range r.Evaluations {
+		e := &r.Evaluations[evalIdx]
 		if e.Target == "" || targets[e.Target] || e.Adapter == "" || e.Model == "" || len(e.Trials) == 0 {
 			return errors.New("invalid or duplicate evaluation")
+		}
+		if e.ID != "" && e.ID != EvaluationID(id, e.Target) {
+			return fmt.Errorf("evaluation %q has tampered id %q", e.Target, e.ID)
 		}
 		targets[e.Target] = true
 		recordedBySuite := map[string]int{}
@@ -678,6 +691,9 @@ func (r *Result) validate(id string, folder *home.Folder) error {
 			}
 			if t.Asked == "" || t.Trial != trials[t.Case] || len(t.Findings) == 0 {
 				return fmt.Errorf("invalid trial at trial %d", recorded)
+			}
+			if t.ID != "" && t.ID != TrialID(id, e.Target, t.Case, t.Trial) {
+				return fmt.Errorf("trial %d has tampered id %q", recorded, t.ID)
 			}
 			if t.Setup != recorded {
 				return fmt.Errorf("invalid setup %d at trial %d (expected %d)", t.Setup, recorded, recorded)
@@ -769,6 +785,9 @@ func (r *Result) validate(id string, folder *home.Folder) error {
 				if gotPinned != wantPinned {
 					return fmt.Errorf("pinnedModel %q at trial %d does not match saved plan %q", gotPinned, recorded, wantPinned)
 				}
+				if t.Tags != nil && !slices.Equal(t.Tags, sp.tags[t.Case]) {
+					return fmt.Errorf("tags at trial %d do not match saved plan", recorded)
+				}
 			}
 			if (t.Created == nil) != (t.Deleted == nil) || (t.Created == nil) != (t.NotSaved == nil) {
 				return fmt.Errorf("created, deleted and notSaved must all be lists or all be null at trial %d", recorded)
@@ -804,6 +823,9 @@ func (r *Result) validate(id string, folder *home.Folder) error {
 			checks := map[string]bool{}
 			for j := range t.Findings {
 				f := &t.Findings[j]
+				if f.ID != "" && f.ID != FindingID(id, e.Target, t.Case, t.Trial, f.Check) {
+					return fmt.Errorf("check %q at trial %d has tampered id %q", f.Check, recorded, f.ID)
+				}
 				validType := f.Type == "regex" || f.Type == "file_exists" || f.Type == "tool_used" || f.Type == "tool_order"
 				validReads := f.Reads == check.Answer || f.Reads == check.Files || f.Reads == check.Trace || f.Reads == check.Requests
 				if f.Check == "" || checks[f.Check] || f.Expected == "" || f.Seen == "" || f.Reason == "" ||
