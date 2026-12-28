@@ -148,6 +148,9 @@ func parseSavedSetup(raw json.RawMessage) (savedSetupInfo, error) {
 	}
 	var legacyPath string
 	if err := strictjson.Decode(trimmed, &legacyPath); err == nil {
+		if legacyPath == "" {
+			return savedSetupInfo{}, nil
+		}
 		if strings.TrimSpace(legacyPath) == "" {
 			return savedSetupInfo{}, errors.New("blank setup path")
 		}

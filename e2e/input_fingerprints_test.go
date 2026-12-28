@@ -552,10 +552,10 @@ func TestSavedPlanRejectsNullOrInvalidInputSetupSHA256(t *testing.T) {
 		}
 	}
 
-	t.Run("setup/blank-legacy-string", func(t *testing.T) {
+	t.Run("setup/whitespace-legacy-string", func(t *testing.T) {
 		restore()
 		edit(func(doc map[string]any) {
-			doc["cases"].([]any)[0].(map[string]any)["setup"] = ""
+			doc["cases"].([]any)[0].(map[string]any)["setup"] = "   "
 		})
 		showEnv, showOut := s.runJSON("show", r.Batch)
 		expectError(t, showEnv, showOut, 6, "batch_unreadable")
@@ -564,6 +564,55 @@ func TestSavedPlanRejectsNullOrInvalidInputSetupSHA256(t *testing.T) {
 		}
 		cmpEnv, cmpOut := s.runJSON("compare", evalID, evalID, "--change", "model")
 		expectError(t, cmpEnv, cmpOut, 6, "batch_unreadable")
+	})
+
+	t.Run("setup/empty-legacy-string-control", func(t *testing.T) {
+		restore()
+		other, otherRes := runConfirmed(t, s, planPath)
+		if otherRes.exit != 0 {
+			t.Fatalf("second run failed: exit %d stdout=%s", otherRes.exit, otherRes.stdout)
+		}
+		otherID := other.Evaluations[0].ID
+		otherEdit := savedDocumentWriter(t, filepath.Join(other.Folder, "plan.json"))
+
+		edit(func(doc map[string]any) {
+			doc["cases"].([]any)[0].(map[string]any)["setup"] = ""
+		})
+		showEnv, showOut := s.runJSON("show", r.Batch)
+		if showOut.exit != 0 || !showEnv.OK {
+			t.Fatalf("legacy empty string setup rejected by show: exit %d stdout=%s", showOut.exit, showOut.stdout)
+		}
+		cmpAdded := comparisonFor(t, s, evalID, otherID, "model")
+		if cmpAdded.Counts.ComparedCases != 0 || cmpAdded.Counts.ExcludedPairs != 1 {
+			t.Fatalf("empty legacy setup vs real setup should exclude: counts=%+v excluded=%+v", cmpAdded.Counts, cmpAdded.Excluded)
+		}
+		foundAdded := false
+		for _, ch := range cmpAdded.Changed {
+			if ch.Field == "setup" && strings.Contains(ch.Summary, "was added on candidate") {
+				foundAdded = true
+			}
+		}
+		if !foundAdded {
+			t.Errorf("expected setup added fact, got %+v", cmpAdded.Changed)
+		}
+
+		otherEdit(func(doc map[string]any) {
+			doc["cases"].([]any)[0].(map[string]any)["setup"] = nil
+		})
+		cmpNone := comparisonFor(t, s, evalID, otherID, "model")
+		if cmpNone.Counts.ComparedCases != 1 || cmpNone.Counts.ExcludedPairs != 0 {
+			t.Fatalf("empty legacy setup vs null setup should match cleanly: counts=%+v excluded=%+v", cmpNone.Counts, cmpNone.Excluded)
+		}
+		for _, ch := range cmpNone.Changed {
+			if ch.Field == "setup" {
+				t.Errorf("empty legacy setup vs null setup falsely reported setup change: %+v", ch)
+			}
+		}
+		for _, note := range cmpNone.Unverifiable {
+			if strings.Contains(note, "setup") || strings.Contains(note, "sha256") {
+				t.Errorf("empty legacy setup vs null setup falsely reported setup unverifiable note: %v", cmpNone.Unverifiable)
+			}
+		}
 	})
 
 	restore()
