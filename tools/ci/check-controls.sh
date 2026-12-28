@@ -214,7 +214,7 @@ version)
 	fi
 	;;
 test)
-	echo "go test CGO=${CGO_ENABLED:-} BIN=${EVALSPAN_BIN:-} $*" >> "$FAKE_LOG"
+	echo "go test CGO=${CGO_ENABLED:-} FAST_RACE=${EVALSPAN_TEST_FAST_RACE_EXIT:-} BIN=${EVALSPAN_BIN:-} $*" >> "$FAKE_LOG"
 	echo "test GOFLAGS=${GOFLAGS:-}" >> "$FAKE_LOG"
 	if [ "${FAIL_TEST:-0}" = 1 ]; then
 		printf '{"Package":"github.com/ivanhxlabs/evalspan/e2e","Test":"TestAlpha","Action":"output","Output":"boom failure\\n"}\n'
@@ -262,7 +262,7 @@ assert_tmp_cleaned() {
 }
 
 setup_fake_repo ok
-if ! run_fake_check EVALSPAN_BIN=/nonexistent/stale EVALSPAN_RACE_TESTS=/nonexistent/override CGO_ENABLED=0 GOFLAGS='-skip=./.'; then
+if ! run_fake_check EVALSPAN_BIN=/nonexistent/stale EVALSPAN_RACE_TESTS=/nonexistent/override EVALSPAN_TEST_FAST_RACE_EXIT=1 CGO_ENABLED=0 GOFLAGS='-skip=./.'; then
 	printf 'expected fake check pass, got:\nstdout:\n%s\nstderr:\n%s\n' "$(cat "$tmp/check.out")" "$(cat "$tmp/check.err")" >&2
 	exit 1
 fi
@@ -273,7 +273,7 @@ grep -Fxq 'go list -deps -test ./...' "$fake_log"
 grep -Fxq 'lint' "$fake_log"
 grep -Fxq 'golangci-lint run ./...' "$fake_log"
 grep -Fq 'go build CGO=1 -race -o ' "$fake_log"
-grep -Fq 'go test CGO=1 BIN=' "$fake_log"
+grep -Fq 'go test CGO=1 FAST_RACE= BIN=' "$fake_log"
 grep -Fq -- '-run ^(TestAlpha|TestBeta)$ ./...' "$fake_log"
 grep -Fxq 'test GOFLAGS=-mod=readonly' "$fake_log"
 if grep -Fq '/nonexistent/stale' "$fake_log"; then

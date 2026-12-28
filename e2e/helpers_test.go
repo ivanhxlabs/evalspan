@@ -31,6 +31,9 @@ func newSandbox(t *testing.T) *sandbox {
 		"HOME": filepath.Join(dir, "home"),
 	}}
 	s.env["EVALSPAN_HOME"] = filepath.Join(dir, "evalspan-home")
+	if raceEnabled && os.Getenv("EVALSPAN_TEST_FAST_RACE_EXIT") == "1" {
+		s.env["GORACE"] = "atexit_sleep_ms=0"
+	}
 	if err := os.MkdirAll(s.env["HOME"], 0o700); err != nil {
 		t.Fatal(err)
 	}

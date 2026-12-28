@@ -76,23 +76,31 @@ func run(m *testing.M) int {
 			return 1
 		}
 		defer func() { _ = os.RemoveAll(wrapDir) }()
-		wrapper := filepath.Join(wrapDir, "scripted-adapter")
-		body := "#!/bin/sh\nexport GORACE=atexit_sleep_ms=0\nexec " + shellQuote(scriptedAdapterBin) + " \"$@\"\n"
-		if err := os.WriteFile(wrapper, []byte(body), 0o700); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
+		for _, target := range []struct {
+			name string
+			bin  *string
+		}{
+			{"scripted-adapter", &scriptedAdapterBin},
+			{"fake-model", &fakeModelBin},
+		} {
+			wrapper := filepath.Join(wrapDir, target.name)
+			body := "#!/bin/sh\nexport GORACE=atexit_sleep_ms=0\nexec " + shellQuote(*target.bin) + " \"$@\"\n"
+			if err := os.WriteFile(wrapper, []byte(body), 0o700); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 1
+			}
+			real, err := filepath.EvalSymlinks(wrapper)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 1
+			}
+			abs, err := filepath.Abs(real)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 1
+			}
+			*target.bin = abs
 		}
-		real, err := filepath.EvalSymlinks(wrapper)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		abs, err := filepath.Abs(real)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			return 1
-		}
-		scriptedAdapterBin = abs
 	}
 	for _, bin := range []*string{&claudeBin, &codexBin} {
 		if *bin == "" {

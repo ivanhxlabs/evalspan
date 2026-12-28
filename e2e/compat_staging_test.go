@@ -8,12 +8,14 @@ import (
 )
 
 func TestCompatStagingRejectsStatusPathReplacement(t *testing.T) {
+	t.Parallel()
 	for _, attack := range []bool{false, true} {
 		name := "clean"
 		if attack {
 			name = "replaced"
 		}
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			s := newSandbox(t)
 			s.env["TMPDIR"] = neutralTemp(t)
 			s.env["PATH"] = filepath.Join(s.dir, "bin") + ":/usr/bin:/bin"
@@ -61,9 +63,11 @@ esac
 }
 
 func TestCompatAgentsFileRejectsPlantedPath(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"clean", "symlink", "hardlink"} {
 		attack := name != "clean"
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			s := newSandbox(t)
 			s.env["TMPDIR"] = neutralTemp(t)
 			s.env["PATH"] = filepath.Join(s.dir, "bin") + ":/usr/bin:/bin"

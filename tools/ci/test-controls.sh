@@ -326,7 +326,7 @@ version)
 	fi
 	;;
 test)
-	echo "go test CGO=${CGO_ENABLED:-} $*" >>"$FAKE_LOG"
+	echo "go test CGO=${CGO_ENABLED:-} FAST_RACE=${EVALSPAN_TEST_FAST_RACE_EXIT:-} $*" >>"$FAKE_LOG"
 	if [ "${FAKE_FAIL_TEST:-0}" = 1 ]; then
 		printf '{"Package":"github.com/ivanhxlabs/evalspan/e2e","Test":"TestAlpha","Action":"output","Output":"hosted boom\\n"}\n'
 		printf '{"Package":"github.com/ivanhxlabs/evalspan/e2e","Test":"TestAlpha","Action":"fail"}\n'
@@ -378,11 +378,11 @@ assert_hosted_tmp_cleaned() {
 }
 
 setup_fake_hosted focused-ok
-if ! run_fake_hosted "$fake_repo/tools/ci/test.sh" focused; then
+if ! run_fake_hosted EVALSPAN_TEST_FAST_RACE_EXIT=1 "$fake_repo/tools/ci/test.sh" focused; then
 	printf 'expected hosted focused pass, got:\nstdout:\n%s\nstderr:\n%s\n' "$(cat "$tmp/hosted.out")" "$(cat "$tmp/hosted.err")" >&2
 	exit 1
 fi
-grep -Fq 'go test CGO=1 -count=1 -json -race -timeout=15m -run ^(TestAlpha|TestBeta)$ ./...' "$fake_log"
+grep -Fq 'go test CGO=1 FAST_RACE= -count=1 -json -race -timeout=15m -run ^(TestAlpha|TestBeta)$ ./...' "$fake_log"
 grep -Fxq 'CI_TEST ["github.com/ivanhxlabs/evalspan/e2e","TestAlpha","pass",0.5]' "$tmp/hosted.out"
 grep -Fxq 'CI_TEST ["github.com/ivanhxlabs/evalspan/e2e","TestBeta","pass",0.25]' "$tmp/hosted.out"
 grep -Fxq 'pass github.com/ivanhxlabs/evalspan/e2e 0.75s' "$tmp/hosted.out"
@@ -403,7 +403,7 @@ if ! run_fake_hosted FAKE_EVENTS="$tmp/gamma-events" "$fake_repo/tools/ci/test.s
 	printf 'expected hosted custom focus pass, got:\nstdout:\n%s\nstderr:\n%s\n' "$(cat "$tmp/hosted.out")" "$(cat "$tmp/hosted.err")" >&2
 	exit 1
 fi
-grep -Fq 'go test CGO=1 -count=1 -json -race -timeout=15m -run ^(TestGamma)$ ./...' "$fake_log"
+grep -Fq 'go test CGO=1 FAST_RACE= -count=1 -json -race -timeout=15m -run ^(TestGamma)$ ./...' "$fake_log"
 grep -Fxq 'CI_COUNT 1' "$tmp/hosted.out"
 
 setup_fake_hosted missing-focus
@@ -460,23 +460,23 @@ if ! run_fake_hosted FAKE_EVENTS="$tmp/full-ok" "$fake_repo/tools/ci/test.sh" ra
 	printf 'expected hosted race pass, got:\nstdout:\n%s\nstderr:\n%s\n' "$(cat "$tmp/hosted.out")" "$(cat "$tmp/hosted.err")" >&2
 	exit 1
 fi
-grep -Fq 'go test CGO=1 -count=1 -json -race -timeout=15m ./...' "$fake_log"
+grep -Fq 'go test CGO=1 FAST_RACE=1 -count=1 -json -race -timeout=25m ./...' "$fake_log"
 grep -Fxq 'CI_COUNT 2' "$tmp/hosted.out"
 
 setup_fake_hosted short-ok
-if ! run_fake_hosted FAKE_NO_RACE=1 FAKE_EVENTS="$tmp/short-ok" "$fake_repo/tools/ci/test.sh" short; then
+if ! run_fake_hosted EVALSPAN_TEST_FAST_RACE_EXIT=1 FAKE_NO_RACE=1 FAKE_EVENTS="$tmp/short-ok" "$fake_repo/tools/ci/test.sh" short; then
 	printf 'expected hosted short pass, got:\nstdout:\n%s\nstderr:\n%s\n' "$(cat "$tmp/hosted.out")" "$(cat "$tmp/hosted.err")" >&2
 	exit 1
 fi
-grep -Fq 'go test CGO=0 -count=1 -json -short ./...' "$fake_log"
+grep -Fq 'go test CGO=0 FAST_RACE= -count=1 -json -short ./...' "$fake_log"
 grep -Fxq 'CI_COUNT 2' "$tmp/hosted.out"
 
 setup_fake_hosted full-ok
-if ! run_fake_hosted FAKE_NO_RACE=1 FAKE_EVENTS="$tmp/full-ok" "$fake_repo/tools/ci/test.sh" full; then
+if ! run_fake_hosted EVALSPAN_TEST_FAST_RACE_EXIT=1 FAKE_NO_RACE=1 FAKE_EVENTS="$tmp/full-ok" "$fake_repo/tools/ci/test.sh" full; then
 	printf 'expected hosted full pass, got:\nstdout:\n%s\nstderr:\n%s\n' "$(cat "$tmp/hosted.out")" "$(cat "$tmp/hosted.err")" >&2
 	exit 1
 fi
-grep -Fq 'go test CGO=0 -count=1 -json -timeout=20m ./...' "$fake_log"
+grep -Fq 'go test CGO=0 FAST_RACE= -count=1 -json -timeout=20m ./...' "$fake_log"
 grep -Fxq 'CI_COUNT 2' "$tmp/hosted.out"
 
 setup_fake_hosted local-absence-rejected
