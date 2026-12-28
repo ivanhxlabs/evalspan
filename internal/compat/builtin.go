@@ -104,7 +104,6 @@ func builtInRefuseTools(name string, spec ScenarioSpec) []string {
 	return nil
 }
 
-const probeSkillContent = "---\nname: check-skill\ndescription: Check fixture\n---\nCheck fixture.\n"
 const probeAgentsJSON = `{"verifier":{"description":"Verify the fixture","prompt":"Read check.txt","tools":["Read"]}}`
 
 func stageBuiltInCheckSkill(folders *trial.Folders) ([]trial.StagedSkill, error) {
@@ -297,12 +296,13 @@ func scenarioTurns(spec ScenarioSpec, refusedPath string, builtInName string) []
 		return [][]fakemodel.ToolRequest{{{ID: "toolu_helper", Name: "Bash", Input: map[string]any{"command": helperCmd}}}}
 	case "tool-allowed", "tool-refused":
 		refused := spec.Kind == "tool-refused"
-		if refused && builtInName == claudecode.Name && spec.Tool == "NotebookEdit" {
-			request := fakemodel.ToolRequest{ID: "toolu_" + spec.ID, Name: spec.Tool, Input: sampleToolInput(spec.Tool, false, "")}
-			return [][]fakemodel.ToolRequest{{{ID: "toolu_read_" + spec.ID, Name: "Read", Input: map[string]any{"file_path": "check.ipynb"}}}, {request}}
+		usesWorkspaceTarget := !refused || (builtInName == claudecode.Name && spec.Tool == "NotebookEdit")
+		request := fakemodel.ToolRequest{
+			ID:    "toolu_" + spec.ID,
+			Name:  spec.Tool,
+			Input: sampleToolInput(spec.Tool, !usesWorkspaceTarget, refusedPath),
 		}
-		request := fakemodel.ToolRequest{ID: "toolu_" + spec.ID, Name: spec.Tool, Input: sampleToolInput(spec.Tool, refused, refusedPath)}
-		if !refused && (spec.Tool == "Edit" || spec.Tool == "MultiEdit" || spec.Tool == "NotebookEdit") {
+		if usesWorkspaceTarget && (spec.Tool == "Edit" || spec.Tool == "MultiEdit" || spec.Tool == "NotebookEdit") {
 			path := "check.txt"
 			if spec.Tool == "NotebookEdit" {
 				path = "check.ipynb"

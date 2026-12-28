@@ -86,12 +86,16 @@ func BuiltInCapabilities() []string {
 	return []string{"answer", "trace"}
 }
 
+func EffectiveCapabilities(spec Spec) []string {
+	if len(spec.Capabilities) > 0 {
+		return slices.Clone(spec.Capabilities)
+	}
+	return BuiltInCapabilities()
+}
+
 func BuildDescription(spec Spec, version string) adapter.Description {
 	versions := []int{adapter.ContractVersion}
-	capabilities := BuiltInCapabilities()
-	if len(spec.Capabilities) > 0 {
-		capabilities = slices.Clone(spec.Capabilities)
-	}
+	capabilities := EffectiveCapabilities(spec)
 	efforts := slices.Clone(spec.Efforts)
 	settings := []adapter.Setting{{Name: "effort", Values: &efforts}}
 	shortNames := slices.Clone(spec.ShortModelNames)

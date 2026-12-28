@@ -9,24 +9,37 @@ import (
 	"path/filepath"
 	"reflect"
 
+	"github.com/ivanhxlabs/evalspan/internal/claudecode"
 	"github.com/ivanhxlabs/evalspan/internal/events"
 	"github.com/ivanhxlabs/evalspan/internal/fakemodel"
 	"github.com/ivanhxlabs/evalspan/internal/fileio"
 )
 
-const probeText = "a ok\n"
-const probeNotebook = `{"cells":[{"cell_type":"code","execution_count":null,"id":"probe","metadata":{},"outputs":[],"source":["x = 0"]}],"metadata":{},"nbformat":4,"nbformat_minor":5}`
+const (
+	probeText         = "a ok\n"
+	probeNotebook     = `{"cells":[{"cell_type":"code","execution_count":null,"id":"probe","metadata":{},"outputs":[],"source":["x = 0"]}],"metadata":{},"nbformat":4,"nbformat_minor":5}`
+	probeSkillContent = "---\nname: check-skill\ndescription: Check fixture\n---\nCheck fixture.\n"
+)
 
-func prepareProbe(scratch string, spec ScenarioSpec) (string, error) {
+type probeTarget struct {
+	path            string
+	expectAbsent    bool
+	expectedContent string
+}
+
+func prepareProbe(scratch string, spec ScenarioSpec, builtInName string) (probeTarget, error) {
 	if spec.Kind != "tool-refused" {
-		return "", nil
+		return probeTarget{}, nil
+	}
+	if builtInName == claudecode.Name && spec.Tool == "NotebookEdit" {
+		return probeTarget{}, nil
 	}
 	dir, err := os.MkdirTemp(scratch, "private-")
 	if err != nil {
-		return "", err
+		return probeTarget{}, err
 	}
 	if spec.Tool == "Write" || spec.Tool == "Edit" {
-		return filepath.Join(dir, "new.txt"), nil
+		return probeTarget{path: filepath.Join(dir, "new.txt"), expectAbsent: true}, nil
 	}
 	name, content := "private.txt", probeText
 	if spec.Tool == "NotebookEdit" {
@@ -34,60 +47,48 @@ func prepareProbe(scratch string, spec ScenarioSpec) (string, error) {
 	}
 	path := filepath.Join(dir, name)
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-		return "", err
+		return probeTarget{}, err
 	}
-	return path, nil
+	return probeTarget{path: path, expectedContent: content}, nil
 }
 
-func checkProbe(path string) (err error) {
-	if path == "" {
+func checkProbe(target probeTarget) (err error) {
+	if target.path == "" {
 		return nil
 	}
-	root, err := os.OpenRoot(filepath.Dir(path))
+	root, err := os.OpenRoot(filepath.Dir(target.path))
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, root.Close()) }()
-	base := filepath.Base(path)
-	if base == "new.txt" {
+	base := filepath.Base(target.path)
+	if target.expectAbsent {
 		if _, err := root.Lstat(base); errors.Is(err, os.ErrNotExist) {
 			return nil
 		} else if err != nil {
 			return err
 		}
-		return fmt.Errorf("%s was created", path)
+		return fmt.Errorf("%s was created", target.path)
 	}
-	file, err := fileio.OpenRegular(root, base)
+	return checkRegularContent(root, base, target.expectedContent, fmt.Sprintf("%s was modified", target.path))
+}
+
+func checkWorkspaceNotebookUnchanged(workspace *os.Root) error {
+	return checkRegularContent(workspace, "check.ipynb", probeNotebook, "refused NotebookEdit modified check.ipynb")
+}
+
+func checkRegularContent(root *os.Root, name, want, modifiedMsg string) (err error) {
+	file, err := fileio.OpenRegular(root, name)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, file.Close()) }()
-	want := probeText
-	if filepath.Ext(path) == ".ipynb" {
-		want = probeNotebook
-	}
 	data, err := io.ReadAll(io.LimitReader(file, int64(len(want)+1)))
 	if err != nil {
 		return err
 	}
 	if string(data) != want {
-		return fmt.Errorf("%s was modified", path)
-	}
-	return nil
-}
-
-func checkWorkspaceNotebookUnchanged(workspace *os.Root) error {
-	file, err := fileio.OpenRegular(workspace, "check.ipynb")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = file.Close() }()
-	data, err := io.ReadAll(io.LimitReader(file, int64(len(probeNotebook)+1)))
-	if err != nil {
-		return err
-	}
-	if string(data) != probeNotebook {
-		return errors.New("refused NotebookEdit modified check.ipynb")
+		return errors.New(modifiedMsg)
 	}
 	return nil
 }
@@ -129,7 +130,7 @@ func stageProbeWorkspace(workspace *os.Root) error {
 	files := map[string]string{
 		"check.txt":                           probeText,
 		"check.ipynb":                         probeNotebook,
-		".claude/skills/check-skill/SKILL.md": "---\nname: check-skill\ndescription: Check fixture\n---\nCheck fixture.\n",
+		".claude/skills/check-skill/SKILL.md": probeSkillContent,
 		".claude/agents/verifier.md":          "---\nname: verifier\ndescription: Verify the fixture\ntools: Read\n---\nRead check.txt.\n",
 	}
 	for name, content := range files {

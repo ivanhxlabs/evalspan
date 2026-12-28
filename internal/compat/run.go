@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"sync"
 	"time"
 
@@ -204,6 +203,10 @@ func (r checkRunner) runAll(ctx context.Context) (Record, error) {
 	specs := ScenarioSpecs()
 	results := make([]ScenarioResult, 0, len(specs))
 	attempt := 0
+	var caps []string
+	if r.desc.Capabilities != nil {
+		caps = *r.desc.Capabilities
+	}
 	for _, spec := range specs {
 		if ctx.Err() != nil {
 			return Record{}, ctx.Err()
@@ -218,26 +221,18 @@ func (r checkRunner) runAll(ctx context.Context) (Record, error) {
 			})
 			continue
 		}
-		if r.builtIn && (spec.Kind == "tool-allowed" || spec.Kind == "tool-refused") && slices.Contains(r.spec.UnavailableTools, spec.Tool) {
-			results = append(results, ScenarioResult{
-				ID:       spec.ID,
-				Kind:     spec.Kind,
-				Tool:     spec.Tool,
-				Required: false,
-				Status:   StatusNotRequired,
-				Reason:   fmt.Sprintf("%s doesn't have the %s tool", r.spec.Label, spec.Tool),
-			})
-			continue
-		}
-		if r.builtIn && spec.Kind == "agent-links" && (r.desc.Capabilities == nil || !slices.Contains(*r.desc.Capabilities, "agents")) {
-			results = append(results, ScenarioResult{
-				ID:       spec.ID,
-				Kind:     spec.Kind,
-				Required: false,
-				Status:   StatusNotRequired,
-				Reason:   fmt.Sprintf("%s doesn't claim the agents capability yet", r.spec.Label),
-			})
-			continue
+		if r.builtIn {
+			if reason, optional := optionalBuiltInReason(r.spec, caps, spec); optional {
+				results = append(results, ScenarioResult{
+					ID:       spec.ID,
+					Kind:     spec.Kind,
+					Tool:     spec.Tool,
+					Required: false,
+					Status:   StatusNotRequired,
+					Reason:   reason,
+				})
+				continue
+			}
 		}
 		attempt++
 		spec.identity = identity
@@ -270,7 +265,7 @@ func (r checkRunner) startWorld(spec ScenarioSpec, turns [][]fakemodel.ToolReque
 		Reply:        defaultFakeReply,
 		Turns:        turns,
 		RefreshDelay: 300 * time.Millisecond,
-		Once:         r.builtIn && spec.Kind == "tool-allowed" && spec.Tool == "Agent",
+		OncePerTurn:  r.builtIn && spec.Kind == "tool-allowed" && spec.Tool == "Agent",
 	}
 	if spec.Kind == "stop-with-helper" && r.builtIn {
 		cfg.Command = helperCmd
@@ -309,15 +304,15 @@ func (r checkRunner) startWorld(spec ScenarioSpec, turns [][]fakemodel.ToolReque
 }
 
 func (r checkRunner) check(ctx context.Context, spec ScenarioSpec, attempt int) (_ ScenarioResult, err error) {
-	probe, err := prepareProbe(r.scratch, spec)
-	if err != nil {
-		return ScenarioResult{}, err
-	}
 	builtInName := ""
 	if r.builtIn {
 		builtInName = r.spec.Name
 	}
-	turns := scenarioTurns(spec, probe, builtInName)
+	probe, err := prepareProbe(r.scratch, spec, builtInName)
+	if err != nil {
+		return ScenarioResult{}, err
+	}
+	turns := scenarioTurns(spec, probe.path, builtInName)
 	w, err := r.startWorld(spec, turns)
 	if err != nil {
 		return ScenarioResult{}, err

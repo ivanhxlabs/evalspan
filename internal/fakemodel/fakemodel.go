@@ -41,7 +41,7 @@ type Config struct {
 	RefreshDelay time.Duration
 	RefuseModel  bool
 	CutOff       bool
-	Once         bool
+	OncePerTurn  bool
 	Command      string
 	Turns        [][]ToolRequest
 	Log          io.Writer
@@ -339,7 +339,7 @@ func (s *Service) messages(host string, r *http.Request, body []byte) (int, stri
 	}
 	var id string
 	var requests []ToolRequest
-	if s.cfg.Once {
+	if s.cfg.OncePerTurn {
 		answered, _ := scripted.results()
 		s.mu.Lock()
 		seq := s.msgSeq

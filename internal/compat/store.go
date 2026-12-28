@@ -164,13 +164,8 @@ func validScenarioRequired(builtIn bool, name string, spec ScenarioSpec, require
 	if !ok {
 		return false
 	}
-	if (spec.Kind == "tool-allowed" || spec.Kind == "tool-refused") && slices.Contains(h.UnavailableTools, spec.Tool) {
-		return true
-	}
-	if spec.Kind == "agent-links" && !slices.Contains(h.Capabilities, "agents") {
-		return true
-	}
-	return false
+	_, optional := optionalBuiltInReason(h, harness.EffectiveCapabilities(h), spec)
+	return optional
 }
 
 func Find(records []Record, name string) (*Record, bool) {

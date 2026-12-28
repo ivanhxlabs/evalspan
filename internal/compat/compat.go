@@ -8,6 +8,7 @@ import (
 
 	"github.com/ivanhxlabs/evalspan/internal/adapter"
 	"github.com/ivanhxlabs/evalspan/internal/codexcli"
+	"github.com/ivanhxlabs/evalspan/internal/harness"
 )
 
 const (
@@ -319,6 +320,16 @@ func ScenarioSpecs() []ScenarioSpec {
 		},
 	)
 	return specs
+}
+
+func optionalBuiltInReason(spec harness.Spec, caps []string, sc ScenarioSpec) (string, bool) {
+	if (sc.Kind == "tool-allowed" || sc.Kind == "tool-refused") && slices.Contains(spec.UnavailableTools, sc.Tool) {
+		return fmt.Sprintf("%s doesn't have the %s tool", spec.Label, sc.Tool), true
+	}
+	if sc.Kind == "agent-links" && !slices.Contains(caps, "agents") {
+		return fmt.Sprintf("%s doesn't claim the agents capability yet", spec.Label), true
+	}
+	return "", false
 }
 
 func summarize(scenarios []ScenarioResult) (Counts, bool) {
