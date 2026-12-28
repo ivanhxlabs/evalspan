@@ -164,6 +164,7 @@ type ComparisonReport struct {
 	Regressions    []CheckDifference    `json:"regressions"`
 	Gains          []CheckDifference    `json:"gains"`
 	Excluded       []ExcludedPair       `json:"excluded"`
+	Warnings       []string             `json:"-"`
 }
 
 type ComparisonSummary struct {
@@ -279,9 +280,10 @@ type observedTrial struct {
 }
 
 type sideCaseData struct {
-	countable []observedTrial
-	setAside  int
-	target    *savedTarget
+	countable      []observedTrial
+	setAside       int
+	setAsideTrials []Trial
+	target         *savedTarget
 	savedCase *savedCase
 	tags      []string
 	caseName  string
@@ -526,6 +528,7 @@ func buildSideCases(src compareSource) (map[string]*sideCaseData, []string, erro
 		sc.trialIDs = append(sc.trialIDs, t.ID)
 		if t.Status == SetAside {
 			sc.setAside++
+			sc.setAsideTrials = append(sc.setAsideTrials, t)
 			continue
 		}
 		obs, err := observeTrial(src.folder, t)
@@ -561,16 +564,24 @@ func compareSources(baseSrc, candSrc compareSource, opts CompareOptions) (Compar
 	if err != nil {
 		return ComparisonReport{}, err
 	}
-	baseDurations, err := readLaunchDurations(baseSrc.folder)
+	baseDurations, baseLaunchWarn, err := readLaunchDurations(baseSrc.folder)
 	if err != nil {
 		return ComparisonReport{}, err
 	}
 	candDurations := baseDurations
+	var candLaunchWarn string
 	if candSrc.folder != baseSrc.folder {
-		candDurations, err = readLaunchDurations(candSrc.folder)
+		candDurations, candLaunchWarn, err = readLaunchDurations(candSrc.folder)
 		if err != nil {
 			return ComparisonReport{}, err
 		}
+	}
+	var launchWarnings []string
+	if baseLaunchWarn != "" {
+		launchWarnings = append(launchWarnings, baseLaunchWarn)
+	}
+	if candLaunchWarn != "" && !slices.Contains(launchWarnings, candLaunchWarn) {
+		launchWarnings = append(launchWarnings, candLaunchWarn)
 	}
 
 	seenCases := map[string]bool{}
@@ -795,6 +806,7 @@ func compareSources(baseSrc, candSrc compareSource, opts CompareOptions) (Compar
 		Activation:        buildActivationComparison(baseActivation, candActivation),
 		SingleTrialNotice: stats.CompareSingleTrialNotice(comparePairs),
 	}
+	report.Warnings = launchWarnings
 	report.Counts.ExcludedPairs = len(report.Excluded)
 	return report, nil
 }

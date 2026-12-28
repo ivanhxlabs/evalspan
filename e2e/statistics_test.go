@@ -513,6 +513,35 @@ func TestShowStatisticsSingleTrialConstantSchemaAndHonesty(t *testing.T) {
 	if !strings.Contains(plain1.stdout, wantReason) {
 		t.Errorf("plain show t1 missing %q:\n%s", wantReason, plain1.stdout)
 	}
+
+	s.writeSuite("evals/s2.json", suite)
+	pMulti1 := s.writePlan("pmulti1.json", `{
+  "version": 1,
+  "suites": {
+    "s1": {"format": "evalspan", "file": "evals/s.json"},
+    "s2": {"format": "evalspan", "file": "evals/s2.json"}
+  },
+  "trials": 1,
+  "targets": {
+    "alpha": {"adapter": "replay", "model": "replay-model-1"},
+    "beta": {"adapter": "replay", "model": "replay-model-1"}
+  }
+}`)
+	rMulti1 := decodeResult(t, s.runAnswering("y\n", "--json", "1", "run", pMulti1).stdout)
+	plainMulti1 := s.run("show", rMulti1.Batch)
+	if plainMulti1.exit != 0 {
+		t.Fatalf("plain show multi-target multi-suite t1: exit %d\n%s", plainMulti1.exit, plainMulti1.stderr)
+	}
+	if count := strings.Count(plainMulti1.stdout, "single-trial"); count != 1 {
+		t.Errorf("plain show multi-target multi-suite t1 single-trial notice count = %d, want 1:\n%s", count, plainMulti1.stdout)
+	}
+	plainEvalMulti1 := s.run("show", rMulti1.Evaluations[0].ID)
+	if plainEvalMulti1.exit != 0 {
+		t.Fatalf("plain show eval multi-suite t1: exit %d\n%s", plainEvalMulti1.exit, plainEvalMulti1.stderr)
+	}
+	if count := strings.Count(plainEvalMulti1.stdout, "single-trial"); count != 1 {
+		t.Errorf("plain show eval multi-suite t1 single-trial notice count = %d, want 1:\n%s", count, plainEvalMulti1.stdout)
+	}
 }
 
 func TestShowStatisticsUndecidedSetAsideAndTamperValidation(t *testing.T) {
@@ -598,6 +627,23 @@ func TestShowStatisticsUndecidedSetAsideAndTamperValidation(t *testing.T) {
 	}
 	tampEnv, tampRes := s.runJSON("show", ran.Batch)
 	expectError(t, tampEnv, tampRes, 6, "batch_unreadable")
+	if err := os.WriteFile(resultPath, origDisk, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var nullStatsDoc map[string]any
+	if err := json.Unmarshal(origDisk, &nullStatsDoc); err != nil {
+		t.Fatal(err)
+	}
+	nullStatsDoc["evaluations"].([]any)[0].(map[string]any)["statistics"] = nil
+	nullStatsBytes, err := json.MarshalIndent(nullStatsDoc, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(resultPath, nullStatsBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	nullEnv, nullRes := s.runJSON("show", ran.Batch)
+	expectError(t, nullEnv, nullRes, 6, "batch_unreadable")
 	if err := os.WriteFile(resultPath, origDisk, 0o600); err != nil {
 		t.Fatal(err)
 	}

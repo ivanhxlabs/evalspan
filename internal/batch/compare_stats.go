@@ -33,17 +33,17 @@ type ComparisonStatistics struct {
 	SingleTrialNotice *string                         `json:"singleTrialNotice"`
 }
 
-func readLaunchDurations(folder *home.Folder) (map[int]float64, error) {
+func readLaunchDurations(folder *home.Folder) (map[int]float64, string, error) {
 	durations := map[int]float64{}
 	if folder == nil {
-		return durations, nil
+		return durations, "", nil
 	}
 	data, err := folder.ReadFile("launches.jsonl")
 	if errors.Is(err, os.ErrNotExist) || len(data) == 0 {
-		return durations, nil
+		return durations, "", nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	endsWithNewline := data[len(data)-1] == '\n'
 	rawLines := bytes.Split(data, []byte("\n"))
@@ -51,23 +51,25 @@ func readLaunchDurations(folder *home.Folder) (map[int]float64, error) {
 		rawLines = rawLines[:len(rawLines)-1]
 	}
 	starts := map[int]time.Time{}
+	var warning string
 	for i, line := range rawLines {
 		if len(bytes.TrimSpace(line)) == 0 {
 			continue
 		}
 		if i == len(rawLines)-1 && !endsWithNewline && strictjson.IsTruncatedObject(line) {
+			warning = "ignored half-written last line in launches.jsonl"
 			break
 		}
 		var rec launchRecord
 		if err := strictjson.DecodeRecord(line, &rec); err != nil {
-			return nil, fmt.Errorf("launches.jsonl line %d: %w", i+1, err)
+			return nil, "", fmt.Errorf("launches.jsonl line %d: %w", i+1, err)
 		}
 		if rec.Setup < 1 || rec.Attempt < 1 {
-			return nil, fmt.Errorf("launches.jsonl line %d: invalid setup or attempt", i+1)
+			return nil, "", fmt.Errorf("launches.jsonl line %d: invalid setup or attempt", i+1)
 		}
 		ts, err := time.Parse(time.RFC3339Nano, rec.Time)
 		if err != nil {
-			return nil, fmt.Errorf("launches.jsonl line %d: invalid time %q: %w", i+1, rec.Time, err)
+			return nil, "", fmt.Errorf("launches.jsonl line %d: invalid time %q: %w", i+1, rec.Time, err)
 		}
 		switch rec.Phase {
 		case "starting":
@@ -77,10 +79,10 @@ func readLaunchDurations(folder *home.Folder) (map[int]float64, error) {
 				durations[rec.Attempt] = ts.Sub(start).Seconds()
 			}
 		default:
-			return nil, fmt.Errorf("launches.jsonl line %d: unknown phase %q", i+1, rec.Phase)
+			return nil, "", fmt.Errorf("launches.jsonl line %d: unknown phase %q", i+1, rec.Phase)
 		}
 	}
-	return durations, nil
+	return durations, warning, nil
 }
 
 func sideCaseInput(caseRef, caseName string, tags []string, side *sideCaseData, comparedChecks map[string]bool) stats.CaseInput {
@@ -137,13 +139,13 @@ func usageSamplesForSide(side *sideCaseData, durations map[int]float64) []stats.
 
 func summarizeCompareActivation(side *sideCaseData, comparedChecks map[string]bool) *ActivationSummary {
 	var act ActivationSummary
-	actChecks := map[string]bool{}
+	hasAct := false
 	for _, ot := range side.countable {
 		for _, f := range ot.trial.Findings {
 			if !comparedChecks[f.Check] || f.Activation == nil {
 				continue
 			}
-			actChecks[f.Check] = true
+			hasAct = true
 			switch f.Outcome {
 			case check.Passed:
 				if *f.Activation == check.ActivationPositive {
@@ -170,10 +172,18 @@ func summarizeCompareActivation(side *sideCaseData, comparedChecks map[string]bo
 			}
 		}
 	}
-	if len(actChecks) == 0 {
+	for _, t := range side.setAsideTrials {
+		for _, f := range t.Findings {
+			if !comparedChecks[f.Check] || f.Activation == nil {
+				continue
+			}
+			hasAct = true
+			act.SetAside++
+		}
+	}
+	if !hasAct {
 		return nil
 	}
-	act.SetAside = side.setAside * len(actChecks)
 	return &act
 }
 

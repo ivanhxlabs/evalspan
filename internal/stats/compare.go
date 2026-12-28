@@ -22,10 +22,8 @@ type CaseComparisonStatistics struct {
 
 type SuiteComparisonDelta struct {
 	ReliabilityDelta
-	PairedPassRateMean       *float64 `json:"pairedPassRateMean"`
-	PairedPassRateMeanReason *string  `json:"pairedPassRateMeanReason"`
-	Consistency              *float64 `json:"consistency"`
-	ConsistencyReason        *string  `json:"consistencyReason"`
+	Consistency       *float64 `json:"consistency"`
+	ConsistencyReason *string  `json:"consistencyReason"`
 }
 
 type TagComparisonStatistics struct {
@@ -126,51 +124,52 @@ func ComputeSuiteComparisonDelta(pairs []CompareCaseInput, base, cand SuiteSumma
 		delta.PassRateReason = StrPtr(NoComparedCasesReason)
 		delta.PassAllReason = StrPtr(NoComparedCasesReason)
 		delta.PassAnyReason = StrPtr(NoComparedCasesReason)
-		delta.PairedPassRateMeanReason = StrPtr(NoComparedCasesReason)
 		delta.ConsistencyReason = StrPtr(NoComparedCasesReason)
 		return delta
 	}
 
-	if base.PassRate != nil && cand.PassRate != nil {
-		d := NormalizeZero(*cand.PassRate - *base.PassRate)
-		delta.PassRate = &d
-	} else {
-		delta.PassRateReason = StrPtr(MissingSideTrialsReason)
-	}
-
-	var sumPaired float64
-	pairedCount := 0
+	jointPairs := make([]CompareCaseInput, 0, len(pairs))
+	var sumPairedRate float64
+	minJointN := 0
 	for _, p := range pairs {
 		bn := p.Baseline.DecidedTrials()
 		cn := p.Candidate.DecidedTrials()
-		if bn > 0 && cn > 0 {
-			sumPaired += float64(p.Candidate.PassedTrials)/float64(cn) - float64(p.Baseline.PassedTrials)/float64(bn)
-			pairedCount++
+		if bn == 0 || cn == 0 {
+			continue
+		}
+		jointPairs = append(jointPairs, p)
+		sumPairedRate += float64(p.Candidate.PassedTrials)/float64(cn) - float64(p.Baseline.PassedTrials)/float64(bn)
+		pairMin := min(bn, cn)
+		if minJointN == 0 || pairMin < minJointN {
+			minJointN = pairMin
 		}
 	}
-	if pairedCount > 0 {
-		mean := NormalizeZero(sumPaired / float64(pairedCount))
-		delta.PairedPassRateMean = &mean
-	} else {
-		delta.PairedPassRateMeanReason = StrPtr(MissingSideTrialsReason)
-	}
 
-	switch {
-	case base.DecidedTrials == 0 || cand.DecidedTrials == 0:
+	if len(jointPairs) == 0 {
+		delta.PassRateReason = StrPtr(MissingSideTrialsReason)
 		delta.PassAllReason = StrPtr(MissingSideTrialsReason)
 		delta.PassAnyReason = StrPtr(MissingSideTrialsReason)
-	case base.K == nil || cand.K == nil:
-		delta.PassAllReason = StrPtr(NeedsTwoTrialsReason)
-		delta.PassAnyReason = StrPtr(NeedsTwoTrialsReason)
-	default:
-		k := min(*base.K, *cand.K)
-		delta.K = &k
-		baseAll, baseAny := meanReliabilityAtK(pairs, true, k)
-		candAll, candAny := meanReliabilityAtK(pairs, false, k)
-		dAll := NormalizeZero(candAll - baseAll)
-		dAny := NormalizeZero(candAny - baseAny)
-		delta.PassAll = &dAll
-		delta.PassAny = &dAny
+	} else {
+		dRate := NormalizeZero(sumPairedRate / float64(len(jointPairs)))
+		delta.PassRate = &dRate
+		if minJointN < 2 {
+			delta.PassAllReason = StrPtr(NeedsTwoTrialsReason)
+			delta.PassAnyReason = StrPtr(NeedsTwoTrialsReason)
+		} else {
+			k := minJointN
+			delta.K = &k
+			var sumAll, sumAny float64
+			for _, p := range jointPairs {
+				bn := p.Baseline.DecidedTrials()
+				cn := p.Candidate.DecidedTrials()
+				sumAll += PassAll(cn, p.Candidate.PassedTrials, k) - PassAll(bn, p.Baseline.PassedTrials, k)
+				sumAny += PassAny(cn, p.Candidate.PassedTrials, k) - PassAny(bn, p.Baseline.PassedTrials, k)
+			}
+			dAll := NormalizeZero(sumAll / float64(len(jointPairs)))
+			dAny := NormalizeZero(sumAny / float64(len(jointPairs)))
+			delta.PassAll = &dAll
+			delta.PassAny = &dAny
+		}
 	}
 
 	if base.Consistency != nil && cand.Consistency != nil {
@@ -181,27 +180,6 @@ func ComputeSuiteComparisonDelta(pairs []CompareCaseInput, base, cand SuiteSumma
 	}
 
 	return delta
-}
-
-func meanReliabilityAtK(pairs []CompareCaseInput, useBase bool, k int) (meanAll, meanAny float64) {
-	count := 0
-	for _, p := range pairs {
-		side := p.Candidate
-		if useBase {
-			side = p.Baseline
-		}
-		n := side.DecidedTrials()
-		if n == 0 {
-			continue
-		}
-		meanAll += PassAll(n, side.PassedTrials, k)
-		meanAny += PassAny(n, side.PassedTrials, k)
-		count++
-	}
-	if count == 0 {
-		return 0, 0
-	}
-	return meanAll / float64(count), meanAny / float64(count)
 }
 
 func consistencyDeltaReason(baseReason, candReason *string) *string {
@@ -356,9 +334,11 @@ func compareUsageScalar(baseSamples, candSamples []UsageSample, pick func(UsageS
 
 	if bMean != nil && cMean != nil {
 		dm := NormalizeZero(*cMean - *bMean)
-		dt := NormalizeZero(*cTotal - *bTotal)
 		out.Delta = &dm
-		out.TotalDelta = &dt
+		if len(baseSamples) == len(candSamples) {
+			dt := NormalizeZero(*cTotal - *bTotal)
+			out.TotalDelta = &dt
+		}
 		return out
 	}
 	if bMiss != "" {

@@ -1072,7 +1072,7 @@ func formatResultWithTrials(r batch.Result, shownEvals []batch.Evaluation, showI
 				writeSummaryBlock(&b, s, "  ")
 			}
 			writeSuiteSummaries(&b, e.Suites)
-			writeEvaluationStatistics(&b, e.Statistics, "  ")
+			writeEvaluationStatistics(&b, e.Statistics, "  ", false)
 		}
 	}
 	fmt.Fprintf(&b, "\nBatch %s: %s\n", r.Batch, r.Outcome)
@@ -1082,7 +1082,10 @@ func formatResultWithTrials(r batch.Result, shownEvals []batch.Evaluation, showI
 	}
 	if len(r.Evaluations) == 1 {
 		writeSuiteSummaries(&b, r.Evaluations[0].Suites)
-		writeEvaluationStatistics(&b, r.Evaluations[0].Statistics, "  ")
+		writeEvaluationStatistics(&b, r.Evaluations[0].Statistics, "  ", false)
+	}
+	if notice := batchSingleTrialNotice(r.Evaluations); notice != "" {
+		fmt.Fprintf(&b, "  note: %s\n", terminalText(notice))
 	}
 	if len(r.Comparisons) > 0 {
 		b.WriteString("\nComparisons:\n")
@@ -1187,8 +1190,17 @@ func writeSuiteSummaries(b *strings.Builder, suites []batch.SuiteSummary) {
 	for _, ss := range suites {
 		fmt.Fprintf(b, "  Suite %s\n", terminalText(ss.Suite))
 		writeSummaryBlock(b, ss.Summary(), "    ")
-		writeEvaluationStatistics(b, ss.Statistics, "    ")
+		writeEvaluationStatistics(b, ss.Statistics, "    ", false)
 	}
+}
+
+func batchSingleTrialNotice(evals []batch.Evaluation) string {
+	for _, e := range evals {
+		if e.Statistics != nil && e.Statistics.SingleTrialNotice != nil && *e.Statistics.SingleTrialNotice != "" {
+			return *e.Statistics.SingleTrialNotice
+		}
+	}
+	return ""
 }
 
 func formatMetricWithReason(v *float64, reason *string) string {
@@ -1221,7 +1233,7 @@ func formatReliabilityLine(r stats.ReliabilityStats) string {
 		kLabel, formatMetricWithReason(r.PassAny, r.PassAnyReason))
 }
 
-func writeEvaluationStatistics(b *strings.Builder, st *stats.EvaluationStatistics, indent string) {
+func writeEvaluationStatistics(b *strings.Builder, st *stats.EvaluationStatistics, indent string, showNotice bool) {
 	if st == nil {
 		return
 	}
@@ -1239,7 +1251,7 @@ func writeEvaluationStatistics(b *strings.Builder, st *stats.EvaluationStatistic
 			fmt.Fprintf(b, "%s    %s (%d case(s)): %s\n", indent, terminalText(tg.Tag), tg.CaseCount, formatReliabilityLine(tg.ReliabilityStats))
 		}
 	}
-	if st.SingleTrialNotice != nil && *st.SingleTrialNotice != "" {
+	if showNotice && st.SingleTrialNotice != nil && *st.SingleTrialNotice != "" {
 		fmt.Fprintf(b, "%s  note: %s\n", indent, terminalText(*st.SingleTrialNotice))
 	}
 }

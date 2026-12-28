@@ -778,7 +778,7 @@ func formatEvaluationView(ev evaluationView, page *PageInfo, warnings []string) 
 		}, "  ")
 	}
 	writeSuiteSummaries(&b, ev.Suites)
-	writeEvaluationStatistics(&b, ev.Statistics, "  ")
+	writeEvaluationStatistics(&b, ev.Statistics, "  ", true)
 	formatPageFooter(&b, page)
 	formatWarnings(&b, warnings)
 	return b.String()

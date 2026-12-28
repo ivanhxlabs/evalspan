@@ -30,17 +30,9 @@ type caseComparisonStatsJSON struct {
 }
 
 type suiteComparisonDeltaJSON struct {
-	K                        *int     `json:"k"`
-	PassRate                 *float64 `json:"passRate"`
-	PassRateReason           *string  `json:"passRateReason"`
-	PassAll                  *float64 `json:"passAll"`
-	PassAllReason            *string  `json:"passAllReason"`
-	PassAny                  *float64 `json:"passAny"`
-	PassAnyReason            *string  `json:"passAnyReason"`
-	PairedPassRateMean       *float64 `json:"pairedPassRateMean"`
-	PairedPassRateMeanReason *string  `json:"pairedPassRateMeanReason"`
-	Consistency              *float64 `json:"consistency"`
-	ConsistencyReason        *string  `json:"consistencyReason"`
+	reliabilityDeltaJSON
+	Consistency       *float64 `json:"consistency"`
+	ConsistencyReason *string  `json:"consistencyReason"`
 }
 
 type tagComparisonStatsJSON struct {
@@ -235,7 +227,6 @@ func TestCompareStatisticsPairedDeltasStabilityICCAndUsageDeltas(t *testing.T) {
 	assertNear(t, "suite baseline passRate", rep.Statistics.Baseline.PassRate, 5.0/9.0, 1e-6)
 	assertNear(t, "suite candidate passRate", rep.Statistics.Candidate.PassRate, 7.0/9.0, 1e-6)
 	assertNear(t, "suite delta passRate", rep.Statistics.Delta.PassRate, 2.0/9.0, 1e-6)
-	assertNear(t, "suite delta pairedPassRateMean", rep.Statistics.Delta.PairedPassRateMean, 2.0/9.0, 1e-6)
 	assertNear(t, "suite baseline ICC", rep.Statistics.Baseline.Consistency, 2.0/3.0, 1e-6)
 	assertNear(t, "suite candidate ICC", rep.Statistics.Candidate.Consistency, 0.5, 1e-6)
 	assertNear(t, "suite delta ICC", rep.Statistics.Delta.Consistency, 0.5-2.0/3.0, 1e-6)
@@ -579,6 +570,16 @@ func TestCompareStatisticsEdgeCasesLaunchesZeroCostEmptyTagsAndActivation(t *tes
 	assertNear(t, "activation recallDelta", actCmp.RecallDelta, 1.0, 1e-6)
 	assertNear(t, "activation falseTriggerRateDelta", actCmp.FalseTriggerRateDelta, -1.0, 1e-6)
 
+	plainAct := s.run("compare", ids["base"], ids["cand"], "--change", "model")
+	if plainAct.exit != 0 {
+		t.Fatalf("plain activation compare: %s", plainAct.stderr)
+	}
+	for _, want := range []string{"TP=0, FN=2, TN=0, FP=2", "TP=2, FN=0, TN=2, FP=0", "inconclusive=0"} {
+		if !strings.Contains(plainAct.stdout, want) {
+			t.Errorf("plain activation compare missing %q:\n%s", want, plainAct.stdout)
+		}
+	}
+
 	emptyEnv, emptyRes := s.runJSON("compare", ids["base"], ids["cand"], "--change", "model", "--tag", "nonexistent")
 	if emptyRes.exit != 0 || !emptyEnv.OK {
 		t.Fatalf("empty tag compare: %s", emptyRes.stdout)
@@ -670,5 +671,116 @@ func TestCompareStatisticsEdgeCasesLaunchesZeroCostEmptyTagsAndActivation(t *tes
 
 	if err := os.WriteFile(launchesPath, origLaunches, 0o600); err != nil {
 		t.Fatal(err)
+	}
+	truncatedLaunches := append(slices.Clone(origLaunches), []byte(`{"setup":9,"attempt":9,"phase":"starting"`)...)
+	if err := os.WriteFile(launchesPath, truncatedLaunches, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	truncEnv, truncRes := s.runJSON("compare", ids["base"], ids["cand"], "--change", "model")
+	if truncRes.exit != 0 || !truncEnv.OK {
+		t.Fatalf("compare with truncated last launches.jsonl line: %s", truncRes.stdout)
+	}
+	if !strings.Contains(string(truncEnv.Warnings), "launches.jsonl") {
+		t.Errorf("compare with truncated launches.jsonl line missing warning: %s", truncEnv.Warnings)
+	}
+	if err := os.WriteFile(launchesPath, origLaunches, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCompareJointlyDecidedDeltasAndMismatchedTrialTotalDelta(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	suite := `{
+  "version": 1,
+  "evals": [
+    {
+      "id": 1,
+      "tags": ["g"],
+      "prompt": "Case A",
+      "checks": [{"name": "c1", "type": "regex", "pattern": "PASS"}]
+    },
+    {
+      "id": 2,
+      "tags": ["g"],
+      "prompt": "Case B",
+      "checks": [{"name": "c2", "type": "regex", "pattern": "PASS"}]
+    }
+  ]
+}`
+	s.writeSuite("evals/asym.json", suite)
+	cutOffCand := []string{
+		`{"type":"start","contract":1,"adapter":{"name":"scripted","version":"0.3.1"},"harness":{"name":"Replay Harness","version":"7.2.0"}}`,
+		`{"type":"settings","model":"model-cand","effort":"low","tools":[],"skills":[],"permissionMode":"default","invokedSkills":[]}`,
+	}
+	replay := s.newReplayAdapter("replay", answerEvents("FAIL"), "", 0)
+	replay.setFixtureRuns([]map[string]any{
+		{"when": map[string]any{"model": "model-base", "case": "a:1"}, "events": rawEvents(usageEventsFor("model-base", "PASS", 50, 10, floatPtr(0.01), boolPtr(false))), "harnessOutput": "ok\n"},
+		{"when": map[string]any{"model": "model-base", "case": "a:2"}, "events": rawEvents(usageEventsFor("model-base", "FAIL", 50, 10, floatPtr(0.01), boolPtr(false))), "harnessOutput": "ok\n"},
+		{"when": map[string]any{"model": "model-cand", "case": "a:1", "trial": 1}, "events": rawEvents(usageEventsFor("model-cand", "PASS", 50, 10, floatPtr(0.01), boolPtr(false))), "harnessOutput": "ok\n"},
+		{"when": map[string]any{"model": "model-cand", "case": "a:1", "trial": 2}, "events": rawEvents(usageEventsFor("model-cand", "PASS", 50, 10, floatPtr(0.01), boolPtr(false))), "harnessOutput": "ok\n"},
+		{"when": map[string]any{"model": "model-cand", "case": "a:1", "trial": 3}, "events": rawEvents(usageEventsFor("other-model", "PASS", 50, 10, floatPtr(0.01), boolPtr(false))), "harnessOutput": "ok\n"},
+		{"when": map[string]any{"model": "model-cand", "case": "a:2"}, "events": rawEvents(cutOffCand), "harnessOutput": "cut\n"},
+	}, nil)
+	replay.register("replay")
+
+	planPath := s.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {"a": {"format": "evalspan", "file": "evals/asym.json"}},
+  "trials": 3,
+  "targets": {
+    "base": {"adapter": "replay", "model": "model-base"},
+    "cand": {"adapter": "replay", "model": "model-cand"}
+  }
+}`)
+	ran := decodeResult(t, s.runAnswering("y\n", "--json", "1", "run", planPath).stdout)
+	ids := evalIDByTarget(t, ran)
+	env, res := s.runJSON("compare", ids["base"], ids["cand"], "--change", "model")
+	if res.exit != 0 || !env.OK {
+		t.Fatalf("asymmetric compare: %s", res.stdout)
+	}
+	var rep compareStatsReport
+	decodeData(t, env, &rep)
+	assertNear(t, "asymmetric suite delta passRate (jointly decided {a:1})", rep.Statistics.Delta.PassRate, 0.0, 1e-6)
+	assertNear(t, "asymmetric suite delta passAll (jointly decided {a:1})", rep.Statistics.Delta.PassAll, 0.0, 1e-6)
+	assertNear(t, "asymmetric suite delta passAny (jointly decided {a:1})", rep.Statistics.Delta.PassAny, 0.0, 1e-6)
+	if rep.Statistics.Delta.K == nil || *rep.Statistics.Delta.K != 2 {
+		t.Errorf("asymmetric suite delta k = %v, want 2", rep.Statistics.Delta.K)
+	}
+	assertNear(t, "asymmetric tag g delta passRate", rep.Statistics.Tags[0].Delta.PassRate, 0.0, 1e-6)
+
+	s2 := newSandbox(t)
+	s2.writeSuite("evals/one.json", oneCaseSuite)
+	r2 := s2.newReplayAdapter("replay", answerEvents("Port Amsel"), "", 0)
+	r2.setFixtureRuns([]map[string]any{
+		{"when": map[string]any{"model": "model-base"}, "events": rawEvents(usageEventsFor("model-base", "Port Amsel", 50, 10, floatPtr(0.01), boolPtr(false))), "harnessOutput": "ok\n"},
+		{"when": map[string]any{"model": "model-cand", "trial": 1}, "events": rawEvents(usageEventsFor("model-cand", "Port Amsel", 50, 10, floatPtr(0.01), boolPtr(false))), "harnessOutput": "ok\n"},
+		{"when": map[string]any{"model": "model-cand", "trial": 2}, "events": rawEvents(usageEventsFor("model-cand", "Port Amsel", 50, 10, floatPtr(0.01), boolPtr(false))), "harnessOutput": "ok\n"},
+		{"when": map[string]any{"model": "model-cand", "trial": 3}, "events": rawEvents(usageEventsFor("wrong-model", "Port Amsel", 50, 10, floatPtr(0.01), boolPtr(false))), "harnessOutput": "ok\n"},
+	}, nil)
+	r2.register("replay")
+	p2 := s2.writePlan("p2.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "evals/one.json"}},
+  "trials": 3,
+  "targets": {
+    "base": {"adapter": "replay", "model": "model-base"},
+    "cand": {"adapter": "replay", "model": "model-cand"}
+  }
+}`)
+	ran2 := decodeResult(t, s2.runAnswering("y\n", "--json", "1", "run", p2).stdout)
+	ids2 := evalIDByTarget(t, ran2)
+	env2, res2 := s2.runJSON("compare", ids2["base"], ids2["cand"], "--change", "model")
+	if res2.exit != 0 || !env2.OK {
+		t.Fatalf("mismatched trial count compare: %s", res2.stdout)
+	}
+	var rep2 compareStatsReport
+	decodeData(t, env2, &rep2)
+	assertNear(t, "mismatched trials per-trial inputTokens delta", rep2.Statistics.Usage.InputTokens.Delta, 0.0, 1e-6)
+	if rep2.Statistics.Usage.InputTokens.TotalDelta != nil {
+		t.Errorf("mismatched countable trial counts must leave totalDelta nil, got %v", *rep2.Statistics.Usage.InputTokens.TotalDelta)
+	}
+	if rep2.Statistics.Usage.Cost.TotalDelta != nil {
+		t.Errorf("mismatched countable trial counts must leave cost totalDelta nil, got %v", *rep2.Statistics.Usage.Cost.TotalDelta)
 	}
 }

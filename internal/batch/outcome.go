@@ -267,7 +267,7 @@ type SuiteSummary struct {
 	Categories          CategorySummaries           `json:"categories"`
 	AuthorizationFailed bool                        `json:"authorizationFailed"`
 	Activation          *ActivationSummary          `json:"activation"`
-	Statistics          *stats.EvaluationStatistics `json:"statistics,omitempty" added:"242"`
+	Statistics          *stats.EvaluationStatistics `json:"statistics,omitempty" added:"242" nullable:"no"`
 }
 
 func (s SuiteSummary) Summary() Summary {
@@ -291,7 +291,7 @@ type Evaluation struct {
 	AuthorizationFailed *bool                       `json:"authorizationFailed" group:"summary" nullable:"no"`
 	Activation          *ActivationSummary          `json:"activation" group:"summary"`
 	Suites              []SuiteSummary              `json:"suites" group:"suites" nullable:"no"`
-	Statistics          *stats.EvaluationStatistics `json:"statistics,omitempty" added:"242"`
+	Statistics          *stats.EvaluationStatistics `json:"statistics,omitempty" added:"242" nullable:"no"`
 	Trials              []Trial                     `json:"trials"`
 }
 
@@ -995,7 +995,11 @@ func (r *Result) validate(id string, loadPlan func() (*savedPlan, error)) error 
 		return errors.New("summary doesn't match the saved trials")
 	}
 	var caseTags map[string][]string
-	if sp, spErr := loadPlan(); spErr == nil && sp != nil {
+	sp, spErr := loadPlan()
+	if spErr != nil && !errors.Is(spErr, fs.ErrNotExist) {
+		return spErr
+	}
+	if sp != nil {
 		caseTags = sp.tags
 	}
 	for i, e := range r.Evaluations {

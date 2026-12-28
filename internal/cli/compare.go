@@ -85,6 +85,7 @@ func compareCommand(c commandContext) int {
 	if candSaved != baseSaved && candSaved.GradesWarning != "" {
 		warnings = append(warnings, candSaved.GradesWarning)
 	}
+	warnings = append(warnings, report.Warnings...)
 
 	var text string
 	if !c.out.json {
@@ -253,8 +254,22 @@ func formatUsageMetric(name string, m stats.UsageMetricDelta, unit string) strin
 	if m.Estimated != nil && *m.Estimated {
 		est = " (estimated)"
 	}
+	if m.TotalDelta == nil {
+		return fmt.Sprintf("%s: %s -> %s (delta %s/trial)%s",
+			name, formatVal(*m.Baseline), formatVal(*m.Candidate), formatDelta(*m.Delta), est)
+	}
 	return fmt.Sprintf("%s: %s -> %s (delta %s/trial, total delta %s)%s",
 		name, formatVal(*m.Baseline), formatVal(*m.Candidate), formatDelta(*m.Delta), formatDelta(*m.TotalDelta), est)
+}
+
+func formatActivationLine(act *batch.ActivationSummary) string {
+	if act == nil {
+		return "none"
+	}
+	return fmt.Sprintf("TP=%d, FN=%d, TN=%d, FP=%d, inconclusive=%d, grader errors=%d, ungraded=%d, set aside=%d; precision=%s, recall=%s, F1=%s, false-trigger rate=%s",
+		act.TruePositives, act.FalseNegatives, act.TrueNegatives, act.FalsePositives,
+		act.Inconclusive, act.GraderErrors, act.Ungraded, act.SetAside,
+		formatOptionalRate(act.Precision), formatOptionalRate(act.Recall), formatOptionalRate(act.F1), formatOptionalRate(act.FalseTriggerRate))
 }
 
 func writeComparisonStatistics(b *strings.Builder, st batch.ComparisonStatistics) {
@@ -269,9 +284,8 @@ func writeComparisonStatistics(b *strings.Builder, st batch.ComparisonStatistics
 	if st.Delta.K != nil {
 		kLabel = strconv.Itoa(*st.Delta.K)
 	}
-	fmt.Fprintf(b, "  delta (candidate - baseline): passRate=%s, pairedPassRateMean=%s, passAll(pass^%s)=%s, passAny(pass@%s)=%s, consistency(ICC)=%s\n",
+	fmt.Fprintf(b, "  delta (candidate - baseline): passRate=%s, passAll(pass^%s)=%s, passAny(pass@%s)=%s, consistency(ICC)=%s\n",
 		formatSignedDelta(st.Delta.PassRate, st.Delta.PassRateReason),
-		formatSignedDelta(st.Delta.PairedPassRateMean, st.Delta.PairedPassRateMeanReason),
 		kLabel, formatSignedDelta(st.Delta.PassAll, st.Delta.PassAllReason),
 		kLabel, formatSignedDelta(st.Delta.PassAny, st.Delta.PassAnyReason),
 		formatSignedDelta(st.Delta.Consistency, st.Delta.ConsistencyReason))
@@ -291,7 +305,10 @@ func writeComparisonStatistics(b *strings.Builder, st batch.ComparisonStatistics
 	fmt.Fprintf(b, "    %s\n", formatUsageMetric("wallTimeSeconds", st.Usage.WallTimeSeconds, "s"))
 	fmt.Fprintf(b, "    %s\n", formatUsageMetric("cost", st.Usage.Cost, "$"))
 	if st.Activation != nil {
-		fmt.Fprintf(b, "  Activation deltas: precision=%s, recall=%s, F1=%s, false-trigger rate=%s\n",
+		b.WriteString("  Activation:\n")
+		fmt.Fprintf(b, "    baseline: %s\n", formatActivationLine(st.Activation.Baseline))
+		fmt.Fprintf(b, "    candidate: %s\n", formatActivationLine(st.Activation.Candidate))
+		fmt.Fprintf(b, "    deltas: precision=%s, recall=%s, F1=%s, false-trigger rate=%s\n",
 			formatSignedDelta(st.Activation.PrecisionDelta, nil),
 			formatSignedDelta(st.Activation.RecallDelta, nil),
 			formatSignedDelta(st.Activation.F1Delta, nil),
