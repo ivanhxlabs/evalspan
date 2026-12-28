@@ -769,4 +769,34 @@ esac
 			t.Fatalf("delegated Bash violation must fail whole-trial max:0 check: exit=%d trial=%+v", res.exit, trial)
 		}
 	})
+
+	t.Run("unavailable-tool-reports-unavailability-instead-of-failed-compat", func(t *testing.T) {
+		suite := `{
+  "version": 1,
+  "evals": [
+    {
+      "id": 7,
+      "name": "unavailable MultiEdit check",
+      "prompt": "Answer without MultiEdit.",
+      "checks": [
+        {"name": "no-multiedit", "type": "tool_used", "tool": "MultiEdit", "min": 0, "max": 0},
+        {"name": "no-edit", "type": "tool_used", "tool": "Edit", "min": 0, "max": 0}
+      ]
+    }
+  ]
+}`
+		cleanStream := strings.Join([]string{
+			`{"type":"system","subtype":"init","tools":["Bash","Edit","Read"],"skills":[],"permissionMode":"dontAsk","invokedSkills":[]}`,
+			`{"type":"assistant","parent_tool_use_id":null,"message":{"id":"m1","model":"claude-veloria-1","content":[{"type":"text","text":"Port Amsel"}]}}`,
+			`{"type":"result","is_error":false,"result":"Port Amsel","terminal_reason":"completed"}`,
+		}, "\n") + "\n"
+		res, trial := replayWithRealCompat(t, compatHome, cleanStream, suite)
+		if res.exit != 3 || trial.Status != "completed" ||
+			trial.Findings[0].Outcome != "inconclusive" ||
+			!strings.Contains(trial.Findings[0].Reason, "doesn't have the MultiEdit tool") ||
+			strings.Contains(trial.Findings[0].Reason, "failed for tool MultiEdit") ||
+			trial.Findings[1].Outcome != "passed" {
+			t.Fatalf("unavailable MultiEdit check: exit=%d trial=%+v", res.exit, trial)
+		}
+	})
 }

@@ -157,6 +157,7 @@ func CoverageForTool(name string, saved *Record, current Identity, tool string) 
 		return coveragePassed(name, saved)
 	}
 	var failed []string
+	var notRequiredReason string
 	allowedOK, refusedOK := false, false
 	for _, s := range saved.Scenarios {
 		if s.Tool != tool {
@@ -164,20 +165,33 @@ func CoverageForTool(name string, saved *Record, current Identity, tool string) 
 		}
 		switch s.Kind {
 		case "tool-allowed":
-			if s.Status == StatusPassed {
+			switch s.Status {
+			case StatusPassed:
 				allowedOK = true
-			} else {
+			case StatusNotRequired:
+				if notRequiredReason == "" {
+					notRequiredReason = s.Reason
+				}
+			default:
 				failed = append(failed, s.ID)
 			}
 		case "tool-refused":
-			if s.Status == StatusPassed {
+			switch s.Status {
+			case StatusPassed:
 				refusedOK = true
-			} else {
+			case StatusNotRequired:
+				if notRequiredReason == "" {
+					notRequiredReason = s.Reason
+				}
+			default:
 				failed = append(failed, s.ID)
 			}
 		}
 	}
 	if !allowedOK || !refusedOK {
+		if len(failed) == 0 && notRequiredReason != "" {
+			return false, notRequiredReason
+		}
 		if len(failed) == 0 {
 			return false, fmt.Sprintf("the saved compatibility check for adapter %q did not prove visibility of tool %s; run: %s",
 				name, tool, Command(name))
