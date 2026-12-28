@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -1283,14 +1284,39 @@ func TestCompareStrictDecodingAndReviewFixes(t *testing.T) {
 	nullPlan := s.writePlan("plan-null.json", `{
 	  "version": 1,
 	  "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
-	  "targets": {"gamma": {"adapter": "replay-null", "model": "replay-model-1", "effort": "low"}}
+	  "targets": {
+	    "base": {"adapter": "replay", "model": "replay-model-1", "effort": "low"},
+	    "gamma": {"adapter": "replay-null", "model": "replay-model-1", "effort": "low"}
+	  },
+	  "comparisons": [{"baseline": "base", "candidate": "gamma", "change": "context-delivery"}]
 	}`)
 	rNull, outNull := runConfirmed(t, s, nullPlan)
-	if outNull.exit != 0 {
-		t.Fatalf("null detail run exit %d\n%s", outNull.exit, outNull.stdout)
+	if outNull.exit != 3 {
+		t.Fatalf("null detail run exit %d, want 3\n%s", outNull.exit, outNull.stdout)
 	}
-	nullEnv, nullRes := s.runJSON("compare", ids["alpha"], rNull.Evaluations[0].ID, "--change", "context-delivery")
-	expectError(t, nullEnv, nullRes, 6, "batch_unreadable")
+	nullIDs := evalIDByTarget(t, rNull)
+	nullEnv, nullRes := s.runJSON("compare", nullIDs["base"], nullIDs["gamma"], "--change", "context-delivery")
+	if nullRes.exit != 0 || !nullEnv.OK {
+		t.Fatalf("compare adapter-error null detail: exit %d\n%s", nullRes.exit, nullRes.stdout)
+	}
+	var nullRep compareReport
+	decodeData(t, nullEnv, &nullRep)
+	if nullRep.Counts.ComparedCases != 0 || nullRep.Counts.ExcludedPairs != 1 || !strings.Contains(strings.ToLower(strings.Join(nullRep.Excluded[0].Reasons, " ")), "adapter error") {
+		t.Errorf("null detail adapter error must exclude pair: counts %+v excluded %+v", nullRep.Counts, nullRep.Excluded)
+	}
+
+	tamperedNullEvents := strings.Replace(string(origEvents), `"invokedSkills":[]}`, `"invokedSkills":[],"details":{"contextFiles":null}}`, 1)
+	if tamperedNullEvents == string(origEvents) {
+		t.Fatalf("could not inject null contextFiles into saved events.jsonl")
+	}
+	if err := os.WriteFile(eventsPath, []byte(tamperedNullEvents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tamperNullEnv, tamperNullRes := s.runJSON("compare", ids["alpha"], ids["beta"], "--change", "context-delivery")
+	expectError(t, tamperNullEnv, tamperNullRes, 6, "batch_unreadable")
+	if err := os.WriteFile(eventsPath, origEvents, 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	undocAdapter := s.newReplayAdapter("replay-undoc", eventsWithSettings("Harness A", "1.0.0", "replay-model-1", "low", map[string]any{
 		"conversationHistory": "should-be-ignored",
@@ -1386,6 +1412,15 @@ func TestCompareCorrectnessReviewFixes(t *testing.T) {
 	showAfterGrade, showAfterRes := s.runJSON("show", ran.Batch)
 	if showAfterRes.exit != 0 || !showAfterGrade.OK {
 		t.Fatalf("show after appending human grade failed: exit %d\n%s", showAfterRes.exit, showAfterRes.stdout)
+	}
+	cmpAfterGrade, cmpAfterRes := s.runJSON("compare", ids["base"], ids["cand"], "--change", "model")
+	if cmpAfterRes.exit != 0 || !cmpAfterGrade.OK {
+		t.Fatalf("compare after appending human grade failed: exit %d\n%s", cmpAfterRes.exit, cmpAfterRes.stdout)
+	}
+	var cmpAfterRep compareReport
+	decodeData(t, cmpAfterGrade, &cmpAfterRep)
+	if cmpAfterRep.Counts.ComparedCases != 1 || cmpAfterRep.Counts.Regressions != 1 || cmpAfterRep.Counts.ExcludedPairs != 0 {
+		t.Errorf("compare after human grade must match show --change: counts %+v excluded %+v", cmpAfterRep.Counts, cmpAfterRep.Excluded)
 	}
 
 	adapter.setFixtureRuns([]map[string]any{
@@ -1493,4 +1528,384 @@ func TestCompareCorrectnessReviewFixes(t *testing.T) {
 			t.Errorf("missing events.jsonl must not claim contextFiles stayed fixed: %+v", fx)
 		}
 	}
+}
+
+func TestCompareBlastRadiusFixesAndControls(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	s.writeSuite("evals/one.json", `{
+	  "version": 1,
+	  "evals": [{"id": 1, "prompt": "Capital?", "checks": [
+	    {"name": "capital", "type": "regex", "pattern": "Port Amsel"}
+	  ]}]
+	}`)
+	s.writeSuite("evals/three.json", `{
+	  "version": 1,
+	  "evals": [{"id": 1, "prompt": "Capital?", "runs": 3, "checks": [
+	    {"name": "capital", "type": "regex", "pattern": "Port Amsel"}
+	  ]}]
+	}`)
+	s.writeSuite("evals/two.json", `{
+	  "version": 1,
+	  "evals": [{"id": 1, "prompt": "Capital?", "runs": 2, "checks": [
+	    {"name": "capital", "type": "regex", "pattern": "Port Amsel"}
+	  ]}]
+	}`)
+	s.writeFile("skills/alpha/SKILL.md", "---\nname: alpha\ndescription: alpha\n---\nUse Port Amsel.\n", 0o600)
+
+	claudeLike := s.newReplayAdapter("claude-like", []string{
+		`{"type":"start","contract":1,"adapter":{"name":"claude-like","version":"1.0.0"},"harness":{"name":"Claude Code","version":"1.0.0"}}`,
+		`{"type":"settings","model":"replay-model-1","effort":"high","tools":["Read"],"skills":[],"permissionMode":"default","invokedSkills":[]}`,
+		`{"type":"message","agent":"caller","text":"Port Amsel","final":true}`,
+		`{"type":"usage","inputTokens":10,"outputTokens":5,"cost":0,"estimated":false}`,
+		`{"type":"end","status":"completed","reason":"finished","captured":true,"blindSpots":[]}`,
+	}, "", 0)
+	claudeLike.register("claude-like")
+
+	codexLike := s.newReplayAdapter("codex-like", []string{
+		`{"type":"start","contract":1,"adapter":{"name":"codex-like","version":"1.0.0"},"harness":{"name":"Codex CLI","version":"1.0.0"}}`,
+		`{"type":"settings","model":"replay-model-1","effort":"high","missing":["tools","skills","permissionMode","invokedSkills"]}`,
+		`{"type":"message","agent":"caller","text":"Wrong","final":true}`,
+		`{"type":"usage","inputTokens":10,"outputTokens":5,"cost":0,"estimated":false}`,
+		`{"type":"end","status":"completed","reason":"finished","captured":true,"blindSpots":[]}`,
+	}, "", 0)
+	codexLike.register("codex-like")
+
+	sameHarnessOmit := s.newReplayAdapter("same-harness-omit", nil, "", 0)
+	sameHarnessOmit.setFixtureRuns([]map[string]any{
+		{"when": map[string]any{"model": "replay-model-1"}, "events": rawEvents([]string{
+			`{"type":"start","contract":1,"adapter":{"name":"same-harness-omit","version":"1.0.0"},"harness":{"name":"Shared","version":"1.0.0"}}`,
+			`{"type":"settings","model":"replay-model-1","effort":"high","tools":["Read"],"skills":[],"permissionMode":"default","invokedSkills":[]}`,
+			`{"type":"message","agent":"caller","text":"Port Amsel","final":true}`,
+			`{"type":"usage","inputTokens":10,"outputTokens":5,"cost":0,"estimated":false}`,
+			`{"type":"end","status":"completed","reason":"finished","captured":true,"blindSpots":[]}`,
+		})},
+		{"when": map[string]any{"model": "replay-model-2"}, "events": rawEvents([]string{
+			`{"type":"start","contract":1,"adapter":{"name":"same-harness-omit","version":"1.0.0"},"harness":{"name":"Shared","version":"1.0.0"}}`,
+			`{"type":"settings","model":"replay-model-2","effort":"high","tools":["Read"],"permissionMode":"default","invokedSkills":[],"missing":["skills"]}`,
+			`{"type":"message","agent":"caller","text":"Port Amsel","final":true}`,
+			`{"type":"usage","inputTokens":10,"outputTokens":5,"cost":0,"estimated":false}`,
+			`{"type":"end","status":"completed","reason":"finished","captured":true,"blindSpots":[]}`,
+		})},
+	}, nil)
+	sameHarnessOmit.register("same-harness-omit")
+
+	harnessPlan := s.writePlan("plan-harness.json", `{
+	  "version": 1,
+	  "suites": {"geo": {"format": "evalspan", "file": "evals/one.json"}},
+	  "defaults": {"effort": "high"},
+	  "targets": {
+	    "claude": {"adapter": "claude-like", "model": "replay-model-1"},
+	    "codex": {"adapter": "codex-like", "model": "replay-model-1"},
+	    "m1": {"adapter": "same-harness-omit", "model": "replay-model-1"},
+	    "m2": {"adapter": "same-harness-omit", "model": "replay-model-2"}
+	  }
+	}`)
+	rHarness, outHarness := runConfirmed(t, s, harnessPlan)
+	if outHarness.exit != 1 {
+		t.Fatalf("harness run exit %d\n%s", outHarness.exit, outHarness.stdout)
+	}
+	hIDs := evalIDByTarget(t, rHarness)
+
+	hEnv, hRes := s.runJSON("compare", hIDs["claude"], hIDs["codex"], "--change", "harness")
+	if hRes.exit != 0 || !hEnv.OK {
+		t.Fatalf("compare harness claude vs codex: exit %d\n%s", hRes.exit, hRes.stdout)
+	}
+	var hRep compareReport
+	decodeData(t, hEnv, &hRep)
+	if hRep.Counts.ComparedCases != 1 || hRep.Counts.Regressions != 1 || hRep.Counts.ExcludedPairs != 0 {
+		t.Errorf("harness compare with asymmetric observed skills must compare: counts %+v excluded %+v", hRep.Counts, hRep.Excluded)
+	}
+	if !slices.Contains(hRep.Unverifiable, "observed skills were reported on only one evaluation") {
+		t.Errorf("harness compare missing observed-skills unverifiable note: %+v", hRep.Unverifiable)
+	}
+
+	mCtrlEnv, mCtrlRes := s.runJSON("compare", hIDs["m1"], hIDs["m2"], "--change", "model")
+	if mCtrlRes.exit != 0 || !mCtrlEnv.OK {
+		t.Fatalf("compare model missing-skills control: exit %d\n%s", mCtrlRes.exit, mCtrlRes.stdout)
+	}
+	var mCtrlRep compareReport
+	decodeData(t, mCtrlEnv, &mCtrlRep)
+	if mCtrlRep.Counts.ComparedCases != 0 || mCtrlRep.Counts.ExcludedPairs != 1 {
+		t.Errorf("model compare with one-sided observed skills must still exclude: counts %+v excluded %+v", mCtrlRep.Counts, mCtrlRep.Excluded)
+	}
+
+	undecAdapter := s.newReplayAdapter("undec", nil, "", 0)
+	undecAdapter.setFixtureRuns([]map[string]any{
+		{"when": map[string]any{"model": "replay-model-1", "trial": 1}, "events": rawEvents(eventsWithSettings("Harness A", "1.0.0", "replay-model-1", "high", nil, "Port Amsel"))},
+		{"when": map[string]any{"model": "replay-model-1", "trial": 2}, "events": rawEvents(eventsWithSettings("Harness A", "1.0.0", "replay-model-1", "high", nil, "Port Amsel"))},
+		{"when": map[string]any{"model": "replay-model-1", "trial": 3}, "events": rawEvents(eventsWithSettings("Harness A", "1.0.0", "replay-model-1", "high", nil, "Wrong"))},
+		{"when": map[string]any{"model": "replay-model-2", "trial": 1}, "events": rawEvents(eventsWithSettings("Harness A", "1.0.0", "replay-model-2", "high", nil, "Port Amsel"))},
+		{"when": map[string]any{"model": "replay-model-2", "trial": 2}, "events": rawEvents([]string{
+			`{"type":"start","contract":1,"adapter":{"name":"scripted","version":"0.3.1"},"harness":{"name":"Harness A","version":"1.0.0"}}`,
+			`{"type":"settings","model":"replay-model-2","effort":"high","tools":[],"skills":[],"permissionMode":"default","invokedSkills":[]}`,
+		})},
+		{"when": map[string]any{"model": "replay-model-2", "trial": 3}, "events": rawEvents([]string{
+			`{"type":"start","contract":1,"adapter":{"name":"scripted","version":"0.3.1"},"harness":{"name":"Harness A","version":"1.0.0"}}`,
+			`{"type":"settings","model":"replay-model-2","effort":"high","tools":[],"skills":[],"permissionMode":"default","invokedSkills":[]}`,
+		})},
+		{"when": map[string]any{"model": "replay-model-3", "trial": 1}, "events": rawEvents(eventsWithSettings("Harness A", "1.0.0", "replay-model-3", "high", nil, "Port Amsel"))},
+		{"when": map[string]any{"model": "replay-model-3", "trial": 2}, "events": rawEvents(eventsWithSettings("Harness A", "1.0.0", "replay-model-3", "high", nil, "Port Amsel"))},
+		{"when": map[string]any{"model": "replay-model-3", "trial": 3}, "events": rawEvents(eventsWithSettings("Harness A", "1.0.0", "replay-model-3", "high", nil, "Port Amsel"))},
+		{"when": map[string]any{"model": "replay-model-4", "trial": 1}, "events": rawEvents(eventsWithSettings("Harness A", "1.0.0", "replay-model-4", "high", nil, "Wrong"))},
+		{"when": map[string]any{"model": "replay-model-4", "trial": 2}, "events": rawEvents(eventsWithSettings("Harness A", "1.0.0", "replay-model-4", "high", nil, "Wrong"))},
+		{"when": map[string]any{"model": "replay-model-4", "trial": 3}, "events": rawEvents([]string{
+			`{"type":"start","contract":1,"adapter":{"name":"scripted","version":"0.3.1"},"harness":{"name":"Harness A","version":"1.0.0"}}`,
+			`{"type":"settings","model":"replay-model-4","effort":"high","tools":[],"skills":[],"permissionMode":"default","invokedSkills":[]}`,
+		})},
+	}, nil)
+	undecAdapter.register("undec")
+
+	undecPlan := s.writePlan("plan-undec.json", `{
+	  "version": 1,
+	  "suites": {"geo": {"format": "evalspan", "file": "evals/three.json"}},
+	  "defaults": {"adapter": "undec", "effort": "high"},
+	  "targets": {
+	    "base-2of3": {"model": "replay-model-1"},
+	    "cand-1p-2inc": {"model": "replay-model-2"},
+	    "base-3of3": {"model": "replay-model-3"},
+	    "cand-2f-1inc": {"model": "replay-model-4"}
+	  }
+	}`)
+	rUndec, outUndec := runConfirmed(t, s, undecPlan)
+	if outUndec.exit != 4 {
+		t.Fatalf("undec run exit %d, want 4\n%s", outUndec.exit, outUndec.stdout)
+	}
+	uIDs := evalIDByTarget(t, rUndec)
+
+	ambigEnv, ambigRes := s.runJSON("compare", uIDs["base-2of3"], uIDs["cand-1p-2inc"], "--change", "model")
+	if ambigRes.exit != 0 || !ambigEnv.OK {
+		t.Fatalf("compare ambiguous undecided: exit %d\n%s", ambigRes.exit, ambigRes.stdout)
+	}
+	var ambigRep compareReport
+	decodeData(t, ambigEnv, &ambigRep)
+	if ambigRep.Counts.Gains != 0 || ambigRep.Counts.Regressions != 0 || ambigRep.Counts.Inconclusive != 1 {
+		t.Errorf("2/3 vs 1p+2inc must be inconclusive, never gain: counts %+v", ambigRep.Counts)
+	}
+
+	guarEnv, guarRes := s.runJSON("compare", uIDs["base-3of3"], uIDs["cand-2f-1inc"], "--change", "model")
+	if guarRes.exit != 0 || !guarEnv.OK {
+		t.Fatalf("compare guaranteed regression: exit %d\n%s", guarRes.exit, guarRes.stdout)
+	}
+	var guarRep compareReport
+	decodeData(t, guarEnv, &guarRep)
+	if guarRep.Counts.Regressions != 1 || guarRep.Counts.Inconclusive != 0 {
+		t.Errorf("3/3 vs 0p+2f+1inc must be a guaranteed regression: counts %+v", guarRep.Counts)
+	}
+
+	driftAdapter := s.newReplayAdapter("drift", nil, "", 0)
+	driftAdapter.setFixtureRuns([]map[string]any{
+		{"when": map[string]any{"model": "replay-model-1", "trial": 1}, "events": rawEvents([]string{
+			`{"type":"start","contract":1,"adapter":{"name":"drift","version":"1.0.0"},"harness":{"name":"Harness A","version":"1.0.0"}}`,
+			`{"type":"settings","model":"replay-model-1","effort":"high","tools":["Read","Write"],"skills":["alpha"],"permissionMode":"default","invokedSkills":[]}`,
+			`{"type":"message","agent":"caller","text":"Port Amsel","final":true}`,
+			`{"type":"usage","inputTokens":10,"outputTokens":5,"cost":0,"estimated":false}`,
+			`{"type":"end","status":"completed","reason":"finished","captured":true,"blindSpots":[]}`,
+		})},
+		{"when": map[string]any{"model": "replay-model-1", "trial": 2}, "events": rawEvents([]string{
+			`{"type":"start","contract":1,"adapter":{"name":"drift","version":"1.0.0"},"harness":{"name":"Harness A","version":"1.0.0"}}`,
+			`{"type":"settings","model":"replay-model-1","effort":"high","tools":["Read"],"skills":[],"invokedSkills":[],"missing":["permissionMode"]}`,
+			`{"type":"message","agent":"caller","text":"Port Amsel","final":true}`,
+			`{"type":"usage","inputTokens":10,"outputTokens":5,"cost":0,"estimated":false}`,
+			`{"type":"end","status":"completed","reason":"finished","captured":true,"blindSpots":[]}`,
+		})},
+		{"when": map[string]any{"model": "replay-model-2"}, "events": rawEvents([]string{
+			`{"type":"start","contract":1,"adapter":{"name":"drift","version":"1.0.0"},"harness":{"name":"Harness A","version":"1.0.0"}}`,
+			`{"type":"settings","model":"replay-model-2","effort":"high","tools":["Read","Write"],"skills":["alpha"],"permissionMode":"default","invokedSkills":[]}`,
+			`{"type":"message","agent":"caller","text":"Port Amsel","final":true}`,
+			`{"type":"usage","inputTokens":10,"outputTokens":5,"cost":0,"estimated":false}`,
+			`{"type":"end","status":"completed","reason":"finished","captured":true,"blindSpots":[]}`,
+		})},
+	}, nil)
+	driftAdapter.register("drift")
+
+	driftPlan := s.writePlan("plan-drift.json", `{
+	  "version": 1,
+	  "suites": {"geo": {"format": "evalspan", "file": "evals/two.json"}},
+	  "defaults": {"adapter": "drift", "effort": "high"},
+	  "targets": {
+	    "base": {"model": "replay-model-1"},
+	    "cand": {"model": "replay-model-2"}
+	  }
+	}`)
+	rDrift, outDrift := runConfirmed(t, s, driftPlan)
+	if outDrift.exit != 0 {
+		t.Fatalf("drift run exit %d\n%s", outDrift.exit, outDrift.stdout)
+	}
+	drIDs := evalIDByTarget(t, rDrift)
+	drEnv, drRes := s.runJSON("compare", drIDs["base"], drIDs["cand"], "--change", "model")
+	if drRes.exit != 0 || !drEnv.OK {
+		t.Fatalf("compare drift: exit %d\n%s", drRes.exit, drRes.stdout)
+	}
+	var drRep compareReport
+	decodeData(t, drEnv, &drRep)
+	if drRep.Counts.ComparedCases != 0 || drRep.Counts.ExcludedPairs != 1 {
+		t.Errorf("multi-trial tool/skill/permissionMode drift must exclude: counts %+v excluded %+v", drRep.Counts, drRep.Excluded)
+	}
+	for _, fx := range drRep.Fixed {
+		if fx.Field == "tools" || fx.Field == "permissionMode" || fx.Field == "skills" {
+			t.Errorf("drifting field %q must not be reported as fixed: %+v", fx.Field, fx)
+		}
+	}
+
+	leakAdapter := s.newReplayAdapter("leak", nil, "", 0)
+	leakAdapter.setFixtureRuns([]map[string]any{
+		{"when": map[string]any{"model": "replay-model-1"}, "events": rawEvents([]string{
+			`{"type":"start","contract":1,"adapter":{"name":"leak","version":"1.0.0"},"harness":{"name":"Harness A","version":"1.0.0"}}`,
+			`{"type":"settings","model":"replay-model-1","effort":"high","tools":["Read"],"skills":["alpha"],"permissionMode":"default","invokedSkills":[]}`,
+			`{"type":"message","agent":"caller","text":"Port Amsel","final":true}`,
+			`{"type":"usage","inputTokens":10,"outputTokens":5,"cost":0,"estimated":false}`,
+			`{"type":"end","status":"completed","reason":"finished","captured":true,"blindSpots":[]}`,
+		})},
+	}, nil)
+	leakAdapter.register("leak")
+
+	leakPlan := s.writePlan("plan-leak.json", `{
+	  "version": 1,
+	  "suites": {"geo": {"format": "evalspan", "file": "evals/one.json"}},
+	  "defaults": {"adapter": "leak", "model": "replay-model-1", "effort": "high"},
+	  "targets": {
+	    "no-skill": {},
+	    "with-alpha": {"skills": {"alpha": {"path": "skills/alpha"}}}
+	  }
+	}`)
+	rLeak, outLeak := runConfirmed(t, s, leakPlan)
+	if outLeak.exit != 0 {
+		t.Fatalf("leak run exit %d\n%s", outLeak.exit, outLeak.stdout)
+	}
+	lkIDs := evalIDByTarget(t, rLeak)
+	for _, kind := range []string{"skill-availability", "all-skills-availability"} {
+		lkEnv, lkRes := s.runJSON("compare", lkIDs["no-skill"], lkIDs["with-alpha"], "--change", kind)
+		if lkRes.exit != 0 || !lkEnv.OK {
+			t.Fatalf("compare %s leak: exit %d\n%s", kind, lkRes.exit, lkRes.stdout)
+		}
+		var lkRep compareReport
+		decodeData(t, lkEnv, &lkRep)
+		if lkRep.Counts.ComparedCases != 0 || lkRep.Counts.ExcludedPairs != 1 {
+			t.Errorf("%s must exclude when skill-less side observed leaked skill: counts %+v excluded %+v", kind, lkRep.Counts, lkRep.Excluded)
+		}
+	}
+
+	setAsideAdapter := s.newReplayAdapter("setaside", nil, "", 0)
+	setAsideAdapter.setFixtureRuns([]map[string]any{
+		{"when": map[string]any{"model": "replay-model-1"}, "events": rawEvents(eventsWithSettings("Harness A", "1.0.0", "wrong-model", "high", nil, "Port Amsel"))},
+		{"when": map[string]any{"model": "replay-model-2"}, "events": rawEvents(eventsWithSettings("Harness A", "1.0.0", "replay-model-2", "high", nil, "Port Amsel"))},
+	}, nil)
+	setAsideAdapter.register("setaside")
+
+	saPlan := s.writePlan("plan-setaside.json", `{
+	  "version": 1,
+	  "suites": {"geo": {"format": "evalspan", "file": "evals/one.json"}},
+	  "defaults": {"adapter": "setaside", "effort": "high"},
+	  "targets": {
+	    "base": {"model": "replay-model-1"},
+	    "cand": {"model": "replay-model-2"}
+	  }
+	}`)
+	rSA, outSA := runConfirmed(t, s, saPlan)
+	if outSA.exit != 3 {
+		t.Fatalf("setaside run exit %d, want 3\n%s", outSA.exit, outSA.stdout)
+	}
+	saIDs := evalIDByTarget(t, rSA)
+	saPlain := s.run("compare", saIDs["base"], saIDs["cand"], "--change", "model")
+	if saPlain.exit != 0 {
+		t.Fatalf("compare setaside plain: exit %d\n%s", saPlain.exit, saPlain.stderr)
+	}
+	if strings.Contains(saPlain.stdout, "events.jsonl") || strings.Contains(saPlain.stdout, "--change full-configuration") {
+		t.Errorf("all-set-aside exclusion should not emit bogus events.jsonl reason or full-configuration hint:\n%s", saPlain.stdout)
+	}
+
+	multiSettingsAdapter := s.newReplayAdapter("multiset", nil, "", 0)
+	multiSettingsAdapter.setFixtureRuns([]map[string]any{
+		{"when": map[string]any{"model": "replay-model-1"}, "events": rawEvents([]string{
+			`{"type":"start","contract":1,"adapter":{"name":"multiset","version":"1.0.0"},"harness":{"name":"Harness A","version":"1.0.0"}}`,
+			`{"type":"settings","model":"replay-model-1","effort":"high","missing":["tools","skills","permissionMode","invokedSkills"]}`,
+			`{"type":"settings","tools":["Read"],"skills":[],"permissionMode":"default","invokedSkills":[],"missing":["model","effort"],"details":{"contextFiles":["CLAUDE.md"]}}`,
+			`{"type":"message","agent":"caller","text":"Port Amsel","final":true}`,
+			`{"type":"usage","inputTokens":10,"outputTokens":5,"cost":0,"estimated":false}`,
+			`{"type":"end","status":"completed","reason":"finished","captured":true,"blindSpots":[]}`,
+		})},
+		{"when": map[string]any{"model": "replay-model-2"}, "events": rawEvents([]string{
+			`{"type":"start","contract":1,"adapter":{"name":"multiset","version":"1.0.0"},"harness":{"name":"Harness A","version":"1.0.0"}}`,
+			`{"type":"settings","model":"replay-model-2","effort":"high","tools":["Read"],"skills":[],"permissionMode":"default","invokedSkills":[]}`,
+			`{"type":"message","agent":"caller","text":"Port Amsel","final":true}`,
+			`{"type":"usage","inputTokens":10,"outputTokens":5,"cost":0,"estimated":false}`,
+			`{"type":"end","status":"completed","reason":"finished","captured":true,"blindSpots":[]}`,
+		})},
+	}, nil)
+	multiSettingsAdapter.register("multiset")
+
+	msPlan := s.writePlan("plan-multiset.json", `{
+	  "version": 1,
+	  "suites": {"geo": {"format": "evalspan", "file": "evals/one.json"}},
+	  "defaults": {"adapter": "multiset", "effort": "high"},
+	  "targets": {
+	    "base": {"model": "replay-model-1"},
+	    "cand": {"model": "replay-model-2"}
+	  }
+	}`)
+	rMS, outMS := runConfirmed(t, s, msPlan)
+	if outMS.exit != 0 {
+		t.Fatalf("multiset run exit %d\n%s", outMS.exit, outMS.stdout)
+	}
+	msIDs := evalIDByTarget(t, rMS)
+	msEnv, msRes := s.runJSON("compare", msIDs["base"], msIDs["cand"], "--change", "model")
+	if msRes.exit != 0 || !msEnv.OK {
+		t.Fatalf("compare multiset model: exit %d\n%s", msRes.exit, msRes.stdout)
+	}
+	var msRep compareReport
+	decodeData(t, msEnv, &msRep)
+	if msRep.Counts.ComparedCases != 0 || msRep.Counts.ExcludedPairs != 1 || !strings.Contains(strings.Join(msRep.Excluded[0].Reasons, " "), "contextFiles") {
+		t.Errorf("second settings event details.contextFiles must exclude on --change model: counts %+v excluded %+v", msRep.Counts, msRep.Excluded)
+	}
+
+	msCtrlEnv, msCtrlRes := s.runJSON("compare", msIDs["base"], msIDs["cand"], "--change", "full-configuration")
+	if msCtrlRes.exit != 0 || !msCtrlEnv.OK {
+		t.Fatalf("compare multiset full-configuration: exit %d\n%s", msCtrlRes.exit, msCtrlRes.stdout)
+	}
+	var msCtrlRep compareReport
+	decodeData(t, msCtrlEnv, &msCtrlRep)
+	if msCtrlRep.Counts.ComparedCases != 1 || msCtrlRep.Counts.ExcludedPairs != 0 {
+		t.Errorf("full-configuration control must compare: counts %+v excluded %+v", msCtrlRep.Counts, msCtrlRep.Excluded)
+	}
+
+	histPlan := s.writePlan("plan-hist.json", `{
+	  "version": 1,
+	  "suites": {"geo": {"format": "evalspan", "file": "evals/one.json"}},
+	  "defaults": {"adapter": "claude-like", "effort": "high"},
+	  "targets": {
+	    "a": {"model": "replay-model-1"},
+	    "b": {"adapter": "codex-like", "model": "replay-model-1"}
+	  },
+	  "comparisons": [{"baseline": "a", "candidate": "b", "change": "harness"}]
+	}`)
+	rHist, outHist := runConfirmed(t, s, histPlan)
+	if outHist.exit != 1 {
+		t.Fatalf("hist plan run exit %d\n%s", outHist.exit, outHist.stdout)
+	}
+	if err := os.Remove(filepath.Join(rHist.Folder, "attempts", "1", "events.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	histEnv, histRes := s.runJSON("history")
+	if histRes.exit != 0 || !histEnv.OK {
+		t.Fatalf("history exit %d\n%s", histRes.exit, histRes.stdout)
+	}
+	var histData struct {
+		Batches []struct {
+			ID     string `json:"id"`
+			Status string `json:"status"`
+		} `json:"batches"`
+	}
+	decodeData(t, histEnv, &histData)
+	foundFinished := false
+	for _, b := range histData.Batches {
+		if b.ID == rHist.Batch && b.Status == "finished" {
+			foundFinished = true
+		}
+	}
+	if !foundFinished {
+		t.Errorf("history should keep batch finished without reading events.jsonl: %+v", histData.Batches)
+	}
+	showMissingEvEnv, showMissingEvRes := s.runJSON("show", rHist.Batch)
+	expectError(t, showMissingEvEnv, showMissingEvRes, 6, "batch_unreadable")
 }

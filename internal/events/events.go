@@ -415,6 +415,56 @@ func (s *Settings) merge(later Settings) error {
 	if s.Model == nil {
 		s.Model = later.Model
 	}
+	if err := mergeDetails(&s.Details, later.Details); err != nil {
+		return err
+	}
+	return nil
+}
+
+func mergeDetails(have *json.RawMessage, later json.RawMessage) error {
+	if len(bytes.TrimSpace(later)) == 0 {
+		return nil
+	}
+	if len(bytes.TrimSpace(*have)) == 0 {
+		*have = slices.Clone(later)
+		return nil
+	}
+	var baseMap, nextMap map[string]json.RawMessage
+	if err := strictjson.DecodeOpen(*have, &baseMap); err != nil {
+		return fmt.Errorf("invalid details: %w", err)
+	}
+	if err := strictjson.DecodeOpen(later, &nextMap); err != nil {
+		return fmt.Errorf("invalid details: %w", err)
+	}
+	for k, v := range nextMap {
+		if prev, exists := baseMap[k]; exists {
+			var a, b any
+			if err := strictjson.DecodeOpen(prev, &a); err != nil {
+				return fmt.Errorf("invalid details.%s: %w", k, err)
+			}
+			if err := strictjson.DecodeOpen(v, &b); err != nil {
+				return fmt.Errorf("invalid details.%s: %w", k, err)
+			}
+			ab, err := json.Marshal(a)
+			if err != nil {
+				return fmt.Errorf("invalid details.%s: %w", k, err)
+			}
+			bb, err := json.Marshal(b)
+			if err != nil {
+				return fmt.Errorf("invalid details.%s: %w", k, err)
+			}
+			if !bytes.Equal(ab, bb) {
+				return fmt.Errorf("reports conflicting details.%s %s and %s", k, ab, bb)
+			}
+			continue
+		}
+		baseMap[k] = v
+	}
+	merged, err := json.Marshal(baseMap)
+	if err != nil {
+		return fmt.Errorf("invalid details: %w", err)
+	}
+	*have = merged
 	return nil
 }
 

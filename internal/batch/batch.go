@@ -407,7 +407,7 @@ func decodeAndValidateResult(id string, folder *home.Folder, data []byte) (Resul
 	if spErr != nil && !errors.Is(spErr, os.ErrNotExist) {
 		return Result{}, fmt.Errorf("invalid result of batch %s: %w", id, spErr)
 	}
-	if _, err := validateResultComparisons(id, folder, r, sp, nil); err != nil {
+	if err := validateResultComparisonsSummary(id, r, sp); err != nil {
 		return Result{}, err
 	}
 	return r, nil

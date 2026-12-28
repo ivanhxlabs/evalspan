@@ -333,6 +333,10 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 				}
 				t.DeniedReads = details.DeniedReads
 			}
+		} else if len(summary.Settings.Details) > 0 {
+			if _, err := parseSettingsDetails(summary.Settings.Details); err != nil {
+				readErr = errors.Join(readErr, fmt.Errorf("invalid settings details: %w", err))
+			}
 		}
 	}
 	reportedUsage := usage.FromStream(usage.Stream{Total: summary.Usage, ReadErr: readErr, Ended: summary.Ended, Captured: summary.Captured, Truncated: captured.Truncated})
