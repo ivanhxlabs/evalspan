@@ -41,6 +41,31 @@ func ValidChanges() []string {
 	return slices.Clone(validChangeKinds)
 }
 
+func ValidateComparisons(comparisons []Comparison, knownTargets map[string]bool) error {
+	type compKey struct{ base, cand, change string }
+	seenKeys := make(map[compKey]bool, len(comparisons))
+	for i, cmp := range comparisons {
+		if !knownTargets[cmp.Baseline] {
+			return fmt.Errorf(`comparisons[%d].baseline names unknown target %q`, i, cmp.Baseline)
+		}
+		if !knownTargets[cmp.Candidate] {
+			return fmt.Errorf(`comparisons[%d].candidate names unknown target %q`, i, cmp.Candidate)
+		}
+		if cmp.Baseline == cmp.Candidate {
+			return fmt.Errorf(`comparisons[%d]: baseline and candidate must be different targets (both are %q)`, i, cmp.Baseline)
+		}
+		if !ValidChange(cmp.Change) {
+			return fmt.Errorf(`comparisons[%d] has unknown change %q; use %s`, i, cmp.Change, strings.Join(validChangeKinds, ", "))
+		}
+		key := compKey{cmp.Baseline, cmp.Candidate, cmp.Change}
+		if seenKeys[key] {
+			return fmt.Errorf(`comparisons[%d]: duplicate comparison of %q and %q for %q`, i, cmp.Baseline, cmp.Candidate, cmp.Change)
+		}
+		seenKeys[key] = true
+	}
+	return nil
+}
+
 func resolveComparisons(planPath string, raw json.RawMessage, targets []Target) ([]Comparison, error) {
 	if len(raw) == 0 {
 		return nil, nil
@@ -59,8 +84,6 @@ func resolveComparisons(planPath string, raw json.RawMessage, targets []Target) 
 	for _, t := range targets {
 		knownTargets[t.Name] = true
 	}
-	type compKey struct{ base, cand, change string }
-	seenKeys := make(map[compKey]bool, len(entries))
 	out := make([]Comparison, 0, len(entries))
 	for i, entry := range entries {
 		trimmedBase := bytes.TrimSpace(entry.Baseline)
@@ -85,36 +108,20 @@ func resolveComparisons(planPath string, raw json.RawMessage, targets []Target) 
 		if strings.TrimSpace(baseName) == "" {
 			return fail(`comparisons[%d].baseline can't be blank`, i)
 		}
-		if !knownTargets[baseName] {
-			return fail(`comparisons[%d].baseline names unknown target %q`, i, baseName)
-		}
 		if entry.Candidate == nil || strings.TrimSpace(*entry.Candidate) == "" {
 			return fail(`comparisons[%d] needs a nonblank "candidate"`, i)
-		}
-		candName := *entry.Candidate
-		if !knownTargets[candName] {
-			return fail(`comparisons[%d].candidate names unknown target %q`, i, candName)
-		}
-		if baseName == candName {
-			return fail(`comparisons[%d]: baseline and candidate must be different targets (both are %q)`, i, baseName)
 		}
 		if entry.Change == nil || strings.TrimSpace(*entry.Change) == "" {
 			return fail(`comparisons[%d] needs a nonblank "change"`, i)
 		}
-		change := *entry.Change
-		if !ValidChange(change) {
-			return fail(`comparisons[%d] has unknown change %q; use %s`, i, change, strings.Join(validChangeKinds, ", "))
-		}
-		key := compKey{baseName, candName, change}
-		if seenKeys[key] {
-			return fail(`comparisons[%d]: duplicate comparison of %q and %q for %q`, i, baseName, candName, change)
-		}
-		seenKeys[key] = true
 		out = append(out, Comparison{
 			Baseline:  baseName,
-			Candidate: candName,
-			Change:    change,
+			Candidate: *entry.Candidate,
+			Change:    *entry.Change,
 		})
+	}
+	if err := ValidateComparisons(out, knownTargets); err != nil {
+		return fail("%v", err)
 	}
 	return out, nil
 }

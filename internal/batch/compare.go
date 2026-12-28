@@ -78,12 +78,31 @@ type CheckOutcomeSummary struct {
 	FindingIDs   []string `json:"findingIds"`
 }
 
+type CheckCompareStatus string
+
+const (
+	CompareRegression   CheckCompareStatus = "regression"
+	CompareGain         CheckCompareStatus = "gain"
+	CompareUnchanged    CheckCompareStatus = "unchanged"
+	CompareInconclusive CheckCompareStatus = "inconclusive"
+)
+
+type CaseCompareStatus string
+
+const (
+	CaseRegressed    CaseCompareStatus = "regressed"
+	CaseGained       CaseCompareStatus = "gained"
+	CaseMixed        CaseCompareStatus = "mixed"
+	CaseUnchanged    CaseCompareStatus = "unchanged"
+	CaseInconclusive CaseCompareStatus = "inconclusive"
+)
+
 type ComparedCheck struct {
 	Check     string              `json:"check"`
 	Type      string              `json:"type"`
 	Category  string              `json:"category"`
 	Actor     string              `json:"actor,omitempty"`
-	Status    string              `json:"status"`
+	Status    CheckCompareStatus  `json:"status"`
 	Summary   string              `json:"summary"`
 	Baseline  CheckOutcomeSummary `json:"baseline"`
 	Candidate CheckOutcomeSummary `json:"candidate"`
@@ -96,7 +115,7 @@ type CheckDifference struct {
 	Type              string              `json:"type"`
 	Category          string              `json:"category"`
 	Actor             string              `json:"actor,omitempty"`
-	Status            string              `json:"status"`
+	Status            CheckCompareStatus  `json:"status"`
 	Summary           string              `json:"summary"`
 	BaselineTrialIDs  []string            `json:"baselineTrialIds"`
 	CandidateTrialIDs []string            `json:"candidateTrialIds"`
@@ -114,15 +133,15 @@ type ExcludedPair struct {
 }
 
 type ComparedCase struct {
-	Case              string          `json:"case"`
-	CaseName          string          `json:"caseName,omitempty"`
-	Tags              []string        `json:"tags,omitempty"`
-	Status            string          `json:"status"`
-	BaselineTrialIDs  []string        `json:"baselineTrialIds"`
-	CandidateTrialIDs []string        `json:"candidateTrialIds"`
-	Checks            []ComparedCheck `json:"checks"`
-	ExcludedChecks    []ExcludedPair  `json:"excludedChecks,omitempty"`
-	Disclosures       []string        `json:"disclosures,omitempty"`
+	Case              string            `json:"case"`
+	CaseName          string            `json:"caseName,omitempty"`
+	Tags              []string          `json:"tags,omitempty"`
+	Status            CaseCompareStatus `json:"status"`
+	BaselineTrialIDs  []string          `json:"baselineTrialIds"`
+	CandidateTrialIDs []string          `json:"candidateTrialIds"`
+	Checks            []ComparedCheck   `json:"checks"`
+	ExcludedChecks    []ExcludedPair    `json:"excludedChecks,omitempty"`
+	Disclosures       []string          `json:"disclosures,omitempty"`
 }
 
 type ComparisonReport struct {
@@ -245,10 +264,14 @@ type trialObservation struct {
 	historyRaw     any
 }
 
+type observedTrial struct {
+	trial Trial
+	obs   trialObservation
+}
+
 type sideCaseData struct {
 	trials    []Trial
-	countable []Trial
-	obs       []trialObservation
+	countable []observedTrial
 	setAside  int
 	target    *savedTarget
 	savedCase *savedCase
@@ -409,8 +432,7 @@ func buildSideCases(src compareSource) (map[string]*sideCaseData, []string, erro
 		if err != nil {
 			return nil, nil, err
 		}
-		sc.countable = append(sc.countable, t)
-		sc.obs = append(sc.obs, obs)
+		sc.countable = append(sc.countable, observedTrial{trial: t, obs: obs})
 	}
 	return byCase, order, nil
 }
@@ -601,13 +623,13 @@ func compareSources(baseSrc, candSrc compareSource, opts CompareOptions) (Compar
 		for _, cc := range comparedChecks {
 			report.Counts.ComparedChecks++
 			switch cc.Status {
-			case "regression":
+			case CompareRegression:
 				report.Counts.Regressions++
-			case "gain":
+			case CompareGain:
 				report.Counts.Gains++
-			case "unchanged":
+			case CompareUnchanged:
 				report.Counts.Unchanged++
-			case "inconclusive":
+			case CompareInconclusive:
 				report.Counts.Inconclusive++
 			}
 		}
@@ -678,12 +700,13 @@ func evaluateCasePair(caseRef, change string, baseSrc, candSrc compareSource, bS
 }
 
 func checkModel(change string, controlled bool, baseSrc, candSrc compareSource, bSide, cSide *sideCaseData, res *casePairCheck, exclude func(string)) {
-	checkSide := func(label string, trials []Trial) ([]string, int) {
+	checkSide := func(label string, trials []observedTrial) ([]string, int) {
 		var models []string
 		missingModel := 0
 		setupErrors := 0
 		adapterErrors := 0
-		for _, t := range trials {
+		for _, ot := range trials {
+			t := ot.trial
 			switch {
 			case t.Status == SetupError:
 				setupErrors++
@@ -772,8 +795,8 @@ func checkModel(change string, controlled bool, baseSrc, candSrc compareSource, 
 }
 
 func checkHarnessAndAdapter(change string, controlled bool, baseSrc, candSrc compareSource, bSide, cSide *sideCaseData, res *casePairCheck, exclude func(string)) {
-	bAdapters, bHarnesses, bEventsOK := collectVersions(bSide.obs)
-	cAdapters, cHarnesses, cEventsOK := collectVersions(cSide.obs)
+	bAdapters, bHarnesses, bEventsOK := collectVersions(bSide.countable)
+	cAdapters, cHarnesses, cEventsOK := collectVersions(cSide.countable)
 
 	if baseSrc.eval.Adapter != candSrc.eval.Adapter {
 		res.changed = append(res.changed, ComparisonFact{
@@ -835,12 +858,13 @@ func checkHarnessAndAdapter(change string, controlled bool, baseSrc, candSrc com
 	}
 }
 
-func collectVersions(obs []trialObservation) (adapters, harnesses []string, allRead bool) {
-	if len(obs) == 0 {
+func collectVersions(trials []observedTrial) (adapters, harnesses []string, allRead bool) {
+	if len(trials) == 0 {
 		return nil, nil, false
 	}
 	allRead = true
-	for _, o := range obs {
+	for _, ot := range trials {
+		o := ot.obs
 		if !o.eventsRead {
 			allRead = false
 			continue
@@ -893,9 +917,10 @@ func checkEffort(change string, controlled bool, bSide, cSide *sideCaseData, res
 	}
 }
 
-func collectEffort(trials []Trial) []string {
+func collectEffort(trials []observedTrial) []string {
 	var out []string
-	for _, t := range trials {
+	for _, ot := range trials {
+		t := ot.trial
 		v := "not reported"
 		if t.Effort != nil && *t.Effort != "" {
 			v = *t.Effort
@@ -922,8 +947,8 @@ func effortLabel(planned string, observed []string) string {
 }
 
 func checkToolsAndPermissions(change string, controlled bool, bSide, cSide *sideCaseData, res *casePairCheck, exclude func(string)) {
-	bTools, bToolsKnown := collectObservedStringSets(bSide.obs, func(o trialObservation) *[]string { return o.tools })
-	cTools, cToolsKnown := collectObservedStringSets(cSide.obs, func(o trialObservation) *[]string { return o.tools })
+	bTools, bToolsKnown := collectObservedStringSets(bSide.countable, func(o trialObservation) *[]string { return o.tools })
+	cTools, cToolsKnown := collectObservedStringSets(cSide.countable, func(o trialObservation) *[]string { return o.tools })
 	switch {
 	case bToolsKnown && cToolsKnown:
 		if !slices.Equal(bTools, cTools) {
@@ -954,8 +979,8 @@ func checkToolsAndPermissions(change string, controlled bool, bSide, cSide *side
 		res.unverifiable = append(res.unverifiable, "tools weren't reported on either evaluation")
 	}
 
-	bPerms, bPermsKnown := collectObservedStrings(bSide.obs, func(o trialObservation) *string { return o.permissionMode })
-	cPerms, cPermsKnown := collectObservedStrings(cSide.obs, func(o trialObservation) *string { return o.permissionMode })
+	bPerms, bPermsKnown := collectObservedStrings(bSide.countable, func(o trialObservation) *string { return o.permissionMode })
+	cPerms, cPermsKnown := collectObservedStrings(cSide.countable, func(o trialObservation) *string { return o.permissionMode })
 	switch {
 	case bPermsKnown && cPermsKnown:
 		if !slices.Equal(bPerms, cPerms) {
@@ -988,13 +1013,14 @@ func checkToolsAndPermissions(change string, controlled bool, bSide, cSide *side
 	}
 }
 
-func collectObservedStringSets(obs []trialObservation, pick func(trialObservation) *[]string) ([]string, bool) {
-	if len(obs) == 0 {
+func collectObservedStringSets(trials []observedTrial, pick func(trialObservation) *[]string) ([]string, bool) {
+	if len(trials) == 0 {
 		return nil, false
 	}
 	var set []string
 	anyKnown := false
-	for _, o := range obs {
+	for _, ot := range trials {
+		o := ot.obs
 		if !o.eventsRead {
 			continue
 		}
@@ -1016,13 +1042,14 @@ func collectObservedStringSets(obs []trialObservation, pick func(trialObservatio
 	return set, true
 }
 
-func collectObservedStrings(obs []trialObservation, pick func(trialObservation) *string) ([]string, bool) {
-	if len(obs) == 0 {
+func collectObservedStrings(trials []observedTrial, pick func(trialObservation) *string) ([]string, bool) {
+	if len(trials) == 0 {
 		return nil, false
 	}
 	var set []string
 	anyKnown := false
-	for _, o := range obs {
+	for _, ot := range trials {
+		o := ot.obs
 		if !o.eventsRead {
 			continue
 		}
@@ -1093,11 +1120,7 @@ func skillSnapshotEqual(a, b skillSnapshot) bool {
 		slices.Equal(a.LeftOut, b.LeftOut)
 }
 
-func checkSkills(change string, controlled bool, bSide, cSide *sideCaseData, res *casePairCheck, exclude func(string)) {
-	bMap := skillMap(bSide.target.Skills)
-	cMap := skillMap(cSide.target.Skills)
-
-	var added, removed, revised []string
+func diffNamedSnapshots[T any](bMap, cMap map[string]T, eq func(T, T) bool) (added, removed, revised []string) {
 	allNames := map[string]bool{}
 	for name := range bMap {
 		allNames[name] = true
@@ -1106,20 +1129,28 @@ func checkSkills(change string, controlled bool, bSide, cSide *sideCaseData, res
 		allNames[name] = true
 	}
 	for _, name := range slices.Sorted(maps.Keys(allNames)) {
-		bSk, inB := bMap[name]
-		cSk, inC := cMap[name]
+		bItem, inB := bMap[name]
+		cItem, inC := cMap[name]
 		switch {
 		case inB && !inC:
 			removed = append(removed, name)
 		case !inB && inC:
 			added = append(added, name)
-		case !skillSnapshotEqual(bSk, cSk):
+		case !eq(bItem, cItem):
 			revised = append(revised, name)
 		}
 	}
+	return added, removed, revised
+}
 
-	bObsSkills, bObsKnown := collectObservedStringSets(bSide.obs, func(o trialObservation) *[]string { return o.skills })
-	cObsSkills, cObsKnown := collectObservedStringSets(cSide.obs, func(o trialObservation) *[]string { return o.skills })
+func checkSkills(change string, controlled bool, bSide, cSide *sideCaseData, res *casePairCheck, exclude func(string)) {
+	bMap := skillMap(bSide.target.Skills)
+	cMap := skillMap(cSide.target.Skills)
+
+	added, removed, revised := diffNamedSnapshots(bMap, cMap, skillSnapshotEqual)
+
+	bObsSkills, bObsKnown := collectObservedStringSets(bSide.countable, func(o trialObservation) *[]string { return o.skills })
+	cObsSkills, cObsKnown := collectObservedStringSets(cSide.countable, func(o trialObservation) *[]string { return o.skills })
 	if bObsKnown != cObsKnown {
 		msg := "observed skills were reported on only one evaluation"
 		res.unverifiable = append(res.unverifiable, msg)
@@ -1224,7 +1255,7 @@ type contextFilesState struct {
 }
 
 func collectContextFiles(side *sideCaseData) contextFilesState {
-	st := contextFilesState{eventsAllRead: len(side.obs) > 0}
+	st := contextFilesState{eventsAllRead: len(side.countable) > 0}
 	if side.target != nil && !isBlankOrNullJSON(side.target.ContextFiles) {
 		if canon, val, err := canonicalizeJSON(side.target.ContextFiles); err == nil && canon != "[]" {
 			st.plannedCanon = canon
@@ -1233,7 +1264,8 @@ func collectContextFiles(side *sideCaseData) contextFilesState {
 	}
 	var seen []string
 	var firstVal any
-	for _, o := range side.obs {
+	for _, ot := range side.countable {
+		o := ot.obs
 		if !o.eventsRead {
 			st.eventsAllRead = false
 			continue
@@ -1374,26 +1406,7 @@ func sortedAgentSnapshots(m map[string]agentSnapshot) []agentSnapshot {
 func checkAgents(change string, controlled bool, bSide, cSide *sideCaseData, res *casePairCheck, exclude func(string)) {
 	bMap := agentMap(bSide.target.Agents)
 	cMap := agentMap(cSide.target.Agents)
-	var added, removed, revised []string
-	allNames := map[string]bool{}
-	for name := range bMap {
-		allNames[name] = true
-	}
-	for name := range cMap {
-		allNames[name] = true
-	}
-	for _, name := range slices.Sorted(maps.Keys(allNames)) {
-		bAg, inB := bMap[name]
-		cAg, inC := cMap[name]
-		switch {
-		case inB && !inC:
-			removed = append(removed, name)
-		case !inB && inC:
-			added = append(added, name)
-		case !agentSnapshotEqual(bAg, cAg):
-			revised = append(revised, name)
-		}
-	}
+	added, removed, revised := diffNamedSnapshots(bMap, cMap, agentSnapshotEqual)
 	if len(added) == 0 && len(removed) == 0 && len(revised) == 0 {
 		if len(bMap) > 0 {
 			res.fixed = append(res.fixed, ComparisonFact{
@@ -1435,10 +1448,10 @@ func checkAgents(change string, controlled bool, bSide, cSide *sideCaseData, res
 func collectDeniedReads(side *sideCaseData) ([]string, bool) {
 	var out []string
 	anyReported := false
-	for i, t := range side.countable {
-		list := t.DeniedReads
-		if list == nil && i < len(side.obs) {
-			list = side.obs[i].deniedReads
+	for _, ot := range side.countable {
+		list := ot.trial.DeniedReads
+		if list == nil {
+			list = ot.obs.deniedReads
 		}
 		if list == nil {
 			continue
@@ -1521,7 +1534,8 @@ func collectHistory(side *sideCaseData) (string, any, bool) {
 	}
 	var seen []string
 	var firstVal any
-	for _, o := range side.obs {
+	for _, ot := range side.countable {
+		o := ot.obs
 		if !o.eventsRead {
 			continue
 		}
@@ -1733,9 +1747,10 @@ func checkVersionHash(ch savedCheck) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
-func latestAssessor(grades []GradeRecord, target, caseRef, checkName string, trials []Trial, ignoreReviews bool) []string {
+func latestAssessor(grades []GradeRecord, target, caseRef, checkName string, trials []observedTrial, ignoreReviews bool) []string {
 	var assessors []string
-	for _, t := range trials {
+	for _, ot := range trials {
+		t := ot.trial
 		assessor := ""
 		for _, g := range grades {
 			if g.Target == target && g.Case == caseRef && g.Trial == t.Trial && equalPtr(g.Attempt, t.Attempt) && g.Check == checkName {
@@ -1878,7 +1893,7 @@ func compareCaseChecks(
 			Candidate: cSum,
 		}
 		compared = append(compared, cc)
-		if status == "regression" || status == "gain" {
+		if status == CompareRegression || status == CompareGain {
 			diff := CheckDifference{
 				Case:              caseRef,
 				CaseName:          bSide.caseName,
@@ -1893,7 +1908,7 @@ func compareCaseChecks(
 				Baseline:          bSum,
 				Candidate:         cSum,
 			}
-			if status == "regression" {
+			if status == CompareRegression {
 				regressions = append(regressions, diff)
 			} else {
 				gains = append(gains, diff)
@@ -1908,8 +1923,8 @@ func summarizeCheckFindings(side *sideCaseData, checkName string) CheckOutcomeSu
 		SetAside:   side.setAside,
 		FindingIDs: []string{},
 	}
-	for _, t := range side.countable {
-		for _, f := range t.Findings {
+	for _, ot := range side.countable {
+		for _, f := range ot.trial.Findings {
 			if f.Check != checkName {
 				continue
 			}
@@ -1934,26 +1949,26 @@ func summarizeCheckFindings(side *sideCaseData, checkName string) CheckOutcomeSu
 	return out
 }
 
-func classifyCheckComparison(base, cand CheckOutcomeSummary) (string, string) {
+func classifyCheckComparison(base, cand CheckOutcomeSummary) (CheckCompareStatus, string) {
 	baseDecided := base.Passed + base.Failed
 	candDecided := cand.Passed + cand.Failed
 	baseUndecided := base.Inconclusive + base.GraderErrors + base.Ungraded
 	candUndecided := cand.Inconclusive + cand.GraderErrors + cand.Ungraded
 
 	if baseDecided == 0 || candDecided == 0 {
-		return "inconclusive", fmt.Sprintf("baseline %s; candidate %s (missing decided evidence)", formatOutcomeSummary(base), formatOutcomeSummary(cand))
+		return CompareInconclusive, fmt.Sprintf("baseline %s; candidate %s (missing decided evidence)", formatOutcomeSummary(base), formatOutcomeSummary(cand))
 	}
 	baseNum := base.Passed * candDecided
 	candNum := cand.Passed * baseDecided
 	switch {
 	case candNum < baseNum:
-		return "regression", fmt.Sprintf("baseline %s -> candidate %s", formatOutcomeSummary(base), formatOutcomeSummary(cand))
+		return CompareRegression, fmt.Sprintf("baseline %s -> candidate %s", formatOutcomeSummary(base), formatOutcomeSummary(cand))
 	case candNum > baseNum:
-		return "gain", fmt.Sprintf("baseline %s -> candidate %s", formatOutcomeSummary(base), formatOutcomeSummary(cand))
+		return CompareGain, fmt.Sprintf("baseline %s -> candidate %s", formatOutcomeSummary(base), formatOutcomeSummary(cand))
 	case baseUndecided > 0 || candUndecided > 0:
-		return "inconclusive", fmt.Sprintf("baseline %s; candidate %s (undecided trials remain)", formatOutcomeSummary(base), formatOutcomeSummary(cand))
+		return CompareInconclusive, fmt.Sprintf("baseline %s; candidate %s (undecided trials remain)", formatOutcomeSummary(base), formatOutcomeSummary(cand))
 	default:
-		return "unchanged", fmt.Sprintf("both %s", formatOutcomeSummary(base))
+		return CompareUnchanged, fmt.Sprintf("both %s", formatOutcomeSummary(base))
 	}
 }
 
@@ -1980,29 +1995,29 @@ func formatOutcomeSummary(s CheckOutcomeSummary) string {
 	return strings.Join(parts, ", ")
 }
 
-func classifyCaseStatus(checks []ComparedCheck) string {
+func classifyCaseStatus(checks []ComparedCheck) CaseCompareStatus {
 	hasReg, hasGain, hasInc := false, false, false
 	for _, c := range checks {
 		switch c.Status {
-		case "regression":
+		case CompareRegression:
 			hasReg = true
-		case "gain":
+		case CompareGain:
 			hasGain = true
-		case "inconclusive":
+		case CompareInconclusive:
 			hasInc = true
 		}
 	}
 	switch {
 	case hasReg && hasGain:
-		return "mixed"
+		return CaseMixed
 	case hasReg:
-		return "regressed"
+		return CaseRegressed
 	case hasGain:
-		return "gained"
+		return CaseGained
 	case hasInc:
-		return "inconclusive"
+		return CaseInconclusive
 	default:
-		return "unchanged"
+		return CaseUnchanged
 	}
 }
 
@@ -2063,6 +2078,27 @@ func validateBatchComparisons(folder *home.Folder, r Result, sp *savedPlan, grad
 	}
 	if !slices.Equal(r.Comparisons, want) {
 		return nil, errors.New("comparison summary doesn't match the saved trials")
+	}
+	return reports, nil
+}
+
+func validateResultComparisons(batchID string, folder *home.Folder, r Result, sp *savedPlan, grades []GradeRecord) ([]ComparisonReport, error) {
+	if len(r.Comparisons) == 0 && (sp == nil || len(sp.comparisons) == 0) {
+		return nil, nil
+	}
+	if sp == nil {
+		return nil, fmt.Errorf("invalid result of batch %s: comparisons require plan.json", batchID)
+	}
+	if grades == nil {
+		var err error
+		grades, _, _, err = readGrades(folder, r)
+		if err != nil {
+			return nil, fmt.Errorf("the grades of batch %s can't be read: %w", batchID, err)
+		}
+	}
+	reports, err := validateBatchComparisons(folder, r, sp, grades)
+	if err != nil {
+		return nil, fmt.Errorf("invalid result of batch %s: %w", batchID, err)
 	}
 	return reports, nil
 }

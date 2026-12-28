@@ -379,26 +379,12 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 	for _, alias := range slices.Sorted(maps.Keys(suitePlanned)) {
 		suites = append(suites, SuitePlan{Suite: alias, PlannedTrials: suitePlanned[alias]})
 	}
-	type compKey struct{ base, cand, change string }
-	seenComps := make(map[compKey]bool, len(saved.Comparisons))
-	for i, cmp := range saved.Comparisons {
-		if _, ok := targetsByName[cmp.Baseline]; !ok {
-			return nil, fmt.Errorf("saved plan comparison %d names unknown baseline target %q", i, cmp.Baseline)
-		}
-		if _, ok := targetsByName[cmp.Candidate]; !ok {
-			return nil, fmt.Errorf("saved plan comparison %d names unknown candidate target %q", i, cmp.Candidate)
-		}
-		if cmp.Baseline == cmp.Candidate {
-			return nil, fmt.Errorf("saved plan comparison %d uses the same target %q for baseline and candidate", i, cmp.Baseline)
-		}
-		if !plan.ValidChange(cmp.Change) {
-			return nil, fmt.Errorf("saved plan comparison %d has unknown change %q", i, cmp.Change)
-		}
-		key := compKey{cmp.Baseline, cmp.Candidate, cmp.Change}
-		if seenComps[key] {
-			return nil, fmt.Errorf("saved plan has duplicate comparison of %q and %q for %q", cmp.Baseline, cmp.Candidate, cmp.Change)
-		}
-		seenComps[key] = true
+	knownTargets := make(map[string]bool, len(targetsByName))
+	for name := range targetsByName {
+		knownTargets[name] = true
+	}
+	if err := plan.ValidateComparisons(saved.Comparisons, knownTargets); err != nil {
+		return nil, fmt.Errorf("saved plan: %w", err)
 	}
 	return &savedPlan{
 		checks:        cases,

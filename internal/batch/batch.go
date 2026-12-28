@@ -407,17 +407,8 @@ func decodeAndValidateResult(id string, folder *home.Folder, data []byte) (Resul
 	if spErr != nil && !errors.Is(spErr, os.ErrNotExist) {
 		return Result{}, fmt.Errorf("invalid result of batch %s: %w", id, spErr)
 	}
-	if len(r.Comparisons) > 0 || (sp != nil && len(sp.comparisons) > 0) {
-		if sp == nil {
-			return Result{}, fmt.Errorf("invalid result of batch %s: comparisons require plan.json", id)
-		}
-		grades, _, _, gErr := readGrades(folder, r)
-		if gErr != nil {
-			return Result{}, fmt.Errorf("the grades of batch %s can't be read: %w", id, gErr)
-		}
-		if _, err := validateBatchComparisons(folder, r, sp, grades); err != nil {
-			return Result{}, fmt.Errorf("invalid result of batch %s: %w", id, err)
-		}
+	if _, err := validateResultComparisons(id, folder, r, sp, nil); err != nil {
+		return Result{}, err
 	}
 	return r, nil
 }

@@ -308,13 +308,8 @@ func showCommand(c commandContext) int {
 		defer func() { _ = folder.Close() }()
 	}
 	saved, err := batch.Open(folder, parsed.BatchID)
-	switch {
-	case errors.Is(err, batch.ErrNotFound):
-		return c.fail(notFoundID(rawID))
-	case errors.Is(err, batch.ErrUnfinished):
-		return c.fail(invalid("batch_unfinished", "batch %s has no result yet", parsed.BatchID))
-	case err != nil:
-		return c.fail(showReadError(err, "%v", err))
+	if e := openBatchError(err, rawID, parsed.BatchID); e != nil {
+		return c.fail(e)
 	}
 	defer func() { _ = saved.Close() }()
 

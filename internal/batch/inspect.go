@@ -151,15 +151,9 @@ func Open(h *home.Folder, batchID string) (*SavedBatch, error) {
 		return nil, fmt.Errorf("the grades of batch %s can't be read: %w", batchID, err)
 	}
 
-	var comparisons []ComparisonReport
-	if len(r.Comparisons) > 0 || (parsedPlan != nil && len(parsedPlan.comparisons) > 0) {
-		if parsedPlan == nil {
-			return nil, fmt.Errorf("invalid result of batch %s: comparisons require plan.json", batchID)
-		}
-		comparisons, err = validateBatchComparisons(folder, r, parsedPlan, grades)
-		if err != nil {
-			return nil, fmt.Errorf("invalid result of batch %s: %w", batchID, err)
-		}
+	comparisons, err := validateResultComparisons(batchID, folder, r, parsedPlan, grades)
+	if err != nil {
+		return nil, err
 	}
 
 	var caseTags map[string][]string

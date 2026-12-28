@@ -150,22 +150,8 @@ func formatComparisonReport(r batch.ComparisonReport, warnings []string) string 
 		r.Counts.ComparedChecks, r.Counts.Regressions, r.Counts.Gains, r.Counts.Unchanged, r.Counts.Inconclusive)
 	fmt.Fprintf(&b, "  excluded pairs: %d\n", r.Counts.ExcludedPairs)
 
-	if len(r.Regressions) > 0 {
-		b.WriteString("\nRegressions:\n")
-		for _, d := range r.Regressions {
-			fmt.Fprintf(&b, "  %s check %s (%s): %s\n", terminalText(d.Case), terminalText(d.Check), d.Category, terminalText(d.Summary))
-			fmt.Fprintf(&b, "    baseline findings: %s\n", strings.Join(d.Baseline.FindingIDs, ", "))
-			fmt.Fprintf(&b, "    candidate findings: %s\n", strings.Join(d.Candidate.FindingIDs, ", "))
-		}
-	}
-	if len(r.Gains) > 0 {
-		b.WriteString("\nGains:\n")
-		for _, d := range r.Gains {
-			fmt.Fprintf(&b, "  %s check %s (%s): %s\n", terminalText(d.Case), terminalText(d.Check), d.Category, terminalText(d.Summary))
-			fmt.Fprintf(&b, "    baseline findings: %s\n", strings.Join(d.Baseline.FindingIDs, ", "))
-			fmt.Fprintf(&b, "    candidate findings: %s\n", strings.Join(d.Candidate.FindingIDs, ", "))
-		}
-	}
+	writeCheckDiffs(&b, "Regressions", r.Regressions)
+	writeCheckDiffs(&b, "Gains", r.Gains)
 	if len(r.Cases) > 0 {
 		b.WriteString("\nCases:\n")
 		for _, cs := range r.Cases {
@@ -194,4 +180,16 @@ func formatComparisonReport(r batch.ComparisonReport, warnings []string) string 
 	}
 	formatWarnings(&b, warnings)
 	return b.String()
+}
+
+func writeCheckDiffs(b *strings.Builder, heading string, diffs []batch.CheckDifference) {
+	if len(diffs) == 0 {
+		return
+	}
+	fmt.Fprintf(b, "\n%s:\n", heading)
+	for _, d := range diffs {
+		fmt.Fprintf(b, "  %s check %s (%s): %s\n", terminalText(d.Case), terminalText(d.Check), d.Category, terminalText(d.Summary))
+		fmt.Fprintf(b, "    baseline findings: %s\n", strings.Join(d.Baseline.FindingIDs, ", "))
+		fmt.Fprintf(b, "    candidate findings: %s\n", strings.Join(d.Candidate.FindingIDs, ", "))
+	}
 }
