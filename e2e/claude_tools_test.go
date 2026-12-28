@@ -65,22 +65,50 @@ func parseTranslatedTools(t *testing.T, out commandOutput) translatedToolStream 
 		res.rawLines = append(res.rawLines, m)
 		switch m["type"] {
 		case "request":
-			id, _ := m["id"].(string)
+			id, ok := m["id"].(string)
+			if !ok || id == "" {
+				t.Fatalf("event line %d request missing id: %v", i+1, m)
+			}
 			var agent *string
-			if a, ok := m["agent"].(string); ok {
+			if rawAgent, exists := m["agent"]; exists {
+				a, ok := rawAgent.(string)
+				if !ok || a == "" {
+					t.Fatalf("event line %d request invalid agent: %v", i+1, m)
+				}
 				agent = &a
 			}
-			tool, _ := m["tool"].(string)
-			input, _ := m["input"].(map[string]any)
-			eq, _ := m["equivalent"].(map[string]any)
-			eqTool, _ := eq["tool"].(string)
-			eqInput, _ := eq["input"].(map[string]any)
+			tool, ok := m["tool"].(string)
+			if !ok || tool == "" {
+				t.Fatalf("event line %d request missing tool: %v", i+1, m)
+			}
+			input, ok := m["input"].(map[string]any)
+			if !ok {
+				t.Fatalf("event line %d request missing input object: %v", i+1, m)
+			}
+			eq, ok := m["equivalent"].(map[string]any)
+			if !ok {
+				t.Fatalf("event line %d request missing equivalent object: %v", i+1, m)
+			}
+			eqTool, ok := eq["tool"].(string)
+			if !ok || eqTool == "" {
+				t.Fatalf("event line %d request missing equivalent.tool: %v", i+1, m)
+			}
+			eqInput, ok := eq["input"].(map[string]any)
+			if !ok {
+				t.Fatalf("event line %d request missing equivalent.input object: %v", i+1, m)
+			}
 			var missing []string
-			if rawMissing, ok := m["missing"].([]any); ok {
-				for _, item := range rawMissing {
-					if s, ok := item.(string); ok {
-						missing = append(missing, s)
+			if rawMissing, exists := m["missing"]; exists {
+				items, ok := rawMissing.([]any)
+				if !ok {
+					t.Fatalf("event line %d request invalid missing: %v", i+1, m)
+				}
+				for _, item := range items {
+					s, ok := item.(string)
+					if !ok || s == "" {
+						t.Fatalf("event line %d request invalid missing entry: %v", i+1, m)
 					}
+					missing = append(missing, s)
 				}
 			}
 			res.requests = append(res.requests, wireRequest{
@@ -88,26 +116,51 @@ func parseTranslatedTools(t *testing.T, out commandOutput) translatedToolStream 
 				EquivalentTool: eqTool, EquivalentInput: eqInput, Missing: missing,
 			})
 		case "result":
-			reqID, _ := m["request"].(string)
-			status, _ := m["status"].(string)
+			reqID, okID := m["request"].(string)
+			status, okStatus := m["status"].(string)
+			if len(m) != 3 || !okID || reqID == "" || !okStatus || (status != "succeeded" && status != "failed") {
+				t.Fatalf("event line %d malformed result event: %v", i+1, m)
+			}
 			res.results = append(res.results, wireResult{Request: reqID, Status: status})
 		case "refusal":
-			reqID, _ := m["request"].(string)
+			reqID, ok := m["request"].(string)
+			if len(m) != 2 || !ok || reqID == "" {
+				t.Fatalf("event line %d malformed refusal event: %v", i+1, m)
+			}
 			res.refusals = append(res.refusals, wireRefusal{Request: reqID})
 		case "message":
-			agent, _ := m["agent"].(string)
-			text, _ := m["text"].(string)
-			final, _ := m["final"].(bool)
+			agent, okAgent := m["agent"].(string)
+			text, okText := m["text"].(string)
+			final, okFinal := m["final"].(bool)
+			if len(m) != 4 || !okAgent || agent == "" || !okText || !okFinal {
+				t.Fatalf("event line %d malformed message event: %v", i+1, m)
+			}
 			res.messages = append(res.messages, wireMessage{Agent: agent, Text: text, Final: final})
 		case "end":
-			status, _ := m["status"].(string)
-			reason, _ := m["reason"].(string)
-			captured, _ := m["captured"].(bool)
-			if rawBS, ok := m["blindSpots"].([]any); ok {
-				for _, item := range rawBS {
-					if s, ok := item.(string); ok {
-						res.blindSpots = append(res.blindSpots, s)
+			status, okStatus := m["status"].(string)
+			captured, okCaptured := m["captured"].(bool)
+			if !okStatus || status == "" || !okCaptured {
+				t.Fatalf("event line %d malformed end event: %v", i+1, m)
+			}
+			var reason string
+			if rawReason, exists := m["reason"]; exists {
+				r, ok := rawReason.(string)
+				if !ok {
+					t.Fatalf("event line %d end invalid reason: %v", i+1, m)
+				}
+				reason = r
+			}
+			if rawBS, exists := m["blindSpots"]; exists {
+				items, ok := rawBS.([]any)
+				if !ok {
+					t.Fatalf("event line %d end invalid blindSpots: %v", i+1, m)
+				}
+				for _, item := range items {
+					s, ok := item.(string)
+					if !ok || s == "" {
+						t.Fatalf("event line %d end invalid blindSpots entry: %v", i+1, m)
 					}
+					res.blindSpots = append(res.blindSpots, s)
 				}
 			}
 			res.end = &wireEnd{Status: status, Reason: reason, Captured: captured}
@@ -530,6 +583,9 @@ func TestClaudeCodeNegativeCheckSkillAndMCPWithRealClaude(t *testing.T) {
 
 	t.Run("successful-skill-load-vs-refused-skill-load", func(t *testing.T) {
 		t.Parallel()
+		if _, err := os.Stat("/usr/bin/python3"); err != nil {
+			t.Skip("python3 isn't at /usr/bin/python3")
+		}
 		suite := `{
   "version": 1,
   "evals": [
