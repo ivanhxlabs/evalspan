@@ -16,6 +16,8 @@ import (
 
 const EnvVar = "EVALSPAN_HOME"
 
+var ErrHardLink = errors.New("must have exactly one hard link")
+
 const (
 	dirMode  fs.FileMode = 0o700
 	fileMode fs.FileMode = 0o600
@@ -193,7 +195,13 @@ func checkOpened(fd int, path string, folder bool) error {
 	if err := unix.Fstat(fd, &st); err != nil {
 		return &os.PathError{Op: "stat", Path: path, Err: err}
 	}
-	return checkOwnerAndMode(path, folder, &st)
+	if err := checkOwnerAndMode(path, folder, &st); err != nil {
+		return err
+	}
+	if !folder && st.Mode&unix.S_IFMT == unix.S_IFREG && st.Nlink != 1 {
+		return fmt.Errorf("%s %w", path, ErrHardLink)
+	}
+	return nil
 }
 
 func checkOwnerAndMode(path string, folder bool, st *unix.Stat_t) error {

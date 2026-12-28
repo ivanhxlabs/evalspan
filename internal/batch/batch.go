@@ -352,39 +352,6 @@ func checkSuitePlans(suites []SuitePlan, recorded map[string]int) (int, error) {
 
 var ErrNotFound = errors.New("no such batch")
 
-func Load(h *home.Folder, id string) (Result, error) {
-	if h == nil || !ValidID(id) {
-		return Result{}, ErrNotFound
-	}
-	batches, err := h.Sub(batchesDir, home.OpenExisting)
-	if errors.Is(err, os.ErrNotExist) {
-		return Result{}, ErrNotFound
-	}
-	if err != nil {
-		return Result{}, err
-	}
-	defer func() { _ = batches.Close() }()
-	folder, err := batches.Sub(id, home.OpenExisting)
-	if errors.Is(err, os.ErrNotExist) {
-		return Result{}, ErrNotFound
-	}
-	if err != nil {
-		return Result{}, err
-	}
-	defer func() { _ = folder.Close() }()
-	if _, _, err := readFormatFile(folder, id); err != nil {
-		return Result{}, err
-	}
-	data, err := folder.ReadFile("result.json")
-	if errors.Is(err, os.ErrNotExist) {
-		return Result{}, ErrUnfinished
-	}
-	if err != nil {
-		return Result{}, err
-	}
-	return decodeAndValidateResult(id, folder, data)
-}
-
 func readFormatFile(folder *home.Folder, id string) (*int, []byte, error) {
 	data, err := folder.ReadFile("format.json")
 	if errors.Is(err, os.ErrNotExist) {

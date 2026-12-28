@@ -16,11 +16,12 @@ const (
 )
 
 type Error struct {
-	Exit       int
-	Code       string
-	Message    string
-	Details    map[string]any
-	NextAction string
+	Exit           int
+	Code           string
+	Message        string
+	Details        map[string]any
+	NextAction     string
+	terminalAction string
 }
 
 func (e *Error) Error() string { return e.Message }
@@ -90,9 +91,11 @@ func (o output) failure(action string, e *Error) int {
 		}
 		return e.Exit
 	}
-	o.diagnosticf("evalspan: %s\n", e.Message)
-	if e.NextAction != "" {
-		o.diagnosticf("%s\n", e.NextAction)
+	o.diagnosticf("evalspan: %s\n", terminalText(e.Message))
+	if e.terminalAction != "" {
+		o.diagnosticf("%s\n", e.terminalAction)
+	} else if e.NextAction != "" {
+		o.diagnosticf("%s\n", terminalText(e.NextAction))
 	}
 	return e.Exit
 }

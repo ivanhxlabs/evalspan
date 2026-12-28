@@ -831,6 +831,61 @@ func TestRemovingOneResultOrAgentLinkChangesOnlyDependentFindings(t *testing.T) 
 		}
 	}
 
+	t.Run("answer references follow the actor", func(t *testing.T) {
+		env, out := s.runJSON("show", base.Batch, "--check", "caller-answer", "--check", "verifier-answer")
+		var d findingsViewData
+		decodeData(t, env, &d)
+		if out.exit != 0 || len(d.Findings) != 2 {
+			t.Fatalf("answer findings: %s", out.stdout)
+		}
+		for _, f := range d.Findings {
+			var answer, events string
+			for _, ref := range f.Evidence {
+				switch ref.EvidenceKind {
+				case "answer":
+					answer = ref.ID
+				case "events":
+					events = ref.ID
+				}
+			}
+			if f.Check == "caller-answer" {
+				if _, out := s.runJSON("show", answer); out.exit != 0 || !strings.Contains(out.stdout, "Port Amsel") {
+					t.Fatalf("caller answer: %s", out.stdout)
+				}
+			} else if _, out := s.runJSON("show", events); answer != "" || out.exit != 0 || !strings.Contains(out.stdout, "Verified OK") {
+				t.Fatalf("delegated evidence: %+v, %s", f.Evidence, out.stdout)
+			}
+		}
+	})
+
+	t.Run("show matches verified names, not copy IDs", func(t *testing.T) {
+		for _, linked := range []bool{true, false} {
+			evs := baseEvents()
+			copyID := "reviewer"
+			if !linked {
+				copyID = "verifier"
+				evs = append(evs[:5], evs[6:]...)
+			}
+			for i := range evs {
+				evs[i] = strings.ReplaceAll(evs[i], `"v-1"`, `"`+copyID+`"`)
+			}
+			fixture["events"] = rawEvents(evs)
+			s.writeCheckedFixture(a, fullCapabilitiesDescribe(""), passingCompatRuns(), nil, fixture)
+			r, res := runConfirmed(t, s, planPath)
+			if (linked && res.exit != 0) || (!linked && res.exit != 3) {
+				t.Fatalf("linked=%t: exit %d: %s", linked, res.exit, res.stdout)
+			}
+			for agent, want := range map[string]bool{"reviewer": false, "verifier": linked, "caller": true} {
+				env, out := s.runJSON("show", r.Batch, "--agent", agent, "--check", "any-read", "--outcome", "passed")
+				var d findingsViewData
+				decodeData(t, env, &d)
+				if out.exit != 0 || !env.OK || (len(d.Findings) == 1) != want || len(d.Findings) > 1 {
+					t.Errorf("linked=%t agent=%s want match=%t: %s", linked, agent, want, out.stdout)
+				}
+			}
+		}
+	})
+
 	t.Run("remove one result link", func(t *testing.T) {
 		evs := baseEvents()
 		evs[7] = `{"type":"result","status":"succeeded","missing":["request"]}`

@@ -120,27 +120,8 @@ func TestHistoryListsEveryBatchWithItsStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	mismatchID := "b-20260101-000005-00000005"
-	mismatchDir := filepath.Join(s.env["EVALSPAN_HOME"], "batches", mismatchID)
-	if err := os.MkdirAll(mismatchDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	passResultBytes, err := os.ReadFile(filepath.Join(passBatch.Folder, "result.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	mismatchResult := strings.ReplaceAll(string(passResultBytes), passBatch.Batch, mismatchID)
-	if err := os.WriteFile(filepath.Join(mismatchDir, "result.json"), []byte(mismatchResult), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	passPlanBytes, err := os.ReadFile(filepath.Join(passBatch.Folder, "plan.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(mismatchDir, "plan.json"), passPlanBytes, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(mismatchDir, "format.json"), []byte("{\"format\":99}\n"), 0o600); err != nil {
+	passFmt := filepath.Join(passBatch.Folder, "format.json")
+	if err := os.WriteFile(passFmt, []byte("{\"format\":99}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -190,10 +171,18 @@ func TestHistoryListsEveryBatchWithItsStatus(t *testing.T) {
 		}
 	}
 
-	mismatchShowEnv, mismatchShowRes := s.runJSON("show", mismatchID)
+	if b := lockedByID[passBatch.Batch]; b.Status != "unreadable" || b.Format == nil || *b.Format != 99 || b.Problem == "" {
+		t.Errorf("unsupported format with valid result = %+v", b)
+	}
+	mismatchShowEnv, mismatchShowRes := s.runJSON("show", passBatch.Batch)
 	expectError(t, mismatchShowEnv, mismatchShowRes, 6, "batch_unreadable")
+	if err := os.WriteFile(passFmt, []byte("{\"format\":1}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if restored, out := s.runJSON("show", passBatch.Batch); out.exit != 0 || !restored.OK {
+		t.Fatalf("restored format: %s", out.stdout)
+	}
 
-	passFmt := filepath.Join(passBatch.Folder, "format.json")
 	if err := os.Chmod(passFmt, 0o666); err != nil {
 		t.Fatal(err)
 	}
@@ -215,8 +204,8 @@ func TestHistoryListsEveryBatchWithItsStatus(t *testing.T) {
 	}
 	var got historyData
 	decodeData(t, env, &got)
-	if len(got.Batches) != 7 {
-		t.Fatalf("history len = %d, want 7: %+v", len(got.Batches), got.Batches)
+	if len(got.Batches) != 6 {
+		t.Fatalf("history len = %d, want 6: %+v", len(got.Batches), got.Batches)
 	}
 	byID := map[string]historyEntry{}
 	for _, b := range got.Batches {
@@ -239,9 +228,6 @@ func TestHistoryListsEveryBatchWithItsStatus(t *testing.T) {
 	}
 	if b := byID[badPlanID]; b.Status != "unreadable" || b.Problem == "" {
 		t.Errorf("corrupt plan.json batch = %+v, want unreadable with problem", b)
-	}
-	if b := byID[mismatchID]; b.Status != "unreadable" || b.Problem == "" {
-		t.Errorf("wrong-version format.json with valid result.json = %+v, want unreadable", b)
 	}
 	if replay.runs() != launchesBefore || replay.launches() != describeBefore {
 		t.Errorf("history invoked adapter: runs %d->%d, launches %d->%d", launchesBefore, replay.runs(), describeBefore, replay.launches())
@@ -600,6 +586,39 @@ func TestFindingIDStaysStableAfterNewGrade(t *testing.T) {
 	if fv.Grades[0].Assessor != "evalspan" || fv.Grades[1].Assessor != "maintainer" || fv.Grades[1].Outcome != "passed" {
 		t.Errorf("grades = %+v", fv.Grades)
 	}
+
+	valid := strings.TrimSuffix(extraGrade, "\n")
+	for _, suffix := range []string{"", "\n"} {
+		for _, change := range [][2]string{
+			{`"attempt":1`, `"attempt":97`}, {`"attempt":1`, `"attempt":null`},
+			{`"main"`, `"other"`}, {`"geo:7"`, `"geo:8"`}, {`"trial":1`, `"trial":2`},
+			{`"names-capital"`, `"other"`}, {`"passed"`, `"invalid"`},
+			{`"reason"`, `"unknown"`}, {`"trial":1`, `"trial":1,"trial":1`}, {`"trial":1`, `"trial":!`},
+		} {
+			bad := strings.Replace(valid, change[0], change[1], 1)
+			if err := os.WriteFile(gradesPath, []byte(extraGrade+bad+suffix), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			env, out := s.runJSON("show", findingID)
+			expectError(t, env, out, 6, "batch_unreadable")
+		}
+		if err := os.WriteFile(gradesPath, []byte(valid+suffix), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		env, out := s.runJSON("show", findingID)
+		decodeData(t, env, &fv)
+		if out.exit != 0 || len(fv.Grades) != 1 || fv.Grades[0].Assessor != "maintainer" || strings.Contains(out.stdout, "half-written") {
+			t.Fatalf("valid grade with suffix %q: %s", suffix, out.stdout)
+		}
+	}
+	if err := os.WriteFile(gradesPath, []byte(extraGrade+`{"attempt":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	partial, out := s.runJSON("show", findingID)
+	decodeData(t, partial, &fv)
+	if out.exit != 0 || len(fv.Grades) != 1 || !strings.Contains(string(partial.Warnings), "half-written") {
+		t.Fatalf("interrupted grade: %s", out.stdout)
+	}
 }
 
 type findingsViewData struct {
@@ -872,6 +891,62 @@ func TestShowFiltersAloneAndTogetherIncludingTagAndChange(t *testing.T) {
 	expectError(t, skillOnShowEnv, skillOnShowRes, 2, "invalid_flag")
 }
 
+func TestShowCompactRegexFindingsLinkToEvidenceWithoutExcerpts(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	suite := s.writeSuite("evals/data.json", `{"version":1,"evals":[{"id":1,"prompt":"Write a note.","checks":[
+		{"name":"answer","type":"regex","pattern":"sample"},
+		{"name":"trace","type":"regex","pattern":"sample","target":"trace"},
+		{"name":"file","type":"regex","pattern":"sample","target":{"source":"file","path":"note.txt"}}
+	]}]}`)
+	plan := s.writePlan("plan.json", planFor(suite, "replay"))
+	s.newCheckedAdapter("replay", fullCapabilitiesDescribe(""), nil, map[string]any{
+		"events": rawEvents(answerEvents("sample ANSWER_MARKER")), "harnessOutput": "sample TRACE_MARKER",
+		"writeFiles": map[string]string{"note.txt": "sample FILE_MARKER"},
+	})
+	r, res := runConfirmed(t, s, plan)
+	if res.exit != 0 {
+		t.Fatalf("run: %s", res.stdout)
+	}
+	env, out := s.runJSON("show", r.Batch, "--limit", "3")
+	var d findingsViewData
+	decodeData(t, env, &d)
+	if out.exit != 0 || len(d.Findings) != 3 || strings.Contains(out.stdout, "_MARKER") {
+		t.Fatalf("compact regex results: %s", out.stdout)
+	}
+	for _, f := range d.Findings {
+		marker := strings.ToUpper(f.Check) + "_MARKER"
+		_, detail := s.runJSON("show", f.ID)
+		if detail.exit != 0 || !strings.Contains(detail.stdout, marker) || len(f.Evidence) == 0 {
+			t.Fatalf("missing excerpt or evidence for %s: %s", f.Check, detail.stdout)
+		}
+	}
+	first, _ := s.runJSON("show", r.Batch, "--limit", "1")
+	cursor := decodePage(t, first).NextCursor
+	path := filepath.Join(r.Folder, "attempts", "1", "events.jsonl")
+	if err := os.Rename(path, path+".original"); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []string{"removed", "resized", "restored"} {
+		switch change {
+		case "resized":
+			if err := os.WriteFile(path, []byte("{}\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		case "restored":
+			if err := os.Rename(path+".original", path); err != nil {
+				t.Fatal(err)
+			}
+		}
+		env, out := s.runJSON("show", r.Batch, "--cursor", cursor)
+		if change != "restored" {
+			expectError(t, env, out, 2, "results_changed")
+		} else if out.exit != 0 || !strings.Contains(out.stdout, d.Findings[1].ID) {
+			t.Fatalf("restored evidence: %s", out.stdout)
+		}
+	}
+}
+
 func TestShowPaginationDefaultLimit50BoundsAndTwoFindingsWithoutTrial(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t)
@@ -1112,12 +1187,17 @@ func TestShowEvidenceSafetyBinaryAndTamperedIDs(t *testing.T) {
 	decodeData(t, batchEnv, &bd)
 	trialID := bd.Evaluations[0].Trials[0].ID
 
+	attemptDir := filepath.Join(ran.Folder, "attempts", "1")
+	telemetryPath := filepath.Join(attemptDir, "telemetry-0001.json")
+	if err := os.WriteFile(telemetryPath, []byte(`{"sample":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	trialEnv, _ := s.runJSON("show", trialID)
 	var tv struct {
 		Evidence []evidenceRefJSON `json:"evidence"`
 	}
 	decodeData(t, trialEnv, &tv)
-	var binEvID, traceEvID string
+	var binEvID, traceEvID, telemetryID string
 	for _, ev := range tv.Evidence {
 		if ev.EvidenceKind == "changed-file" && ev.Path == "bin.dat" {
 			binEvID = ev.ID
@@ -1125,8 +1205,11 @@ func TestShowEvidenceSafetyBinaryAndTamperedIDs(t *testing.T) {
 		if ev.EvidenceKind == "harness-output" {
 			traceEvID = ev.ID
 		}
+		if ev.EvidenceKind == "telemetry" {
+			telemetryID = ev.ID
+		}
 	}
-	if binEvID == "" || traceEvID == "" {
+	if binEvID == "" || traceEvID == "" || telemetryID == "" {
 		t.Fatalf("missing binary/trace evidence refs: %+v", tv.Evidence)
 	}
 
@@ -1158,7 +1241,76 @@ func TestShowEvidenceSafetyBinaryAndTamperedIDs(t *testing.T) {
 		t.Fatalf("restored 0600 trace failed: exit %d\n%s", okRes.exit, okRes.stdout)
 	}
 
+	for _, path := range []string{tracePath, binPath, telemetryPath} {
+		if err := os.Truncate(path, (64<<20)+1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for path, id := range map[string]string{tracePath: traceEvID, binPath: binEvID, telemetryPath: telemetryID} {
+		large, out := s.runJSON("show", id)
+		expectError(t, large, out, 6, "batch_unreadable")
+		if !strings.Contains(large.Error.Message, "67108864") {
+			t.Errorf("missing size limit for %s: %s", id, out.stdout)
+		}
+		if err := os.WriteFile(path, []byte("small again"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, small := s.runJSON("show", id); small.exit != 0 || !strings.Contains(small.stdout, "small again") {
+			t.Fatalf("small file %s: %s", id, small.stdout)
+		}
+	}
 	secretTarget := s.writeFile("outside-secret.txt", "TOP_SECRET_OUTSIDE", 0o600)
+	for path, id := range map[string]string{tracePath: traceEvID, binPath: binEvID, telemetryPath: telemetryID} {
+		if err := os.Rename(path, path+".original"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Link(secretTarget, path); err != nil {
+			t.Fatal(err)
+		}
+		linked, out := s.runJSON("show", id)
+		expectError(t, linked, out, 6, "batch_unreadable")
+		if strings.Contains(out.stdout+out.stderr, "TOP_SECRET_OUTSIDE") {
+			t.Fatalf("hard link to outside file leaked via %s", id)
+		}
+		if err := os.Rename(path+".original", path); err != nil {
+			t.Fatal(err)
+		}
+		if restored, out := s.runJSON("show", id); !restored.OK || out.exit != 0 {
+			t.Fatalf("restored evidence %s: %s", id, out.stdout)
+		}
+	}
+
+	name := "bad\x1b[31m\nforged"
+	bad := filepath.Join(filepath.Dir(binPath), name)
+	if err := os.Rename(binPath, bad); err != nil {
+		t.Fatal(err)
+	}
+	chmod(t, bad, 0o666)
+	for _, tc := range []struct {
+		code string
+		exit int
+	}{{"home_writable_by_others", 2}, {"batch_unreadable", 6}} {
+		if tc.exit == 6 {
+			if err := os.Remove(bad); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(secretTarget, bad); err != nil {
+				t.Fatal(err)
+			}
+		}
+		env, out := s.runJSON("show", trialID)
+		expectError(t, env, out, tc.exit, tc.code)
+		if !strings.Contains(env.Error.Message, name) || (tc.exit == 2 && !strings.Contains(env.Error.NextAction, name)) {
+			t.Fatalf("JSON lost filename: %s", out.stdout)
+		}
+		plain := s.run("show", trialID)
+		if plain.exit != tc.exit || strings.Contains(plain.stderr, "\x1b") || strings.Contains(plain.stderr, "\nforged") || !strings.Contains(plain.stderr, `bad\x1b[31m\nforged`) {
+			t.Errorf("unsafe or missing terminal diagnostic: %q", plain.stderr)
+		}
+	}
+	if err := os.Remove(bad); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Remove(tracePath); err != nil {
 		t.Fatal(err)
 	}
@@ -1240,6 +1392,26 @@ func TestShowEvaluationAndTrialPlainTextMatchesBatchFields(t *testing.T) {
 		} {
 			if !strings.Contains(plain.stdout, want) {
 				t.Errorf("plain show %s missing %q:\n%s", tc.label, want, plain.stdout)
+			}
+		}
+	}
+
+	replay.setRun(answerEvents("Port Amsel"), "", 0)
+	s.writeSuite("evals/meta.json", oneCaseSuite)
+	control, result := runConfirmed(t, s, planPath)
+	if result.exit != 0 {
+		t.Fatalf("metadata control: %s", result.stdout)
+	}
+	controlEnv, _ := s.runJSON("show", control.Batch)
+	decodeData(t, controlEnv, &bd)
+	for _, id := range []string{bd.Evaluations[0].ID, bd.Evaluations[0].Trials[0].ID} {
+		plain := s.run("show", id)
+		if plain.exit != 0 || !strings.Contains(plain.stdout, "model: replay-model-1") {
+			t.Fatalf("missing reported model: %s%s", plain.stdout, plain.stderr)
+		}
+		for _, absent := range []string{"model: not reported", "prompt invoked skills:", "refusals (", "weight 2", "arm with-only", "effort: high"} {
+			if strings.Contains(plain.stdout, absent) {
+				t.Errorf("plain show %s unexpectedly includes %q:\n%s", id, absent, plain.stdout)
 			}
 		}
 	}
@@ -1481,8 +1653,14 @@ exit 2
 	}
 	unsafeEnv, unsafeRes := s.runJSON("show", t1ID)
 	expectError(t, unsafeEnv, unsafeRes, 2, "home_writable_by_others")
-	if err := os.Chmod(t1TracePath, 0o600); err != nil {
-		t.Fatal(err)
+	if os.Geteuid() != 0 {
+		chmod(t, t1TracePath, 0o000)
+		denied, out := s.runJSON("show", t1ID)
+		expectError(t, denied, out, 6, "batch_unreadable")
+	}
+	chmod(t, t1TracePath, 0o600)
+	if _, out := s.runJSON("show", t1ID); out.exit != 0 || !strings.Contains(out.stdout, `"evidenceKind":"harness-output"`) {
+		t.Fatalf("restored adapter-error evidence: %s", out.stdout)
 	}
 
 	t2TracePath := filepath.Join(ran.Folder, "attempts", "2", "harness-output")
@@ -1618,5 +1796,24 @@ func TestTagFilterBeforeAgentSelectionAndAliasCollisions(t *testing.T) {
 	}
 	if got := queryChecks("gamma"); len(got) != 1 || got[0] != "gamma-check" {
 		t.Errorf("control show --agent gamma = %v, want [gamma-check]", got)
+	}
+	writePlan := savedDocumentWriter(t, filepath.Join(ran.Folder, "plan.json"))
+	for _, name := range []string{"", "bad/name", "t", "T"} {
+		writePlan(func(doc map[string]any) {
+			targets := doc["targets"].([]any)
+			target := targets[0].(map[string]any)
+			dup := make(map[string]any)
+			for k, v := range target {
+				dup[k] = v
+			}
+			dup["name"] = name
+			doc["targets"] = append(targets, dup)
+		})
+		env, out := s.runJSON("show", ran.Batch, "--agent", "shared-fm")
+		expectError(t, env, out, 6, "batch_unreadable")
+	}
+	writePlan(func(map[string]any) {})
+	if got := queryChecks("shared-fm"); len(got) != 2 {
+		t.Errorf("restored aliases = %v", got)
 	}
 }

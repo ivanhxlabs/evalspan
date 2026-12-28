@@ -7,14 +7,17 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"unicode/utf8"
 
 	"github.com/ivanhxlabs/evalspan/internal/check"
 	"github.com/ivanhxlabs/evalspan/internal/codexcli"
+	"github.com/ivanhxlabs/evalspan/internal/events"
 	"github.com/ivanhxlabs/evalspan/internal/home"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
@@ -140,7 +143,7 @@ func Open(h *home.Folder, batchID string) (*SavedBatch, error) {
 		return nil, err
 	}
 
-	grades, gradesData, gradesWarning, err := readGrades(folder)
+	grades, gradesData, gradesWarning, err := readGrades(folder, r)
 	if err != nil {
 		return nil, fmt.Errorf("the grades of batch %s can't be read: %w", batchID, err)
 	}
@@ -186,10 +189,10 @@ func Open(h *home.Folder, batchID string) (*SavedBatch, error) {
 	}, nil
 }
 
-func (s *SavedBatch) GradesFor(target, caseRef string, trial int, checkName string) []GradeRecord {
+func (s *SavedBatch) GradesFor(target string, t Trial, checkName string) []GradeRecord {
 	out := []GradeRecord{}
 	for _, g := range s.Grades {
-		if g.Target == target && g.Case == caseRef && g.Trial == trial && g.Check == checkName {
+		if g.Target == target && g.Case == t.Case && g.Trial == t.Trial && equalPtr(g.Attempt, t.Attempt) && g.Check == checkName {
 			out = append(out, g)
 		}
 	}
@@ -206,60 +209,57 @@ func (s *SavedBatch) TagsFor(t Trial) []string {
 	return nil
 }
 
-func (s *SavedBatch) TrialEvidence(e Evaluation, t Trial) ([]EvidenceRef, error) {
-	refs := []EvidenceRef{
-		{
-			ID:           EvidenceID(s.Result.Batch, e.Target, t.Case, t.Trial, "prompt", ""),
-			EvidenceKind: "prompt",
-			Label:        "case prompt",
-			Size:         len(t.Asked),
-		},
-	}
-	if t.Answer != nil {
-		refs = append(refs, EvidenceRef{
-			ID:           EvidenceID(s.Result.Batch, e.Target, t.Case, t.Trial, "answer", ""),
-			EvidenceKind: "answer",
-			Label:        "caller final answer",
-			Size:         len(*t.Answer),
-		})
-	}
-	if size, ok, err := s.statSetupOutput(t.Setup); err != nil {
-		return nil, err
-	} else if ok {
-		refs = append(refs, EvidenceRef{
-			ID:           EvidenceID(s.Result.Batch, e.Target, t.Case, t.Trial, "setup-output", ""),
-			EvidenceKind: "setup-output",
-			Label:        "setup script output",
-			Size:         size,
-		})
-	}
-	if t.Attempt == nil {
-		return refs, nil
-	}
-	attemptDir, err := s.openAttemptDir(*t.Attempt)
-	if errors.Is(err, os.ErrNotExist) {
-		return refs, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = attemptDir.Close() }()
+type evidenceItem struct {
+	kind, label, file string
+}
 
-	for _, item := range []struct {
-		file  string
-		kind  string
-		label string
-	}{
-		{"request.json", "request", "adapter request"},
-		{"events.jsonl", "events", "adapter events"},
-		{"harness-output", "harness-output", "saved harness output"},
-		{"adapter-stderr", "adapter-stderr", "adapter stderr"},
-	} {
-		size, ok, err := statRegularIn(attemptDir, item.file)
-		if err != nil {
-			if item.file == "harness-output" && t.AdapterFailed && !isUnsafeHome(err) {
+var fixedEvidence = []evidenceItem{
+	{"prompt", "case prompt", ""},
+	{"answer", "caller final answer", ""},
+	{"setup-output", "setup script output", "setup-output"},
+	{"request", "adapter request", "request.json"},
+	{"events", "adapter events", "events.jsonl"},
+	{"harness-output", "saved harness output", "harness-output"},
+	{"adapter-stderr", "adapter stderr", "adapter-stderr"},
+}
+
+func (s *SavedBatch) TrialEvidence(e Evaluation, t Trial) ([]EvidenceRef, error) {
+	var attemptDir *home.Folder
+	if t.Attempt != nil {
+		dir, err := s.openAttemptDir(*t.Attempt)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		if err == nil {
+			attemptDir = dir
+			defer func() { _ = dir.Close() }()
+		}
+	}
+	var refs []EvidenceRef
+	for _, item := range fixedEvidence {
+		var size int
+		var err error
+		ok := true
+		switch item.kind {
+		case "prompt":
+			size = len(t.Asked)
+		case "answer":
+			if t.Answer == nil {
 				continue
 			}
+			size = len(*t.Answer)
+		case "setup-output":
+			size, ok, err = s.statSetupOutput(t.Setup, item.file)
+		default:
+			if attemptDir == nil {
+				continue
+			}
+			size, ok, err = statRegularIn(attemptDir, item.file)
+			if item.kind == "harness-output" && t.AdapterFailed && (errors.Is(err, syscall.ELOOP) || errors.Is(err, errNotRegular) || errors.Is(err, home.ErrHardLink)) {
+				continue
+			}
+		}
+		if err != nil {
 			return nil, err
 		}
 		if ok {
@@ -272,6 +272,9 @@ func (s *SavedBatch) TrialEvidence(e Evaluation, t Trial) ([]EvidenceRef, error)
 		}
 	}
 
+	if attemptDir == nil {
+		return refs, nil
+	}
 	return s.appendDynamicEvidence(attemptDir, e, t, refs)
 }
 
@@ -279,7 +282,7 @@ func FindingEvidence(trialRefs []EvidenceRef, t Trial, f Finding) []EvidenceRef 
 	want := map[string]bool{}
 	switch f.Reads {
 	case check.Answer:
-		want["answer"] = true
+		want["answer"] = f.Actor == "" || f.Actor == events.Caller
 		want["events"] = true
 	case check.Trace:
 		want["harness-output"] = true
@@ -310,8 +313,10 @@ func FindingEvidence(trialRefs []EvidenceRef, t Trial, f Finding) []EvidenceRef 
 
 func (s *SavedBatch) buildEvidenceDetail(e Evaluation, t Trial, ref EvidenceRef, data []byte) EvidenceDetail {
 	encoding := "utf-8"
-	content := string(data)
-	if !utf8.Valid(data) {
+	var content string
+	if utf8.Valid(data) {
+		content = string(data)
+	} else {
 		encoding = "base64"
 		content = base64.StdEncoding.EncodeToString(data)
 	}
@@ -337,26 +342,14 @@ func (s *SavedBatch) buildEvidenceDetail(e Evaluation, t Trial, ref EvidenceRef,
 }
 
 func (s *SavedBatch) ReadEvidence(evidenceID string) (EvidenceDetail, bool, error) {
-	fixedKinds := []struct {
-		kind  string
-		label string
-	}{
-		{"prompt", "case prompt"},
-		{"answer", "caller final answer"},
-		{"setup-output", "setup script output"},
-		{"request", "adapter request"},
-		{"events", "adapter events"},
-		{"harness-output", "saved harness output"},
-		{"adapter-stderr", "adapter stderr"},
-	}
 	for _, e := range s.Result.Evaluations {
 		for _, t := range e.Trials {
-			for _, fk := range fixedKinds {
+			for _, fk := range fixedEvidence {
 				if EvidenceID(s.Result.Batch, e.Target, t.Case, t.Trial, fk.kind, "") != evidenceID {
 					continue
 				}
 				ref := EvidenceRef{ID: evidenceID, EvidenceKind: fk.kind, Label: fk.label}
-				data, err := s.readEvidenceBytes(t, ref)
+				data, err := s.readEvidenceBytes(t, fk.kind, fk.file)
 				if errors.Is(err, os.ErrNotExist) {
 					return EvidenceDetail{}, false, nil
 				}
@@ -367,7 +360,6 @@ func (s *SavedBatch) ReadEvidence(evidenceID string) (EvidenceDetail, bool, erro
 			}
 		}
 	}
-	var firstErr error
 	for _, e := range s.Result.Evaluations {
 		for _, t := range e.Trials {
 			if t.Attempt == nil {
@@ -375,28 +367,19 @@ func (s *SavedBatch) ReadEvidence(evidenceID string) (EvidenceDetail, bool, erro
 			}
 			refs, err := s.trialDynamicEvidence(e, t)
 			if err != nil {
-				if isUnsafeHome(err) {
-					return EvidenceDetail{}, false, err
-				}
-				if firstErr == nil {
-					firstErr = err
-				}
-				continue
+				return EvidenceDetail{}, false, err
 			}
 			for _, ref := range refs {
 				if ref.ID != evidenceID {
 					continue
 				}
-				data, err := s.readEvidenceBytes(t, ref)
+				data, err := s.readEvidenceBytes(t, ref.EvidenceKind, ref.Path)
 				if err != nil {
 					return EvidenceDetail{}, false, err
 				}
 				return s.buildEvidenceDetail(e, t, ref, data), true, nil
 			}
 		}
-	}
-	if firstErr != nil {
-		return EvidenceDetail{}, false, firstErr
 	}
 	return EvidenceDetail{}, false, nil
 }
@@ -452,8 +435,8 @@ func (s *SavedBatch) appendDynamicEvidence(attemptDir *home.Folder, e Evaluation
 	return refs, nil
 }
 
-func (s *SavedBatch) readEvidenceBytes(t Trial, ref EvidenceRef) ([]byte, error) {
-	switch ref.EvidenceKind {
+func (s *SavedBatch) readEvidenceBytes(t Trial, kind, file string) ([]byte, error) {
+	switch kind {
 	case "prompt":
 		return []byte(t.Asked), nil
 	case "answer":
@@ -472,7 +455,7 @@ func (s *SavedBatch) readEvidenceBytes(t Trial, ref EvidenceRef) ([]byte, error)
 			return nil, err
 		}
 		defer func() { _ = sub.Close() }()
-		return sub.ReadFile("setup-output")
+		return readEvidenceFile(sub, file)
 	}
 	if t.Attempt == nil {
 		return nil, os.ErrNotExist
@@ -483,22 +466,10 @@ func (s *SavedBatch) readEvidenceBytes(t Trial, ref EvidenceRef) ([]byte, error)
 	}
 	defer func() { _ = attemptDir.Close() }()
 
-	switch ref.EvidenceKind {
-	case "request":
-		return attemptDir.ReadFile("request.json")
-	case "events":
-		return attemptDir.ReadFile("events.jsonl")
-	case "harness-output":
-		return attemptDir.ReadFile("harness-output")
-	case "adapter-stderr":
-		return attemptDir.ReadFile("adapter-stderr")
-	case "telemetry":
-		return attemptDir.ReadFile(ref.Path)
-	case "changed-file":
-		return readChangedFile(attemptDir, ref.Path)
-	default:
-		return nil, fmt.Errorf("unknown evidence kind %q", ref.EvidenceKind)
+	if kind == "changed-file" {
+		return readChangedFile(attemptDir, file)
 	}
+	return readEvidenceFile(attemptDir, file)
 }
 
 func (s *SavedBatch) openAttemptDir(attempt int) (*home.Folder, error) {
@@ -510,7 +481,7 @@ func (s *SavedBatch) openAttemptDir(attempt int) (*home.Folder, error) {
 	return attempts.Sub(strconv.Itoa(attempt), home.OpenExisting)
 }
 
-func (s *SavedBatch) statSetupOutput(setup int) (int, bool, error) {
+func (s *SavedBatch) statSetupOutput(setup int, file string) (int, bool, error) {
 	setups, err := s.folder.Sub("setups", home.OpenExisting)
 	if errors.Is(err, os.ErrNotExist) {
 		return 0, false, nil
@@ -527,26 +498,56 @@ func (s *SavedBatch) statSetupOutput(setup int) (int, bool, error) {
 		return 0, false, err
 	}
 	defer func() { _ = sub.Close() }()
-	return statRegularIn(sub, "setup-output")
+	return statRegularIn(sub, file)
+}
+
+var errNotRegular = errors.New("isn't a regular file")
+
+func openEvidenceFile(dir *home.Folder, name string) (*os.File, int64, error) {
+	f, err := dir.OpenFile(name)
+	if err != nil {
+		return nil, 0, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, 0, err
+	}
+	if !info.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, 0, fmt.Errorf("%s %w", f.Name(), errNotRegular)
+	}
+	return f, info.Size(), nil
+}
+
+func readEvidenceFile(dir *home.Folder, name string) ([]byte, error) {
+	f, size, err := openEvidenceFile(dir, name)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	if size > maxEvidenceBytes {
+		return nil, fmt.Errorf("%s is larger than %d bytes", name, maxEvidenceBytes)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxEvidenceBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxEvidenceBytes {
+		return nil, fmt.Errorf("%s is larger than %d bytes", name, maxEvidenceBytes)
+	}
+	return data, nil
 }
 
 func statRegularIn(dir *home.Folder, name string) (int, bool, error) {
-	f, err := dir.OpenFile(name)
+	f, size, err := openEvidenceFile(dir, name)
 	if errors.Is(err, os.ErrNotExist) {
 		return 0, false, nil
 	}
 	if err != nil {
 		return 0, false, err
 	}
-	defer func() { _ = f.Close() }()
-	info, err := f.Stat()
-	if err != nil {
-		return 0, false, err
-	}
-	if !info.Mode().IsRegular() {
-		return 0, false, fmt.Errorf("%s isn't a regular file", f.Name())
-	}
-	return int(info.Size()), true, nil
+	return int(size), true, f.Close()
 }
 
 type changedFileStat struct {
@@ -590,8 +591,7 @@ func walkChangedFiles(dir *home.Folder, prefix string, out *[]changedFileStat) e
 			}
 			continue
 		}
-		var unsafe *home.UnsafeError
-		if errors.As(err, &unsafe) {
+		if !errors.Is(err, syscall.ENOTDIR) {
 			return err
 		}
 		size, ok, fileErr := statRegularIn(dir, name)
@@ -620,10 +620,10 @@ func readChangedFile(attemptDir *home.Folder, rel string) ([]byte, error) {
 		_ = dir.Close()
 		dir = next
 	}
-	return dir.ReadFile(parts[len(parts)-1])
+	return readEvidenceFile(dir, parts[len(parts)-1])
 }
 
-func readGrades(folder *home.Folder) ([]GradeRecord, []byte, string, error) {
+func readGrades(folder *home.Folder, result Result) ([]GradeRecord, []byte, string, error) {
 	data, err := folder.ReadFile("grades.jsonl")
 	if errors.Is(err, os.ErrNotExist) {
 		return []GradeRecord{}, nil, "", nil
@@ -633,6 +633,19 @@ func readGrades(folder *home.Folder) ([]GradeRecord, []byte, string, error) {
 	}
 	if len(data) == 0 {
 		return []GradeRecord{}, data, "", nil
+	}
+	type gradeKey struct {
+		target, caseRef string
+		trial           int
+		check           string
+	}
+	attempts := make(map[gradeKey]*int)
+	for _, e := range result.Evaluations {
+		for _, t := range e.Trials {
+			for _, f := range t.Findings {
+				attempts[gradeKey{e.Target, t.Case, t.Trial, f.Check}] = t.Attempt
+			}
+		}
 	}
 	endsWithNewline := data[len(data)-1] == '\n'
 	rawLines := bytes.Split(data, []byte("\n"))
@@ -645,20 +658,20 @@ func readGrades(folder *home.Folder) ([]GradeRecord, []byte, string, error) {
 		if len(bytes.TrimSpace(line)) == 0 {
 			continue
 		}
+		if i == len(rawLines)-1 && !endsWithNewline && strictjson.IsTruncatedObject(line) {
+			warning = "ignored half-written last line in grades.jsonl"
+			break
+		}
 		var rec GradeRecord
 		if err := strictjson.DecodeRecord(line, &rec); err != nil {
-			if i == len(rawLines)-1 && !endsWithNewline {
-				warning = "ignored half-written last line in grades.jsonl"
-				break
-			}
 			return nil, nil, "", fmt.Errorf("grades.jsonl line %d: %w", i+1, err)
 		}
 		if err := validateGradeRecord(rec); err != nil {
-			if i == len(rawLines)-1 && !endsWithNewline {
-				warning = "ignored half-written last line in grades.jsonl"
-				break
-			}
 			return nil, nil, "", fmt.Errorf("grades.jsonl line %d: %w", i+1, err)
+		}
+		attempt, ok := attempts[gradeKey{rec.Target, rec.Case, rec.Trial, rec.Check}]
+		if !ok || !equalPtr(rec.Attempt, attempt) {
+			return nil, nil, "", fmt.Errorf("grades.jsonl line %d: no matching finding and attempt for target %q, case %q, trial %d, check %q", i+1, rec.Target, rec.Case, rec.Trial, rec.Check)
 		}
 		records = append(records, rec)
 	}

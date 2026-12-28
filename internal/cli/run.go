@@ -722,7 +722,7 @@ func runCommand(c commandContext) int {
 	if err != nil {
 		return c.fail(batchError(err))
 	}
-	if code := c.out.success(c.action, result, formatResult(result)); code != exitOK {
+	if code := c.out.success(c.action, result, formatResultWithTrials(result, result.Evaluations, false)); code != exitOK {
 		return code
 	}
 	return result.ExitCode
@@ -1045,15 +1045,14 @@ func formatPreviewCompat(c compat.PreviewStatus) string {
 	}
 }
 
-func formatResult(r batch.Result) string {
-	return formatResultWithTrials(r, r.Evaluations)
-}
-
-func formatResultWithTrials(r batch.Result, shownEvals []batch.Evaluation) string {
+func formatResultWithTrials(r batch.Result, shownEvals []batch.Evaluation, showIDs bool) string {
 	var b strings.Builder
 	for _, e := range shownEvals {
+		if showIDs {
+			fmt.Fprintf(&b, "Evaluation %s (%s)\n", e.ID, terminalText(e.Target))
+		}
 		for _, t := range e.Trials {
-			formatTrialDetails(&b, e.Target, e.Model, t, false)
+			formatTrialDetails(&b, e.Target, e.Model, t, showIDs)
 		}
 	}
 	if len(r.Evaluations) > 1 {

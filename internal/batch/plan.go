@@ -167,10 +167,17 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 	targetAgents := make([]map[string]bool, len(saved.Targets))
 	targetNames := make([]string, 0, len(saved.Targets))
 	agentAliases := make(map[string]map[string][]string, len(saved.Targets))
+	foldedTargets := make(map[string]bool, len(saved.Targets))
 	for i, target := range saved.Targets {
-		if target.Name != "" {
-			targetNames = append(targetNames, target.Name)
+		if !plan.ValidName(target.Name) {
+			return nil, fmt.Errorf("saved plan has invalid target name %q", target.Name)
 		}
+		folded := strings.ToLower(target.Name)
+		if foldedTargets[folded] {
+			return nil, fmt.Errorf("saved plan has duplicate target %q", target.Name)
+		}
+		foldedTargets[folded] = true
+		targetNames = append(targetNames, target.Name)
 		if target.TurnLimit != nil && *target.TurnLimit != "use-time-limit" {
 			return nil, fmt.Errorf("saved plan target %q has invalid turnLimit", target.Name)
 		}

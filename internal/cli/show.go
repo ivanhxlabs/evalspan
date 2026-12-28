@@ -167,9 +167,6 @@ func matchesAgentFilter(wanted []string, target string, fn batch.Finding, aliase
 		if mr.Actor != nil && slices.Contains(canonical, *mr.Actor) {
 			return true
 		}
-		if mr.Agent != nil && slices.Contains(canonical, *mr.Agent) {
-			return true
-		}
 	}
 	return false
 }
@@ -397,36 +394,58 @@ func collectScopedFindings(saved *batch.SavedBatch, parsed batch.ParsedID) ([]sc
 	return all, foundScope
 }
 
+func evidenceSnapshot(base string, inventory ...[]batch.EvidenceRef) string {
+	sum := sha256.New()
+	_, _ = sum.Write([]byte(base))
+	for _, refs := range inventory {
+		for _, ref := range refs {
+			_, _ = fmt.Fprintf(sum, "%s:%d;", ref.ID, ref.Size)
+		}
+	}
+	return hex.EncodeToString(sum.Sum(nil))
+}
+
 func showFindings(c commandContext, saved *batch.SavedBatch, parsed batch.ParsedID, filters showFilters) int {
 	scoped, found := collectScopedFindings(saved, parsed)
 	if !found {
 		return c.fail(notFoundID(parsed.Raw))
 	}
 	var matched []scopedFinding
+	trialEvCache := map[string][]batch.EvidenceRef{}
+	var inventory [][]batch.EvidenceRef
 	for _, sf := range scoped {
-		if filters.matches(saved, sf.eval, sf.trial, sf.finding) {
-			matched = append(matched, sf)
+		if !filters.matches(saved, sf.eval, sf.trial, sf.finding) {
+			continue
 		}
+		matched = append(matched, sf)
+		if _, cached := trialEvCache[sf.trial.ID]; cached {
+			continue
+		}
+		refs, err := saved.TrialEvidence(sf.eval, sf.trial)
+		if err != nil {
+			return c.fail(showReadError(err, "can't read evidence for trial %s: %v", sf.trial.ID, err))
+		}
+		trialEvCache[sf.trial.ID] = refs
+		inventory = append(inventory, refs)
 	}
+	snapshot := evidenceSnapshot(saved.Snapshot, inventory...)
 	fHash := filters.hash()
-	view, offset, limit, pageErr := resolvePage("show", parsed.Raw, "findings", fHash, saved.Snapshot, len(matched), c.limit, c.cursor)
+	view, offset, limit, pageErr := resolvePage("show", parsed.Raw, "findings", fHash, snapshot, len(matched), c.limit, c.cursor)
 	if pageErr != nil {
 		return c.fail(pageErr)
 	}
 	end := min(offset+limit, len(matched))
 	pageSlice := matched[offset:end]
 
-	trialEvCache := map[string][]batch.EvidenceRef{}
 	items := make([]findingItem, 0, len(pageSlice))
 	for _, sf := range pageSlice {
-		trialEv, cached := trialEvCache[sf.trial.ID]
-		if !cached {
-			var err error
-			trialEv, err = saved.TrialEvidence(sf.eval, sf.trial)
-			if err != nil {
-				return c.fail(showReadError(err, "can't read evidence for trial %s: %v", sf.trial.ID, err))
+		trialEv := trialEvCache[sf.trial.ID]
+		seen := sf.finding.Seen
+		if sf.finding.Type == "regex" {
+			seen = "open the finding for the recorded observation"
+			if sf.finding.Matches != nil {
+				seen = fmt.Sprintf("matches: %d", *sf.finding.Matches)
 			}
-			trialEvCache[sf.trial.ID] = trialEv
 		}
 		items = append(items, findingItem{
 			findingMeta: buildFindingMeta(saved, sf.eval, sf.trial, sf.finding, trialEv),
@@ -439,14 +458,14 @@ func showFindings(c commandContext, saved *batch.SavedBatch, parsed batch.Parsed
 			Activation:  sf.finding.Activation,
 			Reads:       sf.finding.Reads,
 			Expected:    sf.finding.Expected,
-			Seen:        sf.finding.Seen,
+			Seen:        seen,
 			Outcome:     sf.finding.Outcome,
 			Reason:      sf.finding.Reason,
 			Matches:     sf.finding.Matches,
 			Requests:    sf.finding.Requests,
 		})
 	}
-	page, err := buildPageInfo("show", parsed.Raw, view, fHash, saved.Snapshot, offset, limit, len(items), len(matched))
+	page, err := buildPageInfo("show", parsed.Raw, view, fHash, snapshot, offset, limit, len(items), len(matched))
 	if err != nil {
 		return c.fail(err)
 	}
@@ -545,7 +564,8 @@ func showTrial(c commandContext, saved *batch.SavedBatch, id string) int {
 				return c.fail(showReadError(err, "can't read evidence for trial %s: %v", id, err))
 			}
 			total := len(t.Findings)
-			view, offset, limit, pageErr := resolvePage("show", id, "trial", "", saved.Snapshot, total, c.limit, c.cursor)
+			snapshot := evidenceSnapshot(saved.Snapshot, evidence)
+			view, offset, limit, pageErr := resolvePage("show", id, "trial", "", snapshot, total, c.limit, c.cursor)
 			if pageErr != nil {
 				return c.fail(pageErr)
 			}
@@ -563,7 +583,7 @@ func showTrial(c commandContext, saved *batch.SavedBatch, id string) int {
 				Trial:        sliced,
 				Evidence:     evidence,
 			}
-			page, pErr := buildPageInfo("show", id, view, "", saved.Snapshot, offset, limit, len(sliced.Findings), total)
+			page, pErr := buildPageInfo("show", id, view, "", snapshot, offset, limit, len(sliced.Findings), total)
 			if pErr != nil {
 				return c.fail(pErr)
 			}
@@ -596,7 +616,7 @@ func showFinding(c commandContext, saved *batch.SavedBatch, id string) int {
 					Kind:        "finding",
 					findingMeta: buildFindingMeta(saved, e, t, f, trialEv),
 					Finding:     f,
-					Grades:      saved.GradesFor(e.Target, t.Case, t.Trial, f.Check),
+					Grades:      saved.GradesFor(e.Target, t, f.Check),
 				}
 				warnings := showWarnings(saved)
 				var text string
@@ -707,7 +727,7 @@ func formatWarnings(b *strings.Builder, warnings []string) {
 
 func formatShowBatch(full, paged batch.Result, page *PageInfo, warnings []string) string {
 	var b strings.Builder
-	b.WriteString(formatResultWithTrials(full, paged.Evaluations))
+	b.WriteString(formatResultWithTrials(full, paged.Evaluations, true))
 	formatPageFooter(&b, page)
 	formatWarnings(&b, warnings)
 	return b.String()

@@ -1756,6 +1756,11 @@ func TestPerSuiteIncompleteUnstartedSuiteAndPre276Compatibility(t *testing.T) {
 	}
 
 	writeDoc(makeUnstartedBeta)
+	orphan, out := s.runJSON("show", r.Batch)
+	expectError(t, orphan, out, 6, "batch_unreadable")
+	if err := os.Remove(filepath.Join(r.Folder, "grades.jsonl")); err != nil {
+		t.Fatal(err)
+	}
 	checkUnstartedBeta(t, "current-276 unstarted beta")
 	if plain := s.run("show", r.Batch); plain.exit != 0 || !strings.Contains(plain.stdout, "  Suite beta\n    trials: 2 planned, 0 completed, 0 incomplete, 0 set aside, 2 missing") {
 		t.Errorf("plain show unstarted beta:\n%s", plain.stdout)
@@ -1872,6 +1877,9 @@ func TestPerSuiteIncompleteUnstartedSuiteAndPre276Compatibility(t *testing.T) {
 	}
 	srSingle := decodeSummary(t, singleRun.stdout)
 	writeSingle := savedResultWriter(t, srSingle.Folder)
+	if err := os.Remove(filepath.Join(srSingle.Folder, "grades.jsonl")); err != nil {
+		t.Fatal(err)
+	}
 	singlePlanFile := filepath.Join(srSingle.Folder, "plan.json")
 
 	for _, removePlan := range []bool{false, true} {
@@ -2224,6 +2232,9 @@ func TestShowLegacyPlanCompatibilityAndPlanMismatchTampering(t *testing.T) {
 	}
 
 	writeResult(makeIncompleteLegacy)
+	if err := os.Remove(filepath.Join(r.Folder, "grades.jsonl")); err != nil {
+		t.Fatal(err)
+	}
 	stripToPre131Plan := func(doc map[string]any) {
 		delete(doc, "privateFiles")
 		target := doc["targets"].([]any)[0].(map[string]any)
@@ -2355,6 +2366,9 @@ func TestShowLegacyPlanCompatibilityAndPlanMismatchTampering(t *testing.T) {
 		beta["authorizationFailed"] = false
 	}
 	writeResult2(dropBeta2Honest)
+	if err := os.Remove(filepath.Join(r2.Folder, "grades.jsonl")); err != nil {
+		t.Fatal(err)
+	}
 	if env, shown := s2.runJSON("show", r2.Batch); shown.exit != 0 || !env.OK {
 		t.Fatalf("honest incomplete control rejected: %s", shown.stdout)
 	}

@@ -37,7 +37,7 @@ const maxAdapterStderr = 1 << 20
 
 const maxEvents = 256 << 20
 
-const maxTraceBytes = 64 << 20
+const maxEvidenceBytes = 64 << 20
 
 const maxExtraFileBytes = codexcli.MaxExtraFileBytes
 
@@ -593,17 +593,9 @@ func needsTrace(checks []check.Check) bool {
 }
 
 func readTrace(attempt *home.Folder) (*string, error) {
-	f, err := attempt.OpenFile("harness-output")
+	data, err := readEvidenceFile(attempt, "harness-output")
 	if err != nil {
 		return nil, fmt.Errorf("saved harness output couldn't be read: %w", err)
-	}
-	defer func() { _ = f.Close() }()
-	data, err := io.ReadAll(io.LimitReader(f, maxTraceBytes+1))
-	if err != nil {
-		return nil, fmt.Errorf("saved harness output couldn't be read: %w", err)
-	}
-	if len(data) > maxTraceBytes {
-		return nil, fmt.Errorf("saved harness output is larger than %d bytes", maxTraceBytes)
 	}
 	s := string(data)
 	return &s, nil
