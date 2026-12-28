@@ -101,7 +101,7 @@ func (f showFilters) validate() *Error {
 }
 
 func (f showFilters) matches(saved *batch.SavedBatch, e batch.Evaluation, t batch.Trial, fn batch.Finding) bool {
-	if len(f.Changes) > 0 {
+	if len(f.Changes) > 0 && !saved.MatchesChange(e.ID, t.Case, fn.Check, f.Changes) {
 		return false
 	}
 	if len(f.Cases) > 0 && !slices.Contains(f.Cases, t.Case) {
@@ -736,11 +736,7 @@ func formatShowBatch(full, paged batch.Result, page *PageInfo, warnings []string
 func formatFindingsView(fv findingsView, page *PageInfo, warnings []string) string {
 	var b strings.Builder
 	if len(fv.Findings) == 0 {
-		if fv.Filters != nil && len(fv.Filters.Changes) > 0 {
-			b.WriteString("No matching findings (comparisons aren't built yet, so --change matches nothing).\n")
-		} else {
-			b.WriteString("No matching findings.\n")
-		}
+		b.WriteString("No matching findings.\n")
 		formatWarnings(&b, warnings)
 		return b.String()
 	}

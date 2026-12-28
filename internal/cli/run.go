@@ -27,13 +27,14 @@ import (
 )
 
 type previewData struct {
-	Plan     string           `json:"plan"`
-	Cases    []previewCase    `json:"cases"`
-	Targets  []previewTarget  `json:"targets"`
-	Pairings []previewPairing `json:"pairings"`
-	Launches previewLaunches  `json:"launches"`
-	Denied   []string         `json:"denied"`
-	Blockers []previewBlocker `json:"blockers,omitempty"`
+	Plan        string            `json:"plan"`
+	Cases       []previewCase     `json:"cases"`
+	Targets     []previewTarget   `json:"targets"`
+	Pairings    []previewPairing  `json:"pairings"`
+	Comparisons []plan.Comparison `json:"comparisons,omitempty"`
+	Launches    previewLaunches   `json:"launches"`
+	Denied      []string          `json:"denied"`
+	Blockers    []previewBlocker  `json:"blockers,omitempty"`
 }
 
 const maxPreviewPairings = 100_000
@@ -519,6 +520,7 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 			preview.Pairings = append(preview.Pairings, pair)
 		}
 	}
+	preview.Comparisons = slices.Clone(p.Comparisons)
 	preview.Launches.Total = preview.Launches.Trials
 	prep.preview = preview
 	return prep, nil
@@ -963,6 +965,12 @@ func formatPreview(p previewData) string {
 			}
 		}
 	}
+	if len(p.Comparisons) > 0 {
+		b.WriteString("\nComparisons:\n")
+		for _, cmp := range p.Comparisons {
+			fmt.Fprintf(&b, "  %s -> %s (%s)\n", terminalText(cmp.Baseline), terminalText(cmp.Candidate), terminalText(cmp.Change))
+		}
+	}
 	if len(p.Blockers) > 0 {
 		b.WriteString("\nBlockers:\n")
 		for _, blk := range p.Blockers {
@@ -1071,6 +1079,17 @@ func formatResultWithTrials(r batch.Result, shownEvals []batch.Evaluation, showI
 	}
 	if len(r.Evaluations) == 1 {
 		writeSuiteSummaries(&b, r.Evaluations[0].Suites)
+	}
+	if len(r.Comparisons) > 0 {
+		b.WriteString("\nComparisons:\n")
+		for _, cmp := range r.Comparisons {
+			fmt.Fprintf(&b, "  %s -> %s (%s): %d regression(s), %d gain(s), %d excluded pair(s)\n",
+				terminalText(cmp.Baseline.Target), terminalText(cmp.Candidate.Target), terminalText(cmp.Change),
+				cmp.Counts.Regressions, cmp.Counts.Gains, cmp.Counts.ExcludedPairs)
+			fmt.Fprintf(&b, "    baseline: %s\n", cmp.Baseline.EvaluationID)
+			fmt.Fprintf(&b, "    candidate: %s\n", cmp.Candidate.EvaluationID)
+			fmt.Fprintf(&b, "    compare: %s\n", terminalText(cmp.CompareCommand))
+		}
 	}
 	fmt.Fprintf(&b, "  open it again with: evalspan show %s\n", r.Batch)
 	return b.String()

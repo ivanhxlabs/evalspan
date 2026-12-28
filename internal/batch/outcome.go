@@ -17,18 +17,19 @@ import (
 )
 
 type Result struct {
-	Batch               string             `json:"batch"`
-	Folder              string             `json:"folder"`
-	Format              int                `json:"format"`
-	Status              string             `json:"status"`
-	Outcome             string             `json:"outcome"`
-	ExitCode            int                `json:"exitCode"`
-	Counts              Counts             `json:"counts"`
-	Categories          *CategorySummaries `json:"categories" group:"summary" nullable:"no"`
-	AuthorizationFailed *bool              `json:"authorizationFailed" group:"summary" nullable:"no"`
-	Activation          *ActivationSummary `json:"activation" group:"summary"`
-	ActivationUnknown   string             `json:"activationUnknown,omitempty"`
-	Evaluations         []Evaluation       `json:"evaluations"`
+	Batch               string              `json:"batch"`
+	Folder              string              `json:"folder"`
+	Format              int                 `json:"format"`
+	Status              string              `json:"status"`
+	Outcome             string              `json:"outcome"`
+	ExitCode            int                 `json:"exitCode"`
+	Counts              Counts              `json:"counts"`
+	Categories          *CategorySummaries  `json:"categories" group:"summary" nullable:"no"`
+	AuthorizationFailed *bool               `json:"authorizationFailed" group:"summary" nullable:"no"`
+	Activation          *ActivationSummary  `json:"activation" group:"summary"`
+	ActivationUnknown   string              `json:"activationUnknown,omitempty"`
+	Evaluations         []Evaluation        `json:"evaluations"`
+	Comparisons         []ComparisonSummary `json:"comparisons,omitempty" added:"162"`
 }
 
 type Counts struct {

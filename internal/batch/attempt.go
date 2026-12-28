@@ -333,6 +333,16 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 				}
 				t.DeniedReads = details.DeniedReads
 			}
+		} else if summary.Settings.Details != nil {
+			var extra map[string]json.RawMessage
+			if err := strictjson.DecodeOpen(summary.Settings.Details, &extra); err == nil {
+				if rawDenied, ok := extra["deniedReads"]; ok && len(bytes.TrimSpace(rawDenied)) > 0 && !bytes.Equal(bytes.TrimSpace(rawDenied), []byte("null")) {
+					var denied []string
+					if err := strictjson.Decode(rawDenied, &denied); err == nil {
+						t.DeniedReads = &denied
+					}
+				}
+			}
 		}
 	}
 	reportedUsage := usage.FromStream(usage.Stream{Total: summary.Usage, ReadErr: readErr, Ended: summary.Ended, Captured: summary.Captured, Truncated: captured.Truncated})

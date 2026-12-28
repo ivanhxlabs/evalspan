@@ -156,6 +156,7 @@ type runResult struct {
 	Folder      string         `json:"folder"`
 	Counts      map[string]int `json:"counts"`
 	Evaluations []struct {
+		ID     string        `json:"id"`
 		Target string        `json:"target"`
 		Model  string        `json:"model"`
 		Trials []resultTrial `json:"trials"`

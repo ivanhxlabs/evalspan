@@ -19,6 +19,7 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/codexcli"
 	"github.com/ivanhxlabs/evalspan/internal/events"
 	"github.com/ivanhxlabs/evalspan/internal/home"
+	"github.com/ivanhxlabs/evalspan/internal/plan"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
 
@@ -69,6 +70,8 @@ type SavedBatch struct {
 	GradesWarning string
 	CaseTags      map[string][]string
 	AgentAliases  map[string]map[string][]string
+	Comparisons   []ComparisonReport
+	savedPlan     *savedPlan
 	folder        *home.Folder
 }
 
@@ -148,6 +151,17 @@ func Open(h *home.Folder, batchID string) (*SavedBatch, error) {
 		return nil, fmt.Errorf("the grades of batch %s can't be read: %w", batchID, err)
 	}
 
+	var comparisons []ComparisonReport
+	if len(r.Comparisons) > 0 || (parsedPlan != nil && len(parsedPlan.comparisons) > 0) {
+		if parsedPlan == nil {
+			return nil, fmt.Errorf("invalid result of batch %s: comparisons require plan.json", batchID)
+		}
+		comparisons, err = validateBatchComparisons(folder, r, parsedPlan, grades)
+		if err != nil {
+			return nil, fmt.Errorf("invalid result of batch %s: %w", batchID, err)
+		}
+	}
+
 	var caseTags map[string][]string
 	var agentAliases map[string]map[string][]string
 	if parsedPlan != nil {
@@ -185,6 +199,8 @@ func Open(h *home.Folder, batchID string) (*SavedBatch, error) {
 		GradesWarning: gradesWarning,
 		CaseTags:      caseTags,
 		AgentAliases:  agentAliases,
+		Comparisons:   comparisons,
+		savedPlan:     parsedPlan,
 		folder:        folder,
 	}, nil
 }
@@ -737,21 +753,10 @@ func ValidTrialStatuses() []string {
 	return slices.Clone(validTrialStatuses)
 }
 
-var validChangeKinds = []string{
-	"skill-revision",
-	"agent-definition",
-	"model",
-	"harness",
-	"skill-availability",
-	"all-skills-availability",
-	"context-delivery",
-	"full-configuration",
-}
-
 func ValidChange(v string) bool {
-	return slices.Contains(validChangeKinds, v)
+	return plan.ValidChange(v)
 }
 
 func ValidChanges() []string {
-	return slices.Clone(validChangeKinds)
+	return plan.ValidChanges()
 }

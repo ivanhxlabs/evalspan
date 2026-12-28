@@ -20,24 +20,29 @@ import (
 )
 
 type savedPlan struct {
-	checks       map[string]map[string]savedCheck
-	pinnedModels map[string]string
-	tags         map[string][]string
-	targets      []string
-	agentAliases map[string]map[string][]string
-	suites       []SuitePlan
-	suitePlanned map[string]int
-	totalTrials  int
-	emptySuite   string
+	checks        map[string]map[string]savedCheck
+	pinnedModels  map[string]string
+	tags          map[string][]string
+	targets       []string
+	targetsByName map[string]savedTarget
+	casesByRef    map[string]savedCase
+	caseOrder     []string
+	comparisons   []plan.Comparison
+	agentAliases  map[string]map[string][]string
+	suites        []SuitePlan
+	suitePlanned  map[string]int
+	totalTrials   int
+	emptySuite    string
 }
 
 type savedPlanFile struct {
-	Path         string        `json:"path"`
-	Trials       *int          `json:"trials,omitempty" nullable:"no"`
-	Suites       []savedSuite  `json:"suites"`
-	Targets      []savedTarget `json:"targets"`
-	Cases        []savedCase   `json:"cases"`
-	PrivateFiles []string      `json:"privateFiles" added:"125"`
+	Path         string            `json:"path"`
+	Trials       *int              `json:"trials,omitempty" nullable:"no"`
+	Suites       []savedSuite      `json:"suites"`
+	Targets      []savedTarget     `json:"targets"`
+	Cases        []savedCase       `json:"cases"`
+	Comparisons  []plan.Comparison `json:"comparisons,omitempty" added:"162"`
+	PrivateFiles []string          `json:"privateFiles" added:"125"`
 }
 
 type savedSuite struct {
@@ -47,14 +52,15 @@ type savedSuite struct {
 }
 
 type savedTarget struct {
-	Name      string                 `json:"name"`
-	Adapter   string                 `json:"adapter"`
-	Model     string                 `json:"model"`
-	Effort    string                 `json:"effort" added:"122"`
-	TurnLimit *string                `json:"turnLimit,omitempty" added:"132" nullable:"no"`
-	Skills    []savedSkill           `json:"skills,omitempty" added:"133"`
-	Agents    []savedAgent           `json:"agents,omitempty" added:"140"`
-	Sources   map[string]plan.Source `json:"sources" added:"131"`
+	Name         string                 `json:"name"`
+	Adapter      string                 `json:"adapter"`
+	Model        string                 `json:"model"`
+	Effort       string                 `json:"effort" added:"122"`
+	TurnLimit    *string                `json:"turnLimit,omitempty" added:"132" nullable:"no"`
+	Skills       []savedSkill           `json:"skills,omitempty" added:"133"`
+	Agents       []savedAgent           `json:"agents,omitempty" added:"140"`
+	ContextFiles json.RawMessage        `json:"contextFiles,omitempty" added:"243"`
+	Sources      map[string]plan.Source `json:"sources" added:"131"`
 }
 
 type savedAgent struct {
@@ -113,6 +119,7 @@ type savedCase struct {
 	AppendSystemPrompt string          `json:"appendSystemPrompt,omitempty" added:"132"`
 	AddDirs            []string        `json:"addDirs,omitempty" added:"132"`
 	HistoryFile        string          `json:"historyFile,omitempty" added:"132"`
+	History            json.RawMessage `json:"history,omitempty" added:"135"`
 	Inputs             []savedInput    `json:"inputs" added:"129"`
 	Setup              json.RawMessage `json:"setup" added:"129"`
 	EnvNames           *[]string       `json:"env" added:"122"`
@@ -166,6 +173,7 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 	}
 	targetAgents := make([]map[string]bool, len(saved.Targets))
 	targetNames := make([]string, 0, len(saved.Targets))
+	targetsByName := make(map[string]savedTarget, len(saved.Targets))
 	agentAliases := make(map[string]map[string][]string, len(saved.Targets))
 	foldedTargets := make(map[string]bool, len(saved.Targets))
 	for i, target := range saved.Targets {
@@ -178,6 +186,7 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 		}
 		foldedTargets[folded] = true
 		targetNames = append(targetNames, target.Name)
+		targetsByName[target.Name] = target
 		if target.TurnLimit != nil && *target.TurnLimit != "use-time-limit" {
 			return nil, fmt.Errorf("saved plan target %q has invalid turnLimit", target.Name)
 		}
@@ -274,6 +283,8 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 		foldedSuites[folded] = true
 	}
 	cases := make(map[string]map[string]savedCheck, len(saved.Cases))
+	casesByRef := make(map[string]savedCase, len(saved.Cases))
+	caseOrder := make([]string, 0, len(saved.Cases))
 	pinnedModels := make(map[string]string, len(saved.Cases))
 	tagsByCase := make(map[string][]string, len(saved.Cases))
 	suitePlanned := make(map[string]int, len(saved.Suites))
@@ -286,6 +297,8 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 		if cases[ref] != nil {
 			return nil, fmt.Errorf("saved plan has duplicate case %q", ref)
 		}
+		casesByRef[ref] = c
+		caseOrder = append(caseOrder, ref)
 		if err := validateSavedSetup(c.Setup); err != nil {
 			return nil, fmt.Errorf("saved plan case %q has invalid setup: %w", ref, err)
 		}
@@ -348,16 +361,41 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 	for _, alias := range slices.Sorted(maps.Keys(suitePlanned)) {
 		suites = append(suites, SuitePlan{Suite: alias, PlannedTrials: suitePlanned[alias]})
 	}
+	type compKey struct{ base, cand, change string }
+	seenComps := make(map[compKey]bool, len(saved.Comparisons))
+	for i, cmp := range saved.Comparisons {
+		if _, ok := targetsByName[cmp.Baseline]; !ok {
+			return nil, fmt.Errorf("saved plan comparison %d names unknown baseline target %q", i, cmp.Baseline)
+		}
+		if _, ok := targetsByName[cmp.Candidate]; !ok {
+			return nil, fmt.Errorf("saved plan comparison %d names unknown candidate target %q", i, cmp.Candidate)
+		}
+		if cmp.Baseline == cmp.Candidate {
+			return nil, fmt.Errorf("saved plan comparison %d uses the same target %q for baseline and candidate", i, cmp.Baseline)
+		}
+		if !plan.ValidChange(cmp.Change) {
+			return nil, fmt.Errorf("saved plan comparison %d has unknown change %q", i, cmp.Change)
+		}
+		key := compKey{cmp.Baseline, cmp.Candidate, cmp.Change}
+		if seenComps[key] {
+			return nil, fmt.Errorf("saved plan has duplicate comparison of %q and %q for %q", cmp.Baseline, cmp.Candidate, cmp.Change)
+		}
+		seenComps[key] = true
+	}
 	return &savedPlan{
-		checks:       cases,
-		pinnedModels: pinnedModels,
-		tags:         tagsByCase,
-		targets:      targetNames,
-		agentAliases: agentAliases,
-		suites:       suites,
-		suitePlanned: suitePlanned,
-		totalTrials:  totalTrials,
-		emptySuite:   emptySuite,
+		checks:        cases,
+		pinnedModels:  pinnedModels,
+		tags:          tagsByCase,
+		targets:       targetNames,
+		targetsByName: targetsByName,
+		casesByRef:    casesByRef,
+		caseOrder:     caseOrder,
+		comparisons:   slices.Clone(saved.Comparisons),
+		agentAliases:  agentAliases,
+		suites:        suites,
+		suitePlanned:  suitePlanned,
+		totalTrials:   totalTrials,
+		emptySuite:    emptySuite,
 	}, nil
 }
 

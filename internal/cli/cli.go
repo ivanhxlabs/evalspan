@@ -22,6 +22,8 @@ Read:
   show ID [--case SUITE:ID]... [--target NAME]... [--model NAME]... [--agent NAME]... [--tag TAG]...
           [--check NAME]... [--outcome OUTCOME]... [--change KIND]... [--status STATUS]...
           [--limit N] [--cursor TOKEN]  Open a batch, evaluation, trial, finding or piece of evidence
+  compare BASE CANDIDATE --change KIND [--tag TAG]...
+                                        Compare two saved evaluations for a declared change
 
 Adapters:
   adapter list                          List registered adapters and what each describes
@@ -130,6 +132,7 @@ func Main(args []string, env Env) (code int) {
 func validateCommandFlags(name string, req commandLine) *Error {
 	isRunOrPreview := name == "preview" || name == "run"
 	isShow := name == "show"
+	isCompare := name == "compare"
 	f := req.filters
 	if !isRunOrPreview && !isShow {
 		if len(f.cases) > 0 {
@@ -141,12 +144,15 @@ func validateCommandFlags(name string, req commandLine) *Error {
 		if len(f.agents) > 0 {
 			return usageError("invalid_flag", "--agent is only supported by preview, run and show")
 		}
-		if len(f.tags) > 0 {
-			return usageError("invalid_flag", "--tag is only supported by preview, run and show")
-		}
+	}
+	if !isRunOrPreview && !isShow && !isCompare && len(f.tags) > 0 {
+		return usageError("invalid_flag", "--tag is only supported by preview, run, show and compare")
 	}
 	if !isRunOrPreview && len(f.skills) > 0 {
 		return usageError("invalid_flag", "--skill is only supported by preview and run")
+	}
+	if !isShow && !isCompare && len(f.changes) > 0 {
+		return usageError("invalid_flag", "--change is only supported by show and compare")
 	}
 	if !isShow {
 		if len(f.models) > 0 {
@@ -157,9 +163,6 @@ func validateCommandFlags(name string, req commandLine) *Error {
 		}
 		if len(f.outcomes) > 0 {
 			return usageError("invalid_flag", "--outcome is only supported by show")
-		}
-		if len(f.changes) > 0 {
-			return usageError("invalid_flag", "--change is only supported by show")
 		}
 		if len(f.statuses) > 0 {
 			return usageError("invalid_flag", "--status is only supported by show")
@@ -179,6 +182,7 @@ var commands = map[string]func(commandContext) int{
 	"run":     runCommand,
 	"history": historyCommand,
 	"show":    showCommand,
+	"compare": compareCommand,
 }
 
 func usageError(code, format string, args ...any) *Error {

@@ -1,0 +1,1861 @@
+package batch
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"maps"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/ivanhxlabs/evalspan/internal/adapter"
+	"github.com/ivanhxlabs/evalspan/internal/check"
+	"github.com/ivanhxlabs/evalspan/internal/events"
+	"github.com/ivanhxlabs/evalspan/internal/home"
+	"github.com/ivanhxlabs/evalspan/internal/plan"
+	"github.com/ivanhxlabs/evalspan/internal/strictjson"
+)
+
+var ErrEvaluationNotFound = errors.New("evaluation not found")
+
+type EvaluationNotFoundError struct {
+	ID string
+}
+
+func (e *EvaluationNotFoundError) Error() string {
+	return fmt.Sprintf("evaluation %s not found", e.ID)
+}
+
+func (e *EvaluationNotFoundError) Is(target error) bool {
+	return target == ErrEvaluationNotFound
+}
+
+type CompareOptions struct {
+	Change string
+	Tags   []string
+}
+
+type ComparisonSide struct {
+	Batch        string `json:"batch"`
+	EvaluationID string `json:"evaluationId"`
+	Target       string `json:"target"`
+	Adapter      string `json:"adapter"`
+	Model        string `json:"model"`
+}
+
+type ComparisonCounts struct {
+	Cases          int `json:"cases"`
+	ComparedCases  int `json:"comparedCases"`
+	ComparedChecks int `json:"comparedChecks"`
+	Regressions    int `json:"regressions"`
+	Gains          int `json:"gains"`
+	Unchanged      int `json:"unchanged"`
+	Inconclusive   int `json:"inconclusive"`
+	ExcludedPairs  int `json:"excludedPairs"`
+}
+
+type ComparisonFact struct {
+	Field     string `json:"field"`
+	Summary   string `json:"summary"`
+	Baseline  any    `json:"baseline,omitempty"`
+	Candidate any    `json:"candidate,omitempty"`
+	Case      string `json:"case,omitempty"`
+}
+
+type CheckOutcomeSummary struct {
+	Trials       int      `json:"trials"`
+	Passed       int      `json:"passed"`
+	Failed       int      `json:"failed"`
+	Inconclusive int      `json:"inconclusive"`
+	GraderErrors int      `json:"graderErrors"`
+	Ungraded     int      `json:"ungraded"`
+	SetAside     int      `json:"setAside,omitempty"`
+	FindingIDs   []string `json:"findingIds"`
+}
+
+type ComparedCheck struct {
+	Check     string              `json:"check"`
+	Type      string              `json:"type"`
+	Category  string              `json:"category"`
+	Actor     string              `json:"actor,omitempty"`
+	Status    string              `json:"status"`
+	Summary   string              `json:"summary"`
+	Baseline  CheckOutcomeSummary `json:"baseline"`
+	Candidate CheckOutcomeSummary `json:"candidate"`
+}
+
+type CheckDifference struct {
+	Case              string              `json:"case"`
+	CaseName          string              `json:"caseName,omitempty"`
+	Check             string              `json:"check"`
+	Type              string              `json:"type"`
+	Category          string              `json:"category"`
+	Actor             string              `json:"actor,omitempty"`
+	Status            string              `json:"status"`
+	Summary           string              `json:"summary"`
+	BaselineTrialIDs  []string            `json:"baselineTrialIds"`
+	CandidateTrialIDs []string            `json:"candidateTrialIds"`
+	Baseline          CheckOutcomeSummary `json:"baseline"`
+	Candidate         CheckOutcomeSummary `json:"candidate"`
+}
+
+type ExcludedPair struct {
+	Case              string   `json:"case"`
+	Check             string   `json:"check,omitempty"`
+	BaselineTrialIDs  []string `json:"baselineTrialIds,omitempty"`
+	CandidateTrialIDs []string `json:"candidateTrialIds,omitempty"`
+	Reasons           []string `json:"reasons"`
+}
+
+type ComparedCase struct {
+	Case              string          `json:"case"`
+	CaseName          string          `json:"caseName,omitempty"`
+	Tags              []string        `json:"tags,omitempty"`
+	Status            string          `json:"status"`
+	BaselineTrialIDs  []string        `json:"baselineTrialIds"`
+	CandidateTrialIDs []string        `json:"candidateTrialIds"`
+	Checks            []ComparedCheck `json:"checks"`
+	ExcludedChecks    []ExcludedPair  `json:"excludedChecks,omitempty"`
+	Disclosures       []string        `json:"disclosures,omitempty"`
+}
+
+type ComparisonReport struct {
+	Change         string            `json:"change"`
+	Tags           []string          `json:"tags,omitempty"`
+	Baseline       ComparisonSide    `json:"baseline"`
+	Candidate      ComparisonSide    `json:"candidate"`
+	CompareCommand string            `json:"compareCommand"`
+	Counts         ComparisonCounts  `json:"counts"`
+	Changed        []ComparisonFact  `json:"changed"`
+	Fixed          []ComparisonFact  `json:"fixed"`
+	Unverifiable   []string          `json:"unverifiable"`
+	Disclosures    []string          `json:"disclosures,omitempty"`
+	Cases          []ComparedCase    `json:"cases"`
+	Regressions    []CheckDifference `json:"regressions"`
+	Gains          []CheckDifference `json:"gains"`
+	Excluded       []ExcludedPair    `json:"excluded"`
+}
+
+type ComparisonSummary struct {
+	Change         string           `json:"change"`
+	Baseline       ComparisonSide   `json:"baseline"`
+	Candidate      ComparisonSide   `json:"candidate"`
+	CompareCommand string           `json:"compareCommand"`
+	Counts         ComparisonCounts `json:"counts"`
+}
+
+func (r ComparisonReport) Summary() ComparisonSummary {
+	return ComparisonSummary{
+		Change:         r.Change,
+		Baseline:       r.Baseline,
+		Candidate:      r.Candidate,
+		CompareCommand: r.CompareCommand,
+		Counts:         r.Counts,
+	}
+}
+
+type compareSource struct {
+	batchID string
+	folder  *home.Folder
+	eval    Evaluation
+	plan    *savedPlan
+	grades  []GradeRecord
+}
+
+func Compare(base *SavedBatch, baseEvalID string, cand *SavedBatch, candEvalID string, opts CompareOptions) (ComparisonReport, error) {
+	if !plan.ValidChange(opts.Change) {
+		return ComparisonReport{}, fmt.Errorf("unknown change %q", opts.Change)
+	}
+	baseEval, ok := findEvaluationByID(base.Result.Evaluations, baseEvalID)
+	if !ok {
+		return ComparisonReport{}, &EvaluationNotFoundError{ID: baseEvalID}
+	}
+	candEval, ok := findEvaluationByID(cand.Result.Evaluations, candEvalID)
+	if !ok {
+		return ComparisonReport{}, &EvaluationNotFoundError{ID: candEvalID}
+	}
+	return compareSources(
+		compareSource{batchID: base.Result.Batch, folder: base.folder, eval: baseEval, plan: base.savedPlan, grades: base.Grades},
+		compareSource{batchID: cand.Result.Batch, folder: cand.folder, eval: candEval, plan: cand.savedPlan, grades: cand.Grades},
+		opts,
+	)
+}
+
+func compareWithinBatch(folder *home.Folder, r Result, sp *savedPlan, grades []GradeRecord, spec plan.Comparison) (ComparisonReport, error) {
+	baseEval, ok := findEvaluationByTarget(r.Evaluations, spec.Baseline)
+	if !ok {
+		return ComparisonReport{}, fmt.Errorf("%w: target %q", ErrEvaluationNotFound, spec.Baseline)
+	}
+	candEval, ok := findEvaluationByTarget(r.Evaluations, spec.Candidate)
+	if !ok {
+		return ComparisonReport{}, fmt.Errorf("%w: target %q", ErrEvaluationNotFound, spec.Candidate)
+	}
+	return compareSources(
+		compareSource{batchID: r.Batch, folder: folder, eval: baseEval, plan: sp, grades: grades},
+		compareSource{batchID: r.Batch, folder: folder, eval: candEval, plan: sp, grades: grades},
+		CompareOptions{Change: spec.Change},
+	)
+}
+
+func findEvaluationByID(evals []Evaluation, id string) (Evaluation, bool) {
+	for _, e := range evals {
+		if e.ID == id {
+			return e, true
+		}
+	}
+	return Evaluation{}, false
+}
+
+func findEvaluationByTarget(evals []Evaluation, target string) (Evaluation, bool) {
+	for _, e := range evals {
+		if e.Target == target {
+			return e, true
+		}
+	}
+	return Evaluation{}, false
+}
+
+type trialObservation struct {
+	eventsRead     bool
+	adapter        adapter.Version
+	harness        adapter.Version
+	tools          *[]string
+	skills         *[]string
+	permissionMode *string
+	deniedReads    *[]string
+	contextFiles   string
+	contextRaw     any
+	history        string
+	historyRaw     any
+}
+
+type sideCaseData struct {
+	trials    []Trial
+	countable []Trial
+	obs       []trialObservation
+	setAside  int
+	target    *savedTarget
+	savedCase *savedCase
+	tags      []string
+	caseName  string
+	trialIDs  []string
+	hasPlan   bool
+}
+
+func observeTrial(folder *home.Folder, t Trial) (trialObservation, error) {
+	obs := trialObservation{
+		deniedReads: t.DeniedReads,
+	}
+	if folder == nil || t.Attempt == nil || t.AdapterFailed || t.Status == SetupError {
+		return obs, nil
+	}
+	attempts, err := folder.Sub("attempts", home.OpenExisting)
+	if errors.Is(err, os.ErrNotExist) {
+		return obs, nil
+	}
+	if err != nil {
+		return obs, err
+	}
+	defer func() { _ = attempts.Close() }()
+	attemptDir, err := attempts.Sub(strconv.Itoa(*t.Attempt), home.OpenExisting)
+	if errors.Is(err, os.ErrNotExist) {
+		return obs, nil
+	}
+	if err != nil {
+		return obs, err
+	}
+	defer func() { _ = attemptDir.Close() }()
+	data, err := readEvidenceFile(attemptDir, "events.jsonl")
+	if errors.Is(err, os.ErrNotExist) {
+		return obs, nil
+	}
+	if err != nil {
+		return obs, err
+	}
+	summary, err := events.Read(bytes.NewReader(data))
+	if err != nil {
+		return obs, nil
+	}
+	obs.eventsRead = true
+	obs.adapter = summary.Adapter
+	obs.harness = summary.Harness
+	if summary.Settings != nil {
+		obs.tools = summary.Settings.Tools
+		obs.skills = summary.Settings.Skills
+		obs.permissionMode = summary.Settings.PermissionMode
+		if len(summary.Settings.Details) > 0 {
+			var extra map[string]json.RawMessage
+			if err := strictjson.DecodeOpen(summary.Settings.Details, &extra); err == nil {
+				if obs.deniedReads == nil {
+					if rawDenied, ok := extra["deniedReads"]; ok && !isJSONNull(rawDenied) {
+						var denied []string
+						if err := strictjson.Decode(rawDenied, &denied); err == nil {
+							obs.deniedReads = &denied
+						}
+					}
+				}
+				if rawCtx, ok := extra["contextFiles"]; ok && !isJSONNull(rawCtx) {
+					if canon, val, err := canonicalizeJSON(rawCtx); err == nil {
+						obs.contextFiles = canon
+						obs.contextRaw = val
+					}
+				}
+				for _, key := range []string{"history", "historyFile", "conversationHistory"} {
+					if rawHist, ok := extra[key]; ok && !isJSONNull(rawHist) {
+						if canon, val, err := canonicalizeJSON(rawHist); err == nil && canon != `""` {
+							obs.history = canon
+							obs.historyRaw = val
+							break
+						}
+					}
+				}
+			}
+		}
+	}
+	return obs, nil
+}
+
+func isJSONNull(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null"))
+}
+
+func canonicalizeJSON(raw json.RawMessage) (string, any, error) {
+	var v any
+	if err := strictjson.DecodeOpen(raw, &v); err != nil {
+		return "", nil, err
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return "", nil, err
+	}
+	return string(b), v, nil
+}
+
+func buildSideCases(src compareSource) (map[string]*sideCaseData, []string, error) {
+	byCase := map[string]*sideCaseData{}
+	var order []string
+	var targetPtr *savedTarget
+	if src.plan != nil {
+		if t, ok := src.plan.targetsByName[src.eval.Target]; ok {
+			tCopy := t
+			targetPtr = &tCopy
+		}
+	}
+	for _, t := range src.eval.Trials {
+		sc, ok := byCase[t.Case]
+		if !ok {
+			sc = &sideCaseData{
+				target:  targetPtr,
+				hasPlan: src.plan != nil,
+			}
+			if src.plan != nil {
+				if c, found := src.plan.casesByRef[t.Case]; found {
+					cCopy := c
+					sc.savedCase = &cCopy
+					sc.tags = slices.Clone(c.Tags)
+					sc.caseName = c.Name
+				}
+			}
+			if len(sc.tags) == 0 && len(t.Tags) > 0 {
+				sc.tags = slices.Clone(t.Tags)
+			}
+			if sc.caseName == "" {
+				sc.caseName = t.CaseName
+			}
+			byCase[t.Case] = sc
+			order = append(order, t.Case)
+		}
+		sc.trials = append(sc.trials, t)
+		sc.trialIDs = append(sc.trialIDs, t.ID)
+		if t.Status == SetAside {
+			sc.setAside++
+			continue
+		}
+		obs, err := observeTrial(src.folder, t)
+		if err != nil {
+			return nil, nil, err
+		}
+		sc.countable = append(sc.countable, t)
+		sc.obs = append(sc.obs, obs)
+	}
+	return byCase, order, nil
+}
+
+func matchesTags(wanted []string, base, cand *sideCaseData) bool {
+	if len(wanted) == 0 {
+		return true
+	}
+	checkList := func(tags []string) bool {
+		for _, tag := range tags {
+			if slices.Contains(wanted, tag) {
+				return true
+			}
+		}
+		return false
+	}
+	return (base != nil && checkList(base.tags)) || (cand != nil && checkList(cand.tags))
+}
+
+func compareSources(baseSrc, candSrc compareSource, opts CompareOptions) (ComparisonReport, error) {
+	baseCases, baseOrder, err := buildSideCases(baseSrc)
+	if err != nil {
+		return ComparisonReport{}, err
+	}
+	candCases, candOrder, err := buildSideCases(candSrc)
+	if err != nil {
+		return ComparisonReport{}, err
+	}
+
+	seenCases := map[string]bool{}
+	var allCases []string
+	for _, ref := range baseOrder {
+		if !seenCases[ref] {
+			seenCases[ref] = true
+			allCases = append(allCases, ref)
+		}
+	}
+	for _, ref := range candOrder {
+		if !seenCases[ref] {
+			seenCases[ref] = true
+			allCases = append(allCases, ref)
+		}
+	}
+
+	var selectedCases []string
+	for _, ref := range allCases {
+		if matchesTags(opts.Tags, baseCases[ref], candCases[ref]) {
+			selectedCases = append(selectedCases, ref)
+		}
+	}
+
+	report := ComparisonReport{
+		Change: opts.Change,
+		Tags:   slices.Clone(opts.Tags),
+		Baseline: ComparisonSide{
+			Batch:        baseSrc.batchID,
+			EvaluationID: baseSrc.eval.ID,
+			Target:       baseSrc.eval.Target,
+			Adapter:      baseSrc.eval.Adapter,
+			Model:        baseSrc.eval.Model,
+		},
+		Candidate: ComparisonSide{
+			Batch:        candSrc.batchID,
+			EvaluationID: candSrc.eval.ID,
+			Target:       candSrc.eval.Target,
+			Adapter:      candSrc.eval.Adapter,
+			Model:        candSrc.eval.Model,
+		},
+		CompareCommand: formatCompareCommand(baseSrc.eval.ID, candSrc.eval.ID, opts.Change, opts.Tags),
+		Counts:         ComparisonCounts{Cases: len(selectedCases)},
+		Changed:        []ComparisonFact{},
+		Fixed:          []ComparisonFact{},
+		Unverifiable:   []string{},
+		Cases:          []ComparedCase{},
+		Regressions:    []CheckDifference{},
+		Gains:          []CheckDifference{},
+		Excluded:       []ExcludedPair{},
+	}
+
+	changedSeen := map[string]bool{}
+	fixedSeen := map[string]bool{}
+	unverifiableSeen := map[string]bool{}
+	disclosureSeen := map[string]bool{}
+
+	addChanged := func(f ComparisonFact) {
+		key := f.Field + "\x00" + f.Case + "\x00" + f.Summary
+		if !changedSeen[key] {
+			changedSeen[key] = true
+			report.Changed = append(report.Changed, f)
+		}
+	}
+	addFixed := func(f ComparisonFact) {
+		key := f.Field + "\x00" + f.Summary
+		if !fixedSeen[key] {
+			fixedSeen[key] = true
+			report.Fixed = append(report.Fixed, f)
+		}
+	}
+	addUnverifiable := func(note string) {
+		if note != "" && !unverifiableSeen[note] {
+			unverifiableSeen[note] = true
+			report.Unverifiable = append(report.Unverifiable, note)
+		}
+	}
+	addDisclosure := func(note string) {
+		if note != "" && !disclosureSeen[note] {
+			disclosureSeen[note] = true
+			report.Disclosures = append(report.Disclosures, note)
+		}
+	}
+
+	for _, caseRef := range selectedCases {
+		bSide := baseCases[caseRef]
+		cSide := candCases[caseRef]
+		if bSide == nil {
+			report.Excluded = append(report.Excluded, ExcludedPair{
+				Case:              caseRef,
+				CandidateTrialIDs: slices.Clone(cSide.trialIDs),
+				Reasons:           []string{"case is present in candidate only"},
+			})
+			continue
+		}
+		if cSide == nil {
+			report.Excluded = append(report.Excluded, ExcludedPair{
+				Case:             caseRef,
+				BaselineTrialIDs: slices.Clone(bSide.trialIDs),
+				Reasons:          []string{"case is present in baseline only"},
+			})
+			continue
+		}
+
+		evalResult := evaluateCasePair(caseRef, opts.Change, baseSrc, candSrc, bSide, cSide)
+		for _, ch := range evalResult.changed {
+			addChanged(ch)
+		}
+		for _, fx := range evalResult.fixed {
+			addFixed(fx)
+		}
+		for _, uv := range evalResult.unverifiable {
+			addUnverifiable(uv)
+		}
+		for _, ds := range evalResult.disclosures {
+			addDisclosure(ds)
+		}
+
+		if len(evalResult.excludeReasons) > 0 {
+			report.Excluded = append(report.Excluded, ExcludedPair{
+				Case:              caseRef,
+				BaselineTrialIDs:  slices.Clone(bSide.trialIDs),
+				CandidateTrialIDs: slices.Clone(cSide.trialIDs),
+				Reasons:           evalResult.excludeReasons,
+			})
+			continue
+		}
+
+		comparedChecks, excludedChecks, caseRegressions, caseGains := compareCaseChecks(caseRef, baseSrc, candSrc, bSide, cSide, opts.Change, addUnverifiable, addFixed)
+		report.Excluded = append(report.Excluded, excludedChecks...)
+		if len(comparedChecks) == 0 {
+			continue
+		}
+
+		caseName := bSide.caseName
+		if caseName == "" {
+			caseName = cSide.caseName
+		}
+		tags := mergeStringSets(bSide.tags, cSide.tags)
+		caseStatus := classifyCaseStatus(comparedChecks)
+
+		report.Cases = append(report.Cases, ComparedCase{
+			Case:              caseRef,
+			CaseName:          caseName,
+			Tags:              tags,
+			Status:            caseStatus,
+			BaselineTrialIDs:  slices.Clone(bSide.trialIDs),
+			CandidateTrialIDs: slices.Clone(cSide.trialIDs),
+			Checks:            comparedChecks,
+			ExcludedChecks:    excludedChecks,
+			Disclosures:       evalResult.caseDisclosures,
+		})
+		report.Counts.ComparedCases++
+		for _, cc := range comparedChecks {
+			report.Counts.ComparedChecks++
+			switch cc.Status {
+			case "regression":
+				report.Counts.Regressions++
+			case "gain":
+				report.Counts.Gains++
+			case "unchanged":
+				report.Counts.Unchanged++
+			case "inconclusive":
+				report.Counts.Inconclusive++
+			}
+		}
+		report.Regressions = append(report.Regressions, caseRegressions...)
+		report.Gains = append(report.Gains, caseGains...)
+	}
+
+	report.Counts.ExcludedPairs = len(report.Excluded)
+	return report, nil
+}
+
+type casePairCheck struct {
+	changed         []ComparisonFact
+	fixed           []ComparisonFact
+	unverifiable    []string
+	disclosures     []string
+	caseDisclosures []string
+	excludeReasons  []string
+}
+
+func evaluateCasePair(caseRef, change string, baseSrc, candSrc compareSource, bSide, cSide *sideCaseData) casePairCheck {
+	var res casePairCheck
+	controlled := change != "full-configuration"
+	addExclusion := func(reason string) {
+		if !slices.Contains(res.excludeReasons, reason) {
+			res.excludeReasons = append(res.excludeReasons, reason)
+		}
+	}
+
+	if !bSide.hasPlan || !cSide.hasPlan || bSide.savedCase == nil || cSide.savedCase == nil || bSide.target == nil || cSide.target == nil {
+		addExclusion("saved plan.json is missing or incomplete on one or both evaluations, so check versions and settings can't be verified")
+		return res
+	}
+
+	if bSide.setAside > 0 {
+		res.unverifiable = append(res.unverifiable, fmt.Sprintf("baseline had %d set-aside trial(s) for %s (not counted)", bSide.setAside, caseRef))
+	}
+	if cSide.setAside > 0 {
+		res.unverifiable = append(res.unverifiable, fmt.Sprintf("candidate had %d set-aside trial(s) for %s (not counted)", cSide.setAside, caseRef))
+	}
+	if len(bSide.countable) == 0 {
+		addExclusion("baseline has no countable trials for this case (all trials were set aside)")
+	}
+	if len(cSide.countable) == 0 {
+		addExclusion("candidate has no countable trials for this case (all trials were set aside)")
+	}
+
+	checkModel(change, controlled, baseSrc, candSrc, bSide, cSide, &res, addExclusion)
+	checkHarnessAndAdapter(change, controlled, baseSrc, candSrc, bSide, cSide, &res, addExclusion)
+	checkEffort(change, controlled, bSide, cSide, &res, addExclusion)
+	checkToolsAndPermissions(change, controlled, bSide, cSide, &res, addExclusion)
+	checkTurnLimit(change, controlled, bSide, cSide, &res, addExclusion)
+	checkSkills(change, controlled, bSide, cSide, &res, addExclusion)
+	checkContextFiles(change, controlled, bSide, cSide, &res, addExclusion)
+	checkAgents(change, controlled, bSide, cSide, &res, addExclusion)
+	checkDeniedReads(caseRef, bSide, cSide, &res)
+	checkHistory(caseRef, change, controlled, bSide, cSide, &res, addExclusion)
+	checkCaseInputs(caseRef, controlled, bSide, cSide, &res, addExclusion)
+
+	return res
+}
+
+func checkModel(change string, controlled bool, baseSrc, candSrc compareSource, bSide, cSide *sideCaseData, res *casePairCheck, exclude func(string)) {
+	bModels, bMissing := collectReportedModels(bSide.countable)
+	cModels, cMissing := collectReportedModels(cSide.countable)
+	if bMissing > 0 {
+		if controlled {
+			exclude("baseline has a trial with no reported model; a trial with no reported model can't support a controlled comparison")
+		} else {
+			res.unverifiable = append(res.unverifiable, "baseline had a trial with no reported model")
+		}
+	}
+	if cMissing > 0 {
+		if controlled {
+			exclude("candidate has a trial with no reported model; a trial with no reported model can't support a controlled comparison")
+		} else {
+			res.unverifiable = append(res.unverifiable, "candidate had a trial with no reported model")
+		}
+	}
+	if len(bModels) > 1 {
+		if controlled {
+			exclude(fmt.Sprintf("baseline reported multiple models (%s)", strings.Join(bModels, ", ")))
+		} else {
+			res.unverifiable = append(res.unverifiable, fmt.Sprintf("baseline reported multiple models (%s)", strings.Join(bModels, ", ")))
+		}
+	}
+	if len(cModels) > 1 {
+		if controlled {
+			exclude(fmt.Sprintf("candidate reported multiple models (%s)", strings.Join(cModels, ", ")))
+		} else {
+			res.unverifiable = append(res.unverifiable, fmt.Sprintf("candidate reported multiple models (%s)", strings.Join(cModels, ", ")))
+		}
+	}
+
+	bModel := baseSrc.eval.Model
+	if len(bModels) == 1 {
+		bModel = bModels[0]
+	}
+	cModel := candSrc.eval.Model
+	if len(cModels) == 1 {
+		cModel = cModels[0]
+	}
+
+	if bModel != cModel || baseSrc.eval.Model != candSrc.eval.Model {
+		fact := ComparisonFact{
+			Field:     "model",
+			Summary:   fmt.Sprintf("model changed from %q to %q", bModel, cModel),
+			Baseline:  bModel,
+			Candidate: cModel,
+		}
+		res.changed = append(res.changed, fact)
+		if change != "model" && change != "full-configuration" {
+			exclude(fmt.Sprintf("model changed from %q to %q, which isn't allowed by %q", bModel, cModel, change))
+		}
+	} else if len(bModels) == 1 && len(cModels) == 1 {
+		res.fixed = append(res.fixed, ComparisonFact{
+			Field:     "model",
+			Summary:   fmt.Sprintf("model stayed %q", bModel),
+			Baseline:  bModel,
+			Candidate: cModel,
+		})
+		res.unverifiable = append(res.unverifiable, fmt.Sprintf("both evaluations reported model %q; the provider could have changed what is behind it", bModel))
+	}
+}
+
+func collectReportedModels(trials []Trial) ([]string, int) {
+	var models []string
+	missing := 0
+	for _, t := range trials {
+		if t.ReportedModel == nil || *t.ReportedModel == "" {
+			missing++
+			continue
+		}
+		if !slices.Contains(models, *t.ReportedModel) {
+			models = append(models, *t.ReportedModel)
+		}
+	}
+	slices.Sort(models)
+	return models, missing
+}
+
+func checkHarnessAndAdapter(change string, controlled bool, baseSrc, candSrc compareSource, bSide, cSide *sideCaseData, res *casePairCheck, exclude func(string)) {
+	bAdapters, bHarnesses, bEventsOK := collectVersions(bSide.obs)
+	cAdapters, cHarnesses, cEventsOK := collectVersions(cSide.obs)
+
+	if baseSrc.eval.Adapter != candSrc.eval.Adapter {
+		res.changed = append(res.changed, ComparisonFact{
+			Field:     "adapter",
+			Summary:   fmt.Sprintf("adapter changed from %q to %q", baseSrc.eval.Adapter, candSrc.eval.Adapter),
+			Baseline:  baseSrc.eval.Adapter,
+			Candidate: candSrc.eval.Adapter,
+		})
+		if change != "harness" && change != "full-configuration" {
+			exclude(fmt.Sprintf("adapter changed from %q to %q, which isn't allowed by %q", baseSrc.eval.Adapter, candSrc.eval.Adapter, change))
+		}
+	} else {
+		res.fixed = append(res.fixed, ComparisonFact{
+			Field:     "adapter",
+			Summary:   fmt.Sprintf("adapter stayed %q", baseSrc.eval.Adapter),
+			Baseline:  baseSrc.eval.Adapter,
+			Candidate: candSrc.eval.Adapter,
+		})
+	}
+
+	if !bEventsOK || !cEventsOK {
+		res.unverifiable = append(res.unverifiable, "adapter or harness versions from events.jsonl weren't available for all trials")
+		return
+	}
+	if !slices.Equal(bAdapters, cAdapters) {
+		bStr, cStr := strings.Join(bAdapters, ", "), strings.Join(cAdapters, ", ")
+		res.changed = append(res.changed, ComparisonFact{
+			Field:     "adapterVersion",
+			Summary:   fmt.Sprintf("adapter version changed from %q to %q", bStr, cStr),
+			Baseline:  bStr,
+			Candidate: cStr,
+		})
+		if change != "harness" && change != "full-configuration" {
+			exclude(fmt.Sprintf("adapter version changed from %q to %q, which isn't allowed by %q", bStr, cStr, change))
+		}
+	}
+	if !slices.Equal(bHarnesses, cHarnesses) {
+		bStr, cStr := strings.Join(bHarnesses, ", "), strings.Join(cHarnesses, ", ")
+		res.changed = append(res.changed, ComparisonFact{
+			Field:     "harness",
+			Summary:   fmt.Sprintf("harness changed from %q to %q", bStr, cStr),
+			Baseline:  bStr,
+			Candidate: cStr,
+		})
+		if change != "harness" && change != "full-configuration" {
+			exclude(fmt.Sprintf("harness changed from %q to %q, which isn't allowed by %q", bStr, cStr, change))
+		}
+	} else if len(bHarnesses) == 1 {
+		res.fixed = append(res.fixed, ComparisonFact{
+			Field:     "harness",
+			Summary:   fmt.Sprintf("harness stayed %q", bHarnesses[0]),
+			Baseline:  bHarnesses[0],
+			Candidate: cHarnesses[0],
+		})
+	}
+	_ = controlled
+}
+
+func collectVersions(obs []trialObservation) (adapters, harnesses []string, allRead bool) {
+	if len(obs) == 0 {
+		return nil, nil, false
+	}
+	allRead = true
+	for _, o := range obs {
+		if !o.eventsRead {
+			allRead = false
+			continue
+		}
+		a := strings.TrimSpace(o.adapter.Name + " " + o.adapter.Version)
+		if a != "" && !slices.Contains(adapters, a) {
+			adapters = append(adapters, a)
+		}
+		h := strings.TrimSpace(o.harness.Name + " " + o.harness.Version)
+		if h != "" && !slices.Contains(harnesses, h) {
+			harnesses = append(harnesses, h)
+		}
+	}
+	slices.Sort(adapters)
+	slices.Sort(harnesses)
+	return adapters, harnesses, allRead
+}
+
+func checkEffort(change string, controlled bool, bSide, cSide *sideCaseData, res *casePairCheck, exclude func(string)) {
+	bPlanned, cPlanned := bSide.target.Effort, cSide.target.Effort
+	bObs := collectEffort(bSide.countable)
+	cObs := collectEffort(cSide.countable)
+	bLabel := effortLabel(bPlanned, bObs)
+	cLabel := effortLabel(cPlanned, cObs)
+
+	if bPlanned != cPlanned || !slices.Equal(bObs, cObs) {
+		res.changed = append(res.changed, ComparisonFact{
+			Field:     "effort",
+			Summary:   fmt.Sprintf("effort changed from %q to %q", bLabel, cLabel),
+			Baseline:  bLabel,
+			Candidate: cLabel,
+		})
+		if controlled {
+			exclude(fmt.Sprintf("effort changed from %q to %q, which isn't allowed by %q", bLabel, cLabel, change))
+		}
+		return
+	}
+	if bLabel != "" {
+		res.fixed = append(res.fixed, ComparisonFact{
+			Field:     "effort",
+			Summary:   fmt.Sprintf("effort stayed %q", bLabel),
+			Baseline:  bLabel,
+			Candidate: cLabel,
+		})
+	}
+}
+
+func collectEffort(trials []Trial) []string {
+	var out []string
+	for _, t := range trials {
+		v := ""
+		if t.Effort != nil {
+			v = *t.Effort
+		}
+		if !slices.Contains(out, v) {
+			out = append(out, v)
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func effortLabel(planned string, observed []string) string {
+	if len(observed) == 1 && observed[0] != "" {
+		return observed[0]
+	}
+	if planned != "" {
+		return planned
+	}
+	if len(observed) > 0 {
+		return strings.Join(observed, ", ")
+	}
+	return "default"
+}
+
+func checkToolsAndPermissions(change string, controlled bool, bSide, cSide *sideCaseData, res *casePairCheck, exclude func(string)) {
+	bTools, bToolsKnown := collectObservedStringSets(bSide.obs, func(o trialObservation) *[]string { return o.tools })
+	cTools, cToolsKnown := collectObservedStringSets(cSide.obs, func(o trialObservation) *[]string { return o.tools })
+	if bToolsKnown && cToolsKnown {
+		if !slices.Equal(bTools, cTools) {
+			res.changed = append(res.changed, ComparisonFact{
+				Field:     "tools",
+				Summary:   fmt.Sprintf("tools changed from [%s] to [%s]", strings.Join(bTools, ", "), strings.Join(cTools, ", ")),
+				Baseline:  bTools,
+				Candidate: cTools,
+			})
+			if change != "harness" && change != "full-configuration" {
+				exclude(fmt.Sprintf("tools changed from [%s] to [%s], which isn't allowed by %q", strings.Join(bTools, ", "), strings.Join(cTools, ", "), change))
+			}
+		} else {
+			res.fixed = append(res.fixed, ComparisonFact{
+				Field:     "tools",
+				Summary:   fmt.Sprintf("tools stayed [%s]", strings.Join(bTools, ", ")),
+				Baseline:  bTools,
+				Candidate: cTools,
+			})
+		}
+	}
+
+	bPerms, bPermsKnown := collectObservedStrings(bSide.obs, func(o trialObservation) *string { return o.permissionMode })
+	cPerms, cPermsKnown := collectObservedStrings(cSide.obs, func(o trialObservation) *string { return o.permissionMode })
+	if bPermsKnown && cPermsKnown {
+		if !slices.Equal(bPerms, cPerms) {
+			bStr, cStr := strings.Join(bPerms, ", "), strings.Join(cPerms, ", ")
+			res.changed = append(res.changed, ComparisonFact{
+				Field:     "permissionMode",
+				Summary:   fmt.Sprintf("permission mode changed from %q to %q", bStr, cStr),
+				Baseline:  bStr,
+				Candidate: cStr,
+			})
+			if change != "harness" && change != "full-configuration" {
+				exclude(fmt.Sprintf("permission mode changed from %q to %q, which isn't allowed by %q", bStr, cStr, change))
+			}
+		} else if len(bPerms) == 1 {
+			res.fixed = append(res.fixed, ComparisonFact{
+				Field:     "permissionMode",
+				Summary:   fmt.Sprintf("permission mode stayed %q", bPerms[0]),
+				Baseline:  bPerms[0],
+				Candidate: cPerms[0],
+			})
+		}
+	}
+	_ = controlled
+}
+
+func collectObservedStringSets(obs []trialObservation, pick func(trialObservation) *[]string) ([]string, bool) {
+	if len(obs) == 0 {
+		return nil, false
+	}
+	var set []string
+	anyKnown := false
+	for _, o := range obs {
+		if !o.eventsRead {
+			continue
+		}
+		list := pick(o)
+		if list == nil {
+			continue
+		}
+		anyKnown = true
+		for _, item := range *list {
+			if !slices.Contains(set, item) {
+				set = append(set, item)
+			}
+		}
+	}
+	if !anyKnown {
+		return nil, false
+	}
+	slices.Sort(set)
+	return set, true
+}
+
+func collectObservedStrings(obs []trialObservation, pick func(trialObservation) *string) ([]string, bool) {
+	if len(obs) == 0 {
+		return nil, false
+	}
+	var set []string
+	anyKnown := false
+	for _, o := range obs {
+		if !o.eventsRead {
+			continue
+		}
+		val := pick(o)
+		if val == nil {
+			continue
+		}
+		anyKnown = true
+		if !slices.Contains(set, *val) {
+			set = append(set, *val)
+		}
+	}
+	if !anyKnown {
+		return nil, false
+	}
+	slices.Sort(set)
+	return set, true
+}
+
+func checkTurnLimit(change string, controlled bool, bSide, cSide *sideCaseData, res *casePairCheck, exclude func(string)) {
+	bVal, cVal := "", ""
+	if bSide.target.TurnLimit != nil {
+		bVal = *bSide.target.TurnLimit
+	}
+	if cSide.target.TurnLimit != nil {
+		cVal = *cSide.target.TurnLimit
+	}
+	if bVal != cVal {
+		res.changed = append(res.changed, ComparisonFact{
+			Field:     "turnLimit",
+			Summary:   fmt.Sprintf("turnLimit changed from %q to %q", bVal, cVal),
+			Baseline:  bVal,
+			Candidate: cVal,
+		})
+		if change != "harness" && change != "full-configuration" {
+			exclude(fmt.Sprintf("turnLimit changed from %q to %q, which isn't allowed by %q", bVal, cVal, change))
+		}
+	}
+	_ = controlled
+}
+
+type skillSnapshot struct {
+	Name     string   `json:"name"`
+	SHA256   string   `json:"sha256"`
+	Use      string   `json:"use,omitempty"`
+	Included []string `json:"included"`
+	LeftOut  []string `json:"leftOut"`
+}
+
+func skillMap(skills []savedSkill) map[string]skillSnapshot {
+	out := make(map[string]skillSnapshot, len(skills))
+	for _, s := range skills {
+		out[s.Name] = skillSnapshot{
+			Name:     s.Name,
+			SHA256:   s.SHA256,
+			Use:      s.Use,
+			Included: slices.Clone(s.Included),
+			LeftOut:  slices.Clone(s.LeftOut),
+		}
+	}
+	return out
+}
+
+func skillSnapshotEqual(a, b skillSnapshot) bool {
+	return a.Name == b.Name &&
+		a.SHA256 == b.SHA256 &&
+		a.Use == b.Use &&
+		slices.Equal(a.Included, b.Included) &&
+		slices.Equal(a.LeftOut, b.LeftOut)
+}
+
+func checkSkills(change string, controlled bool, bSide, cSide *sideCaseData, res *casePairCheck, exclude func(string)) {
+	bMap := skillMap(bSide.target.Skills)
+	cMap := skillMap(cSide.target.Skills)
+
+	var added, removed, revised []string
+	allNames := map[string]bool{}
+	for name := range bMap {
+		allNames[name] = true
+	}
+	for name := range cMap {
+		allNames[name] = true
+	}
+	for _, name := range slices.Sorted(maps.Keys(allNames)) {
+		bSk, inB := bMap[name]
+		cSk, inC := cMap[name]
+		switch {
+		case inB && !inC:
+			removed = append(removed, name)
+		case !inB && inC:
+			added = append(added, name)
+		case !skillSnapshotEqual(bSk, cSk):
+			revised = append(revised, name)
+		}
+	}
+
+	bObsSkills, bObsKnown := collectObservedStringSets(bSide.obs, func(o trialObservation) *[]string { return o.skills })
+	cObsSkills, cObsKnown := collectObservedStringSets(cSide.obs, func(o trialObservation) *[]string { return o.skills })
+	obsDiff := bObsKnown && cObsKnown && !slices.Equal(bObsSkills, cObsSkills)
+
+	planDiff := len(added) > 0 || len(removed) > 0 || len(revised) > 0
+	if !planDiff && !obsDiff {
+		if len(bMap) > 0 {
+			res.fixed = append(res.fixed, ComparisonFact{
+				Field:     "skills",
+				Summary:   fmt.Sprintf("skills stayed fixed (%s)", strings.Join(slices.Sorted(maps.Keys(bMap)), ", ")),
+				Baseline:  sortedSkillSnapshots(bMap),
+				Candidate: sortedSkillSnapshots(cMap),
+			})
+		} else {
+			res.fixed = append(res.fixed, ComparisonFact{
+				Field:   "skills",
+				Summary: "skills stayed fixed (none)",
+			})
+		}
+		return
+	}
+
+	var parts []string
+	if len(added) > 0 {
+		parts = append(parts, "added: "+strings.Join(added, ", "))
+	}
+	if len(removed) > 0 {
+		parts = append(parts, "removed: "+strings.Join(removed, ", "))
+	}
+	if len(revised) > 0 {
+		parts = append(parts, "revised: "+strings.Join(revised, ", "))
+	}
+	if !planDiff && obsDiff {
+		parts = append(parts, fmt.Sprintf("observed skills changed from [%s] to [%s]", strings.Join(bObsSkills, ", "), strings.Join(cObsSkills, ", ")))
+	}
+	summary := "skills changed (" + strings.Join(parts, "; ") + ")"
+	res.changed = append(res.changed, ComparisonFact{
+		Field:     "skills",
+		Summary:   summary,
+		Baseline:  sortedSkillSnapshots(bMap),
+		Candidate: sortedSkillSnapshots(cMap),
+	})
+
+	switch change {
+	case "full-configuration", "context-delivery":
+		return
+	case "skill-revision":
+		if len(added) > 0 || len(removed) > 0 {
+			exclude(fmt.Sprintf("%s; adding or removing a skill isn't allowed by %q", summary, change))
+		}
+	case "skill-availability":
+		if len(revised) > 0 {
+			exclude(fmt.Sprintf("%s; revising an existing skill isn't allowed by %q", summary, change))
+		}
+		if len(added)+len(removed) > 1 {
+			exclude(fmt.Sprintf("%s; changing more than one skill's availability isn't allowed by %q", summary, change))
+		}
+	case "all-skills-availability":
+		if len(bMap) > 0 && len(cMap) > 0 {
+			exclude(fmt.Sprintf("%s; %q requires all skills on one side and none on the other", summary, change))
+		}
+	default:
+		if controlled {
+			exclude(fmt.Sprintf("%s, which isn't allowed by %q", summary, change))
+		}
+	}
+}
+
+func sortedSkillSnapshots(m map[string]skillSnapshot) []skillSnapshot {
+	out := make([]skillSnapshot, 0, len(m))
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		out = append(out, m[k])
+	}
+	return out
+}
+
+func collectContextFiles(side *sideCaseData) (string, any, bool) {
+	if side.target != nil && !isJSONNull(side.target.ContextFiles) {
+		if canon, val, err := canonicalizeJSON(side.target.ContextFiles); err == nil && canon != "[]" {
+			return canon, val, false
+		}
+	}
+	var seen []string
+	var firstVal any
+	for _, o := range side.obs {
+		if !o.eventsRead {
+			continue
+		}
+		v := o.contextFiles
+		if v == "[]" {
+			v = ""
+		}
+		if !slices.Contains(seen, v) {
+			seen = append(seen, v)
+		}
+		if v != "" && firstVal == nil {
+			firstVal = o.contextRaw
+		}
+	}
+	if len(seen) > 1 {
+		slices.Sort(seen)
+		return strings.Join(seen, "|"), seen, true
+	}
+	if len(seen) == 1 && seen[0] != "" {
+		return seen[0], firstVal, false
+	}
+	return "", nil, false
+}
+
+func checkContextFiles(change string, controlled bool, bSide, cSide *sideCaseData, res *casePairCheck, exclude func(string)) {
+	bCanon, bVal, bInconsistent := collectContextFiles(bSide)
+	cCanon, cVal, cInconsistent := collectContextFiles(cSide)
+	if bInconsistent || cInconsistent {
+		summary := "contextFiles differed across trials of the same evaluation"
+		res.changed = append(res.changed, ComparisonFact{
+			Field:     "contextFiles",
+			Summary:   summary,
+			Baseline:  bVal,
+			Candidate: cVal,
+		})
+		if change != "context-delivery" && change != "full-configuration" && controlled {
+			exclude(fmt.Sprintf("%s, which isn't allowed by %q", summary, change))
+		}
+		return
+	}
+	if bCanon == cCanon {
+		if bCanon != "" {
+			res.fixed = append(res.fixed, ComparisonFact{
+				Field:     "contextFiles",
+				Summary:   "contextFiles stayed fixed",
+				Baseline:  bVal,
+				Candidate: cVal,
+			})
+		} else {
+			res.fixed = append(res.fixed, ComparisonFact{
+				Field:   "contextFiles",
+				Summary: "contextFiles stayed fixed (none)",
+			})
+		}
+		return
+	}
+	summary := "contextFiles changed"
+	switch {
+	case bCanon == "":
+		summary = "contextFiles added on candidate"
+	case cCanon == "":
+		summary = "contextFiles removed on candidate"
+	}
+	res.changed = append(res.changed, ComparisonFact{
+		Field:     "contextFiles",
+		Summary:   summary,
+		Baseline:  bVal,
+		Candidate: cVal,
+	})
+	if change != "context-delivery" && change != "full-configuration" && controlled {
+		exclude(fmt.Sprintf("%s, which isn't allowed by %q", summary, change))
+	}
+}
+
+type agentSnapshot struct {
+	Name            string   `json:"name"`
+	FrontmatterName string   `json:"frontmatterName,omitempty"`
+	Allow           []string `json:"allow"`
+	SHA256          string   `json:"sha256"`
+}
+
+func agentMap(agents []savedAgent) map[string]agentSnapshot {
+	out := make(map[string]agentSnapshot, len(agents))
+	for _, a := range agents {
+		out[a.Name] = agentSnapshot{
+			Name:            a.Name,
+			FrontmatterName: a.FrontmatterName,
+			Allow:           slices.Clone(a.Allow),
+			SHA256:          a.SHA256,
+		}
+	}
+	return out
+}
+
+func agentSnapshotEqual(a, b agentSnapshot) bool {
+	return a.Name == b.Name &&
+		a.FrontmatterName == b.FrontmatterName &&
+		a.SHA256 == b.SHA256 &&
+		slices.Equal(a.Allow, b.Allow)
+}
+
+func sortedAgentSnapshots(m map[string]agentSnapshot) []agentSnapshot {
+	out := make([]agentSnapshot, 0, len(m))
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		out = append(out, m[k])
+	}
+	return out
+}
+
+func checkAgents(change string, controlled bool, bSide, cSide *sideCaseData, res *casePairCheck, exclude func(string)) {
+	bMap := agentMap(bSide.target.Agents)
+	cMap := agentMap(cSide.target.Agents)
+	var added, removed, revised []string
+	allNames := map[string]bool{}
+	for name := range bMap {
+		allNames[name] = true
+	}
+	for name := range cMap {
+		allNames[name] = true
+	}
+	for _, name := range slices.Sorted(maps.Keys(allNames)) {
+		bAg, inB := bMap[name]
+		cAg, inC := cMap[name]
+		switch {
+		case inB && !inC:
+			removed = append(removed, name)
+		case !inB && inC:
+			added = append(added, name)
+		case !agentSnapshotEqual(bAg, cAg):
+			revised = append(revised, name)
+		}
+	}
+	if len(added) == 0 && len(removed) == 0 && len(revised) == 0 {
+		if len(bMap) > 0 {
+			res.fixed = append(res.fixed, ComparisonFact{
+				Field:     "agents",
+				Summary:   fmt.Sprintf("agents stayed fixed (%s)", strings.Join(slices.Sorted(maps.Keys(bMap)), ", ")),
+				Baseline:  sortedAgentSnapshots(bMap),
+				Candidate: sortedAgentSnapshots(cMap),
+			})
+		} else {
+			res.fixed = append(res.fixed, ComparisonFact{
+				Field:   "agents",
+				Summary: "agents stayed fixed (none)",
+			})
+		}
+		return
+	}
+	var parts []string
+	if len(added) > 0 {
+		parts = append(parts, "added: "+strings.Join(added, ", "))
+	}
+	if len(removed) > 0 {
+		parts = append(parts, "removed: "+strings.Join(removed, ", "))
+	}
+	if len(revised) > 0 {
+		parts = append(parts, "revised: "+strings.Join(revised, ", "))
+	}
+	summary := "agents changed (" + strings.Join(parts, "; ") + ")"
+	res.changed = append(res.changed, ComparisonFact{
+		Field:     "agents",
+		Summary:   summary,
+		Baseline:  sortedAgentSnapshots(bMap),
+		Candidate: sortedAgentSnapshots(cMap),
+	})
+	if change != "agent-definition" && change != "full-configuration" && controlled {
+		exclude(fmt.Sprintf("%s, which isn't allowed by %q", summary, change))
+	}
+}
+
+func collectDeniedReads(side *sideCaseData) ([]string, bool) {
+	var out []string
+	anyReported := false
+	for i, t := range side.countable {
+		list := t.DeniedReads
+		if list == nil && i < len(side.obs) {
+			list = side.obs[i].deniedReads
+		}
+		if list == nil {
+			continue
+		}
+		anyReported = true
+		for _, p := range *list {
+			if !slices.Contains(out, p) {
+				out = append(out, p)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out, anyReported
+}
+
+func checkDeniedReads(caseRef string, bSide, cSide *sideCaseData, res *casePairCheck) {
+	bDenied, bKnown := collectDeniedReads(bSide)
+	cDenied, cKnown := collectDeniedReads(cSide)
+	if !bKnown && !cKnown {
+		return
+	}
+	if bKnown == cKnown && slices.Equal(bDenied, cDenied) {
+		res.fixed = append(res.fixed, ComparisonFact{
+			Field:     "deniedReads",
+			Summary:   fmt.Sprintf("denied folders stayed fixed (%d path(s))", len(bDenied)),
+			Baseline:  bDenied,
+			Candidate: cDenied,
+		})
+		return
+	}
+	summary := fmt.Sprintf("denied folders the model was told differed (%d on baseline, %d on candidate)", len(bDenied), len(cDenied))
+	res.changed = append(res.changed, ComparisonFact{
+		Field:     "deniedReads",
+		Summary:   summary,
+		Baseline:  bDenied,
+		Candidate: cDenied,
+		Case:      caseRef,
+	})
+	note := "denied folders the model was told differed; this change is shown and does not exclude the comparison"
+	res.disclosures = append(res.disclosures, note)
+	res.caseDisclosures = append(res.caseDisclosures, note)
+}
+
+func collectHistory(side *sideCaseData) (string, any, bool) {
+	if side.savedCase != nil {
+		if side.savedCase.HistoryFile != "" {
+			return "file:" + side.savedCase.HistoryFile, side.savedCase.HistoryFile, false
+		}
+		if !isJSONNull(side.savedCase.History) {
+			if canon, val, err := canonicalizeJSON(side.savedCase.History); err == nil && canon != `""` {
+				return "case:" + canon, val, false
+			}
+		}
+	}
+	var seen []string
+	var firstVal any
+	for _, o := range side.obs {
+		if !o.eventsRead {
+			continue
+		}
+		v := o.history
+		if !slices.Contains(seen, v) {
+			seen = append(seen, v)
+		}
+		if v != "" && firstVal == nil {
+			firstVal = o.historyRaw
+		}
+	}
+	if len(seen) > 1 {
+		slices.Sort(seen)
+		return "obs:" + strings.Join(seen, "|"), seen, true
+	}
+	if len(seen) == 1 && seen[0] != "" {
+		return "obs:" + seen[0], firstVal, false
+	}
+	return "", nil, false
+}
+
+func checkHistory(caseRef, change string, controlled bool, bSide, cSide *sideCaseData, res *casePairCheck, exclude func(string)) {
+	bHist, bVal, bInconsistent := collectHistory(bSide)
+	cHist, cVal, cInconsistent := collectHistory(cSide)
+	if bHist == "" && cHist == "" {
+		return
+	}
+	convNote := "earlier conversation: the trial's own settings arrive after the earlier turns"
+	res.disclosures = append(res.disclosures, convNote)
+	res.caseDisclosures = append(res.caseDisclosures, convNote)
+	if !bInconsistent && !cInconsistent && bHist == cHist {
+		res.fixed = append(res.fixed, ComparisonFact{
+			Field:     "history",
+			Summary:   "earlier conversation stayed fixed",
+			Baseline:  bVal,
+			Candidate: cVal,
+		})
+		return
+	}
+	summary := "earlier conversation differed between baseline and candidate"
+	res.changed = append(res.changed, ComparisonFact{
+		Field:     "history",
+		Summary:   summary,
+		Baseline:  bVal,
+		Candidate: cVal,
+		Case:      caseRef,
+	})
+	if controlled {
+		exclude(fmt.Sprintf("%s, which isn't allowed by %q", summary, change))
+	}
+}
+
+func caseInputSignature(c savedCase) string {
+	type normInput struct {
+		Entry string `json:"entry"`
+		To    string `json:"to"`
+		Dir   bool   `json:"dir"`
+	}
+	inputs := make([]normInput, 0, len(c.Inputs))
+	for _, in := range c.Inputs {
+		inputs = append(inputs, normInput{Entry: in.Entry, To: in.To, Dir: in.Dir})
+	}
+	var setupEntry string
+	if !isJSONNull(c.Setup) {
+		var legacy string
+		if err := strictjson.Decode(c.Setup, &legacy); err == nil {
+			setupEntry = legacy
+		} else {
+			var s savedSetup
+			if err := strictjson.DecodeRecord(c.Setup, &s); err == nil {
+				setupEntry = s.Entry
+			}
+		}
+	}
+	payload := struct {
+		Prompt             string      `json:"prompt"`
+		MaxTurns           *int        `json:"maxTurns,omitempty"`
+		TimeoutSeconds     *int        `json:"timeoutSeconds,omitempty"`
+		AllowedTools       *[]string   `json:"allowedTools,omitempty"`
+		DisallowedTools    []string    `json:"disallowedTools,omitempty"`
+		AppendSystemPrompt string      `json:"appendSystemPrompt,omitempty"`
+		AddDirs            []string    `json:"addDirs,omitempty"`
+		EnvNames           *[]string   `json:"env,omitempty"`
+		Inputs             []normInput `json:"inputs"`
+		Setup              string      `json:"setup,omitempty"`
+	}{
+		Prompt:             c.Prompt,
+		MaxTurns:           c.MaxTurns,
+		TimeoutSeconds:     c.TimeoutSeconds,
+		AllowedTools:       c.AllowedTools,
+		DisallowedTools:    c.DisallowedTools,
+		AppendSystemPrompt: c.AppendSystemPrompt,
+		AddDirs:            c.AddDirs,
+		EnvNames:           c.EnvNames,
+		Inputs:             inputs,
+		Setup:              setupEntry,
+	}
+	b, _ := json.Marshal(payload)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func checkCaseInputs(caseRef string, controlled bool, bSide, cSide *sideCaseData, res *casePairCheck, exclude func(string)) {
+	if bSide.savedCase.Prompt != cSide.savedCase.Prompt {
+		res.changed = append(res.changed, ComparisonFact{
+			Field:   "prompt",
+			Summary: fmt.Sprintf("case %s prompt changed between baseline and candidate", caseRef),
+			Case:    caseRef,
+		})
+		exclude(fmt.Sprintf("case %s prompt changed between baseline and candidate", caseRef))
+		return
+	}
+	if caseInputSignature(*bSide.savedCase) != caseInputSignature(*cSide.savedCase) {
+		res.changed = append(res.changed, ComparisonFact{
+			Field:   "case",
+			Summary: fmt.Sprintf("case %s inputs or run settings changed between baseline and candidate", caseRef),
+			Case:    caseRef,
+		})
+		if controlled {
+			exclude(fmt.Sprintf("case %s inputs or run settings changed between baseline and candidate", caseRef))
+		}
+	}
+}
+
+func checkVersionHash(ch savedCheck) string {
+	weight := ch.Weight
+	if weight == 0 {
+		weight = 1
+	}
+	var target any
+	if len(bytes.TrimSpace(ch.Target)) > 0 {
+		_ = strictjson.DecodeOpen(ch.Target, &target)
+	}
+	payload := struct {
+		Name       string            `json:"name"`
+		Type       string            `json:"type"`
+		Category   string            `json:"category"`
+		Actor      string            `json:"actor,omitempty"`
+		Weight     float64           `json:"weight"`
+		Arm        string            `json:"arm,omitempty"`
+		Tool       string            `json:"tool,omitempty"`
+		Min        *int              `json:"min,omitempty"`
+		Max        *int              `json:"max,omitempty"`
+		InputMatch string            `json:"input_match,omitempty"`
+		Result     string            `json:"result,omitempty"`
+		Before     check.ToolMatcher `json:"before,omitempty"`
+		After      check.ToolMatcher `json:"after,omitempty"`
+		Pattern    string            `json:"pattern,omitempty"`
+		Flags      string            `json:"flags,omitempty"`
+		Match      string            `json:"match,omitempty"`
+		Target     any               `json:"target,omitempty"`
+		Path       string            `json:"path,omitempty"`
+		Exists     bool              `json:"exists,omitempty"`
+	}{
+		Name:       ch.Name,
+		Type:       ch.Type,
+		Category:   ch.Category,
+		Actor:      ch.Actor,
+		Weight:     weight,
+		Arm:        ch.Arm,
+		Tool:       ch.Tool,
+		Min:        ch.Min,
+		Max:        ch.Max,
+		InputMatch: ch.InputMatch,
+		Result:     ch.Result,
+		Before:     ch.Before,
+		After:      ch.After,
+		Pattern:    ch.Pattern,
+		Flags:      ch.Flags,
+		Match:      ch.Match,
+		Target:     target,
+		Path:       ch.Path,
+		Exists:     ch.Exists,
+	}
+	b, _ := json.Marshal(payload)
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func latestAssessor(grades []GradeRecord, target, caseRef, checkName string, trials []Trial) []string {
+	var assessors []string
+	for _, t := range trials {
+		assessor := ""
+		for _, g := range grades {
+			if g.Target == target && g.Case == caseRef && g.Trial == t.Trial && equalPtr(g.Attempt, t.Attempt) && g.Check == checkName {
+				assessor = g.Assessor
+			}
+		}
+		if assessor != "" && !slices.Contains(assessors, assessor) {
+			assessors = append(assessors, assessor)
+		}
+	}
+	slices.Sort(assessors)
+	return assessors
+}
+
+func isJudgeAssessor(a string) bool {
+	return a != "" && a != "evalspan" && a != "human" && a != "maintainer"
+}
+
+func compareCaseChecks(
+	caseRef string,
+	baseSrc, candSrc compareSource,
+	bSide, cSide *sideCaseData,
+	change string,
+	addUnverifiable func(string),
+	addFixed func(ComparisonFact),
+) ([]ComparedCheck, []ExcludedPair, []CheckDifference, []CheckDifference) {
+	bChecks := map[string]savedCheck{}
+	var order []string
+	for _, ch := range bSide.savedCase.Checks {
+		bChecks[ch.Name] = ch
+		order = append(order, ch.Name)
+	}
+	cChecks := map[string]savedCheck{}
+	for _, ch := range cSide.savedCase.Checks {
+		cChecks[ch.Name] = ch
+		if _, exists := bChecks[ch.Name]; !exists {
+			order = append(order, ch.Name)
+		}
+	}
+
+	var compared []ComparedCheck
+	var excluded []ExcludedPair
+	var regressions []CheckDifference
+	var gains []CheckDifference
+
+	for _, checkName := range order {
+		bCh, inB := bChecks[checkName]
+		cCh, inC := cChecks[checkName]
+		if !inB {
+			excluded = append(excluded, ExcludedPair{
+				Case:              caseRef,
+				Check:             checkName,
+				CandidateTrialIDs: slices.Clone(cSide.trialIDs),
+				Reasons:           []string{fmt.Sprintf("check %q is present in candidate only", checkName)},
+			})
+			continue
+		}
+		if !inC {
+			excluded = append(excluded, ExcludedPair{
+				Case:             caseRef,
+				Check:            checkName,
+				BaselineTrialIDs: slices.Clone(bSide.trialIDs),
+				Reasons:          []string{fmt.Sprintf("check %q is present in baseline only", checkName)},
+			})
+			continue
+		}
+		if checkVersionHash(bCh) != checkVersionHash(cCh) {
+			excluded = append(excluded, ExcludedPair{
+				Case:              caseRef,
+				Check:             checkName,
+				BaselineTrialIDs:  slices.Clone(bSide.trialIDs),
+				CandidateTrialIDs: slices.Clone(cSide.trialIDs),
+				Reasons:           []string{fmt.Sprintf("check %q was graded with a different version on baseline and candidate", checkName)},
+			})
+			continue
+		}
+
+		bAssessors := latestAssessor(baseSrc.grades, baseSrc.eval.Target, caseRef, checkName, bSide.countable)
+		cAssessors := latestAssessor(candSrc.grades, candSrc.eval.Target, caseRef, checkName, cSide.countable)
+		if len(bAssessors) > 0 && len(cAssessors) > 0 {
+			if !slices.Equal(bAssessors, cAssessors) && change != "full-configuration" {
+				excluded = append(excluded, ExcludedPair{
+					Case:              caseRef,
+					Check:             checkName,
+					BaselineTrialIDs:  slices.Clone(bSide.trialIDs),
+					CandidateTrialIDs: slices.Clone(cSide.trialIDs),
+					Reasons:           []string{fmt.Sprintf("check %q used different assessors (%s vs %s)", checkName, strings.Join(bAssessors, ", "), strings.Join(cAssessors, ", "))},
+				})
+				continue
+			}
+			if slices.Equal(bAssessors, cAssessors) && len(bAssessors) == 1 && isJudgeAssessor(bAssessors[0]) {
+				addFixed(ComparisonFact{Field: "judge", Summary: fmt.Sprintf("judge stayed %q", bAssessors[0]), Baseline: bAssessors[0], Candidate: cAssessors[0]})
+				addUnverifiable(fmt.Sprintf("both evaluations used judge %q; the provider could have changed what is behind it", bAssessors[0]))
+			}
+		}
+
+		bSum := summarizeCheckFindings(bSide, checkName)
+		cSum := summarizeCheckFindings(cSide, checkName)
+		status, summary := classifyCheckComparison(bSum, cSum)
+
+		cc := ComparedCheck{
+			Check:     checkName,
+			Type:      bCh.Type,
+			Category:  bCh.Category,
+			Actor:     bCh.Actor,
+			Status:    status,
+			Summary:   summary,
+			Baseline:  bSum,
+			Candidate: cSum,
+		}
+		compared = append(compared, cc)
+		if status == "regression" || status == "gain" {
+			diff := CheckDifference{
+				Case:              caseRef,
+				CaseName:          bSide.caseName,
+				Check:             checkName,
+				Type:              bCh.Type,
+				Category:          bCh.Category,
+				Actor:             bCh.Actor,
+				Status:            status,
+				Summary:           summary,
+				BaselineTrialIDs:  slices.Clone(bSide.trialIDs),
+				CandidateTrialIDs: slices.Clone(cSide.trialIDs),
+				Baseline:          bSum,
+				Candidate:         cSum,
+			}
+			if status == "regression" {
+				regressions = append(regressions, diff)
+			} else {
+				gains = append(gains, diff)
+			}
+		}
+	}
+	return compared, excluded, regressions, gains
+}
+
+func summarizeCheckFindings(side *sideCaseData, checkName string) CheckOutcomeSummary {
+	out := CheckOutcomeSummary{
+		SetAside:   side.setAside,
+		FindingIDs: []string{},
+	}
+	for _, t := range side.countable {
+		for _, f := range t.Findings {
+			if f.Check != checkName {
+				continue
+			}
+			out.Trials++
+			if f.ID != "" {
+				out.FindingIDs = append(out.FindingIDs, f.ID)
+			}
+			switch f.Outcome {
+			case check.Passed:
+				out.Passed++
+			case check.Failed:
+				out.Failed++
+			case check.Inconclusive:
+				out.Inconclusive++
+			case check.GraderError:
+				out.GraderErrors++
+			case check.Ungraded:
+				out.Ungraded++
+			}
+		}
+	}
+	return out
+}
+
+func classifyCheckComparison(base, cand CheckOutcomeSummary) (string, string) {
+	baseDecided := base.Passed + base.Failed
+	candDecided := cand.Passed + cand.Failed
+	baseUndecided := base.Inconclusive + base.GraderErrors + base.Ungraded
+	candUndecided := cand.Inconclusive + cand.GraderErrors + cand.Ungraded
+
+	if baseDecided == 0 || candDecided == 0 {
+		return "inconclusive", fmt.Sprintf("baseline %s; candidate %s (missing decided evidence)", formatOutcomeSummary(base), formatOutcomeSummary(cand))
+	}
+	baseNum := base.Passed * candDecided
+	candNum := cand.Passed * baseDecided
+	switch {
+	case candNum < baseNum:
+		return "regression", fmt.Sprintf("baseline %s -> candidate %s", formatOutcomeSummary(base), formatOutcomeSummary(cand))
+	case candNum > baseNum:
+		return "gain", fmt.Sprintf("baseline %s -> candidate %s", formatOutcomeSummary(base), formatOutcomeSummary(cand))
+	case baseUndecided > 0 || candUndecided > 0:
+		return "inconclusive", fmt.Sprintf("baseline %s; candidate %s (undecided trials remain)", formatOutcomeSummary(base), formatOutcomeSummary(cand))
+	default:
+		return "unchanged", fmt.Sprintf("both %s", formatOutcomeSummary(base))
+	}
+}
+
+func formatOutcomeSummary(s CheckOutcomeSummary) string {
+	var parts []string
+	if s.Passed > 0 {
+		parts = append(parts, fmt.Sprintf("%d passed", s.Passed))
+	}
+	if s.Failed > 0 {
+		parts = append(parts, fmt.Sprintf("%d failed", s.Failed))
+	}
+	if s.Inconclusive > 0 {
+		parts = append(parts, fmt.Sprintf("%d inconclusive", s.Inconclusive))
+	}
+	if s.GraderErrors > 0 {
+		parts = append(parts, fmt.Sprintf("%d grader error(s)", s.GraderErrors))
+	}
+	if s.Ungraded > 0 {
+		parts = append(parts, fmt.Sprintf("%d ungraded", s.Ungraded))
+	}
+	if len(parts) == 0 {
+		return "0 trials"
+	}
+	return strings.Join(parts, ", ")
+}
+
+func classifyCaseStatus(checks []ComparedCheck) string {
+	hasReg, hasGain, hasInc := false, false, false
+	for _, c := range checks {
+		switch c.Status {
+		case "regression":
+			hasReg = true
+		case "gain":
+			hasGain = true
+		case "inconclusive":
+			hasInc = true
+		}
+	}
+	switch {
+	case hasReg && hasGain:
+		return "mixed"
+	case hasReg:
+		return "regressed"
+	case hasGain:
+		return "gained"
+	case hasInc:
+		return "inconclusive"
+	default:
+		return "unchanged"
+	}
+}
+
+func mergeStringSets(a, b []string) []string {
+	if len(a) == 0 && len(b) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(a)+len(b))
+	for _, s := range a {
+		if !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	for _, s := range b {
+		if !slices.Contains(out, s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func formatCompareCommand(baseEvalID, candEvalID, change string, tags []string) string {
+	parts := []string{"evalspan", "compare", baseEvalID, candEvalID, "--change", change}
+	for _, tag := range tags {
+		parts = append(parts, "--tag", shellArg(tag))
+	}
+	return strings.Join(parts, " ")
+}
+
+func shellArg(s string) string {
+	if s != "" && !strings.ContainsAny(s, " \t\n'\"\\$`!#&*()[]{}|;<>?~") {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+func computeBatchComparisons(folder *home.Folder, r Result, sp *savedPlan, grades []GradeRecord) ([]ComparisonReport, []ComparisonSummary, error) {
+	if sp == nil || len(sp.comparisons) == 0 {
+		return nil, nil, nil
+	}
+	reports := make([]ComparisonReport, 0, len(sp.comparisons))
+	summaries := make([]ComparisonSummary, 0, len(sp.comparisons))
+	for _, spec := range sp.comparisons {
+		rep, err := compareWithinBatch(folder, r, sp, grades, spec)
+		if err != nil {
+			return nil, nil, err
+		}
+		reports = append(reports, rep)
+		summaries = append(summaries, rep.Summary())
+	}
+	return reports, summaries, nil
+}
+
+func validateBatchComparisons(folder *home.Folder, r Result, sp *savedPlan, grades []GradeRecord) ([]ComparisonReport, error) {
+	reports, want, err := computeBatchComparisons(folder, r, sp, grades)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.Equal(r.Comparisons, want) {
+		return nil, errors.New("comparison summary doesn't match the saved trials")
+	}
+	return reports, nil
+}
+
+func (s *SavedBatch) MatchesChange(evalID, caseRef, checkName string, changes []string) bool {
+	for _, cmp := range s.Comparisons {
+		if !slices.Contains(changes, cmp.Change) {
+			continue
+		}
+		if evalID != cmp.Baseline.EvaluationID && evalID != cmp.Candidate.EvaluationID {
+			continue
+		}
+		for _, d := range cmp.Regressions {
+			if d.Case == caseRef && d.Check == checkName {
+				return true
+			}
+		}
+		for _, d := range cmp.Gains {
+			if d.Case == caseRef && d.Check == checkName {
+				return true
+			}
+		}
+	}
+	return false
+}
