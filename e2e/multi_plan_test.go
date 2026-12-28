@@ -699,7 +699,7 @@ func TestCaseAndTargetFilters(t *testing.T) {
 		{"empty --target=", []string{"preview", planPath, "--target="}},
 		{"blank --target", []string{"preview", planPath, "--target", "  "}},
 		{"--case on adapter list", []string{"adapter", "list", "--case", "geo:7"}},
-		{"--target on show", []string{"show", r.Batch, "--target", "alpha"}},
+		{"--target on history", []string{"history", "--target", "alpha"}},
 	} {
 		t.Run(bad.name, func(t *testing.T) {
 			env, res := s.runJSON(bad.args...)

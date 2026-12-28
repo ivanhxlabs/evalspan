@@ -226,6 +226,18 @@ func readSuite(alias, where, dir string, data []byte) ([]Case, error) {
 		if nc.Name != nil {
 			c.Name = *nc.Name
 		}
+		if nc.Description != nil {
+			c.Description = *nc.Description
+		}
+		if nc.ExpectedOutcome != nil {
+			c.ExpectedOutcome = *nc.ExpectedOutcome
+		}
+		if nc.Tags != nil {
+			if err := checkNonBlankList(nc.Tags, "tags"); err != nil {
+				return fail("%s: %v", at, err)
+			}
+			c.Tags = slices.Clone(*nc.Tags)
+		}
 		if nc.SkillName != nil {
 			if !validCaseName(*nc.SkillName) {
 				return fail(`%s: "skill_name" must be nonblank`, at)

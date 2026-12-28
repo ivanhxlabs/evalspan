@@ -379,6 +379,10 @@ func Load(h *home.Folder, id string) (Result, error) {
 	if err != nil {
 		return Result{}, err
 	}
+	return decodeAndValidateResult(id, folder, data)
+}
+
+func decodeAndValidateResult(id string, folder *home.Folder, data []byte) (Result, error) {
 	var r Result
 	if err := strictjson.DecodeRecord(data, &r); err != nil {
 		return Result{}, fmt.Errorf("the result of batch %s can't be read: %w", id, err)

@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"golang.org/x/sys/unix"
@@ -457,4 +458,46 @@ func (f *Folder) Lock() (unlock func(), err error) {
 		return nil, fmt.Errorf("lock %s: %w", f.Dir, err)
 	}
 	return func() { _ = unix.Close(fd) }, nil
+}
+
+func (f *Folder) IsLocked() (bool, error) {
+	if err := f.check(); err != nil {
+		return false, err
+	}
+	fd, err := unix.Openat(f.fd(), ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return false, &os.PathError{Op: "open", Path: f.Dir, Err: err}
+	}
+	defer func() { _ = unix.Close(fd) }()
+	if err := checkOpened(fd, f.Dir, true); err != nil {
+		return false, err
+	}
+	if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		if errors.Is(err, unix.EWOULDBLOCK) || errors.Is(err, unix.EAGAIN) {
+			return true, nil
+		}
+		return false, fmt.Errorf("check lock %s: %w", f.Dir, err)
+	}
+	return false, nil
+}
+
+func (f *Folder) ReadDirNames() ([]string, error) {
+	if err := f.check(); err != nil {
+		return nil, err
+	}
+	fd, err := unix.Openat(f.fd(), ".", unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, &os.PathError{Op: "open", Path: f.Dir, Err: err}
+	}
+	dir := os.NewFile(uintptr(fd), f.Dir)
+	defer func() { _ = dir.Close() }()
+	if err := checkOpened(fd, f.Dir, true); err != nil {
+		return nil, err
+	}
+	names, err := dir.Readdirnames(-1)
+	if err != nil {
+		return nil, err
+	}
+	slices.Sort(names)
+	return names, nil
 }

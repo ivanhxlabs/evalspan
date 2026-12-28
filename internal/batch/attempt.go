@@ -127,7 +127,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	}
 	o.nextSetup++
 	k := o.nextSetup
-	t := Trial{Case: l.Case.Ref(), CaseName: l.Case.Name, Trial: l.Trial, Setup: k, Asked: l.Case.Prompt, Events: map[string]int{}}
+	t := Trial{Case: l.Case.Ref(), CaseName: l.Case.Name, Tags: slices.Clone(l.Case.Tags), Trial: l.Trial, Setup: k, Asked: l.Case.Prompt, Events: map[string]int{}}
 	if l.Case.PinnedModel != "" {
 		pm := l.Case.PinnedModel
 		t.PinnedModel = &pm

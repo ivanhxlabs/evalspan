@@ -94,6 +94,7 @@ type previewAgent struct {
 type previewCase struct {
 	Case               string             `json:"case"`
 	Name               string             `json:"name,omitempty"`
+	Tags               []string           `json:"tags,omitempty"`
 	SkillName          string             `json:"skillName,omitempty"`
 	Prompt             string             `json:"prompt"`
 	PinnedModel        string             `json:"pinnedModel,omitempty"`
@@ -184,7 +185,7 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 	if err != nil {
 		return nil, planError(err)
 	}
-	if err := p.Select(c.cases, c.targets, c.skills, c.agents); err != nil {
+	if err := p.Select(c.cases, c.targets, c.skills, c.agents, c.tags); err != nil {
 		return nil, planError(err)
 	}
 	if err := p.ValidateActors(); err != nil {
@@ -418,6 +419,7 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 		previewed := previewCase{
 			Case:               cs.Ref(),
 			Name:               cs.Name,
+			Tags:               slices.Clone(cs.Tags),
 			SkillName:          cs.SkillName,
 			Prompt:             cs.Prompt,
 			PinnedModel:        cs.PinnedModel,
@@ -800,36 +802,6 @@ func batchError(err error) *Error {
 	return internal("batch_unwritable", "the batch couldn't be saved: %v", err)
 }
 
-func showCommand(c commandContext) int {
-	if len(c.args) != 1 || len(c.passthrough) != 0 {
-		return c.fail(usageError("invalid_arguments", "usage: evalspan show ID"))
-	}
-	id := c.args[0]
-	_, folder, err := home.Open(c.env.Getenv)
-	if err != nil {
-		return c.fail(homeError(err))
-	}
-	if folder != nil {
-		defer func() { _ = folder.Close() }()
-	}
-	result, err := batch.Load(folder, id)
-	switch {
-	case errors.Is(err, batch.ErrNotFound):
-		e := invalid("not_found", "no batch has ID %q", id)
-		e.NextAction = "Use the batch ID that run printed."
-		return c.fail(e)
-	case errors.Is(err, batch.ErrUnfinished):
-		return c.fail(invalid("batch_unfinished", "batch %s has no result yet", id))
-	case err != nil:
-		var unsafe *home.UnsafeError
-		if errors.As(err, &unsafe) {
-			return c.fail(unsafeHome(unsafe))
-		}
-		return c.fail(internal("batch_unreadable", "%v", err))
-	}
-	return c.out.success(c.action, result, formatResult(result))
-}
-
 func formatPreview(p previewData) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Plan %s\n\n", terminalText(p.Plan))
@@ -907,6 +879,9 @@ func formatPreview(p previewData) string {
 			source = "from " + string(cs.TrialsSource)
 		}
 		fmt.Fprintf(&b, "Case %s, %d trial(s) per target (%s)\n", terminalText(title), cs.Trials, source)
+		if len(cs.Tags) > 0 {
+			fmt.Fprintf(&b, "  tags: %s\n", terminalText(strings.Join(cs.Tags, ", ")))
+		}
 		if cs.SkillName != "" {
 			fmt.Fprintf(&b, "  skill: %s\n", terminalText(cs.SkillName))
 		}

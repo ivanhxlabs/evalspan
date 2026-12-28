@@ -501,7 +501,7 @@ func TestAgentFlagFiltersPreviewAndRun(t *testing.T) {
 	env, res = s.runJSON("preview", planPath, "--agent", "missing")
 	expectError(t, env, res, 2, "selection_empty")
 
-	env, res = s.runJSON("show", "b-20260101-000000-00000000", "--agent", "verifier")
+	env, res = s.runJSON("adapter", "list", "--agent", "verifier")
 	expectError(t, env, res, 2, "invalid_flag")
 
 	ran := s.runAnswering("y\n", "--json", "1", "run", planPath, "--agent", "verifier", "--target", "only-verifier")
