@@ -23,6 +23,7 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/home"
 	"github.com/ivanhxlabs/evalspan/internal/plan"
 	"github.com/ivanhxlabs/evalspan/internal/shellarg"
+	"github.com/ivanhxlabs/evalspan/internal/stats"
 	"github.com/ivanhxlabs/evalspan/internal/trial"
 	trialusage "github.com/ivanhxlabs/evalspan/internal/usage"
 )
@@ -1071,6 +1072,7 @@ func formatResultWithTrials(r batch.Result, shownEvals []batch.Evaluation, showI
 				writeSummaryBlock(&b, s, "  ")
 			}
 			writeSuiteSummaries(&b, e.Suites)
+			writeEvaluationStatistics(&b, e.Statistics, "  ", false)
 		}
 	}
 	fmt.Fprintf(&b, "\nBatch %s: %s\n", r.Batch, r.Outcome)
@@ -1080,6 +1082,10 @@ func formatResultWithTrials(r batch.Result, shownEvals []batch.Evaluation, showI
 	}
 	if len(r.Evaluations) == 1 {
 		writeSuiteSummaries(&b, r.Evaluations[0].Suites)
+		writeEvaluationStatistics(&b, r.Evaluations[0].Statistics, "  ", false)
+	}
+	if notice := batchSingleTrialNotice(r.Evaluations); notice != "" {
+		fmt.Fprintf(&b, "  note: %s\n", terminalText(notice))
 	}
 	if len(r.Comparisons) > 0 {
 		b.WriteString("\nComparisons:\n")
@@ -1184,6 +1190,73 @@ func writeSuiteSummaries(b *strings.Builder, suites []batch.SuiteSummary) {
 	for _, ss := range suites {
 		fmt.Fprintf(b, "  Suite %s\n", terminalText(ss.Suite))
 		writeSummaryBlock(b, ss.Summary(), "    ")
+		writeEvaluationStatistics(b, ss.Statistics, "    ", false)
+	}
+}
+
+func batchSingleTrialNotice(evals []batch.Evaluation) string {
+	for _, e := range evals {
+		if e.Statistics != nil && e.Statistics.SingleTrialNotice != nil && *e.Statistics.SingleTrialNotice != "" {
+			return *e.Statistics.SingleTrialNotice
+		}
+	}
+	return ""
+}
+
+func formatNA(reason *string) string {
+	if reason != nil && *reason != "" {
+		return "n/a (" + terminalText(*reason) + ")"
+	}
+	return "n/a"
+}
+
+func formatMetricWithReason(v *float64, reason *string) string {
+	if v != nil {
+		return formatRate(*v)
+	}
+	return formatNA(reason)
+}
+
+func formatCI(ci *stats.CredibleInterval) string {
+	if ci == nil {
+		return ""
+	}
+	return fmt.Sprintf(" [95%% CI: %s..%s]", formatRate(ci.Lower), formatRate(ci.Upper))
+}
+
+func formatReliabilityLine(r stats.ReliabilityStats) string {
+	kLabel := "k"
+	if r.K != nil {
+		kLabel = strconv.Itoa(*r.K)
+	}
+	return fmt.Sprintf("passRate=%s%s (%d/%d decided), %d total, %d undecided, %d set aside, passAll(pass^%s)=%s, passAny(pass@%s)=%s",
+		formatMetricWithReason(r.PassRate, r.PassRateReason),
+		formatCI(r.PassRateCI),
+		r.PassedTrials, r.DecidedTrials, r.Trials, r.UndecidedTrials, r.SetAsideTrials,
+		kLabel, formatMetricWithReason(r.PassAll, r.PassAllReason),
+		kLabel, formatMetricWithReason(r.PassAny, r.PassAnyReason))
+}
+
+func writeEvaluationStatistics(b *strings.Builder, st *stats.EvaluationStatistics, indent string, showNotice bool) {
+	if st == nil {
+		return
+	}
+	fmt.Fprintf(b, "%sstatistics:\n", indent)
+	fmt.Fprintf(b, "%s  suite: %s, consistency(ICC)=%s\n", indent, formatReliabilityLine(st.Suite.ReliabilityStats), formatMetricWithReason(st.Suite.Consistency, st.Suite.ConsistencyReason))
+	if len(st.Cases) > 0 {
+		fmt.Fprintf(b, "%s  cases:\n", indent)
+		for _, cs := range st.Cases {
+			fmt.Fprintf(b, "%s    %s: %s\n", indent, terminalText(cs.Case), formatReliabilityLine(cs.ReliabilityStats))
+		}
+	}
+	if len(st.Tags) > 0 {
+		fmt.Fprintf(b, "%s  tags:\n", indent)
+		for _, tg := range st.Tags {
+			fmt.Fprintf(b, "%s    %s (%d case(s)): %s\n", indent, terminalText(tg.Tag), tg.CaseCount, formatReliabilityLine(tg.ReliabilityStats))
+		}
+	}
+	if showNotice && st.SingleTrialNotice != nil && *st.SingleTrialNotice != "" {
+		fmt.Fprintf(b, "%s  note: %s\n", indent, terminalText(*st.SingleTrialNotice))
 	}
 }
 
@@ -1253,7 +1326,13 @@ func formatRate(v float64) string {
 	if v > 0 && rounded == 0 {
 		return ">0"
 	}
-	return strconv.FormatFloat(rounded, 'f', -1, 64)
+	if v < 0 && rounded == 0 {
+		return "<0"
+	}
+	if v > -1 && rounded == -1 {
+		return ">-1"
+	}
+	return strconv.FormatFloat(stats.NormalizeZero(rounded), 'f', -1, 64)
 }
 
 func count(n *int64) string {
@@ -1267,13 +1346,17 @@ func cost(u trialusage.Reading) string {
 	if u.Totals.Cost == nil {
 		return "unknown: " + terminalText(u.CostUnknown)
 	}
-	text := "$" + strconv.FormatFloat(*u.Totals.Cost, 'f', -1, 64)
-	if u.Totals.Estimated == nil {
-		text += " (estimate status unknown)"
-	} else if *u.Totals.Estimated {
-		text += " (estimated)"
+	return "$" + formatFloat(*u.Totals.Cost) + estimateLabel(u.Totals.Estimated)
+}
+
+func estimateLabel(estimated *bool) string {
+	if estimated == nil {
+		return " (estimate status unknown)"
 	}
-	return text
+	if *estimated {
+		return " (estimated)"
+	}
+	return ""
 }
 
 func terminalText(s string) string {

@@ -13,6 +13,7 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/check"
 	"github.com/ivanhxlabs/evalspan/internal/events"
 	"github.com/ivanhxlabs/evalspan/internal/plan"
+	"github.com/ivanhxlabs/evalspan/internal/stats"
 	"github.com/ivanhxlabs/evalspan/internal/usage"
 )
 
@@ -166,6 +167,36 @@ type ActivationSummary struct {
 	FalseTriggerRate *float64 `json:"falseTriggerRate"`
 }
 
+func (a *ActivationSummary) recordFinding(f Finding) {
+	if f.Activation == nil {
+		return
+	}
+	switch f.Outcome {
+	case check.Passed:
+		if *f.Activation == check.ActivationPositive {
+			a.TruePositives++
+		} else {
+			a.TrueNegatives++
+		}
+	case check.Failed:
+		if *f.Activation == check.ActivationPositive {
+			if f.Matches != nil && *f.Matches >= f.activationMin {
+				a.TruePositives++
+			} else {
+				a.FalseNegatives++
+			}
+		} else {
+			a.FalsePositives++
+		}
+	case check.Inconclusive:
+		a.Inconclusive++
+	case check.GraderError:
+		a.GraderErrors++
+	case check.Ungraded:
+		a.Ungraded++
+	}
+}
+
 func (a *ActivationSummary) finish() {
 	tp, fn, tn, fp := a.TruePositives, a.FalseNegatives, a.TrueNegatives, a.FalsePositives
 	if tp+fp > 0 {
@@ -261,11 +292,12 @@ type SuitePlan struct {
 }
 
 type SuiteSummary struct {
-	Suite               string             `json:"suite"`
-	Counts              Counts             `json:"counts"`
-	Categories          CategorySummaries  `json:"categories"`
-	AuthorizationFailed bool               `json:"authorizationFailed"`
-	Activation          *ActivationSummary `json:"activation"`
+	Suite               string                      `json:"suite"`
+	Counts              Counts                      `json:"counts"`
+	Categories          CategorySummaries           `json:"categories"`
+	AuthorizationFailed bool                        `json:"authorizationFailed"`
+	Activation          *ActivationSummary          `json:"activation"`
+	Statistics          *stats.EvaluationStatistics `json:"statistics,omitempty" added:"242" nullable:"no"`
 }
 
 func (s SuiteSummary) Summary() Summary {
@@ -280,16 +312,17 @@ func (s SuiteSummary) Summary() Summary {
 }
 
 type Evaluation struct {
-	ID                  string             `json:"id,omitempty" added:"160"`
-	Target              string             `json:"target"`
-	Adapter             string             `json:"adapter"`
-	Model               string             `json:"model"`
-	Counts              *Counts            `json:"counts" group:"summary" nullable:"no"`
-	Categories          *CategorySummaries `json:"categories" group:"summary" nullable:"no"`
-	AuthorizationFailed *bool              `json:"authorizationFailed" group:"summary" nullable:"no"`
-	Activation          *ActivationSummary `json:"activation" group:"summary"`
-	Suites              []SuiteSummary     `json:"suites" group:"suites" nullable:"no"`
-	Trials              []Trial            `json:"trials"`
+	ID                  string                      `json:"id,omitempty" added:"160"`
+	Target              string                      `json:"target"`
+	Adapter             string                      `json:"adapter"`
+	Model               string                      `json:"model"`
+	Counts              *Counts                     `json:"counts" group:"summary" nullable:"no"`
+	Categories          *CategorySummaries          `json:"categories" group:"summary" nullable:"no"`
+	AuthorizationFailed *bool                       `json:"authorizationFailed" group:"summary" nullable:"no"`
+	Activation          *ActivationSummary          `json:"activation" group:"summary"`
+	Suites              []SuiteSummary              `json:"suites" group:"suites" nullable:"no"`
+	Statistics          *stats.EvaluationStatistics `json:"statistics,omitempty" added:"242" nullable:"no"`
+	Trials              []Trial                     `json:"trials"`
 }
 
 const PinnedModelDifferentNote = "a run on another model doesn't reproduce a failure specific to the pinned model"
@@ -419,6 +452,7 @@ func summarizeTrials(trials []Trial, planned int) trialSummary {
 			}
 			if f.Activation != nil {
 				hasAct = true
+				act.recordFinding(f)
 			}
 			switch f.Outcome {
 			case check.Passed:
@@ -428,53 +462,26 @@ func summarizeTrials(trials []Trial, planned int) trialSummary {
 					c.PassedWeight += w
 					c.DecidedWeight += w
 				}
-				if f.Activation != nil {
-					if *f.Activation == check.ActivationPositive {
-						act.TruePositives++
-					} else {
-						act.TrueNegatives++
-					}
-				}
 			case check.Failed:
 				counts.Failed++
 				if c != nil {
 					c.Failed++
 					c.DecidedWeight += w
 				}
-				if f.Activation != nil {
-					if *f.Activation == check.ActivationPositive {
-						if *f.Matches >= f.activationMin {
-							act.TruePositives++
-						} else {
-							act.FalseNegatives++
-						}
-					} else {
-						act.FalsePositives++
-					}
-				}
 			case check.Inconclusive:
 				counts.Inconclusive++
 				if c != nil {
 					c.Inconclusive++
-				}
-				if f.Activation != nil {
-					act.Inconclusive++
 				}
 			case check.GraderError:
 				counts.GraderErrors++
 				if c != nil {
 					c.GraderErrors++
 				}
-				if f.Activation != nil {
-					act.GraderErrors++
-				}
 			case check.Ungraded:
 				counts.Ungraded++
 				if c != nil {
 					c.Ungraded++
-				}
-				if f.Activation != nil {
-					act.Ungraded++
 				}
 			}
 		}
@@ -520,7 +527,7 @@ func (r *Result) populateIDs() {
 	}
 }
 
-func (r *Result) summarize(evalSuites [][]SuitePlan) {
+func (r *Result) summarize(evalSuites [][]SuitePlan, caseTags map[string][]string) {
 	r.populateIDs()
 	var allTrials []Trial
 	planned := 0
@@ -543,10 +550,16 @@ func (r *Result) summarize(evalSuites [][]SuitePlan) {
 			}
 			bySuite[suite] = append(bySuite[suite], t)
 		}
+		evalStats := computeEvaluationStatistics(r.Evaluations[i].Trials, caseTags)
 		suites := make([]SuiteSummary, 0, len(evalSuites[i]))
 		for _, sp := range evalSuites[i] {
 			ss := summarizeTrials(bySuite[sp.Suite], sp.PlannedTrials)
+			suiteStats := evalStats
+			if len(evalSuites[i]) > 1 {
+				suiteStats = computeEvaluationStatistics(bySuite[sp.Suite], caseTags)
+			}
 			suites = append(suites, SuiteSummary{
+				Statistics:          suiteStats,
 				Suite:               sp.Suite,
 				Counts:              ss.counts,
 				Categories:          ss.categories,
@@ -555,6 +568,7 @@ func (r *Result) summarize(evalSuites [][]SuitePlan) {
 			})
 		}
 		r.Evaluations[i].Suites = suites
+		r.Evaluations[i].Statistics = evalStats
 		allTrials = append(allTrials, r.Evaluations[i].Trials...)
 	}
 	bs := summarizeTrials(allTrials, planned)
@@ -930,6 +944,9 @@ func (r *Result) validate(id string, loadPlan func() (*savedPlan, error)) error 
 					return fmt.Errorf("check %q at trial %d: %w", f.Check, recorded, err)
 				}
 			}
+			if sp != nil && len(checks) != len(sp.checks[t.Case]) {
+				return fmt.Errorf("missing findings for case %q at trial %d", t.Case, recorded)
+			}
 		}
 		evalRecordedBySuite[evalIdx] = recordedBySuite
 	}
@@ -978,15 +995,34 @@ func (r *Result) validate(id string, loadPlan func() (*savedPlan, error)) error 
 	savedBatch := r.Summary()
 	savedOutcome, savedExit := r.Outcome, r.ExitCode
 	savedEvals := make([]Summary, len(r.Evaluations))
+	savedEvalStats := make([]*stats.EvaluationStatistics, len(r.Evaluations))
 	for i, e := range r.Evaluations {
 		if s, ok := e.Summary(); ok {
 			savedEvals[i] = s
 		}
+		savedEvalStats[i] = e.Statistics
 	}
 
-	r.summarize(evalSuites)
+	var caseTags map[string][]string
+	sp, spErr := loadPlan()
+	if spErr != nil && !errors.Is(spErr, fs.ErrNotExist) {
+		return spErr
+	}
+	if sp != nil {
+		caseTags = sp.tags
+	}
+	r.summarize(evalSuites, caseTags)
 	if savedOutcome != r.Outcome || savedExit != r.ExitCode {
 		return errors.New("summary doesn't match the saved trials")
+	}
+	hasStats := savedEvalStats[0] != nil
+	for i, e := range r.Evaluations {
+		if (savedEvalStats[i] != nil) != hasStats {
+			return fmt.Errorf(`incomplete statistics: evaluation %q must match the other evaluations`, e.Target)
+		}
+		if hasStats && !stats.EqualEvaluation(savedEvalStats[i], e.Statistics) {
+			return fmt.Errorf("evaluation %q statistics don't match the saved trials", e.Target)
+		}
 	}
 	if !hasSummary {
 		if !legacyCountsEqual(savedBatch.Counts, r.Counts) {
@@ -1008,6 +1044,12 @@ func (r *Result) validate(id string, loadPlan func() (*savedPlan, error)) error 
 			saved := savedEvalSuites[i][j]
 			if saved.Suite != got.Suite || saved.Counts != got.Counts || !equalCategorySummaries(&saved.Categories, &got.Categories) || saved.AuthorizationFailed != got.AuthorizationFailed || !equalActivationSummary(saved.Activation, got.Activation) {
 				return fmt.Errorf("evaluation %q suite %q summary doesn't match the saved trials", e.Target, got.Suite)
+			}
+			if (saved.Statistics != nil) != hasStats {
+				return fmt.Errorf(`incomplete statistics: evaluation %q suite %q must match the evaluation`, e.Target, got.Suite)
+			}
+			if hasStats && !stats.EqualEvaluation(saved.Statistics, got.Statistics) {
+				return fmt.Errorf("evaluation %q suite %q statistics don't match the saved trials", e.Target, got.Suite)
 			}
 		}
 	}

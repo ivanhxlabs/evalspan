@@ -1,12 +1,16 @@
 package cli
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"strconv"
 	"strings"
 
 	"github.com/ivanhxlabs/evalspan/internal/batch"
 	"github.com/ivanhxlabs/evalspan/internal/home"
+	"github.com/ivanhxlabs/evalspan/internal/stats"
 )
 
 func compareCommand(c commandContext) int {
@@ -83,6 +87,7 @@ func compareCommand(c commandContext) int {
 	if candSaved != baseSaved && candSaved.GradesWarning != "" {
 		warnings = append(warnings, candSaved.GradesWarning)
 	}
+	warnings = append(warnings, report.Warnings...)
 
 	var text string
 	if !c.out.json {
@@ -145,6 +150,8 @@ func formatComparisonReport(r batch.ComparisonReport, warnings []string) string 
 		r.Counts.ComparedChecks, r.Counts.Regressions, r.Counts.Gains, r.Counts.Unchanged, r.Counts.Inconclusive)
 	fmt.Fprintf(&b, "  excluded pairs: %d\n", r.Counts.ExcludedPairs)
 
+	writeComparisonStatistics(&b, r.Statistics)
+
 	writeCheckDiffs(&b, "Regressions", r.Regressions)
 	writeCheckDiffs(&b, "Gains", r.Gains)
 	if len(r.Cases) > 0 {
@@ -152,6 +159,11 @@ func formatComparisonReport(r batch.ComparisonReport, warnings []string) string 
 		for _, cs := range r.Cases {
 			fmt.Fprintf(&b, "  %s (%s)\n", terminalText(cs.Case), cs.Status)
 			fmt.Fprintf(&b, "    trials: baseline [%s], candidate [%s]\n", strings.Join(cs.BaselineTrialIDs, ", "), strings.Join(cs.CandidateTrialIDs, ", "))
+			fmt.Fprintf(&b, "    stats: baseline %s -> candidate %s; delta passRate=%s, baselineStability=%s\n",
+				formatReliabilityLine(cs.Statistics.Baseline),
+				formatReliabilityLine(cs.Statistics.Candidate),
+				formatSignedDelta(cs.Statistics.Delta.PassRate, cs.Statistics.Delta.PassRateReason),
+				formatStability(cs.Statistics.BaselineStability, cs.Statistics.BaselineStabilityReason))
 			for _, ch := range cs.Checks {
 				fmt.Fprintf(&b, "    check %s (%s): %s (%s)\n", terminalText(ch.Check), terminalText(ch.Category), ch.Status, terminalText(ch.Summary))
 			}
@@ -186,5 +198,141 @@ func writeCheckDiffs(b *strings.Builder, heading string, diffs []batch.CheckDiff
 		fmt.Fprintf(b, "  %s check %s (%s): %s\n", terminalText(d.Case), terminalText(d.Check), terminalText(d.Category), terminalText(d.Summary))
 		fmt.Fprintf(b, "    baseline findings: %s\n", strings.Join(d.Baseline.FindingIDs, ", "))
 		fmt.Fprintf(b, "    candidate findings: %s\n", strings.Join(d.Candidate.FindingIDs, ", "))
+	}
+}
+
+func formatSignedDelta(v *float64, reason *string) string {
+	if v == nil {
+		return formatNA(reason)
+	}
+	if *v == 0 {
+		return "0"
+	}
+	rounded := math.Round(*v*10000) / 10000
+	if *v > 0 {
+		if rounded == 0 {
+			return ">0"
+		}
+		if *v < 1 && rounded == 1 {
+			return "<+1"
+		}
+		return "+" + strconv.FormatFloat(rounded, 'f', -1, 64)
+	}
+	if rounded == 0 {
+		return "<0"
+	}
+	if *v > -1 && rounded == -1 {
+		return ">-1"
+	}
+	return strconv.FormatFloat(rounded, 'f', -1, 64)
+}
+
+func formatStability(label *stats.StabilityLabel, reason *string) string {
+	if label != nil {
+		return string(*label)
+	}
+	return formatNA(reason)
+}
+
+func formatUsageMetric(name string, m stats.UsageMetricDelta, unit string) string {
+	value := func(n *json.Number, estimated *bool, signed bool) string {
+		if n == nil {
+			return "n/a"
+		}
+		text := n.String()
+		sign := ""
+		if strings.HasPrefix(text, "-") {
+			sign, text = "-", text[1:]
+		} else if signed && text != "0" {
+			sign = "+"
+		}
+		if unit == "$" {
+			text = "$" + text
+			if !signed {
+				text += estimateLabel(estimated)
+			}
+			return sign + text
+		}
+		return sign + text + unit
+	}
+	base := value(m.Baseline, m.BaselineEstimated, false)
+	cand := value(m.Candidate, m.CandidateEstimated, false)
+	delta := formatNA(m.UnknownReason)
+	if m.Delta != nil {
+		delta = value(m.Delta, m.Estimated, true) + "/trial"
+	}
+	if m.TotalDelta != nil {
+		delta += ", total delta " + value(m.TotalDelta, m.Estimated, true)
+	}
+	if m.Delta != nil && unit == "$" {
+		delta += estimateLabel(m.Estimated)
+	}
+	return fmt.Sprintf("%s: %s -> %s (delta %s)", name, base, cand, delta)
+}
+
+func formatActivationLine(act *batch.ActivationSummary) string {
+	if act == nil {
+		return "none"
+	}
+	return fmt.Sprintf("TP=%d, FN=%d, TN=%d, FP=%d, inconclusive=%d, grader errors=%d, ungraded=%d, set aside=%d; precision=%s, recall=%s, F1=%s, false-trigger rate=%s",
+		act.TruePositives, act.FalseNegatives, act.TrueNegatives, act.FalsePositives,
+		act.Inconclusive, act.GraderErrors, act.Ungraded, act.SetAside,
+		formatOptionalRate(act.Precision), formatOptionalRate(act.Recall), formatOptionalRate(act.F1), formatOptionalRate(act.FalseTriggerRate))
+}
+
+func writeComparisonStatistics(b *strings.Builder, st batch.ComparisonStatistics) {
+	b.WriteString("\nStatistics:\n")
+	writeComparisonMetrics(b, st.ComparisonMetrics)
+	if len(st.Suites) > 1 {
+		for _, suite := range st.Suites {
+			fmt.Fprintf(b, "\nSuite %s:\n", terminalText(suite.Suite))
+			writeComparisonMetrics(b, suite.ComparisonMetrics)
+		}
+	}
+	if st.SingleTrialNotice != nil && *st.SingleTrialNotice != "" {
+		fmt.Fprintf(b, "  note: %s\n", terminalText(*st.SingleTrialNotice))
+	}
+}
+
+func writeComparisonMetrics(b *strings.Builder, st batch.ComparisonMetrics) {
+	fmt.Fprintf(b, "  baseline: %s, consistency(ICC)=%s\n",
+		formatReliabilityLine(st.Baseline.ReliabilityStats),
+		formatMetricWithReason(st.Baseline.Consistency, st.Baseline.ConsistencyReason))
+	fmt.Fprintf(b, "  candidate: %s, consistency(ICC)=%s\n",
+		formatReliabilityLine(st.Candidate.ReliabilityStats),
+		formatMetricWithReason(st.Candidate.Consistency, st.Candidate.ConsistencyReason))
+	kLabel := "k"
+	if st.Delta.K != nil {
+		kLabel = strconv.Itoa(*st.Delta.K)
+	}
+	fmt.Fprintf(b, "  delta (candidate - baseline): passRate=%s, passAll(pass^%s)=%s, passAny(pass@%s)=%s, consistency(ICC)=%s\n",
+		formatSignedDelta(st.Delta.PassRate, st.Delta.PassRateReason),
+		kLabel, formatSignedDelta(st.Delta.PassAll, st.Delta.PassAllReason),
+		kLabel, formatSignedDelta(st.Delta.PassAny, st.Delta.PassAnyReason),
+		formatSignedDelta(st.Delta.Consistency, st.Delta.ConsistencyReason))
+	if len(st.Tags) > 0 {
+		b.WriteString("  Tags:\n")
+		for _, tg := range st.Tags {
+			fmt.Fprintf(b, "    %s (%d case(s)): baseline %s -> candidate %s; delta passRate=%s\n",
+				terminalText(tg.Tag), tg.CaseCount,
+				formatReliabilityLine(tg.Baseline.ReliabilityStats),
+				formatReliabilityLine(tg.Candidate.ReliabilityStats),
+				formatSignedDelta(tg.Delta.PassRate, tg.Delta.PassRateReason))
+		}
+	}
+	b.WriteString("  Usage deltas (candidate - baseline):\n")
+	fmt.Fprintf(b, "    %s\n", formatUsageMetric("inputTokens", st.Usage.InputTokens, ""))
+	fmt.Fprintf(b, "    %s\n", formatUsageMetric("outputTokens", st.Usage.OutputTokens, ""))
+	fmt.Fprintf(b, "    %s\n", formatUsageMetric("wallTimeSeconds", st.Usage.WallTimeSeconds, "s"))
+	fmt.Fprintf(b, "    %s\n", formatUsageMetric("cost", st.Usage.Cost, "$"))
+	if st.Activation != nil {
+		b.WriteString("  Activation:\n")
+		fmt.Fprintf(b, "    baseline: %s\n", formatActivationLine(st.Activation.Baseline))
+		fmt.Fprintf(b, "    candidate: %s\n", formatActivationLine(st.Activation.Candidate))
+		fmt.Fprintf(b, "    deltas: precision=%s, recall=%s, F1=%s, false-trigger rate=%s\n",
+			formatSignedDelta(st.Activation.PrecisionDelta, nil),
+			formatSignedDelta(st.Activation.RecallDelta, nil),
+			formatSignedDelta(st.Activation.F1Delta, nil),
+			formatSignedDelta(st.Activation.FalseTriggerRateDelta, nil))
 	}
 }
