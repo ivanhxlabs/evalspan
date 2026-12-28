@@ -237,9 +237,13 @@ func (in *Input) protect(protected []os.FileInfo) error {
 func (in Input) suitePath(rel string) string { return path.Join(in.Entry, rel) }
 
 func (in Input) checkProtected(info os.FileInfo) error {
-	for _, private := range in.protected {
+	return checkProtectedFile("input", in.Entry, info, in.protected)
+}
+
+func checkProtectedFile(kind, entry string, info os.FileInfo, protected []os.FileInfo) error {
+	for _, private := range protected {
 		if os.SameFile(info, private) {
-			return fmt.Errorf("input %q holds %s, which a trial must never see", in.Entry, private.Name())
+			return fmt.Errorf("%s %q holds %s, which a trial must never see", kind, entry, private.Name())
 		}
 	}
 	return nil

@@ -621,6 +621,10 @@ func Read(path string, getenv func(string) string) (*Plan, error) {
 	}
 
 	privateFiles := privateInfos(p.PrivateFiles)
+	privateFileErr := func(caseRef, kind, entry, private string) error {
+		return &Error{Code: "case_needs_private_file", Field: "privateFiles",
+			Message: fmt.Sprintf("plan %s: case %s needs %s %q, which holds or sits in %s, a file the plan marks private. A trial is never given a private file", path, caseRef, kind, entry, private)}
+	}
 	for i := range p.Cases {
 		c := &p.Cases[i]
 		if c.Setup != nil {
@@ -631,8 +635,7 @@ func Read(path string, getenv func(string) string) (*Plan, error) {
 				return fail("case %s: %v", c.Ref(), err)
 			}
 			if private := c.Setup.touches(p.PrivateFiles, privateFiles); private != "" {
-				return nil, &Error{Code: "case_needs_private_file", Field: "privateFiles",
-					Message: fmt.Sprintf("plan %s: case %s needs setup script %q, which holds or sits in %s, a file the plan marks private. A trial is never given a private file", path, c.Ref(), c.Setup.Entry, private)}
+				return nil, privateFileErr(c.Ref(), "setup script", c.Setup.Entry, private)
 			}
 			if err := c.Setup.fingerprint(); err != nil {
 				return fail("case %s: setup script %q: %v", c.Ref(), c.Setup.Entry, err)
@@ -643,8 +646,7 @@ func Read(path string, getenv func(string) string) (*Plan, error) {
 				return fail("case %s: %v", c.Ref(), err)
 			}
 			if private := c.Inputs[j].touches(p.PrivateFiles, privateFiles); private != "" {
-				return nil, &Error{Code: "case_needs_private_file", Field: "privateFiles",
-					Message: fmt.Sprintf("plan %s: case %s needs input %q, which holds or sits in %s, a file the plan marks private. A trial is never given a private file", path, c.Ref(), c.Inputs[j].Entry, private)}
+				return nil, privateFileErr(c.Ref(), "input", c.Inputs[j].Entry, private)
 			}
 			if err := c.Inputs[j].fingerprint(); err != nil {
 				return fail("case %s: input %q: %v", c.Ref(), c.Inputs[j].Entry, err)

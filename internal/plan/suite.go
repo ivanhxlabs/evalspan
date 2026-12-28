@@ -153,12 +153,7 @@ func (s *Setup) protect(protected []os.FileInfo) error {
 }
 
 func (s Setup) checkProtected(info os.FileInfo) error {
-	for _, private := range s.protected {
-		if os.SameFile(info, private) {
-			return fmt.Errorf("setup script %q holds %s, which a trial must never see", s.Entry, private.Name())
-		}
-	}
-	return nil
+	return checkProtectedFile("setup script", s.Entry, info, s.protected)
 }
 
 func (s Setup) touches(private []string, files [][]privateFile) string {

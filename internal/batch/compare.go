@@ -1898,6 +1898,20 @@ func formatInputEntries(inputs []savedInput) string {
 	return strings.Join(parts, ", ")
 }
 
+func recordControlledChange(res *casePairCheck, controlled bool, excludeControlled func(string), fact ComparisonFact) {
+	res.changed = append(res.changed, fact)
+	if controlled {
+		excludeControlled(fact.Summary)
+	}
+}
+
+func recordControlledUnverifiable(res *casePairCheck, controlled bool, excludeControlled func(string), msg string) {
+	res.unverifiable = append(res.unverifiable, msg)
+	if controlled {
+		excludeControlled(msg)
+	}
+}
+
 func compareSavedInputs(caseRef string, crossBatch, controlled bool, bInputs, cInputs []savedInput, res *casePairCheck, excludeControlled func(string)) {
 	if len(bInputs) == 0 && len(cInputs) == 0 {
 		return
@@ -1918,16 +1932,13 @@ func compareSavedInputs(caseRef string, crossBatch, controlled bool, bInputs, cI
 	}
 	if !sameShape {
 		summary := fmt.Sprintf("case %s inputs changed (baseline: %s; candidate: %s)", caseRef, formatInputEntries(bSorted), formatInputEntries(cSorted))
-		res.changed = append(res.changed, ComparisonFact{
+		recordControlledChange(res, controlled, excludeControlled, ComparisonFact{
 			Field:     "inputs",
 			Summary:   summary,
 			Baseline:  bSnap,
 			Candidate: cSnap,
 			Case:      caseRef,
 		})
-		if controlled {
-			excludeControlled(summary)
-		}
 		return
 	}
 
@@ -1945,23 +1956,17 @@ func compareSavedInputs(caseRef string, crossBatch, controlled bool, bInputs, cI
 	}
 	if len(changedParts) > 0 {
 		summary := fmt.Sprintf("case %s input content changed: %s", caseRef, strings.Join(changedParts, "; "))
-		res.changed = append(res.changed, ComparisonFact{
+		recordControlledChange(res, controlled, excludeControlled, ComparisonFact{
 			Field:     "inputs",
 			Summary:   summary,
 			Baseline:  bSnap,
 			Candidate: cSnap,
 			Case:      caseRef,
 		})
-		if controlled {
-			excludeControlled(summary)
-		}
 	}
 	if len(missingEntries) > 0 {
 		msg := fmt.Sprintf("case %s input %s has no saved sha256 fingerprint on one or both evaluations; file contents can't be verified across batches", caseRef, strings.Join(missingEntries, ", "))
-		res.unverifiable = append(res.unverifiable, msg)
-		if controlled {
-			excludeControlled(msg)
-		}
+		recordControlledUnverifiable(res, controlled, excludeControlled, msg)
 	}
 }
 
@@ -1987,36 +1992,21 @@ func compareSavedSetup(caseRef string, crossBatch, controlled bool, bRaw, cRaw j
 	switch {
 	case bSetup.present && !cSetup.present:
 		summary := fmt.Sprintf("case %s setup script %q was removed on candidate", caseRef, bSetup.entry)
-		res.changed = append(res.changed, ComparisonFact{Field: "setup", Summary: summary, Baseline: bSnap, Case: caseRef})
-		if controlled {
-			excludeControlled(summary)
-		}
+		recordControlledChange(res, controlled, excludeControlled, ComparisonFact{Field: "setup", Summary: summary, Baseline: bSnap, Case: caseRef})
 	case !bSetup.present && cSetup.present:
 		summary := fmt.Sprintf("case %s setup script %q was added on candidate", caseRef, cSetup.entry)
-		res.changed = append(res.changed, ComparisonFact{Field: "setup", Summary: summary, Candidate: cSnap, Case: caseRef})
-		if controlled {
-			excludeControlled(summary)
-		}
+		recordControlledChange(res, controlled, excludeControlled, ComparisonFact{Field: "setup", Summary: summary, Candidate: cSnap, Case: caseRef})
 	case bSetup.entry != cSetup.entry:
 		summary := fmt.Sprintf("case %s setup script changed from %q to %q", caseRef, bSetup.entry, cSetup.entry)
-		res.changed = append(res.changed, ComparisonFact{Field: "setup", Summary: summary, Baseline: bSnap, Candidate: cSnap, Case: caseRef})
-		if controlled {
-			excludeControlled(summary)
-		}
+		recordControlledChange(res, controlled, excludeControlled, ComparisonFact{Field: "setup", Summary: summary, Baseline: bSnap, Candidate: cSnap, Case: caseRef})
 	case bSetup.hasSHA256 && cSetup.hasSHA256:
 		if bSetup.sha256 != cSetup.sha256 {
 			summary := fmt.Sprintf("case %s setup script %q content changed (sha256 %s -> %s)", caseRef, bSetup.entry, bSetup.sha256, cSetup.sha256)
-			res.changed = append(res.changed, ComparisonFact{Field: "setup", Summary: summary, Baseline: bSnap, Candidate: cSnap, Case: caseRef})
-			if controlled {
-				excludeControlled(summary)
-			}
+			recordControlledChange(res, controlled, excludeControlled, ComparisonFact{Field: "setup", Summary: summary, Baseline: bSnap, Candidate: cSnap, Case: caseRef})
 		}
 	case crossBatch:
 		msg := fmt.Sprintf("case %s setup script %q has no saved sha256 fingerprint on one or both evaluations; file contents can't be verified across batches", caseRef, bSetup.entry)
-		res.unverifiable = append(res.unverifiable, msg)
-		if controlled {
-			excludeControlled(msg)
-		}
+		recordControlledUnverifiable(res, controlled, excludeControlled, msg)
 	}
 	return nil
 }
