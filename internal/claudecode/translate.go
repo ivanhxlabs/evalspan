@@ -151,6 +151,8 @@ func (p *pendingMessage) matches(result string) bool {
 	return s == ""
 }
 
+const resultErrorMaxTurns = "error_max_turns"
+
 type streamResult struct {
 	Subtype             string                `json:"subtype"`
 	IsError             *bool                 `json:"is_error"`
@@ -166,6 +168,10 @@ type streamResult struct {
 		CacheCreationTokens *int64 `json:"cache_creation_input_tokens"`
 		CacheReadTokens     *int64 `json:"cache_read_input_tokens"`
 	} `json:"usage"`
+}
+
+func (r streamResult) hasFinalAnswer() bool {
+	return !*r.IsError && r.Subtype != resultErrorMaxTurns && r.Result != nil
 }
 
 type modelUsage struct {
@@ -362,13 +368,17 @@ func decodeStreamResult(record map[string]json.RawMessage) (streamResult, error)
 	if r.IsError == nil {
 		return r, errors.New("is_error must be a boolean")
 	}
+	var err error
+	r.Subtype, err = decodeOptionalString(record, "subtype", "result")
+	if err != nil {
+		return r, err
+	}
 	var models map[string]map[string]json.RawMessage
 	var tokens map[string]json.RawMessage
 	for _, field := range []struct {
 		key string
 		dst any
 	}{
-		{"subtype", &r.Subtype},
 		{"result", &r.Result},
 		{"total_cost_usd", &r.TotalCost},
 		{"terminal_reason", &r.Terminal},
@@ -935,7 +945,7 @@ func (t *translator) Line(raw []byte) {
 		if r.StartedInBackground > 0 {
 			t.addBlindSpot("background-agents")
 		}
-		if !*r.IsError && r.Subtype != "error_max_turns" && r.Result != nil {
+		if r.hasFinalAnswer() {
 			if escapedTextBytes(*r.Result) > maxMessageText+1 {
 				t.streamErr = errMessageTooLarge
 				return
@@ -1052,7 +1062,7 @@ func (t *translator) finish(ctxErr, scanErr, waitErr error) {
 			t.err = errors.Join(t.err, err)
 			return
 		}
-		if ctxErr == nil && conflict == nil && !*r.IsError && r.Subtype != "error_max_turns" && r.Result != nil {
+		if ctxErr == nil && conflict == nil && r.hasFinalAnswer() {
 			t.pendingMessage = nil
 			t.emitMessage(*r.Result, true)
 		} else {
@@ -1097,14 +1107,14 @@ func (t *translator) finish(ctxErr, scanErr, waitErr error) {
 			reason = fmt.Sprintf("Claude Code ended without a result: %v", waitErr)
 		}
 		end["status"], end["reason"], end["captured"] = "failed", reason, false
+	case t.result.Subtype == resultErrorMaxTurns:
+		end["status"], end["reason"], end["captured"] = "stopped", "the attempt reached its turn limit", true
 	case *t.result.IsError:
 		reason := "Claude Code reported an error"
 		if t.result.Result != nil {
 			reason += ": " + *t.result.Result
 		}
 		end["status"], end["reason"], end["captured"] = "failed", reason, true
-	case t.result.Subtype == "error_max_turns":
-		end["status"], end["reason"], end["captured"] = "stopped", "the attempt reached its turn limit", true
 	case waitErr != nil:
 		end["status"], end["reason"], end["captured"] = "failed", fmt.Sprintf("Claude Code exited with an error after its result: %v", waitErr), true
 	default:

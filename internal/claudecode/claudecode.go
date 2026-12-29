@@ -13,7 +13,7 @@ import (
 )
 
 const Name = "claude-code"
-const AdapterVersion = "0.1.3"
+const AdapterVersion = "0.1.4"
 
 var Spec = harness.Spec{
 	Name: Name, AdapterVersion: AdapterVersion, Label: "Claude Code", Binary: "claude",

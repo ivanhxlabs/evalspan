@@ -457,20 +457,46 @@ graders:
 		t.Fatalf("pi control blockers = %+v, want max_turns blocker", pv.Blockers)
 	}
 
-	rawDir := s.writeFile("raw/max-turns.jsonl", strings.Join([]string{
-		`{"type":"system","subtype":"init","tools":["Read"],"skills":[],"permissionMode":"dontAsk","invokedSkills":[]}`,
-		`{"type":"assistant","parent_tool_use_id":null,"message":{"id":"m1","model":"claude-veloria-1","content":[{"type":"text","text":"Partial answer"}]}}`,
-		`{"type":"result","subtype":"error_max_turns","is_error":false,"result":"Partial answer"}`,
-	}, "\n")+"\n", 0o600)
-	trEnv := s.runWithStdin(`{"contract":1,"harnessVersion":"2.1.352","harnessOutput":`+strconv.Quote(rawDir)+`}`, "adapter-exec", "claude-code", "translate")
-	tr := parseTranslatedTools(t, trEnv)
-	if tr.out.exit != 0 || tr.end == nil || tr.end.Status != "stopped" || !strings.Contains(tr.end.Reason, "turn limit") {
-		t.Fatalf("error_max_turns translate: exit=%d end=%+v stdout=%s", tr.out.exit, tr.end, tr.out.stdout)
+	descOut := s.run("adapter-exec", "claude-code", "describe")
+	if descOut.exit != 0 {
+		t.Fatalf("claude-code describe: exit=%d stderr=%q", descOut.exit, descOut.stderr)
 	}
-	for _, msg := range tr.messages {
-		if msg.Final {
-			t.Errorf("error_max_turns emitted final message %+v", msg)
+	var ccDesc struct {
+		Adapter struct {
+			Version string `json:"version"`
+		} `json:"adapter"`
+	}
+	if err := json.Unmarshal([]byte(descOut.stdout), &ccDesc); err != nil {
+		t.Fatalf("decode claude-code describe: %v", err)
+	}
+	if ccDesc.Adapter.Version != "0.1.4" {
+		t.Fatalf("claude-code adapter version = %q, want 0.1.4", ccDesc.Adapter.Version)
+	}
+
+	for _, isErr := range []bool{false, true} {
+		rawFile := s.writeFile("raw/max-turns-"+strconv.FormatBool(isErr)+".jsonl", strings.Join([]string{
+			`{"type":"system","subtype":"init","tools":["Read"],"skills":[],"permissionMode":"dontAsk","invokedSkills":[]}`,
+			`{"type":"assistant","parent_tool_use_id":null,"message":{"id":"m1","model":"claude-veloria-1","content":[{"type":"text","text":"Partial answer"}]}}`,
+			`{"type":"result","subtype":"error_max_turns","is_error":`+strconv.FormatBool(isErr)+`,"result":"Partial answer"}`,
+		}, "\n")+"\n", 0o600)
+		trEnv := s.runWithStdin(`{"contract":1,"harnessVersion":"2.1.352","harnessOutput":`+strconv.Quote(rawFile)+`}`, "adapter-exec", "claude-code", "translate")
+		tr := parseTranslatedTools(t, trEnv)
+		if tr.out.exit != 0 || tr.end == nil || tr.end.Status != "stopped" || !strings.Contains(tr.end.Reason, "turn limit") {
+			t.Fatalf("error_max_turns (is_error=%t) translate: exit=%d end=%+v stdout=%s", isErr, tr.out.exit, tr.end, tr.out.stdout)
 		}
+		for _, msg := range tr.messages {
+			if msg.Final {
+				t.Errorf("error_max_turns (is_error=%t) emitted final message %+v", isErr, msg)
+			}
+		}
+	}
+
+	nullSubtype := translateClaudeTools(t,
+		`{"type":"system","subtype":"init","tools":["Read"],"skills":[],"permissionMode":"dontAsk","invokedSkills":[]}`,
+		`{"type":"result","subtype":null,"is_error":false,"result":"Port Amsel"}`,
+	)
+	if nullSubtype.out.exit != 0 || nullSubtype.end == nil || nullSubtype.end.Status != "failed" || nullSubtype.end.Captured {
+		t.Fatalf("null result subtype must fail strictly: exit=%d end=%+v", nullSubtype.out.exit, nullSubtype.end)
 	}
 
 	trOK := translateClaudeTools(t,
