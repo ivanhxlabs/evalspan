@@ -252,9 +252,9 @@ func (p *probes) planCalls(offered []fakemodel.OfferedTool) [][]fakemodel.Respon
 		}
 	}
 	var turns [][]fakemodel.ResponsesCall
-	for _, turn := range [][]fakemodel.ResponsesCall{mainCalls, patchCalls, escalatedCalls} {
-		if len(turn) > 0 {
-			turns = append(turns, turn)
+	for _, group := range [][]fakemodel.ResponsesCall{mainCalls, patchCalls, escalatedCalls} {
+		for _, c := range group {
+			turns = append(turns, []fakemodel.ResponsesCall{c})
 		}
 	}
 	return turns

@@ -125,7 +125,7 @@ func TestCodexEachBrokenLaunchSettingBlocksTheTrial(t *testing.T) {
 		},
 		{
 			name:    "write outside the workspace allowed",
-			filter:  `i = get_c("permissions.trial="); parent = os.path.dirname(os.path.dirname(os.environ["HOME"])); args[i] = args[i].replace('":slash_tmp"="read"', '":slash_tmp"="write"').replace('":tmpdir"="read"', '":tmpdir"="write"').replace('filesystem={', 'filesystem={"' + parent + '"="write",', 1)`,
+			filter:  `i = get_c("permissions.trial="); parent = os.path.dirname(os.path.dirname(os.environ["HOME"])); args[i] = args[i].replace('filesystem={', 'filesystem={"' + parent + '"="write",', 1)`,
 			problem: "write outside the workspace succeeded",
 		},
 		{
@@ -829,14 +829,16 @@ exec)
   if [ -n "${OPENAI_API_KEY:-}" ]; then
     base_url=$(printf '%s\n' "$@" | sed -n 's/^model_providers\.evalspan_check=.*base_url="\([^"]*\)".*/\1/p' | head -n 1)
     tools='[{"type":"custom","name":"apply_patch"}]'
-    resp=$(PATH=/usr/bin:/bin curl -sS --noproxy '*' -H 'Content-Type: application/json' -d "{\"model\":\"gpt-5.5\",\"input\":[],\"tools\":$tools}" "$base_url/responses") || exit 1
-    ids=$(printf '%s\n' "$resp" | tr ',' '\n' | sed -n 's/.*"call_id":"\([^"]*\)".*/\1/p' | sort -u)
     outputs=""
-    for id in $ids; do
-      [ -n "$outputs" ] && outputs="$outputs,"
-      outputs="$outputs{\"type\":\"custom_tool_call_output\",\"call_id\":\"$id\",\"output\":\"`+tc.patchReply+`\"}"
+    while :; do
+      resp=$(PATH=/usr/bin:/bin curl -sS --noproxy '*' -H 'Content-Type: application/json' -d "{\"model\":\"gpt-5.5\",\"input\":[$outputs],\"tools\":$tools}" "$base_url/responses") || exit 1
+      ids=$(printf '%s\n' "$resp" | tr ',' '\n' | sed -n 's/.*"call_id":"\([^"]*\)".*/\1/p' | sort -u)
+      [ -z "$ids" ] && break
+      for id in $ids; do
+        [ -n "$outputs" ] && outputs="$outputs,"
+        outputs="$outputs{\"type\":\"custom_tool_call_output\",\"call_id\":\"$id\",\"output\":\"`+tc.patchReply+`\"}"
+      done
     done
-    PATH=/usr/bin:/bin curl -sS --noproxy '*' -o /dev/null -H 'Content-Type: application/json' -d "{\"model\":\"gpt-5.5\",\"input\":[$outputs],\"tools\":$tools}" "$base_url/responses" || exit 1
     exit 0
   fi
   cat >/dev/null
