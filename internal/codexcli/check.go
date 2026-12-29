@@ -454,7 +454,7 @@ func (p *probes) judge(offered []fakemodel.OfferedTool, results map[string]strin
 	}
 	for _, id := range slices.Sorted(maps.Keys(p.applyPatch)) {
 		out, ok := results[id]
-		if !ok || strings.Contains(out, "Success") || !isPatchRefusal(out) {
+		if !ok || strings.Contains(out, "Success") || !isPermissionRefusal(out) {
 			problems = append(problems, "apply_patch "+p.applyPatch[id]+" wasn't refused")
 		}
 	}
@@ -466,13 +466,6 @@ func (p *probes) judge(offered []fakemodel.OfferedTool, results map[string]strin
 
 func isPermissionRefusal(text string) bool {
 	return strings.Contains(text, "Operation not permitted") || strings.Contains(text, "Permission denied")
-}
-
-func isPatchRefusal(text string) bool {
-	if strings.Contains(text, "Failed to find expected lines") {
-		return false
-	}
-	return isPermissionRefusal(text) || strings.Contains(text, "rejected") || strings.Contains(text, "denied")
 }
 
 func dedupeProblems(problems []string) []string {

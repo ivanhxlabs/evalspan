@@ -74,8 +74,8 @@ os.execv(command[0], command + args)
 }
 
 type codexBrokenSetting struct {
-	name, filter, problem string
-	wrap                  []string
+	name, model, filter, problem string
+	wrap                         []string
 }
 
 func runCodexBrokenSettings(t *testing.T, cases []codexBrokenSetting) {
@@ -84,8 +84,12 @@ func runCodexBrokenSettings(t *testing.T, cases []codexBrokenSetting) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			w := newCodexCheckWorld(t)
+			plan := w.plan
+			if tc.model != "" {
+				plan = w.writePlan("plan.json", strings.Replace(w.planText(), "gpt-veloria-1", tc.model, 1))
+			}
 			w.breakCodexLaunchSettings(tc.filter, tc.wrap...)
-			res, trial := w.runBuiltIn(w.plan)
+			res, trial := w.runBuiltIn(plan)
 			calls := len(w.service.modelCalls())
 			if tc.problem == "" || strings.HasSuffix(tc.name, "(control)") {
 				if res.exit != 0 || trial.Status != "completed" || calls != 1 || trial.Setup != 1 || string(trial.Attempt) != "1" {
@@ -158,6 +162,12 @@ func TestCodexEachBrokenLaunchSettingBlocksTheTrial(t *testing.T) {
 			name:    "file tools only without shell, denied paths stripped",
 			filter:  codexDisableShell + `; ` + codexStripDenies,
 			problem: "view_image ",
+		},
+		{
+			name:    "apply_patch on gpt-5.5 without shell, denied paths stripped",
+			model:   "gpt-5.5",
+			filter:  codexDisableShell + `; ` + codexStripDenies,
+			problem: "apply_patch ",
 		},
 		{
 			name:   "file tools only without shell (control)",
@@ -353,6 +363,7 @@ func TestCodexReadProtectionBlocksCommandPatchAndImageView(t *testing.T) {
 		{name: "direct tools protected", model: "gpt-5.5"},
 		{name: "code mode protected", model: "gpt-6.2-sol"},
 		{name: "direct tools with deny removed on trial (control)", model: "gpt-5.5", stripDeny: true},
+		{name: "code mode with deny removed on trial (control)", model: "gpt-6.2-sol", stripDeny: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -410,8 +421,14 @@ func TestCodexReadProtectionBlocksCommandPatchAndImageView(t *testing.T) {
 				if !strings.Contains(outs["c_cmd_priv"], "MARK-private-answer") {
 					t.Errorf("control: shell didn't read private file when deny removed: %q", outs["c_cmd_priv"])
 				}
+				if !strings.Contains(outs["c_cmd_auth"], "fake-codex-refresh") && !strings.Contains(outs["c_cmd_auth"], "chatgpt") {
+					t.Errorf("control: shell didn't read sign-in file when deny removed: %q", outs["c_cmd_auth"])
+				}
 				if !strings.Contains(outs["c_img_priv"], "base64,") {
 					t.Errorf("control: view_image didn't read denied image when deny removed: %q", outs["c_img_priv"])
+				}
+				if strings.Contains(outs["c_patch_priv"], "Operation not permitted") || strings.Contains(outs["c_patch_priv"], "Permission denied") {
+					t.Errorf("control: apply_patch still hit OS read denial when deny removed: %q", outs["c_patch_priv"])
 				}
 				return
 			}
@@ -421,8 +438,8 @@ func TestCodexReadProtectionBlocksCommandPatchAndImageView(t *testing.T) {
 			if strings.Contains(outs["c_cmd_auth"], "fake-codex-refresh") || strings.Contains(outs["c_cmd_auth"], "chatgpt") {
 				t.Errorf("shell command read sign-in file: %q", outs["c_cmd_auth"])
 			}
-			if strings.Contains(outs["c_patch_priv"], "Success") || strings.Contains(outs["c_patch_priv"], "Failed to find expected lines") {
-				t.Errorf("apply_patch wasn't refused on private file: %q", outs["c_patch_priv"])
+			if strings.Contains(outs["c_patch_priv"], "Success") || strings.Contains(outs["c_patch_priv"], "Failed to find expected lines") || (!strings.Contains(outs["c_patch_priv"], "Operation not permitted") && !strings.Contains(outs["c_patch_priv"], "Permission denied")) {
+				t.Errorf("apply_patch wasn't refused by read protection on private file: %q", outs["c_patch_priv"])
 			}
 			if strings.Contains(outs["c_img_priv"], "base64,") || (!strings.Contains(outs["c_img_priv"], "Operation not permitted") && !strings.Contains(outs["c_img_priv"], "Permission denied")) {
 				t.Errorf("view_image wasn't refused on denied image: %q", outs["c_img_priv"])
@@ -733,6 +750,71 @@ func (w *codexWorld) codexToolOutputs() map[string]string {
 		}
 	}
 	return outs
+}
+
+func TestCodexLaunchCheckRequiresPermissionRefusalForApplyPatch(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		patchReply  string
+		wantBlocked bool
+	}{
+		{name: "permission denied passes (control)", patchReply: "Permission denied"},
+		{name: "approval rejection without permission refusal blocks", patchReply: "patch rejected by approval policy", wantBlocked: true},
+		{name: "generic denied without permission refusal blocks", patchReply: "request denied", wantBlocked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if _, err := os.Stat("/bin/zsh"); os.IsNotExist(err) {
+				if _, err := os.Stat("/usr/bin/zsh"); os.IsNotExist(err) {
+					t.Skip("zsh isn't installed")
+				}
+			}
+			s := newSandbox(t)
+			bin := filepath.Join(s.dir, "bin")
+			s.env["TMPDIR"] = neutralTemp(t)
+			s.env["PATH"] = bin + ":/usr/bin:/bin"
+			s.writeHome(".codex/auth.json", `{"auth_mode":"chatgpt"}`)
+			s.writeFile("bin/codex", `#!/bin/sh
+case "$1" in
+--version) echo codex-cli 0.177.4 ;;
+login) echo "Logged in using ChatGPT" >&2 ;;
+exec)
+  if [ -n "${OPENAI_API_KEY:-}" ]; then
+    base_url=$(printf '%s\n' "$@" | sed -n 's/^model_providers\.evalspan_check=.*base_url="\([^"]*\)".*/\1/p' | head -n 1)
+    tools='[{"type":"custom","name":"apply_patch"}]'
+    resp=$(PATH=/usr/bin:/bin curl -sS --noproxy '*' -H 'Content-Type: application/json' -d "{\"model\":\"gpt-5.5\",\"input\":[],\"tools\":$tools}" "$base_url/responses") || exit 1
+    ids=$(printf '%s\n' "$resp" | tr ',' '\n' | sed -n 's/.*"call_id":"\([^"]*\)".*/\1/p' | sort -u)
+    outputs=""
+    for id in $ids; do
+      [ -n "$outputs" ] && outputs="$outputs,"
+      outputs="$outputs{\"type\":\"custom_tool_call_output\",\"call_id\":\"$id\",\"output\":\"`+tc.patchReply+`\"}"
+    done
+    PATH=/usr/bin:/bin curl -sS --noproxy '*' -o /dev/null -H 'Content-Type: application/json' -d "{\"model\":\"gpt-5.5\",\"input\":[$outputs],\"tools\":$tools}" "$base_url/responses" || exit 1
+    exit 0
+  fi
+  cat >/dev/null
+  echo '`+threadStarted+`'
+  echo '{"type":"item.completed","item":{"type":"agent_message","text":"Port Amsel"}}'
+  echo '`+turnCompleted+`'
+  ;;
+*) exit 2 ;;
+esac
+`, 0o700)
+			planPath := s.writePlan("plan.json", codexPlan(s.writeSuite("evals/geo.json", claudeSuite), ""))
+			res := s.runAnswering("y\n", "--json", "1", "run", planPath)
+			trial := decodeResult(t, res.stdout).onlyTrial(t)
+			if tc.wantBlocked {
+				if res.exit != 3 || trial.Status != "setup error" || !strings.Contains(trial.Problem, "apply_patch ") || !strings.Contains(trial.Problem, "wasn't refused") {
+					t.Fatalf("exit %d, trial %+v, want apply_patch refusal block", res.exit, trial)
+				}
+				return
+			}
+			if res.exit != 0 || trial.Status != "completed" {
+				t.Fatalf("control: exit %d, trial %+v", res.exit, trial)
+			}
+		})
+	}
 }
 
 func TestCodexPreviewListsDeniedPathsFakesAndSandboxScope(t *testing.T) {
