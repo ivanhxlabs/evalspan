@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -368,10 +369,12 @@ func decodeStreamResult(record map[string]json.RawMessage) (streamResult, error)
 	if r.IsError == nil {
 		return r, errors.New("is_error must be a boolean")
 	}
-	var err error
-	r.Subtype, err = decodeOptionalString(record, "subtype", "result")
-	if err != nil {
-		return r, err
+	if rawSubtype, ok := record["subtype"]; ok {
+		var s *string
+		if err := json.Unmarshal(rawSubtype, &s); err != nil || s == nil {
+			return r, errors.New("subtype must be a string")
+		}
+		r.Subtype = *s
 	}
 	var models map[string]map[string]json.RawMessage
 	var tokens map[string]json.RawMessage
@@ -1107,8 +1110,10 @@ func (t *translator) finish(ctxErr, scanErr, waitErr error) {
 			reason = fmt.Sprintf("Claude Code ended without a result: %v", waitErr)
 		}
 		end["status"], end["reason"], end["captured"] = "failed", reason, false
-	case t.result.Subtype == resultErrorMaxTurns:
+	case t.result.Subtype == resultErrorMaxTurns && maxTurnsExitOK(waitErr):
 		end["status"], end["reason"], end["captured"] = "stopped", "the attempt reached its turn limit", true
+	case t.result.Subtype == resultErrorMaxTurns:
+		end["status"], end["reason"], end["captured"] = "failed", fmt.Sprintf("Claude Code exited with an error after reaching its turn limit: %v", waitErr), true
 	case *t.result.IsError:
 		reason := "Claude Code reported an error"
 		if t.result.Result != nil {
@@ -1124,4 +1129,12 @@ func (t *translator) finish(ctxErr, scanErr, waitErr error) {
 		}
 	}
 	t.emit(end)
+}
+
+func maxTurnsExitOK(waitErr error) bool {
+	if waitErr == nil {
+		return true
+	}
+	var exitErr *exec.ExitError
+	return errors.As(waitErr, &exitErr) && exitErr.ExitCode() == 1
 }

@@ -542,7 +542,7 @@ graders:
 		}, "\n")+"\n", 0o600)
 		trEnv := s.runWithStdin(`{"contract":1,"harnessVersion":"2.1.352","harnessOutput":`+strconv.Quote(rawFile)+`}`, "adapter-exec", "claude-code", "translate")
 		tr := parseTranslatedTools(t, trEnv)
-		if tr.out.exit != 0 || tr.end == nil || tr.end.Status != "stopped" || !strings.Contains(tr.end.Reason, "turn limit") {
+		if tr.out.exit != 0 || tr.end == nil || tr.end.Status != "stopped" || !tr.end.Captured || len(tr.blindSpots) != 0 || !strings.Contains(tr.end.Reason, "turn limit") {
 			t.Fatalf("error_max_turns (is_error=%t) translate: exit=%d end=%+v stdout=%s", isErr, tr.out.exit, tr.end, tr.out.stdout)
 		}
 		for _, msg := range tr.messages {
@@ -556,7 +556,7 @@ graders:
 		`{"type":"system","subtype":"init","tools":["Read"],"skills":[],"permissionMode":"dontAsk","invokedSkills":[]}`,
 		`{"type":"result","subtype":null,"is_error":false,"result":"Port Amsel"}`,
 	)
-	if nullSubtype.out.exit != 0 || nullSubtype.end == nil || nullSubtype.end.Status != "failed" || nullSubtype.end.Captured {
+	if nullSubtype.out.exit != 0 || nullSubtype.end == nil || nullSubtype.end.Status != "failed" || nullSubtype.end.Captured || !strings.Contains(nullSubtype.end.Reason, "result.subtype must be a string") {
 		t.Fatalf("null result subtype must fail strictly: exit=%d end=%+v", nullSubtype.out.exit, nullSubtype.end)
 	}
 
@@ -623,15 +623,54 @@ esac
 			t.Errorf("maxTurns=%d exit=%d stderr=%q, want exit 2 naming builtIn.maxTurns", bad, resBad.exit, resBad.stderr)
 		}
 	}
-	piReq, _ := json.Marshal(map[string]any{
-		"contract": 1, "batch": "b-1", "case": "pe:release-check", "trial": 1, "attempt": 1,
-		"prompt": "Go.", "model": "openai/replay-model-1", "tools": []string{},
-		"workspace": work, "home": homeDir, "harnessOutput": outFile,
-		"builtIn": map[string]any{"maxTurns": 4},
-	})
-	piBad := s.runWithStdin(string(piReq)+"\n", "adapter-exec", "pi", "run")
-	if piBad.exit != 2 || !strings.Contains(piBad.stderr, "builtIn.maxTurns") {
-		t.Errorf("pi with builtIn.maxTurns exit=%d stderr=%q, want exit 2 naming builtIn.maxTurns", piBad.exit, piBad.stderr)
+	nullMaxTurnsReq := `{"contract":1,"batch":"b-1","case":"pe:release-check","trial":1,"attempt":1,"prompt":"Go.","model":"claude-veloria-1","tools":[],"workspace":` + strconv.Quote(work) + `,"home":` + strconv.Quote(homeDir) + `,"harnessOutput":` + strconv.Quote(outFile) + `,"builtIn":{"maxTurns":null}}` + "\n"
+	nullMaxTurnsRes := s.runWithStdin(nullMaxTurnsReq, "adapter-exec", "claude-code", "run")
+	if nullMaxTurnsRes.exit != 2 || !strings.Contains(nullMaxTurnsRes.stderr, "builtIn.maxTurns") {
+		t.Errorf("maxTurns=null exit=%d stderr=%q, want exit 2 naming builtIn.maxTurns", nullMaxTurnsRes.exit, nullMaxTurnsRes.stderr)
+	}
+	for _, tc := range []struct{ adapter, model string }{
+		{"pi", "openai/replay-model-1"},
+		{"codex-cli", "gpt-5.4"},
+	} {
+		reqBody, _ := json.Marshal(map[string]any{
+			"contract": 1, "batch": "b-1", "case": "pe:release-check", "trial": 1, "attempt": 1,
+			"prompt": "Go.", "model": tc.model, "tools": []string{},
+			"workspace": work, "home": homeDir, "harnessOutput": outFile,
+			"builtIn": map[string]any{"maxTurns": 4},
+		})
+		badRes := s.runWithStdin(string(reqBody)+"\n", "adapter-exec", tc.adapter, "run")
+		if badRes.exit != 2 || !strings.Contains(badRes.stderr, "builtIn.maxTurns") {
+			t.Errorf("%s with builtIn.maxTurns exit=%d stderr=%q, want exit 2 naming builtIn.maxTurns", tc.adapter, badRes.exit, badRes.stderr)
+		}
+	}
+
+	for _, tc := range []struct {
+		exitCode   int
+		wantStatus string
+		wantReason string
+	}{
+		{1, "stopped", "turn limit"},
+		{2, "failed", "after reaching its turn limit"},
+		{137, "failed", "after reaching its turn limit"},
+	} {
+		s.writeFile("fakebin/claude", `#!/bin/sh
+case "$1" in
+--version) echo "2.1.352 (Claude Code)"; exit 0 ;;
+-p)
+  cat >/dev/null
+  echo '{"type":"system","subtype":"init","tools":["Read"],"skills":[],"permissionMode":"dontAsk","invokedSkills":[]}'
+  echo '{"type":"assistant","parent_tool_use_id":null,"message":{"id":"m1","model":"claude-veloria-1","content":[{"type":"text","text":"Partial"}]}}'
+  echo '{"type":"result","subtype":"error_max_turns","is_error":true,"errors":["Reached maximum number of turns (1)"]}'
+  exit `+strconv.Itoa(tc.exitCode)+` ;;
+*) exit 2 ;;
+esac
+`, 0o700)
+		one := 1
+		outRes := s.runWithStdin(runReq(&one), "adapter-exec", "claude-code", "run")
+		tr := parseTranslatedTools(t, outRes)
+		if tr.out.exit != 0 || tr.end == nil || tr.end.Status != tc.wantStatus || !tr.end.Captured || !strings.Contains(tr.end.Reason, tc.wantReason) {
+			t.Errorf("error_max_turns exit=%d: adapter exit=%d end=%+v, want status=%q containing %q", tc.exitCode, tr.out.exit, tr.end, tc.wantStatus, tc.wantReason)
+		}
 	}
 }
 
@@ -1397,6 +1436,49 @@ graders:
 	for _, f := range capTrial.Findings {
 		if f.Outcome != "inconclusive" {
 			t.Errorf("claude max_turns=1 finding %s outcome = %q, want inconclusive", f.Check, f.Outcome)
+		}
+	}
+
+	wMaxTurns.writeFile("pe-cap-viol/case.yaml", `schema_version: "1.1"
+name: capped-violation
+runs: 1
+execution:
+  prompt: Apply retry-guide.
+  max_turns: 1
+graders:
+  - name: no-skill
+    type: tool_used
+    tool: Skill
+    min: 0
+    max: 0
+  - name: no-bash
+    type: tool_used
+    tool: Bash
+    min: 0
+    max: 0
+  - name: final-answer
+    type: regex
+    pattern: Port Amsel
+`, 0o600)
+	capViolPlan := wMaxTurns.writePlan("plan-cap-viol.json", `{
+  "version": 1,
+  "suites": {"pe": {"format": "plugin-evals", "file": "pe-cap-viol/case.yaml"}},
+  "targets": {"claude": {"adapter": "claude-code", "model": "claude-veloria-1", "skills": {"retry-guide": {"path": "skills/retry-guide"}}}}
+}`)
+	capViolRes := wMaxTurns.runAnswering("y\n", "--json", "1", "run", capViolPlan)
+	if capViolRes.exit != 4 {
+		t.Fatalf("claude max_turns=1 violation control exit = %d, want 4\n%s%s", capViolRes.exit, capViolRes.stdout, capViolRes.stderr)
+	}
+	var capViolBatch wave1BatchView
+	decodeData(t, parseEnvelope(t, capViolRes.commandOutput), &capViolBatch)
+	capViolTrial := capViolBatch.Evaluations[0].Trials[0]
+	if capViolTrial.Status != "incomplete" || !strings.Contains(capViolTrial.Problem, "turn limit") {
+		t.Fatalf("claude max_turns=1 violation trial = %+v, want incomplete naming turn limit", capViolTrial)
+	}
+	wantOutcomes := map[string]string{"no-skill": "failed", "no-bash": "inconclusive", "final-answer": "inconclusive"}
+	for _, f := range capViolTrial.Findings {
+		if want, ok := wantOutcomes[f.Check]; !ok || f.Outcome != want {
+			t.Errorf("claude max_turns=1 violation finding %s outcome = %q, want %q", f.Check, f.Outcome, want)
 		}
 	}
 }
