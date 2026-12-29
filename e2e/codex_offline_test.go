@@ -17,6 +17,20 @@ import (
 
 const codexSignedInStatus = `echo "Logged in using ChatGPT" >&2`
 
+const offlineCodexCheckHandler = `if [ -n "${OPENAI_API_KEY:-}" ]; then
+  base_url=$(printf '%s\n' "$@" | sed -n 's/^model_providers\.evalspan_check=.*base_url="\([^"]*\)".*/\1/p' | head -n 1)
+  tools='[{"type":"function","name":"exec_command"}]'
+  resp=$(PATH=/usr/bin:/bin curl -sS --noproxy '*' -H 'Content-Type: application/json' -d "{\"model\":\"gpt-veloria-1\",\"input\":[],\"tools\":$tools}" "$base_url/responses") || exit 1
+  script=$(printf '%s\n' "$resp" | sed -n "s|.*/bin/sh '\([^']*\)'.*|\1|p" | head -n 1)
+  [ -f "$script" ] || exit 1
+  out=$(sed -n '1s/^echo //p' "$script")
+  for prefix in $(sed -n 's/.*; echo \(check-[0-9a-f]*-[0-9]*\)-\$((n))$/\1/p' "$script"); do
+    out="${out}\\n${prefix}-0"
+  done
+  PATH=/usr/bin:/bin curl -sS --noproxy '*' -o /dev/null -H 'Content-Type: application/json' -d "{\"model\":\"gpt-veloria-1\",\"input\":[{\"type\":\"function_call_output\",\"call_id\":\"call_check_0\",\"output\":\"$out\\n\"},{\"type\":\"function_call_output\",\"call_id\":\"call_check_1\",\"output\":\"rejected\"}],\"tools\":$tools}" "$base_url/responses" || exit 1
+  exit 0
+fi`
+
 func offlineCodex(t *testing.T, status, stream string) (*codexWorld, string) {
 	t.Helper()
 	if _, err := os.Stat("/bin/zsh"); os.IsNotExist(err) {
@@ -34,7 +48,8 @@ log=${0%/*}
 case "$1" in
 --version) echo codex-cli 0.177.4 ;;
 login) `+status+` ;;
-exec) echo "$HOME" >> "$log/prompts"
+exec) `+offlineCodexCheckHandler+`
+    echo "$HOME" >> "$log/prompts"
     cat >/dev/null
     `+stream+` ;;
 *) exit 2 ;;

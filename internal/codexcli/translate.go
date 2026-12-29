@@ -17,6 +17,7 @@ import (
 type translator struct {
 	out            io.Writer
 	harnessVersion string
+	deniedReads    []string
 	err            error
 
 	threadID     string
@@ -36,8 +37,12 @@ type streamUsage struct {
 	OutputTokens *int64 `json:"output_tokens"`
 }
 
-func newTranslator(harnessVersion string, _ harness.Request, out io.Writer) harness.Stream {
-	t := &translator{out: out, harnessVersion: harnessVersion}
+func newTranslator(harnessVersion string, req harness.Request, out io.Writer) harness.Stream {
+	denied := req.VerbatimDeniedReads
+	if denied == nil {
+		denied = DeniedReads(req)
+	}
+	t := &translator{out: out, harnessVersion: harnessVersion, deniedReads: denied}
 	t.start()
 	return t
 }
@@ -169,12 +174,14 @@ func (t *translator) sendSettings(started startRecord) {
 	} else {
 		missing = append(missing, "invokedSkills")
 	}
+	details := map[string]any{"deniedReads": t.deniedReads}
 	if m := started.model; m != "" {
 		s["model"] = m
-		s["details"] = map[string]any{"modelSource": "the model Codex CLI requested, from its telemetry start event"}
+		details["modelSource"] = "the model Codex CLI requested, from its telemetry start event"
 	} else {
 		missing = append(missing, "model")
 	}
+	s["details"] = details
 	if e := started.effort; e != "" {
 		s["effort"] = e
 	} else {

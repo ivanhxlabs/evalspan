@@ -1073,13 +1073,26 @@ func formatPreview(p previewData) string {
 		fmt.Fprintf(&b, "Tools granted: %s\n", strings.Join(grantSummaries, "; "))
 	}
 	var denying []string
+	var denyingAdapters []string
 	for _, target := range p.Targets {
 		if target.Denies {
 			denying = append(denying, terminalText(target.Name))
+			if !slices.Contains(denyingAdapters, target.Adapter) {
+				denyingAdapters = append(denyingAdapters, target.Adapter)
+			}
 		}
 	}
 	if len(denying) > 0 {
-		fmt.Fprintf(&b, "Denied paths (targets: %s): a trial can't read these. Claude Code's sandbox covers shell commands only; its file tools are held to the trial's own folders by permission rules.\n", strings.Join(denying, ", "))
+		note := "Each sandbox covers shell commands only; file tools are held by permission rules instead."
+		if len(denyingAdapters) == 1 {
+			switch denyingAdapters[0] {
+			case "claude-code":
+				note = "Claude Code's sandbox covers shell commands only; its file tools are held to the trial's own folders by permission rules."
+			case "codex-cli":
+				note = "Codex CLI's sandbox covers shell commands only; its file tools are held to the same denied paths by its permission profile."
+			}
+		}
+		fmt.Fprintf(&b, "Denied paths (targets: %s): a trial can't read these. %s\n", strings.Join(denying, ", "), note)
 		for _, d := range p.Denied {
 			fmt.Fprintf(&b, "  %s\n", terminalText(d))
 		}

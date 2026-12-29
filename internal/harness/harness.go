@@ -462,7 +462,7 @@ func (p *Prepared) launch(ctx context.Context, stream captureStream, args ...str
 	return p.h.launchWith(ctx, p.home.dir, p.tmpdir(), p.req.Folders.Workspace, p.privateTmp, p.req.Env, nil, nil, p.h.BypassLoopbackProxy, stream, args...)
 }
 
-var exportName = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
+var exportName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 var providerSwitches = []string{"ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_OAUTH_TOKEN"}
 
@@ -636,7 +636,15 @@ func (p *Prepared) LaunchCheck(ctx context.Context) error {
 	if err != nil && ctx.Err() == context.DeadlineExceeded {
 		return &Problem{Code: "launch_check_failed", Message: fmt.Sprintf("the launch check didn't finish within %s, so %s wasn't started", checkTimeout, p.h.Label)}
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	for _, rel := range p.h.OwnDirs {
+		if err := p.home.clearExceptLinks(rel); err != nil {
+			return &Problem{Code: "signin_path_taken", Message: fmt.Sprintf("%s in the trial home couldn't be reset to only the sign-in link after the launch check: %v", rel, err)}
+		}
+	}
+	return nil
 }
 
 func (p *Prepared) runCheck(parent context.Context, exports map[string]string, args []string, stdin string) ([]byte, error) {
