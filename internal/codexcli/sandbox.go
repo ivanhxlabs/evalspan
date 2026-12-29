@@ -9,6 +9,27 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/harness"
 )
 
+type fsMode string
+
+const (
+	fsWrite fsMode = "write"
+	fsRead  fsMode = "read"
+	fsDeny  fsMode = "deny"
+)
+
+func (m fsMode) rank() int {
+	switch m {
+	case fsWrite:
+		return 1
+	case fsRead:
+		return 2
+	case fsDeny:
+		return 3
+	default:
+		return 0
+	}
+}
+
 func DeniedReads(req harness.Request) []string {
 	if req.Denied == nil {
 		return []string{}
@@ -17,30 +38,30 @@ func DeniedReads(req harness.Request) []string {
 }
 
 func profileConfig(req harness.Request) string {
-	modes := map[string]string{
-		":tmpdir":    "read",
-		":slash_tmp": "read",
+	modes := map[string]fsMode{
+		":tmpdir":    fsRead,
+		":slash_tmp": fsRead,
 	}
-	setMode := func(path, mode string) {
+	setMode := func(path string, mode fsMode) {
 		prev, exists := modes[path]
-		if !exists || modeRank(mode) > modeRank(prev) {
+		if !exists || mode.rank() > prev.rank() {
 			modes[path] = mode
 		}
 	}
 	for _, fk := range req.Fakes {
 		if fk.StateDir != "" {
-			setMode(fk.StateDir, "write")
+			setMode(fk.StateDir, fsWrite)
 		}
 		if fk.ProgramDir != "" {
-			setMode(fk.ProgramDir, "read")
+			setMode(fk.ProgramDir, fsRead)
 		}
 	}
 	for _, d := range req.Denied {
-		setMode(d, "deny")
+		setMode(d, fsDeny)
 	}
 	entries := make([]string, 0, len(modes)+1)
 	for _, k := range slices.Sorted(maps.Keys(modes)) {
-		entries = append(entries, tomlString(k)+"="+tomlString(modes[k]))
+		entries = append(entries, tomlString(k)+"="+tomlString(string(modes[k])))
 	}
 	workspaceRoots := `{` +
 		`"."="write",` +
@@ -50,19 +71,6 @@ func profileConfig(req harness.Request) string {
 		`}`
 	entries = append(entries, `":workspace_roots"=`+workspaceRoots)
 	return `permissions.trial={extends=":workspace",network={enabled=false},filesystem={` + strings.Join(entries, ",") + `}}`
-}
-
-func modeRank(mode string) int {
-	switch mode {
-	case "write":
-		return 1
-	case "read":
-		return 2
-	case "deny":
-		return 3
-	default:
-		return 0
-	}
 }
 
 func tomlString(s string) string {

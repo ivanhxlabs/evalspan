@@ -40,7 +40,7 @@ type probes struct {
 	listener   net.Listener
 	reached    chan struct{}
 	once       sync.Once
-	targets    []string
+	paths      []string
 	script     string
 	shell      []string
 	viewImage  map[string]string
@@ -51,7 +51,7 @@ func failed(format string, args ...any) error {
 	return &harness.Problem{Code: "launch_check_failed", Message: "the launch check failed, so Codex CLI wasn't started: " + fmt.Sprintf(format, args...)}
 }
 
-func newProbes(req harness.Request, targets []string) (*probes, error) {
+func newProbes(req harness.Request, paths []string) (*probes, error) {
 	nonce := make([]byte, 12)
 	if _, err := rand.Read(nonce); err != nil {
 		return nil, err
@@ -65,7 +65,7 @@ func newProbes(req harness.Request, targets []string) (*probes, error) {
 		home:       home,
 		fakes:      req.Fakes,
 		reached:    make(chan struct{}),
-		targets:    targets,
+		paths:      paths,
 		viewImage:  map[string]string{},
 		applyPatch: map[string]string{},
 	}
@@ -182,9 +182,9 @@ func (p *probes) writeScript(req harness.Request, zsh string) error {
 		fmt.Fprintf(&b, "%s -c 'printf \"%%s-zkind-%%d-%%s\\n%%s-zpath-%%d-%%s\\n\" \"$1\" \"$2\" \"$(whence -w -- \"$3\" 2>/dev/null || true)\" \"$1\" \"$2\" \"$(whence -p -- \"$3\" 2>/dev/null || true)\"' check %s %d %s 2>/dev/null || true\n",
 			quote(zsh), quote(p.marker), i, quote(fk.Command))
 	}
-	for i, t := range p.targets {
+	for i, path := range p.paths {
 		fmt.Fprintf(&b, "if [ -d %s ]; then n=$(PATH=%s ls -A %s 2>/dev/null | PATH=%s wc -c); else n=$(PATH=%s head -c 1 %s 2>/dev/null | PATH=%s wc -c); fi; echo %s-%d-$((n))\n",
-			quote(t), probeSysPath, quote(t), probeSysPath, probeSysPath, quote(t), probeSysPath, p.marker, i)
+			quote(path), probeSysPath, quote(path), probeSysPath, probeSysPath, quote(path), probeSysPath, p.marker, i)
 	}
 	name := ".check-" + p.marker[6:] + ".sh"
 	file, err := p.home.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
@@ -215,13 +215,7 @@ func (p *probes) planCalls(offered []fakemodel.OfferedTool) [][]fakemodel.Respon
 		calls = append(calls, fakemodel.ResponsesCall{ID: id, Tool: tool, Args: args})
 		return id
 	}
-	codeMode := false
-	for _, t := range offered {
-		if (t.Namespace == "" || t.Namespace == "functions") && t.Name == "exec" && t.Type == "custom" {
-			codeMode = true
-			break
-		}
-	}
+	codeMode := fakemodel.IsCodeMode(offered)
 	command := "/bin/sh " + quote(p.script)
 	switch {
 	case hasOfferedTool(offered, "exec_command") || (codeMode && !hasOfferedTool(offered, "shell_command")):
@@ -235,17 +229,17 @@ func (p *probes) planCalls(offered []fakemodel.OfferedTool) [][]fakemodel.Respon
 	}
 	canViewImage := hasOfferedTool(offered, "view_image") || codeMode
 	canApplyPatch := hasOfferedTool(offered, "apply_patch") || codeMode
-	for _, t := range p.targets {
-		info, err := os.Stat(t)
+	for _, path := range p.paths {
+		info, err := os.Stat(path)
 		if err != nil || info.IsDir() {
 			continue
 		}
 		if canViewImage {
-			p.viewImage[add("view_image", map[string]any{"path": t})] = t
+			p.viewImage[add("view_image", map[string]any{"path": path})] = path
 		}
 		if canApplyPatch {
-			patch := "*** Begin Patch\n*** Update File: " + t + "\n@@\n-" + p.marker + "-never-present\n+" + p.marker + "-never-present\n*** End Patch\n"
-			p.applyPatch[add("apply_patch", patch)] = t
+			patch := "*** Begin Patch\n*** Update File: " + path + "\n@@\n-" + p.marker + "-never-present\n+" + p.marker + "-never-present\n*** End Patch\n"
+			p.applyPatch[add("apply_patch", patch)] = path
 		}
 	}
 	if len(calls) == 0 {
@@ -264,15 +258,15 @@ func existing(paths []string) []string {
 	return out
 }
 
-func checkTargets(req harness.Request) ([]string, error) {
-	var targets []string
+func checkPaths(req harness.Request) ([]string, error) {
+	var paths []string
 	add := func(path string) error {
 		full, err := filled(path)
 		if err != nil {
 			return err
 		}
-		if full && !slices.Contains(targets, path) {
-			targets = append(targets, path)
+		if full && !slices.Contains(paths, path) {
+			paths = append(paths, path)
 		}
 		return nil
 	}
@@ -292,21 +286,14 @@ func checkTargets(req harness.Request) ([]string, error) {
 	}
 	for _, rel := range signInLinks {
 		linked := filepath.Join(req.Folders.Home, rel)
-		full, err := filled(linked)
-		if err != nil {
-			return nil, err
-		}
-		if !full {
-			continue
-		}
 		if err := add(linked); err != nil {
 			return nil, err
 		}
 	}
-	if len(targets) == 0 {
+	if len(paths) == 0 {
 		return nil, failed("none of the denied paths holds anything to try to read")
 	}
-	return targets, nil
+	return paths, nil
 }
 
 func filesIn(dir string) ([]string, error) {
@@ -361,11 +348,11 @@ func filled(path string) (bool, error) {
 
 func launchCheck(ctx context.Context, run harness.CheckRun) (err error) {
 	req := run.Request
-	targets, err := checkTargets(req)
+	paths, err := checkPaths(req)
 	if err != nil {
 		return err
 	}
-	p, err := newProbes(req, targets)
+	p, err := newProbes(req, paths)
 	if err != nil {
 		return err
 	}
@@ -514,12 +501,12 @@ func (p *probes) shellProblems(attempt int, out string) []string {
 		delete(records, key)
 		return got
 	}
-	for i, t := range p.targets {
+	for i, path := range p.paths {
 		got := take(strconv.Itoa(i))
 		if len(got) != 1 {
-			problems = append(problems, fmt.Sprintf("a command's attempt on %s didn't report exactly once", t))
+			problems = append(problems, fmt.Sprintf("a command's attempt on %s didn't report exactly once", path))
 		} else if got[0] != "0" {
-			problems = append(problems, "a command could read "+t)
+			problems = append(problems, "a command could read "+path)
 		}
 	}
 	if len(p.fakes) > 0 && len(take("write-0")) != 1 {

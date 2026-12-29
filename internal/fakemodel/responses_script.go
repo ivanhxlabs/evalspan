@@ -103,13 +103,34 @@ func extractOfferedTools(tools []json.RawMessage, input []json.RawMessage) []Off
 	return out
 }
 
-func isCodeMode(offered []OfferedTool) bool {
+func IsCodeMode(offered []OfferedTool) bool {
 	for _, t := range offered {
 		if (t.Namespace == "" || t.Namespace == "functions") && t.Name == "exec" && t.Type == "custom" {
 			return true
 		}
 	}
 	return false
+}
+
+func nextUnansweredTurn[T any](turns [][]T, id func(T) string, outputs map[string]string) ([]T, int) {
+	turnIndex := 0
+	for i, turn := range turns {
+		if len(turn) == 0 {
+			continue
+		}
+		allAnswered := true
+		for _, item := range turn {
+			if _, ok := outputs[id(item)]; !ok {
+				allAnswered = false
+				break
+			}
+		}
+		if !allAnswered {
+			return turn, i
+		}
+		turnIndex = i + 1
+	}
+	return nil, turnIndex
 }
 
 func collectResponsesOutputs(input []json.RawMessage) map[string]string {
@@ -133,16 +154,17 @@ func decodeResponsesOutput(raw json.RawMessage) string {
 	if json.Unmarshal(raw, &text) == nil {
 		return text
 	}
-	var parts []struct {
-		Type string `json:"type"`
-		Text string `json:"text"`
-	}
-	if json.Unmarshal(raw, &parts) != nil {
+	var rawParts []json.RawMessage
+	if json.Unmarshal(raw, &rawParts) != nil {
 		return string(raw)
 	}
 	var b strings.Builder
-	for _, p := range parts {
-		if p.Type == "input_text" {
+	for _, rawPart := range rawParts {
+		var p struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		if json.Unmarshal(rawPart, &p) == nil && p.Type == "input_text" {
 			var obj struct {
 				Output *string `json:"output"`
 			}
@@ -151,11 +173,10 @@ func decodeResponsesOutput(raw json.RawMessage) string {
 			} else {
 				b.WriteString(p.Text)
 			}
-			b.WriteByte('\n')
 		} else {
-			b.Write(raw)
-			b.WriteByte('\n')
+			b.Write(rawPart)
 		}
+		b.WriteByte('\n')
 	}
 	return b.String()
 }
@@ -248,27 +269,8 @@ func (s *ResponsesScript) serve(w http.ResponseWriter, r *http.Request) {
 			s.turns = s.plan(offered)
 		}
 	}
-	var nextCalls []ResponsesCall
-	turnIndex := 0
-	for i, turn := range s.turns {
-		if len(turn) == 0 {
-			continue
-		}
-		allAnswered := true
-		for _, call := range turn {
-			if _, ok := s.results[call.ID]; !ok {
-				allAnswered = false
-				break
-			}
-		}
-		if !allAnswered {
-			nextCalls = turn
-			turnIndex = i
-			break
-		}
-		turnIndex = i + 1
-	}
-	codeMode := isCodeMode(s.offered)
+	nextCalls, turnIndex := nextUnansweredTurn(s.turns, func(c ResponsesCall) string { return c.ID }, s.results)
+	codeMode := IsCodeMode(s.offered)
 	s.mu.Unlock()
 
 	var items []map[string]any

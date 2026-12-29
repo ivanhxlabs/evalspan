@@ -149,33 +149,19 @@ func (s *Service) responses(host string, r *http.Request, body []byte) (int, str
 	}
 	reply := s.cfg.Reply
 	offered := extractOfferedTools(req.Tools, req.Input)
-	codeMode := isCodeMode(offered)
+	codeMode := IsCodeMode(offered)
 	var items []map[string]any
 	if len(s.cfg.Turns) > 0 {
 		outputs := collectResponsesOutputs(req.Input)
-		for _, turn := range s.cfg.Turns {
-			if len(turn) == 0 {
-				continue
-			}
-			answered := true
-			for _, tc := range turn {
-				if _, ok := outputs[tc.ID]; !ok {
-					answered = false
-					break
+		nextTurn, _ := nextUnansweredTurn(s.cfg.Turns, func(tc ToolRequest) string { return tc.ID }, outputs)
+		for _, tc := range nextTurn {
+			var args any = tc.Input
+			if tc.Name == "apply_patch" && len(tc.Input) == 1 {
+				if patch, ok := tc.Input["patch"].(string); ok {
+					args = patch
 				}
 			}
-			if !answered {
-				for _, tc := range turn {
-					var args any = tc.Input
-					if tc.Name == "apply_patch" && len(tc.Input) == 1 {
-						if patch, ok := tc.Input["patch"].(string); ok {
-							args = patch
-						}
-					}
-					items = append(items, responsesToolItem(ResponsesCall{ID: tc.ID, Tool: tc.Name, Args: args}, codeMode))
-				}
-				break
-			}
+			items = append(items, responsesToolItem(ResponsesCall{ID: tc.ID, Tool: tc.Name, Args: args}, codeMode))
 		}
 	} else if command := s.cfg.Command; command != "" && !hasToolOutput(req.Input) && (offersTool(offered, "exec_command") || codeMode) {
 		items = []map[string]any{responsesToolItem(ResponsesCall{ID: "call_fake", Tool: "exec_command", Args: map[string]string{"cmd": command}}, codeMode)}

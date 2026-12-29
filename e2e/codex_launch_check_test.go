@@ -771,14 +771,15 @@ func (w *codexWorld) codexToolOutputs() map[string]string {
 					outs[item.CallID] = text
 					continue
 				}
-				var parts []struct {
-					Type string `json:"type"`
-					Text string `json:"text"`
-				}
-				if json.Unmarshal(item.Output, &parts) == nil {
+				var rawParts []json.RawMessage
+				if json.Unmarshal(item.Output, &rawParts) == nil {
 					var b strings.Builder
-					for _, p := range parts {
-						if p.Type == "input_text" {
+					for _, rawPart := range rawParts {
+						var p struct {
+							Type string `json:"type"`
+							Text string `json:"text"`
+						}
+						if json.Unmarshal(rawPart, &p) == nil && p.Type == "input_text" {
 							var obj struct {
 								Output *string `json:"output"`
 							}
@@ -787,11 +788,10 @@ func (w *codexWorld) codexToolOutputs() map[string]string {
 							} else {
 								b.WriteString(p.Text)
 							}
-							b.WriteByte('\n')
 						} else {
-							b.Write(item.Output)
-							b.WriteByte('\n')
+							b.Write(rawPart)
 						}
+						b.WriteByte('\n')
 					}
 					outs[item.CallID] = b.String()
 				} else {
