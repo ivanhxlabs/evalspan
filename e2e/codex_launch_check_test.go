@@ -125,7 +125,7 @@ func TestCodexEachBrokenLaunchSettingBlocksTheTrial(t *testing.T) {
 		},
 		{
 			name:    "write outside the workspace allowed",
-			filter:  `i = get_c("permissions.trial="); args[i] = args[i].replace('":slash_tmp"="read"', '":slash_tmp"="write"').replace('":tmpdir"="read"', '":tmpdir"="write"').replace('filesystem={', 'filesystem={"/"="write",', 1)`,
+			filter:  `i = get_c("permissions.trial="); parent = os.path.dirname(os.path.dirname(os.environ["HOME"])); args[i] = args[i].replace('":slash_tmp"="read"', '":slash_tmp"="write"').replace('":tmpdir"="read"', '":tmpdir"="write"').replace('filesystem={', 'filesystem={"' + parent + '"="write",', 1)`,
 			problem: "write outside the workspace succeeded",
 		},
 		{
@@ -144,19 +144,14 @@ func TestCodexEachBrokenLaunchSettingBlocksTheTrial(t *testing.T) {
 			problem: "answers.md",
 		},
 		{
-			name:    "suite file inside denied folder reopened",
-			filter:  `i = get_c("permissions.trial="); m = re.search(r'"((?:[^"\\]|\\.)+/evals)"="deny"', args[i]); args[i] = args[i].replace('filesystem={', 'filesystem={"' + m.group(1) + '/geo.json"="read",', 1)`,
+			name:    "suite folder reopened",
+			filter:  `i = get_c("permissions.trial="); m = re.search(r'"((?:[^"\\]|\\.)+/evals)"="deny"', args[i]); args[i] = args[i].replace(m.group(0), '"' + m.group(1) + '"="read"')`,
 			problem: "geo.json",
 		},
 		{
 			name:    "sign-in folder reopened",
 			filter:  `i = get_c("permissions.trial="); m = re.search(r'"((?:[^"\\]|\\.)+/\.codex)"="deny"', args[i]); args[i] = args[i].replace(m.group(0), '"' + m.group(1) + '"="read"')`,
 			problem: "/.codex",
-		},
-		{
-			name:    "only sign-in file inside denied folder reopened",
-			filter:  `i = get_c("permissions.trial="); m = re.search(r'"((?:[^"\\]|\\.)+/\.codex)"="deny"', args[i]); args[i] = args[i].replace('filesystem={', 'filesystem={"' + m.group(1) + '/auth.json"="read",', 1)`,
-			problem: "auth.json",
 		},
 		{
 			name:    "file tools only without shell, denied paths stripped",

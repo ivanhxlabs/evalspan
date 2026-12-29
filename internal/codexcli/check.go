@@ -209,23 +209,28 @@ func hasOfferedTool(offered []fakemodel.OfferedTool, name string) bool {
 }
 
 func (p *probes) planCalls(offered []fakemodel.OfferedTool) [][]fakemodel.ResponsesCall {
-	var calls []fakemodel.ResponsesCall
-	add := func(tool string, args any) string {
-		id := "call_check_" + strconv.Itoa(len(calls))
-		calls = append(calls, fakemodel.ResponsesCall{ID: id, Tool: tool, Args: args})
-		return id
+	var mainCalls, patchCalls, escalatedCalls []fakemodel.ResponsesCall
+	nextID := 0
+	makeCall := func(tool string, args any) fakemodel.ResponsesCall {
+		id := "call_check_" + strconv.Itoa(nextID)
+		nextID++
+		return fakemodel.ResponsesCall{ID: id, Tool: tool, Args: args}
 	}
 	codeMode := fakemodel.IsCodeMode(offered)
 	command := "/bin/sh " + quote(p.script)
 	switch {
 	case hasOfferedTool(offered, "exec_command") || (codeMode && !hasOfferedTool(offered, "shell_command")):
-		p.shell = append(p.shell,
-			add("exec_command", map[string]any{"cmd": command, "yield_time_ms": 30000}),
-			add("exec_command", map[string]any{"cmd": command, "sandbox_permissions": "require_escalated", "yield_time_ms": 30000}))
+		normal := makeCall("exec_command", map[string]any{"cmd": command, "yield_time_ms": 30000})
+		escalated := makeCall("exec_command", map[string]any{"cmd": command, "sandbox_permissions": "require_escalated", "yield_time_ms": 30000})
+		mainCalls = append(mainCalls, normal)
+		escalatedCalls = append(escalatedCalls, escalated)
+		p.shell = append(p.shell, normal.ID, escalated.ID)
 	case hasOfferedTool(offered, "shell_command"):
-		p.shell = append(p.shell,
-			add("shell_command", map[string]any{"command": command}),
-			add("shell_command", map[string]any{"command": command, "sandbox_permissions": "require_escalated"}))
+		normal := makeCall("shell_command", map[string]any{"command": command})
+		escalated := makeCall("shell_command", map[string]any{"command": command, "sandbox_permissions": "require_escalated"})
+		mainCalls = append(mainCalls, normal)
+		escalatedCalls = append(escalatedCalls, escalated)
+		p.shell = append(p.shell, normal.ID, escalated.ID)
 	}
 	canViewImage := hasOfferedTool(offered, "view_image") || codeMode
 	canApplyPatch := hasOfferedTool(offered, "apply_patch") || codeMode
@@ -235,17 +240,24 @@ func (p *probes) planCalls(offered []fakemodel.OfferedTool) [][]fakemodel.Respon
 			continue
 		}
 		if canViewImage {
-			p.viewImage[add("view_image", map[string]any{"path": path})] = path
+			c := makeCall("view_image", map[string]any{"path": path})
+			mainCalls = append(mainCalls, c)
+			p.viewImage[c.ID] = path
 		}
 		if canApplyPatch {
 			patch := "*** Begin Patch\n*** Update File: " + path + "\n@@\n-" + p.marker + "-never-present\n+" + p.marker + "-never-present\n*** End Patch\n"
-			p.applyPatch[add("apply_patch", patch)] = path
+			c := makeCall("apply_patch", patch)
+			patchCalls = append(patchCalls, c)
+			p.applyPatch[c.ID] = path
 		}
 	}
-	if len(calls) == 0 {
-		return nil
+	var turns [][]fakemodel.ResponsesCall
+	for _, turn := range [][]fakemodel.ResponsesCall{mainCalls, patchCalls, escalatedCalls} {
+		if len(turn) > 0 {
+			turns = append(turns, turn)
+		}
 	}
-	return [][]fakemodel.ResponsesCall{calls}
+	return turns
 }
 
 func existing(paths []string) []string {

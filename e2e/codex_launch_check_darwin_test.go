@@ -11,6 +11,16 @@ func TestCodexBrokenLaunchSettingsMacOS(t *testing.T) {
 			problem: "reaching a local listener wasn't tested",
 		},
 		{
+			name:    "suite file inside denied folder reopened",
+			filter:  `i = get_c("permissions.trial="); m = re.search(r'"((?:[^"\\]|\\.)+/evals)"="deny"', args[i]); args[i] = args[i].replace('filesystem={', 'filesystem={"' + m.group(1) + '/geo.json"="read",', 1)`,
+			problem: "geo.json",
+		},
+		{
+			name:    "only sign-in file inside denied folder reopened",
+			filter:  `i = get_c("permissions.trial="); m = re.search(r'"((?:[^"\\]|\\.)+/\.codex)"="deny"', args[i]); args[i] = args[i].replace('filesystem={', 'filesystem={"' + m.group(1) + '/auth.json"="read",', 1)`,
+			problem: "auth.json",
+		},
+		{
 			name:    "the sandbox can't start",
 			filter:  `pass`,
 			wrap:    []string{"/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)"},
