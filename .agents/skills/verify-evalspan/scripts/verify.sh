@@ -454,7 +454,7 @@ install_codex_spy() {
   fi
   env | sort | sed 's/^/env: /'
 } >> '$run/evidence/codex-spy.log'
-if [ "\$1" = exec ] && [ -f '$run/fixtures/codex-replay.sh' ]; then
+if [ "\$1" = exec ] && [ -z "\${OPENAI_API_KEY:-}" ] && [ -f '$run/fixtures/codex-replay.sh' ]; then
   cat >/dev/null
   exec /bin/sh '$run/fixtures/codex-replay.sh' "\$@"
 fi

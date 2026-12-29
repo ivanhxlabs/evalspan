@@ -84,13 +84,29 @@ elif action in ('ready', 'spy', 'compat-spy', 'codex-spy'):
     if subprocess.run(['/usr/bin/openssl', 'x509', '-in', data['ca'], '-noout'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
         fail('invalid fake-model CA certificate')
     if action == 'codex-spy':
-        if os.getenv('HTTPS_PROXY') != data['proxy'] or os.getenv('CODEX_CA_CERTIFICATE') != data['ca']:
+        loopback = lambda v: all(h.strip() in ('127.0.0.1', 'localhost') for h in v.split(','))
+        proxy_url = os.getenv('HTTPS_PROXY', '')
+        check_proxy = re.fullmatch(r'http://127\.0\.0\.1:([1-9][0-9]{0,4})', proxy_url)
+        check = (
+            os.getenv('OPENAI_API_KEY', '').startswith('launch-check-')
+            and check_proxy is not None
+            and int(check_proxy[1]) <= 65535
+            and os.getenv('CODEX_REFRESH_TOKEN_URL_OVERRIDE') == proxy_url + '/oauth/token'
+            and os.getenv('HTTP_PROXY') == proxy_url
+            and os.getenv('https_proxy') == proxy_url
+            and os.getenv('http_proxy') == proxy_url
+            and loopback(os.getenv('NO_PROXY', ''))
+            and loopback(os.getenv('no_proxy', '127.0.0.1'))
+        )
+        expected_proxy = proxy_url if check else data['proxy']
+        if os.getenv('HTTPS_PROXY') != expected_proxy or os.getenv('CODEX_CA_CERTIFICATE') != data['ca']:
             fail('unsafe Codex environment')
+        allowed_routing = ('OPENAI_API_KEY', 'CODEX_REFRESH_TOKEN_URL_OVERRIDE') if check else ()
         for name, value in os.environ.items():
             key = name.upper()
-            if value and key in ('OPENAI_API_KEY', 'CODEX_API_KEY', 'OPENAI_BASE_URL', 'CODEX_REFRESH_TOKEN_URL_OVERRIDE'):
+            if value and key in ('OPENAI_API_KEY', 'CODEX_API_KEY', 'OPENAI_BASE_URL', 'CODEX_REFRESH_TOKEN_URL_OVERRIDE') and key not in allowed_routing:
                 fail('unsafe Codex routing variable: ' + name)
-            if key in ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY') and value != data['proxy']:
+            if key in ('HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY') and value != expected_proxy:
                 fail('conflicting Codex proxy: ' + name)
             if key == 'NO_PROXY' and value and any(h.strip() not in ('127.0.0.1', 'localhost') for h in value.split(',')):
                 fail('unsafe Codex NO_PROXY: ' + value)
