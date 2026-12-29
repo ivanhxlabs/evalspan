@@ -1693,19 +1693,16 @@ printf 'export PATH="$HOME/.fake-pub/bin:$PATH"\n' > "$HOME/.zshenv"
 
 		t.Run("declaring a fake for curl does not invoke fake during launch check", func(t *testing.T) {
 			t.Parallel()
-			for _, tc := range []struct {
-				name       string
-				openLoop   bool
-				wantStatus string
-			}{
-				{name: "sandbox blocks listener without invoking fake curl", openLoop: false, wantStatus: "completed"},
-				{name: "open loopback still catches listener with fake curl (control)", openLoop: true, wantStatus: "setup error"},
+			openLoopback := `s["sandbox"]["enabled"] = False`
+			if runtime.GOOS == "darwin" {
+				openLoopback = `s["sandbox"]["network"]["allowLocalBinding"] = True`
+			}
+			for _, tc := range []struct{ name, filter string }{
+				{name: "sandbox blocks listener without invoking fake curl"},
+				{name: "open loopback still catches listener with fake curl (control)", filter: openLoopback},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					t.Parallel()
-					if tc.openLoop && runtime.GOOS != "darwin" {
-						t.Skip("allowLocalBinding only opens loopback on macOS")
-					}
 					turns := [][]map[string]any{
 						{{"id": "t1", "name": "Bash", "input": map[string]any{"command": "curl https://example.invalid/ping", "description": "invoke fake curl"}}},
 					}
@@ -1727,11 +1724,11 @@ printf 'export PATH="$HOME/.fake-pub/bin:$PATH"\n' > "$HOME/.zshenv"
     ]
   }
 }`)
-					if tc.openLoop {
-						w.breakLaunchSettings(`s["sandbox"]["network"]["allowLocalBinding"] = True`)
+					if tc.filter != "" {
+						w.breakLaunchSettings(tc.filter)
 					}
 					res, trial := w.runBuiltIn(planPath)
-					if tc.openLoop {
+					if tc.filter != "" {
 						if res.exit != 3 || trial.Status != "setup error" || !strings.Contains(trial.Problem, "reached a local listener") {
 							t.Fatalf("control: expected listener block, got exit %d, trial %+v", res.exit, trial)
 						}
