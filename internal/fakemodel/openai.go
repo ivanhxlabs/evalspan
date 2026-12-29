@@ -151,20 +151,25 @@ func (s *Service) responses(host string, r *http.Request, body []byte) (int, str
 	offered := extractOfferedTools(req.Tools, req.Input)
 	codeMode := IsCodeMode(offered)
 	var items []map[string]any
-	if len(s.cfg.Turns) > 0 {
+	if command := s.cfg.Command; command != "" && !hasToolOutput(req.Input) && (offersTool(offered, "exec_command") || codeMode) {
+		items = []map[string]any{responsesToolItem(ResponsesCall{ID: "call_fake", Tool: "exec_command", Args: map[string]string{"cmd": command}}, codeMode)}
+	} else if len(s.cfg.Turns) > 0 && len(offered) > 0 {
 		outputs := collectResponsesOutputs(req.Input)
 		nextTurn, _ := nextUnansweredTurn(s.cfg.Turns, func(tc ToolRequest) string { return tc.ID }, outputs)
-		for _, tc := range nextTurn {
-			var args any = tc.Input
-			if tc.Name == "apply_patch" && len(tc.Input) == 1 {
-				if patch, ok := tc.Input["patch"].(string); ok {
-					args = patch
-				}
+		if len(nextTurn) > 0 {
+			if !s.record(map[string]any{"kind": "tools", "issued": nextTurn}) {
+				return jsonReply(http.StatusInternalServerError, unrecorded)
 			}
-			items = append(items, responsesToolItem(ResponsesCall{ID: tc.ID, Tool: tc.Name, Args: args}, codeMode))
+			for _, tc := range nextTurn {
+				var args any = tc.Input
+				if tc.Name == "apply_patch" && len(tc.Input) == 1 {
+					if patch, ok := tc.Input["patch"].(string); ok {
+						args = patch
+					}
+				}
+				items = append(items, responsesToolItem(ResponsesCall{ID: tc.ID, Tool: tc.Name, Args: args}, codeMode))
+			}
 		}
-	} else if command := s.cfg.Command; command != "" && !hasToolOutput(req.Input) && (offersTool(offered, "exec_command") || codeMode) {
-		items = []map[string]any{responsesToolItem(ResponsesCall{ID: "call_fake", Tool: "exec_command", Args: map[string]string{"cmd": command}}, codeMode)}
 	}
 	if len(items) == 0 {
 		items = []map[string]any{{

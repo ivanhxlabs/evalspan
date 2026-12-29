@@ -166,6 +166,7 @@ type previewTarget struct {
 	SignIn             *harness.SignIn        `json:"signIn,omitempty"`
 	Warning            string                 `json:"warning,omitempty"`
 	Denies             bool                   `json:"deniesReads"`
+	AlsoDenied         []string               `json:"alsoDenied,omitempty"`
 	deniedNote         string
 	CompatibilityCheck compat.PreviewStatus `json:"compatibilityCheck"`
 	ToolsGranted       string               `json:"toolsGranted"`
@@ -369,10 +370,10 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 			}
 			target.Denies = spec.LaunchCheck != nil
 			target.deniedNote = spec.DeniedNote
-			if spec.AlsoDenied != nil {
+			if target.Denies && spec.AlsoDenied != nil {
 				for _, d := range spec.AlsoDenied() {
-					if !slices.Contains(preview.Denied, d) {
-						preview.Denied = append(preview.Denied, d)
+					if !slices.Contains(deniedPaths, d) && !slices.Contains(target.AlsoDenied, d) {
+						target.AlsoDenied = append(target.AlsoDenied, d)
 					}
 				}
 			}
@@ -449,6 +450,29 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 			prep.compatChecks[t.Name] = saved
 		}
 		preview.Targets = append(preview.Targets, target)
+	}
+	var commonAlso []string
+	firstDenying := true
+	sameAlso := true
+	for _, target := range preview.Targets {
+		if !target.Denies {
+			continue
+		}
+		if firstDenying {
+			commonAlso = target.AlsoDenied
+			firstDenying = false
+		} else if !slices.Equal(commonAlso, target.AlsoDenied) {
+			sameAlso = false
+			break
+		}
+	}
+	if !firstDenying && sameAlso && len(commonAlso) > 0 {
+		preview.Denied = append(preview.Denied, commonAlso...)
+		for i := range preview.Targets {
+			if preview.Targets[i].Denies {
+				preview.Targets[i].AlsoDenied = nil
+			}
+		}
 	}
 	for _, cs := range p.Cases {
 		previewed := previewCase{
@@ -1092,6 +1116,26 @@ func formatPreview(p previewData) string {
 		fmt.Fprintf(&b, "Denied paths (targets: %s): a trial can't read these. %s\n", strings.Join(denying, ", "), note)
 		for _, d := range p.Denied {
 			fmt.Fprintf(&b, "  %s\n", terminalText(d))
+		}
+		var extraKeys []string
+		extraTargets := map[string][]string{}
+		extraPaths := map[string][]string{}
+		for _, target := range p.Targets {
+			if !target.Denies || len(target.AlsoDenied) == 0 {
+				continue
+			}
+			key := strings.Join(target.AlsoDenied, "\x00")
+			if _, seen := extraTargets[key]; !seen {
+				extraKeys = append(extraKeys, key)
+				extraPaths[key] = target.AlsoDenied
+			}
+			extraTargets[key] = append(extraTargets[key], terminalText(target.Name))
+		}
+		for _, key := range extraKeys {
+			fmt.Fprintf(&b, "Additional denied paths (targets: %s): a trial can't read these.\n", strings.Join(extraTargets[key], ", "))
+			for _, d := range extraPaths[key] {
+				fmt.Fprintf(&b, "  %s\n", terminalText(d))
+			}
 		}
 	}
 	scripts := 0

@@ -39,7 +39,7 @@ func DeniedReads(req harness.Request) []string {
 
 func profileConfig(req harness.Request) string {
 	modes := map[string]fsMode{
-		":tmpdir":    fsRead,
+		":tmpdir":    fsWrite,
 		":slash_tmp": fsRead,
 	}
 	setMode := func(path string, mode fsMode) {

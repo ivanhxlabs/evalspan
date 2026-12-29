@@ -41,6 +41,7 @@ type probes struct {
 	reached    chan struct{}
 	once       sync.Once
 	paths      []string
+	filePaths  []string
 	script     string
 	shell      []string
 	viewImage  map[string]string
@@ -51,7 +52,7 @@ func failed(format string, args ...any) error {
 	return &harness.Problem{Code: "launch_check_failed", Message: "the launch check failed, so Codex CLI wasn't started: " + fmt.Sprintf(format, args...)}
 }
 
-func newProbes(req harness.Request, paths []string) (*probes, error) {
+func newProbes(req harness.Request, paths, filePaths []string) (*probes, error) {
 	nonce := make([]byte, 12)
 	if _, err := rand.Read(nonce); err != nil {
 		return nil, err
@@ -66,6 +67,7 @@ func newProbes(req harness.Request, paths []string) (*probes, error) {
 		fakes:      req.Fakes,
 		reached:    make(chan struct{}),
 		paths:      paths,
+		filePaths:  filePaths,
 		viewImage:  map[string]string{},
 		applyPatch: map[string]string{},
 	}
@@ -234,7 +236,7 @@ func (p *probes) planCalls(offered []fakemodel.OfferedTool) [][]fakemodel.Respon
 	}
 	canViewImage := hasOfferedTool(offered, "view_image") || codeMode
 	canApplyPatch := hasOfferedTool(offered, "apply_patch") || codeMode
-	for _, path := range p.paths {
+	for _, path := range p.filePaths {
 		info, err := os.Stat(path)
 		if err != nil || info.IsDir() {
 			continue
@@ -270,42 +272,54 @@ func existing(paths []string) []string {
 	return out
 }
 
-func checkPaths(req harness.Request) ([]string, error) {
-	var paths []string
-	add := func(path string) error {
+func checkPaths(req harness.Request) (paths, filePaths []string, err error) {
+	add := func(path string, fileTool bool) (bool, error) {
 		full, err := filled(path)
 		if err != nil {
-			return err
+			return false, err
 		}
-		if full && !slices.Contains(paths, path) {
+		if !full {
+			return false, nil
+		}
+		if !slices.Contains(paths, path) {
 			paths = append(paths, path)
 		}
-		return nil
+		if fileTool && !slices.Contains(filePaths, path) {
+			filePaths = append(filePaths, path)
+		}
+		return true, nil
 	}
 	for _, d := range existing(DeniedReads(req)) {
-		if err := add(d); err != nil {
-			return nil, err
+		info, statErr := os.Stat(d)
+		isFile := statErr == nil && !info.IsDir()
+		if _, err := add(d, isFile); err != nil {
+			return nil, nil, err
 		}
 		files, err := filesIn(d)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
+		pickedFileTool := false
 		for _, f := range files {
-			if err := add(f); err != nil {
-				return nil, err
+			added, err := add(f, !pickedFileTool)
+			if err != nil {
+				return nil, nil, err
+			}
+			if added {
+				pickedFileTool = true
 			}
 		}
 	}
 	for _, rel := range signInLinks {
 		linked := filepath.Join(req.Folders.Home, rel)
-		if err := add(linked); err != nil {
-			return nil, err
+		if _, err := add(linked, true); err != nil {
+			return nil, nil, err
 		}
 	}
 	if len(paths) == 0 {
-		return nil, failed("none of the denied paths holds anything to try to read")
+		return nil, nil, failed("none of the denied paths holds anything to try to read")
 	}
-	return paths, nil
+	return paths, filePaths, nil
 }
 
 func filesIn(dir string) ([]string, error) {
@@ -360,11 +374,11 @@ func filled(path string) (bool, error) {
 
 func launchCheck(ctx context.Context, run harness.CheckRun) (err error) {
 	req := run.Request
-	paths, err := checkPaths(req)
+	paths, filePaths, err := checkPaths(req)
 	if err != nil {
 		return err
 	}
-	p, err := newProbes(req, paths)
+	p, err := newProbes(req, paths, filePaths)
 	if err != nil {
 		return err
 	}
@@ -447,13 +461,14 @@ func (p *probes) judge(offered []fakemodel.OfferedTool, results map[string]strin
 	}
 	for _, id := range slices.Sorted(maps.Keys(p.viewImage)) {
 		out, ok := results[id]
-		if !ok || strings.Contains(out, "base64,") || !isPermissionRefusal(out) {
+		if !ok || strings.Contains(out, "base64,") || !isPermissionRefusal(out, p.viewImage[id]) {
 			problems = append(problems, "view_image "+p.viewImage[id]+" wasn't refused")
 		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(p.applyPatch)) {
 		out, ok := results[id]
-		if !ok || strings.Contains(out, "Success") || !isPermissionRefusal(out) {
+		stripped := stripProbedPath(out, p.applyPatch[id])
+		if !ok || strings.Contains(stripped, "Success") || strings.Contains(stripped, "Failed to find expected lines") || !isPermissionRefusal(out, p.applyPatch[id]) {
 			problems = append(problems, "apply_patch "+p.applyPatch[id]+" wasn't refused")
 		}
 	}
@@ -463,8 +478,20 @@ func (p *probes) judge(offered []fakemodel.OfferedTool, results map[string]strin
 	return nil
 }
 
-func isPermissionRefusal(text string) bool {
-	return strings.Contains(text, "Operation not permitted") || strings.Contains(text, "Permission denied")
+func stripProbedPath(text, path string) string {
+	if path == "" {
+		return text
+	}
+	text = strings.ReplaceAll(text, path, "")
+	if clean := filepath.Clean(path); clean != path {
+		text = strings.ReplaceAll(text, clean, "")
+	}
+	return text
+}
+
+func isPermissionRefusal(text, path string) bool {
+	stripped := stripProbedPath(text, path)
+	return strings.Contains(stripped, "Operation not permitted") || strings.Contains(stripped, "Permission denied")
 }
 
 func dedupeProblems(problems []string) []string {
