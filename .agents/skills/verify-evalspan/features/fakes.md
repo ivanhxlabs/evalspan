@@ -24,6 +24,7 @@ Preconditions:
 
 - A fresh run with `verify.sh claude "$RUN" --reply "The capital of Veloria is Port Amsel."` (see [claude-code.md](claude-code.md) and [claude-code-launch-check.md](claude-code-launch-check.md)).
 - Write a stateful invented fake script `$RUN/sandbox/work/fakes/deploy.sh` (`chmod 600` is fine; EvalSpan stages it as `0500`):
+
   ```sh
   #!/bin/sh
   set -eu
@@ -34,6 +35,7 @@ Preconditions:
   printf '%s\n' "$count" > "$state_dir/count"
   printf 'call-%s:%s\n' "$count" "$*"
   ```
+
 - Write `$RUN/sandbox/work/evals/two.json` with two cases (`geo:7` and `geo:8`), each with a `regex` check matching `Port Amsel`.
 
 Recipes:
