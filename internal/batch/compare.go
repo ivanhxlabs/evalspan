@@ -1718,8 +1718,20 @@ func checkFakes(caseRef, change string, controlled bool, bFakes, cFakes []plan.F
 	}
 	bMap := fakeMap(bFakes)
 	cMap := fakeMap(cFakes)
+	var unverified []string
+	for _, f := range slices.Concat(bFakes, cFakes) {
+		if f.Source() == plan.FakeSourceSetup && !slices.Contains(unverified, f.Command) {
+			unverified = append(unverified, f.Command)
+		}
+	}
+	if len(unverified) != 0 {
+		recordControlledUnverifiable(res, controlled, exclude, fmt.Sprintf("case %s: no saved executable fingerprint for setup-installed fakes: %s", caseRef, strings.Join(unverified, ", ")))
+	}
 	added, removed, revised := diffNamedSnapshots(bMap, cMap, fakeSnapshotEqual)
 	if len(added) == 0 && len(removed) == 0 && len(revised) == 0 {
+		if len(unverified) != 0 {
+			return
+		}
 		res.fixed = append(res.fixed, ComparisonFact{
 			Field:     "fakes",
 			Summary:   fmt.Sprintf("fakes stayed fixed (%s)", strings.Join(slices.Sorted(maps.Keys(bMap)), ", ")),

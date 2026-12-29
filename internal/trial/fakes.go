@@ -1,8 +1,6 @@
 package trial
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -13,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -21,7 +20,6 @@ import (
 
 	"github.com/ivanhxlabs/evalspan/internal/capture"
 	"github.com/ivanhxlabs/evalspan/internal/fileio"
-	"github.com/ivanhxlabs/evalspan/internal/home"
 	"github.com/ivanhxlabs/evalspan/internal/plan"
 )
 
@@ -35,6 +33,7 @@ type StagedFake struct {
 	ProgramDir string          `json:"programDir"`
 	StateDir   string          `json:"stateDir,omitempty"`
 	SHA256     string          `json:"sha256,omitempty"`
+	CheckID    string          `json:"checkID,omitempty"`
 }
 
 func (f *Folders) StageFakes(ctx context.Context, fakes []plan.Fake, getenv func(string) string) ([]StagedFake, error) {
@@ -150,110 +149,139 @@ func (f *Folders) checkZshenvFakes(parent context.Context, commands []string, ge
 		}
 	}
 	if zsh == "" {
-		return nil
+		return errors.New("zsh is required to check for duplicate fake commands")
 	}
 	ctx, cancel := context.WithTimeout(parent, fakeProbeTimeout)
 	defer cancel()
-	r, w, err := os.Pipe()
-	if err != nil {
-		return err
-	}
-	defer func() { _ = r.Close() }()
-	const script = `for c in "$@"; do
+	const script = `printf 'C\t\t%s\n' "$(builtin pwd -P)" >&3
+for c in "$@"; do
   printf 'W\t%s\t%s\n' "$c" "$(whence -w -- "$c" 2>/dev/null || true)" >&3
   whence -a -p -- "$c" 2>/dev/null | while IFS= read -r p; do
     printf 'P\t%s\t%s\n' "$c" "$p" >&3
   done
-done`
+done
+printf 'E\t\t\n' >&3`
 	args := append([]string{"-o", "NO_GLOBAL_RCS", "-c", script, "probe"}, commands...)
 	cmd := exec.Command(zsh, args...) //nolint:gosec // G204: checks whether setup's .zshenv already provides a command EvalSpan is staging.
 	cmd.Dir = f.Workspace
 	cmd.Env = []string{"HOME=" + f.Home, "TMPDIR=" + f.Root, "TERM=dumb", "PATH=" + getenv("PATH")}
-	cmd.ExtraFiles = []*os.File{w}
-	cmd.Stdout = io.Discard
-	cmd.Stderr = io.Discard
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	out := &capture.Buffer{Limit: MaxSetupOutput, OnTruncate: cancel}
-	err = runFD3Probe(ctx, cmd, r, w, out)
+	err := runGroup(ctx, cmd, out, group{label: "trial shell environment check", limit: fakeProbeTimeout}, func(w *os.File) { cmd.ExtraFiles = []*os.File{w} })
 	if out.Truncated {
-		return fmt.Errorf("trial shell environment check exceeded %d bytes", MaxSetupOutput)
+		return errors.Join(fmt.Errorf("trial shell environment check exceeded %d bytes", MaxSetupOutput), err)
 	}
 	if err != nil {
 		return fmt.Errorf("check trial shell environment for duplicate fake commands: %w", err)
 	}
-	sc := bufio.NewScanner(bytes.NewReader(out.Bytes()))
-	for sc.Scan() {
-		parts := strings.SplitN(sc.Text(), "\t", 3)
+	return checkShellRecords(out.Bytes(), commands, f.Root)
+}
+
+var shellWords = map[string]bool{"alias": true, "builtin": true, "command": true, "function": true, "hashed": true, "reserved": true, "none": true}
+
+type shellRecord struct {
+	word  string
+	paths []string
+}
+
+func checkShellRecords(data []byte, commands []string, root string) error {
+	bad := func(format string, args ...any) error {
+		return fmt.Errorf("the trial shell environment check "+format+", so its records can't be trusted", args...)
+	}
+	if len(data) == 0 {
+		return bad("returned no records")
+	}
+	if data[len(data)-1] != '\n' {
+		return bad("output ended in the middle of a record")
+	}
+	lines := strings.Split(string(data[:len(data)-1]), "\n")
+	parse := func(i int) (kind, name, val string, err error) {
+		parts := strings.SplitN(lines[i], "\t", 3)
 		if len(parts) != 3 {
-			continue
+			return "", "", "", bad("returned malformed record %s", clipRecord(lines[i]))
 		}
-		kind, cmdName, val := parts[0], parts[1], parts[2]
+		return parts[0], parts[1], parts[2], nil
+	}
+	kind, name, cwd, err := parse(0)
+	if err != nil {
+		return err
+	}
+	if kind != "C" || name != "" || !filepath.IsAbs(cwd) {
+		return bad("didn't start with its working folder (got %s)", clipRecord(lines[0]))
+	}
+	records := make(map[string]*shellRecord, len(commands))
+	next := 0
+	ended := false
+	for i := 1; i < len(lines); i++ {
+		if ended {
+			return bad("returned record %s after its end record", clipRecord(lines[i]))
+		}
+		kind, name, val, err := parse(i)
+		if err != nil {
+			return err
+		}
 		switch kind {
 		case "W":
-			if strings.HasSuffix(val, ": function") || strings.HasSuffix(val, ": alias") {
-				return fmt.Errorf("both EvalSpan and the setup script provide command %q (defined in the trial's shell environment)", cmdName)
+			if next >= len(commands) || name != commands[next] {
+				return bad("returned an unexpected record for command %s", clipRecord(name))
 			}
+			word, ok := strings.CutPrefix(val, name+": ")
+			if !ok || !shellWords[word] {
+				return bad("returned malformed record %s", clipRecord(lines[i]))
+			}
+			records[name] = &shellRecord{word: word}
+			next++
 		case "P":
-			if pathInsideRoot(val, f.Root) {
-				return fmt.Errorf("both EvalSpan and the setup script provide command %q (setup resolves it to %s)", cmdName, val)
+			rec := records[name]
+			if rec == nil || next == 0 || commands[next-1] != name || filepath.Base(val) != name || rec.word == "none" {
+				return bad("returned an unexpected record %s", clipRecord(lines[i]))
+			}
+			if !filepath.IsAbs(val) {
+				val = cwd + "/" + val
+			}
+			rec.paths = append(rec.paths, val)
+		case "E":
+			if name != "" || val != "" {
+				return bad("returned malformed record %s", clipRecord(lines[i]))
+			}
+			ended = true
+		default:
+			return bad("returned malformed record %s", clipRecord(lines[i]))
+		}
+	}
+	if next < len(commands) {
+		return bad("returned no record for command %q", commands[next])
+	}
+	if !ended {
+		return bad("ended without its end record")
+	}
+	for _, c := range commands {
+		rec := records[c]
+		if rec.word == "command" && len(rec.paths) == 0 {
+			return bad("returned no path for command %q", c)
+		}
+		if rec.word == "function" || rec.word == "alias" || rec.word == "hashed" {
+			return fmt.Errorf("both EvalSpan and the setup script provide command %q (defined in the trial's shell environment)", c)
+		}
+		for _, p := range rec.paths {
+			real, err := filepath.EvalSymlinks(p)
+			if err != nil {
+				return fmt.Errorf("resolve duplicate-provider lookup for %q: %w", c, err)
+			}
+			if strings.HasPrefix(filepath.Clean(p), root+"/") || strings.HasPrefix(real, root+"/") {
+				return fmt.Errorf("both EvalSpan and the setup script provide command %q (setup resolves it to %s)", c, p)
 			}
 		}
 	}
-	return sc.Err()
+	return nil
 }
 
-func runFD3Probe(ctx context.Context, cmd *exec.Cmd, r, w *os.File, output io.Writer) error {
-	if err := ctx.Err(); err != nil {
-		return errors.Join(err, w.Close())
+func clipRecord(s string) string {
+	const limit = 120
+	if len(s) > limit {
+		s = s[:limit] + "..."
 	}
-	if err := cmd.Start(); err != nil {
-		return errors.Join(err, w.Close())
-	}
-	closeErr := w.Close()
-	drained := make(chan error, 1)
-	go func() {
-		_, err := io.Copy(output, r)
-		drained <- err
-	}()
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	var waitErr error
-	select {
-	case waitErr = <-done:
-	case <-ctx.Done():
-		waitErr = ctx.Err()
-		if errors.Is(waitErr, context.DeadlineExceeded) {
-			waitErr = fmt.Errorf("didn't finish within %d seconds: %w", int(fakeProbeTimeout.Seconds()), waitErr)
-		}
-		waitErr = errors.Join(waitErr, killGroup(cmd.Process.Pid))
-		var exit *exec.ExitError
-		if err := <-done; err != nil && !errors.As(err, &exit) {
-			waitErr = errors.Join(waitErr, err)
-		}
-	}
-	killErr := killGroupUntilGone(cmd.Process.Pid, 5*time.Second)
-	deadlineErr := r.SetReadDeadline(time.Now().Add(2 * time.Second))
-	if deadlineErr != nil {
-		deadlineErr = errors.Join(deadlineErr, r.Close())
-	}
-	return errors.Join(waitErr, killErr, closeErr, deadlineErr, <-drained)
-}
-
-func pathInsideRoot(candidate, root string) bool {
-	if !filepath.IsAbs(candidate) {
-		return false
-	}
-	within := func(p, base string) bool {
-		p = filepath.Clean(p)
-		base = filepath.Clean(base)
-		return p == base || strings.HasPrefix(p, base+"/")
-	}
-	if !strings.Contains(candidate, "/..") && within(candidate, root) {
-		return true
-	}
-	realCand, err1 := home.RealPath(candidate)
-	realRoot, err2 := home.RealPath(root)
-	return err1 == nil && err2 == nil && within(realCand, realRoot)
+	return strconv.Quote(s)
 }
 
 func (f *Folders) stageEvalSpanFakes(fakes []plan.Fake) error {

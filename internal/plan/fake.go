@@ -154,6 +154,13 @@ func (r sourceReader) resolveFakes(planPath, planDir string, entries []fakeEntry
 				}
 				return fail(i, "program %q can't be read: %v", prog, err)
 			}
+			folder, err := r.evalspanFolderHolding(realPath)
+			if err != nil {
+				return fail(i, "program %q can't be checked: %v", prog, err)
+			}
+			if folder != "" {
+				return fail(i, "program %q is inside EvalSpan's folder %s, which a trial must never see", prog, folder)
+			}
 			linfo, err := os.Lstat(realPath)
 			if err != nil {
 				if errors.Is(err, fs.ErrNotExist) {
@@ -264,28 +271,5 @@ func ValidateFakeOverlaps(fakes []Fake, caseRefs []string) error {
 }
 
 func (f Fake) Open() (*os.File, error) {
-	realPath, err := home.RealPath(f.planDir + "/" + f.Program)
-	if err != nil {
-		return nil, fmt.Errorf("fake %q program %q can't be resolved: %w", f.Command, f.Program, err)
-	}
-	if realPath != f.RealPath {
-		return nil, fmt.Errorf("fake %q program %q now resolves to %s, not %s as previewed", f.Command, f.Program, realPath, f.RealPath)
-	}
-	root, err := os.OpenRoot(filepath.Dir(realPath))
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = root.Close() }()
-	file, err := fileio.OpenRegular(root, filepath.Base(realPath))
-	if err != nil {
-		return nil, fmt.Errorf("fake %q program %q: %w", f.Command, f.Program, err)
-	}
-	info, statErr := file.Stat()
-	if statErr == nil && !unchanged(f.info, info) {
-		statErr = fmt.Errorf("fake %q program %q changed after preview", f.Command, f.Program)
-	}
-	if statErr != nil {
-		return nil, errors.Join(statErr, file.Close())
-	}
-	return file, nil
+	return openPreviewed(fmt.Sprintf("fake %q program %q", f.Command, f.Program), f.planDir+"/"+f.Program, f.RealPath, f.info)
 }

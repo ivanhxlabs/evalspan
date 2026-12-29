@@ -369,7 +369,10 @@ func DecodeRunRequest(spec Spec, data []byte) (RunWireRequest, error) {
 				return RunWireRequest{}, errors.New("builtIn.maxTurns must be between 1 and 200")
 			}
 		}
-		if err := validateWireFakes(req.BuiltIn.Fakes); err != nil {
+		if len(req.BuiltIn.Fakes) > 0 && spec.LaunchCheck == nil {
+			return RunWireRequest{}, fmt.Errorf("%s cannot verify builtIn.fakes", spec.Label)
+		}
+		if err := validateWireFakes(*req.Home, req.BuiltIn.Fakes); err != nil {
 			return RunWireRequest{}, err
 		}
 	}
@@ -449,7 +452,7 @@ func validateWireSkills(skills *[]trial.StagedSkill, kind string) error {
 	return nil
 }
 
-func validateWireFakes(fakes []trial.StagedFake) error {
+func validateWireFakes(home string, fakes []trial.StagedFake) error {
 	seen := map[string]string{}
 	for _, f := range fakes {
 		if strings.TrimSpace(f.Operation) == "" || strings.ContainsAny(f.Operation, "\x00\r\n") {
@@ -483,6 +486,12 @@ func validateWireFakes(fakes []trial.StagedFake) error {
 			if strings.ContainsRune(p.val, 0) || !filepath.IsAbs(p.val) || filepath.Clean(p.val) != p.val {
 				return fmt.Errorf("builtIn.fakes command %q %s must be a clean absolute path", f.Command, p.name)
 			}
+		}
+		if err := f.ValidatePaths(home); err != nil {
+			return fmt.Errorf("builtIn.fakes command %q: %w", f.Command, err)
+		}
+		if f.CheckID != "" && !plan.IsValidSHA256(f.CheckID) {
+			return fmt.Errorf("builtIn.fakes command %q has invalid checkID", f.Command)
 		}
 		if f.Source == plan.FakeSourceEvalSpan && !plan.IsValidSHA256(f.SHA256) {
 			return fmt.Errorf("builtIn.fakes command %q has invalid sha256", f.Command)

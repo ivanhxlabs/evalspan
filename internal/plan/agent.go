@@ -211,30 +211,7 @@ func resolveAgent(planPath, planDir, where, name string, entry agentEntry, prote
 }
 
 func (a Agent) Open() (*os.File, error) {
-	realPath, err := home.RealPath(a.planDir + "/" + a.Definition)
-	if err != nil {
-		return nil, fmt.Errorf("agent %q definition %q can't be resolved: %w", a.Name, a.Definition, err)
-	}
-	if realPath != a.RealPath {
-		return nil, fmt.Errorf("agent %q definition %q now resolves to %s, not %s as previewed", a.Name, a.Definition, realPath, a.RealPath)
-	}
-	root, err := os.OpenRoot(filepath.Dir(realPath))
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = root.Close() }()
-	file, err := fileio.OpenRegular(root, filepath.Base(realPath))
-	if err != nil {
-		return nil, fmt.Errorf("agent %q definition %q: %w", a.Name, a.Definition, err)
-	}
-	info, statErr := file.Stat()
-	if statErr == nil && !unchanged(a.info, info) {
-		statErr = fmt.Errorf("agent %q definition %q changed after preview", a.Name, a.Definition)
-	}
-	if statErr != nil {
-		return nil, errors.Join(statErr, file.Close())
-	}
-	return file, nil
+	return openPreviewed(fmt.Sprintf("agent %q definition %q", a.Name, a.Definition), a.planDir+"/"+a.Definition, a.RealPath, a.info)
 }
 
 func (a Agent) ArchiveData() []byte {

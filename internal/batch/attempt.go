@@ -42,14 +42,15 @@ const maxEvidenceBytes = 64 << 20
 const maxExtraFileBytes = codexcli.MaxExtraFileBytes
 
 type Launch struct {
-	Target       plan.Target
-	Registration adapter.Registration
-	BuiltIn      BuiltIn
-	Capabilities []string
-	Compat       *compat.Record
-	Case         plan.Case
-	Fakes        []plan.Fake
-	Trial        int
+	Target        plan.Target
+	Registration  adapter.Registration
+	BuiltIn       BuiltIn
+	Capabilities  []string
+	Compat        *compat.Record
+	Case          plan.Case
+	Fakes         []plan.Fake
+	BlockedReason string
+	Trial         int
 }
 
 type BuiltIn func(ctx context.Context, c plan.Case, folders *trial.Folders, skills []trial.StagedSkill, fakes []trial.StagedFake) (*PreparedBuiltIn, error)
@@ -66,7 +67,7 @@ type PreparedBuiltIn struct {
 	Close       func() error
 }
 
-var ErrProcessGroupLive = errors.New("processes remain after forced termination")
+var ErrProcessGroupLive = trial.ErrProcessGroupLive
 
 type request struct {
 	Contract      int                 `json:"contract"`
@@ -142,6 +143,9 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		return t, err
 	}
 
+	if l.BlockedReason != "" {
+		return o.setupFailed(t, setupRec, l, errors.New(l.BlockedReason), nil)
+	}
 	var setupOutput trial.SetupOutput
 	var stagedSkills []trial.StagedSkill
 	var stagedAgents []trial.StagedAgent
@@ -193,6 +197,9 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 			return t, setupErr
 		}
 		return t, errors.Join(err, setupErr)
+	}
+	if errors.Is(setupErr, ErrProcessGroupLive) {
+		return t, setupErr
 	}
 	if setupErr != nil {
 		return o.setupFailed(t, setupRec, l, setupErr, notes)

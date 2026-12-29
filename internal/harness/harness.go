@@ -691,6 +691,11 @@ func (h *Harness) RunDirect(ctx context.Context, req Request, events io.Writer) 
 		req.Extra = append(slices.Clone(req.Extra), extra...)
 		stop = stopPrelaunch
 	}
+	if len(req.Fakes) != 0 {
+		if err := trial.VerifyFakeTargets(req.Home, req.Fakes); err != nil {
+			return time.Time{}, false, errors.Join(err, stop())
+		}
+	}
 	args, stdin := h.Args(req)
 	cmd := h.launchWith(ctx, req.Home, req.TmpDir, req.Workspace, req.PrivateTemp, req.Env, nil, fakeBinDirs(req.Fakes), h.BypassLoopbackProxy, captureStdout, args...)
 	drainTimeout := cmd.WaitDelay

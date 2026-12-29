@@ -2,17 +2,13 @@ package claudecode
 
 import (
 	"encoding/json"
-	"io/fs"
 	"os"
-	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
-	"strings"
 
 	"github.com/ivanhxlabs/evalspan/internal/harness"
-	"github.com/ivanhxlabs/evalspan/internal/home"
 )
 
 var Tools = []string{"Bash", "Read", "Grep", "Glob", "Edit", "Write"}
@@ -114,79 +110,13 @@ func settings(req harness.Request) string {
 }
 
 func fakeWriteRules(req harness.Request) (allowWrite, denyWrite []string) {
-	if len(req.Fakes) == 0 {
-		return nil, nil
-	}
-	trialHome := req.Home
-	if req.Folders != nil {
-		trialHome = req.Folders.Home
-	}
-	realHome, err := home.RealPath(trialHome)
-	if err != nil {
-		return nil, nil
-	}
-	progDirs := map[string]bool{}
 	for _, fk := range req.Fakes {
-		if fk.ProgramDir == "" || !noSymlinkBelow(trialHome, realHome, fk.ProgramDir) {
-			continue
+		if !slices.Contains(denyWrite, fk.ProgramDir) {
+			denyWrite = append(denyWrite, fk.ProgramDir)
 		}
-		info, err := os.Stat(fk.ProgramDir)
-		if err != nil || !info.IsDir() {
-			continue
-		}
-		realProg, err := home.RealPath(fk.ProgramDir)
-		if err != nil || !strictlyInside(realProg, realHome) {
-			continue
-		}
-		progDirs[realProg] = true
-		if !slices.Contains(denyWrite, realProg) {
-			denyWrite = append(denyWrite, realProg)
-		}
-	}
-	for _, fk := range req.Fakes {
-		if fk.ProgramDir == "" || fk.StateDir == "" || !noSymlinkBelow(trialHome, realHome, fk.ProgramDir) || !noSymlinkBelow(trialHome, realHome, fk.StateDir) {
-			continue
-		}
-		realProg, err := home.RealPath(fk.ProgramDir)
-		if err != nil || !progDirs[realProg] {
-			continue
-		}
-		info, err := os.Stat(fk.StateDir)
-		if err != nil || !info.IsDir() {
-			continue
-		}
-		realState, err := home.RealPath(fk.StateDir)
-		if err != nil || !strictlyInside(realState, realHome) || progDirs[realState] {
-			continue
-		}
-		if !slices.Contains(allowWrite, realState) {
-			allowWrite = append(allowWrite, realState)
+		if fk.StateDir != "" && !slices.Contains(allowWrite, fk.StateDir) {
+			allowWrite = append(allowWrite, fk.StateDir)
 		}
 	}
 	return allowWrite, denyWrite
-}
-
-func noSymlinkBelow(trialHome, realHome, target string) bool {
-	rel, err := filepath.Rel(trialHome, target)
-	if err != nil || rel == "." || !filepath.IsLocal(rel) {
-		rel, err = filepath.Rel(realHome, target)
-		if err != nil || rel == "." || !filepath.IsLocal(rel) {
-			return false
-		}
-	}
-	cur := realHome
-	for _, part := range strings.Split(filepath.ToSlash(rel), "/") {
-		cur = filepath.Join(cur, part)
-		info, err := os.Lstat(cur)
-		if err != nil || info.Mode()&fs.ModeSymlink != 0 {
-			return false
-		}
-	}
-	return true
-}
-
-func strictlyInside(path, parent string) bool {
-	path = filepath.Clean(path)
-	parent = filepath.Clean(parent)
-	return path != parent && strings.HasPrefix(path, parent+"/")
 }

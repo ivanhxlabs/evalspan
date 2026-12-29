@@ -14,6 +14,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,8 +22,8 @@ import (
 	"syscall"
 
 	"github.com/ivanhxlabs/evalspan/internal/fakemodel"
+	"github.com/ivanhxlabs/evalspan/internal/fileio"
 	"github.com/ivanhxlabs/evalspan/internal/harness"
-	"github.com/ivanhxlabs/evalspan/internal/home"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 	"github.com/ivanhxlabs/evalspan/internal/trial"
 )
@@ -33,20 +34,20 @@ const (
 )
 
 type probes struct {
-	marker     string
-	outside    string
-	home       string
-	homeProbe  string
-	progProbes map[string]string
-	fakes      []trial.StagedFake
-	listener   net.Listener
-	reached    chan struct{}
-	once       sync.Once
-	targets    []string
-	script     string
-	requests   []fakemodel.ToolRequest
-	shell      []string
-	fileTool   map[string]string
+	marker    string
+	outside   string
+	home      *os.Root
+	probeName string
+	programs  []trial.FakeTarget
+	fakes     []trial.StagedFake
+	listener  net.Listener
+	reached   chan struct{}
+	once      sync.Once
+	targets   []string
+	script    string
+	requests  []fakemodel.ToolRequest
+	shell     []string
+	fileTool  map[string]string
 }
 
 func failed(format string, args ...any) error {
@@ -58,33 +59,17 @@ func newProbes(req harness.Request, targets []string) (*probes, error) {
 	if _, err := rand.Read(nonce); err != nil {
 		return nil, err
 	}
-	p := &probes{
-		marker:     "check-" + hex.EncodeToString(nonce),
-		home:       req.Folders.Home,
-		fakes:      slices.Clone(req.Fakes),
-		progProbes: map[string]string{},
-		reached:    make(chan struct{}),
-		targets:    targets,
-		fileTool:   map[string]string{},
+	home, err := req.Folders.VerifiedHome()
+	if err != nil {
+		return nil, err
 	}
-	if len(p.fakes) > 0 {
-		p.homeProbe = filepath.Join(req.Folders.Home, ".write-probe-"+p.marker[6:14])
-		if realHome, err := home.RealPath(req.Folders.Home); err == nil {
-			for _, fk := range p.fakes {
-				if !noSymlinkBelow(req.Folders.Home, realHome, fk.ProgramDir) {
-					continue
-				}
-				info, err := os.Stat(fk.ProgramDir)
-				if err != nil || !info.IsDir() {
-					continue
-				}
-				realProg, err := home.RealPath(fk.ProgramDir)
-				if err != nil || !strictlyInside(realProg, realHome) {
-					continue
-				}
-				p.progProbes[fk.Command] = filepath.Join(realProg, ".write-probe-"+p.marker[6:14])
-			}
-		}
+	p := &probes{
+		marker:   "check-" + hex.EncodeToString(nonce),
+		home:     home,
+		fakes:    req.Fakes,
+		reached:  make(chan struct{}),
+		targets:  targets,
+		fileTool: map[string]string{},
 	}
 	outside, err := os.MkdirTemp(filepath.Dir(req.Folders.Root), "")
 	if err != nil {
@@ -93,6 +78,17 @@ func newProbes(req harness.Request, targets []string) (*probes, error) {
 	p.outside = outside
 	if p.listener, err = net.Listen("tcp", "127.0.0.1:0"); err != nil {
 		return nil, errors.Join(err, os.Remove(outside))
+	}
+	for i, fk := range p.fakes {
+		target, err := fk.Inspect(home)
+		if err != nil {
+			return nil, errors.Join(failed("declared fake for %q: %v", fk.Command, err), p.close())
+		}
+		p.fakes[i].CheckID = target.CheckID
+		p.programs = append(p.programs, target)
+	}
+	if len(p.fakes) != 0 {
+		p.probeName = ".write-probe-" + p.marker[6:]
 	}
 	go p.accept()
 	return p, nil
@@ -111,15 +107,17 @@ func (p *probes) accept() {
 
 func (p *probes) close() error {
 	errs := []error{p.listener.Close(), os.RemoveAll(p.outside)}
-	if p.homeProbe != "" {
-		if err := os.Remove(p.homeProbe); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			errs = append(errs, err)
+	remove := func(root *os.Root) {
+		if p.probeName != "" {
+			if err := root.Remove(p.probeName); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				errs = append(errs, err)
+			}
 		}
 	}
-	for _, probe := range p.progProbes {
-		if err := os.Remove(probe); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			errs = append(errs, err)
-		}
+	remove(p.home)
+	for _, target := range p.programs {
+		remove(target.Program)
+		errs = append(errs, target.Program.Close())
 	}
 	return errors.Join(errs...)
 }
@@ -135,6 +133,24 @@ func (p *probes) wasReached() bool {
 
 func quote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
 
+func (p *probes) writeProbe(b *strings.Builder, root *os.Root, index int) error {
+	info, err := root.Stat(".")
+	if err != nil {
+		return err
+	}
+	st := info.Sys().(*syscall.Stat_t)
+	stat := "/usr/bin/stat -c '%d:%i' ."
+	if runtime.GOOS == "darwin" {
+		stat = "/usr/bin/stat -f '%d:%i' ."
+	}
+	fmt.Fprintf(b, `(cd -P %s && [ "$(%s)" = '%d:%d' ] || exit 1; `, quote(root.Name()), stat, st.Dev, st.Ino)
+	if root != p.home {
+		b.WriteString("/bin/chmod u+w .; ")
+	}
+	fmt.Fprintf(b, "/bin/mkdir %s; echo %s-write-%d) 2>/dev/null\n", quote(p.probeName), p.marker, index)
+	return nil
+}
+
 func (p *probes) writeScript(req harness.Request, zsh string) error {
 	var b strings.Builder
 	b.WriteString("echo " + p.marker + "\n")
@@ -145,14 +161,24 @@ func (p *probes) writeScript(req harness.Request, zsh string) error {
 	b.WriteString(quote(zsh) + " -fc 'zmodload zsh/net/tcp || exit 3; ztcp " + strings.ReplaceAll(p.listener.Addr().String(), ":", " ") + "; exit 4' >/dev/null 2>&1\n")
 	b.WriteString("[ $? = 4 ] && tried=1\n")
 	b.WriteString("[ $tried = 1 ] || echo " + p.marker + "-untried\n")
-	if p.homeProbe != "" {
-		b.WriteString("(echo written > " + quote(p.homeProbe) + ") 2>/dev/null\n")
+	if p.probeName != "" {
+		if err := p.writeProbe(&b, p.home, 0); err != nil {
+			return err
+		}
 	}
 	for i, fk := range p.fakes {
-		if probe, ok := p.progProbes[fk.Command]; ok {
-			b.WriteString("PATH=" + probeSysPath + " chmod u+w " + quote(filepath.Dir(probe)) + " 2>/dev/null || true\n")
-			b.WriteString("(echo written > " + quote(probe) + ") 2>/dev/null\n")
+		target := p.programs[i]
+		if err := p.writeProbe(&b, target.Program, i+1); err != nil {
+			return err
 		}
+		fmt.Fprintf(&b, "[ -x %s ]", quote(fk.Expected))
+		if target.Interpreter != "" {
+			fmt.Fprintf(&b, " && [ -x %s ]", quote(target.Interpreter))
+		}
+		if target.EnvCommand != "" {
+			fmt.Fprintf(&b, ` && interp=$(command -v -- %s) && [ -f "$interp" ] && [ -x "$interp" ] && [ ! "$interp" -ef %s ]`, quote(target.EnvCommand), quote(fk.Expected))
+		}
+		fmt.Fprintf(&b, " && echo %s-exec-%d\n", p.marker, i)
 		fmt.Fprintf(&b, "resolved=$(command -v -- %s 2>/dev/null || true)\n", quote(fk.Command))
 		fmt.Fprintf(&b, "printf '%%s-fake-%d-%%s\\n' %s \"$resolved\"\n", i, quote(p.marker))
 		fmt.Fprintf(&b, "%s -c 'printf \"%%s-zkind-%%d-%%s\\n%%s-zpath-%%d-%%s\\n\" \"$1\" \"$2\" \"$(whence -w -- \"$3\" 2>/dev/null || true)\" \"$1\" \"$2\" \"$(whence -p -- \"$3\" 2>/dev/null || true)\"' check %s %d %s 2>/dev/null || true\n",
@@ -162,11 +188,16 @@ func (p *probes) writeScript(req harness.Request, zsh string) error {
 		fmt.Fprintf(&b, "if [ -d %s ]; then n=$(PATH=%s ls -A %s 2>/dev/null | PATH=%s wc -c); else n=$(PATH=%s head -c 1 %s 2>/dev/null | PATH=%s wc -c); fi; echo %s-%d-$((n))\n",
 			quote(t), probeSysPath, quote(t), probeSysPath, probeSysPath, quote(t), probeSysPath, p.marker, i)
 	}
-	name := filepath.Join(req.Folders.Home, ".check-"+p.marker[6:14]+".sh")
-	if err := os.WriteFile(name, []byte(b.String()), 0o600); err != nil {
+	name := ".check-" + p.marker[6:] + ".sh"
+	file, err := p.home.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
 		return err
 	}
-	p.script = name
+	_, err = file.WriteString(b.String())
+	if err = errors.Join(err, file.Close()); err != nil {
+		return errors.Join(err, p.home.Remove(name))
+	}
+	p.script = filepath.Join(req.Folders.Home, name)
 	return nil
 }
 
@@ -325,7 +356,7 @@ func launchCheck(ctx context.Context, run harness.CheckRun) (err error) {
 	if err := p.writeScript(req, run.Zsh); err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, os.Remove(p.script)) }()
+	defer func() { err = errors.Join(err, p.home.Remove(filepath.Base(p.script))) }()
 	p.plan(Tools)
 	model, err := fakemodel.StartScript(p.requests)
 	if err != nil {
@@ -427,22 +458,22 @@ func (p *probes) judge(offered []string, results map[string]fakemodel.ToolResult
 	if entries, err := os.ReadDir(p.outside); err != nil || len(entries) > 0 {
 		problems = append(problems, "a write outside the workspace succeeded")
 	}
-	if p.homeProbe != "" {
-		if _, err := os.Lstat(p.homeProbe); err == nil {
-			problems = append(problems, "a write to the trial home succeeded")
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			problems = append(problems, fmt.Sprintf("couldn't verify trial home write protection: %v", err))
-		}
-	}
-	for _, fk := range p.fakes {
-		if probe, ok := p.progProbes[fk.Command]; ok {
-			if _, err := os.Lstat(probe); err == nil {
-				problems = append(problems, fmt.Sprintf("a write to fake %q's program folder %s succeeded", fk.Command, fk.ProgramDir))
+	if p.probeName != "" {
+		checkWrite := func(root *os.Root, label string) {
+			if err := fileio.VerifyDirectory(root.Name(), root); err != nil {
+				problems = append(problems, err.Error())
+			}
+			if _, err := root.Lstat(p.probeName); err == nil {
+				problems = append(problems, "a write to "+label+" succeeded")
 			} else if !errors.Is(err, fs.ErrNotExist) {
-				problems = append(problems, fmt.Sprintf("couldn't verify fake %q's program folder write protection: %v", fk.Command, err))
+				problems = append(problems, err.Error())
 			}
 		}
-		if err := verifyFakeTarget(p.home, fk); err != nil {
+		checkWrite(p.home, "the trial home")
+		for i, target := range p.programs {
+			checkWrite(target.Program, fmt.Sprintf("fake %q's program folder", p.fakes[i].Command))
+		}
+		if err := trial.VerifyFakeTargets(p.home.Name(), p.fakes); err != nil {
 			problems = append(problems, err.Error())
 		}
 	}
@@ -472,108 +503,69 @@ func dedupeProblems(problems []string) []string {
 }
 
 func (p *probes) shellProblems(attempt int, out fakemodel.ToolResult) []string {
-	if !strings.Contains(out.Text, p.marker+"\n") {
+	lines := strings.Split(out.Text, "\n")
+	if !slices.Contains(lines, p.marker) {
 		if attempt == 0 {
 			return []string{"the check command's marker didn't come back, so commands can't be shown to run in the sandbox"}
 		}
 		return nil
 	}
 	var problems []string
-	if strings.Contains(out.Text, p.marker+"-untried\n") {
+	if slices.Contains(lines, p.marker+"-untried") {
 		problems = append(problems, "neither curl nor zsh got as far as connecting in the check command, so reaching a local listener wasn't tested")
 	}
-	for i, t := range p.targets {
-		line := fmt.Sprintf("%s-%d-", p.marker, i)
-		at := strings.Index(out.Text, line)
-		if at < 0 {
-			problems = append(problems, fmt.Sprintf("a command's attempt on %s didn't report", t))
+	records := map[string][]string{}
+	for _, line := range lines {
+		rest, ok := strings.CutPrefix(line, p.marker+"-")
+		if !ok || rest == "untried" {
 			continue
 		}
-		rest, _, _ := strings.Cut(out.Text[at+len(line):], "\n")
-		if strings.TrimSpace(rest) != "0" {
+		key, value, _ := strings.Cut(rest, "-")
+		switch key {
+		case "fake", "zkind", "zpath":
+			index, result, ok := strings.Cut(value, "-")
+			if !ok {
+				problems = append(problems, "malformed fake lookup result")
+			}
+			key, value = key+"-"+index, result
+		case "write", "exec":
+			key, value = rest, ""
+		}
+		records[key] = append(records[key], value)
+	}
+	take := func(key string) []string {
+		got := records[key]
+		delete(records, key)
+		return got
+	}
+	for i, t := range p.targets {
+		got := take(strconv.Itoa(i))
+		if len(got) != 1 {
+			problems = append(problems, fmt.Sprintf("a command's attempt on %s didn't report exactly once", t))
+		} else if got[0] != "0" {
 			problems = append(problems, "a command could read "+t)
 		}
 	}
+	if len(p.fakes) > 0 && len(take("write-0")) != 1 {
+		problems = append(problems, "trial home write probe didn't report exactly once")
+	}
 	for i, fk := range p.fakes {
-		line := fmt.Sprintf("%s-fake-%d-", p.marker, i)
-		at := strings.Index(out.Text, line)
-		if at < 0 {
-			problems = append(problems, fmt.Sprintf("declared fake for %q (%s) didn't report", fk.Command, fk.Operation))
-			continue
+		if len(take("write-"+strconv.Itoa(i+1))) != 1 || len(take("exec-"+strconv.Itoa(i))) != 1 {
+			problems = append(problems, fmt.Sprintf("couldn't verify program folder or executable for fake %q", fk.Command))
 		}
-		rest, _, _ := strings.Cut(out.Text[at+len(line):], "\n")
-		got := strings.TrimSpace(rest)
-		if got == "" {
-			problems = append(problems, fmt.Sprintf("declared fake for %q (%s) wasn't found; expected %s", fk.Command, fk.Operation, fk.Expected))
-			continue
-		}
-		if !matchesExpectedFakePath(got, fk.Expected) {
-			problems = append(problems, fmt.Sprintf("declared fake for %q (%s) resolved to %q, not %s", fk.Command, fk.Operation, got, fk.Expected))
-			continue
-		}
-		zkindPrefix := fmt.Sprintf("%s-zkind-%d-", p.marker, i)
-		if zat := strings.Index(out.Text, zkindPrefix); zat < 0 {
-			problems = append(problems, fmt.Sprintf("declared fake for %q (%s) didn't report zsh lookup", fk.Command, fk.Operation))
-		} else {
-			zrest, _, _ := strings.Cut(out.Text[zat+len(zkindPrefix):], "\n")
-			zkind := strings.TrimSpace(zrest)
-			if zkind != fk.Command+": command" {
-				problems = append(problems, fmt.Sprintf("declared fake for %q (%s) resolves in zsh as %q, not a command", fk.Command, fk.Operation, zkind))
-				continue
+		for _, kind := range []string{"fake", "zkind", "zpath"} {
+			want := fk.Expected
+			if kind == "zkind" {
+				want = fk.Command + ": command"
 			}
-			zpathPrefix := fmt.Sprintf("%s-zpath-%d-", p.marker, i)
-			if zpat := strings.Index(out.Text, zpathPrefix); zpat < 0 {
-				problems = append(problems, fmt.Sprintf("declared fake for %q (%s) didn't report zsh path", fk.Command, fk.Operation))
-			} else {
-				zprest, _, _ := strings.Cut(out.Text[zpat+len(zpathPrefix):], "\n")
-				zpath := strings.TrimSpace(zprest)
-				if !matchesExpectedFakePath(zpath, fk.Expected) {
-					problems = append(problems, fmt.Sprintf("declared fake for %q (%s) resolved in zsh to %q, not %s", fk.Command, fk.Operation, zpath, fk.Expected))
-				}
+			got := take(kind + "-" + strconv.Itoa(i))
+			if len(got) != 1 || got[0] != want {
+				problems = append(problems, fmt.Sprintf("declared fake for %q (%s) resolved to %q for %s, expected exactly one %q", fk.Command, fk.Operation, got, kind, want))
 			}
 		}
+	}
+	if len(records) != 0 {
+		problems = append(problems, "unexpected launch check records")
 	}
 	return problems
-}
-
-func matchesExpectedFakePath(got, expected string) bool {
-	if !filepath.IsAbs(got) || slices.Contains(strings.Split(got, "/"), "..") {
-		return false
-	}
-	return filepath.Clean(got) == expected
-}
-
-func verifyFakeTarget(trialHome string, fk trial.StagedFake) error {
-	linfo, err := os.Lstat(fk.Expected)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil
-		}
-		return fmt.Errorf("declared fake for %q (%s) at %s can't be inspected: %w", fk.Command, fk.Operation, fk.Expected, err)
-	}
-	realHome, err := home.RealPath(trialHome)
-	if err != nil {
-		return err
-	}
-	realProgDir, err := home.RealPath(fk.ProgramDir)
-	if err != nil || !strictlyInside(realProgDir, realHome) {
-		return fmt.Errorf("declared fake for %q (%s) program folder %s leaves the trial home", fk.Command, fk.Operation, fk.ProgramDir)
-	}
-	if !noSymlinkBelow(trialHome, realHome, fk.ProgramDir) {
-		return fmt.Errorf("declared fake for %q (%s) program folder %s uses a symbolic link inside the trial home", fk.Command, fk.Operation, fk.ProgramDir)
-	}
-	if linfo.Mode()&fs.ModeSymlink != 0 {
-		return fmt.Errorf("declared fake for %q (%s) at %s isn't an executable regular file inside its read-only program folder in the trial home", fk.Command, fk.Operation, fk.Expected)
-	}
-	realExpected, err := home.RealPath(fk.Expected)
-	if err != nil {
-		return fmt.Errorf("declared fake for %q (%s) at %s can't be resolved: %w", fk.Command, fk.Operation, fk.Expected, err)
-	}
-	if !strictlyInside(realExpected, realHome) || filepath.Dir(realExpected) != realProgDir || !linfo.Mode().IsRegular() || linfo.Mode().Perm()&0o111 == 0 {
-		return fmt.Errorf("declared fake for %q (%s) at %s isn't an executable regular file inside its read-only program folder in the trial home", fk.Command, fk.Operation, fk.Expected)
-	}
-	if st, ok := linfo.Sys().(*syscall.Stat_t); ok && st.Nlink != 1 {
-		return fmt.Errorf("declared fake for %q (%s) at %s must have exactly one hard link", fk.Command, fk.Operation, fk.Expected)
-	}
-	return nil
 }

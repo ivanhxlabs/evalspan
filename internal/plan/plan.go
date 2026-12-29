@@ -15,6 +15,8 @@ import (
 
 	"github.com/ivanhxlabs/evalspan/internal/check"
 	"github.com/ivanhxlabs/evalspan/internal/events"
+	"github.com/ivanhxlabs/evalspan/internal/fileio"
+	"github.com/ivanhxlabs/evalspan/internal/home"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
 
@@ -472,7 +474,56 @@ func caseMatchesSkill(c Case, targets []Target, wanted []string) bool {
 }
 
 type sourceReader struct {
-	signIns []os.FileInfo
+	signIns         []os.FileInfo
+	evalspanFolders []evalspanFolder
+}
+
+type evalspanFolder struct {
+	path string
+	info os.FileInfo
+}
+
+func evalspanFolders(getenv func(string) string) ([]evalspanFolder, error) {
+	var candidates []string
+	if dir := getenv(home.EnvVar); filepath.IsAbs(dir) {
+		candidates = append(candidates, dir)
+	}
+	if dir := getenv("HOME"); filepath.IsAbs(dir) {
+		candidates = append(candidates, dir+"/.evalspan")
+	}
+	var folders []evalspanFolder
+	for _, dir := range candidates {
+		info, err := os.Stat(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("can't check EvalSpan's folder %s: %w", dir, err)
+		}
+		if info.IsDir() {
+			folders = append(folders, evalspanFolder{path: dir, info: info})
+		}
+	}
+	return folders, nil
+}
+
+func (r sourceReader) evalspanFolderHolding(realPath string) (string, error) {
+	for dir := filepath.Dir(realPath); ; dir = filepath.Dir(dir) {
+		info, err := os.Lstat(dir)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+		if err == nil {
+			for _, folder := range r.evalspanFolders {
+				if os.SameFile(info, folder.info) {
+					return folder.path, nil
+				}
+			}
+		}
+		if dir == "/" {
+			return "", nil
+		}
+	}
 }
 
 func signInFiles(getenv func(string) string) ([]os.FileInfo, error) {
@@ -650,6 +701,10 @@ func Read(path string, getenv func(string) string) (*Plan, error) {
 		return fail("can't inspect policy.privateFiles: %v", err)
 	}
 	if f.Policy != nil && f.Policy.Fakes != nil {
+		reader.evalspanFolders, err = evalspanFolders(getenv)
+		if err != nil {
+			return fail("can't inspect policy.fakes: %v", err)
+		}
 		fakes, err := reader.resolveFakes(path, dir, *f.Policy.Fakes, p.Cases, protected, p.PrivateFiles, privateFiles)
 		if err != nil {
 			return nil, err
@@ -965,4 +1020,26 @@ func ValidName(s string) bool {
 		}
 	}
 	return true
+}
+
+func openPreviewed(label, rawPath, previewedPath string, previewed os.FileInfo) (*os.File, error) {
+	realPath, err := home.RealPath(rawPath)
+	if err != nil {
+		return nil, fmt.Errorf("%s can't be resolved: %w", label, err)
+	}
+	if realPath != previewedPath {
+		return nil, fmt.Errorf("%s now resolves to %s, not %s as previewed", label, realPath, previewedPath)
+	}
+	file, err := fileio.OpenRegularPath(realPath)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", label, err)
+	}
+	info, statErr := file.Stat()
+	if statErr == nil && !unchanged(previewed, info) {
+		statErr = fmt.Errorf("%s changed after preview", label)
+	}
+	if statErr != nil {
+		return nil, errors.Join(statErr, file.Close())
+	}
+	return file, nil
 }

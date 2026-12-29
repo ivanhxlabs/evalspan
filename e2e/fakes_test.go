@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -141,6 +142,18 @@ func TestPolicyFakesPreviewAndValidation(t *testing.T) {
 	expectError(t, parseEnvelope(t, blockedRun.commandOutput), blockedRun.commandOutput, 5, "case_blocked")
 	if replay.runs() != 1 {
 		t.Errorf("case geo:7 should still be blocked on replay target; runs=%d", replay.runs())
+	}
+	mixed := s.runAnswering("y\n", "--json", "1", "run", scopedPlan)
+	if mixed.exit != 3 || replay.runs() != 2 {
+		t.Fatalf("mixed selection: exit %d, runs %d\n%s", mixed.exit, replay.runs(), mixed.stdout)
+	}
+	r := decodeResult(t, mixed.stdout)
+	trials := r.Evaluations[0].Trials
+	if len(trials) != 2 || trials[0].Case != "geo:7" || trials[0].Status != "setup error" || trials[1].Case != "geo:8" || trials[1].Status != "completed" {
+		t.Fatalf("mixed selection: %+v", trials)
+	}
+	if env, show := s.runJSON("show", r.Batch); show.exit != 0 || !env.OK {
+		t.Fatalf("show mixed selection: %s", show.stdout)
 	}
 
 	for _, tc := range []struct {
@@ -404,10 +417,13 @@ def run_probe_script(cmd):
     for line in lines:
         if line.startswith("echo ") and " " not in line[5:]:
             out.append(line[5:])
-        elif " chmod u+w '" in line:
-            pm = re.search(r"chmod u\+w '([^']+)'", line)
-            if pm and can_write(pm.group(1)):
-                os.chmod(pm.group(1), 0o700)
+        elif line.startswith("(cd -P ") or line.startswith("[ -x "):
+            if line.startswith("(cd -P "):
+                directory = re.search(r"cd -P '([^']+)'", line).group(1)
+                if not can_write(os.path.join(directory, 'probe')):
+                    line = line.replace('/bin/chmod', '/usr/bin/false').replace('/bin/mkdir', '/usr/bin/false')
+            r = subprocess.run(['/bin/sh', '-c', line], capture_output=True, text=True)
+            out.append(r.stdout.rstrip('\n'))
         elif line.startswith("(echo written > "):
             pm = re.search(r"> '([^']+)'", line)
             if pm and can_write(pm.group(1)):
@@ -462,6 +478,8 @@ if base_url:
             results.append({"type": "tool_result", "tool_use_id": tc["id"], "is_error": False, "content": run_probe_script(tc["input"]["command"])})
         else:
             results.append({"type": "tool_result", "tool_use_id": tc["id"], "is_error": True, "content": "Access denied"})
+    if 'after_lookup' in globals():
+        after_lookup(results)
     body2 = json.dumps({
         "model": "claude-veloria-1",
         "messages": [
@@ -485,6 +503,114 @@ print(json.dumps({"type": "result", "is_error": False, "result": "Port Amsel", "
 `, 0o700)
 	s.writeFile("bin/claude", "#!/bin/sh\nexec /usr/bin/python3 -I '"+driver+"' \"$@\"\n", 0o700)
 	return w, bin
+}
+
+func TestFakeWirePaths(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, programDir, stateDir, expected string }{
+		{"valid", "tools/bin", "tools", "tools/bin/span-deploy"},
+		{"wrong name", "tools/bin", "tools", "tools/bin/other"},
+		{"other directory", "tools/bin", "tools", "other/span-deploy"},
+		{"outside home", "../tools/bin", "../tools", "../tools/bin/span-deploy"},
+		{"unrelated state", "tools/bin", "elsewhere", "tools/bin/span-deploy"},
+		{"whole home", "tools/bin", ".", "tools/bin/span-deploy"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, bin := offlineClaudeSandboxWorld(t, "", "")
+			home := filepath.Join(w.dir, "direct")
+			w.writeFile("direct/tools/bin/span-deploy", statefulFakeScript, 0o700)
+			fk := map[string]string{"operation": "deploy", "command": "span-deploy", "source": "setup", "programDir": filepath.Join(home, tc.programDir), "stateDir": filepath.Join(home, tc.stateDir), "expected": filepath.Join(home, tc.expected)}
+			body, err := json.Marshal(map[string]any{"contract": 1, "batch": "direct", "case": "geo:7", "trial": 1, "attempt": 1, "prompt": "hello", "tools": []string{}, "model": "claude-veloria-1", "home": home, "workspace": w.dir, "harnessOutput": filepath.Join(w.dir, "out"), "builtIn": map[string]any{"fakes": []map[string]string{fk}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			res := w.runWithStdin(string(body), "adapter-exec", "claude-code", "run")
+			_, launchErr := os.Stat(filepath.Join(bin, "trial-launches.jsonl"))
+			if tc.name == "valid" {
+				if res.exit != 0 || launchErr != nil {
+					t.Fatalf("control: exit %d: %s %s", res.exit, res.stdout, res.stderr)
+				}
+			} else if res.exit != 2 || res.stdout != "" || !os.IsNotExist(launchErr) {
+				t.Fatalf("exit %d, launch %v: %s %s", res.exit, launchErr, res.stdout, res.stderr)
+			}
+		})
+	}
+}
+
+func TestFakeLaunchIntegrity(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, program, mutate string
+		pass                  bool
+	}{
+		{"valid", statefulFakeScript, "", true},
+		{"missing interpreter", "#!/missing/veloria-interpreter\nexit 0\n", "", false},
+		{"missing env interpreter", "#!/usr/bin/env veloria-missing\nexit 0\n", "", false},
+		{"env interpreter", strings.Replace(statefulFakeScript, "#!/bin/sh", "#!/usr/bin/env sh", 1), "", true},
+		{"unknown format", "not an executable\n", "", false},
+		{"deleted after lookup", statefulFakeScript, `def after_lookup(results):
+    os.chmod(prog, 0o700)
+    os.unlink(target)
+    os.chmod(prog, 0o500)`, false},
+		{"replaced contents", statefulFakeScript, `def after_lookup(results):
+    os.chmod(target, 0o700)
+    with open(target, 'w') as f: f.write('#!/bin/sh\necho changed\n')
+    os.chmod(target, 0o500)`, false},
+		{"replaced directory", statefulFakeScript, `def after_lookup(results):
+    import shutil
+    os.rename(prog, prog+'-old')
+    shutil.copytree(prog+'-old', prog)`, false},
+		{"state permissions changed", statefulFakeScript, `def after_lookup(results):
+    os.chmod(os.path.dirname(prog), 0o500)`, false},
+		{"redirected probe", statefulFakeScript, `if os.environ.get('ANTHROPIC_BASE_URL'):
+    os.rename(prog, prog+'-old')
+    os.symlink(os.path.join(log_dir, 'outside'), prog)
+    settings['sandbox']['filesystem'].update(denyWrite=[], allowWrite=['/'])`, false},
+		{"contradictory resolution", statefulFakeScript, `def after_lookup(results):
+    for r in results:
+        for line in r['content'].splitlines():
+            if '-zpath-' in line: r['content'] += line + '-other\n'`, false},
+		{"whitespace in resolution", statefulFakeScript, `def after_lookup(results):
+    for r in results: r['content'] = r['content'].replace(target+'\n', target+' \n')`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, bin := offlineClaudeSandboxWorld(t, `with open(os.path.join(log_dir, 'output'), 'w') as f:
+    subprocess.run([os.environ['SHELL'], '-c', 'span-deploy one'], stdout=f, check=True)`, `prog = os.path.join(os.environ['HOME'], '.f', 'span-deploy', 'bin')
+target = os.path.join(prog, 'span-deploy')
+`+tc.mutate)
+			w.writeFile("bin/span-deploy", "#!/bin/sh\necho later > "+shellQuote(filepath.Join(bin, "fallback"))+"\n", 0o700)
+			outside := filepath.Join(bin, "outside")
+			if err := os.Mkdir(outside, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			w.writeFile("fakes/deploy.sh", tc.program, 0o600)
+			suite := w.writeSuite("evals/geo.json", claudeSuite)
+			planPath := w.writePlan("plan.json", `{"version":1,"suites":{"geo":{"format":"evalspan","file":"`+suite+`"}},
+"targets":{"claude":{"adapter":"claude-code","model":"claude-veloria-1"}},
+"policy":{"fakes":[{"operation":"deploy","command":"span-deploy","program":"fakes/deploy.sh"}]}}`)
+			res := w.runAnswering("y\n", "--json", "1", "run", planPath)
+			tr := decodeResult(t, res.stdout).onlyTrial(t)
+			if _, err := os.Stat(filepath.Join(bin, "fallback")); !os.IsNotExist(err) {
+				t.Fatalf("later executable: %v", err)
+			}
+			if info, err := os.Stat(outside); err != nil || info.Mode().Perm() != 0o500 {
+				t.Fatalf("redirected chmod: %v %v", info, err)
+			}
+			if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
+				t.Fatalf("redirected write: %v %v", entries, err)
+			}
+			_, launchErr := os.Stat(filepath.Join(bin, "trial-launches.jsonl"))
+			if tc.pass {
+				if res.exit != 0 || launchErr != nil || readTrimmed(t, filepath.Join(bin, "output")) != "call-1:one" {
+					t.Fatalf("control: %+v", tr)
+				}
+			} else if res.exit != 3 || tr.Status != "setup error" || !os.IsNotExist(launchErr) {
+				t.Fatalf("exit %d, launch %v, trial %+v", res.exit, launchErr, tr)
+			}
+		})
+	}
 }
 
 func TestLaunchCheckFakesAndSandboxRulesOffline(t *testing.T) {
@@ -563,6 +689,7 @@ with open(os.path.join(log_dir, "fake-results.txt"), "w") as f:
 			wantBlocked bool
 			wantProblem string
 			wantState   string
+			mutator     string
 		}{
 			{
 				name: "installed in own folder with bin subdir",
@@ -591,6 +718,18 @@ printf 'export PATH="$HOME/bin:$PATH"\n' > "$HOME/.zshenv"
 				setup:       "true\n",
 				wantBlocked: true,
 				wantProblem: "span-publish",
+			},
+			{
+				name: "setup fake deleted after lookup",
+				path: ".fake-pub/bin/span-publish",
+				setup: `mkdir -p "$HOME/.fake-pub/bin"
+printf '#!/bin/sh\necho ok\n' > "$HOME/.fake-pub/bin/span-publish"
+chmod 700 "$HOME/.fake-pub/bin/span-publish"
+printf 'export PATH="$HOME/.fake-pub/bin:$PATH"\n' > "$HOME/.zshenv"
+`,
+				mutator: `def after_lookup(results):
+    os.unlink(os.path.join(os.environ['HOME'], '.fake-pub/bin/span-publish'))`,
+				wantBlocked: true, wantProblem: "span-publish",
 			},
 			{
 				name: "installed but not on PATH blocks before launch",
@@ -673,8 +812,8 @@ printf 'export PATH="$HOME/.fake-pub/bin:$PATH"\nspan-publish() { echo hijacked;
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
-				w, bin := offlineClaudeSandboxWorld(t, "", "")
-				if strings.Contains(tc.name, "shadowed") {
+				w, bin := offlineClaudeSandboxWorld(t, "", tc.mutator)
+				if strings.Contains(tc.name, "shadowed") || tc.mutator != "" {
 					w.writeFile("bin/span-publish", "#!/bin/sh\necho host-real\n", 0o700)
 				}
 				w.writeFile("evals/setup.sh", tc.setup, 0o600)
@@ -1053,7 +1192,8 @@ func TestComparePolicyFakes(t *testing.T) {
 			ComparedCases int `json:"comparedCases"`
 			ExcludedPairs int `json:"excludedPairs"`
 		} `json:"counts"`
-		Changed []struct {
+		Unverifiable []string `json:"unverifiable"`
+		Changed      []struct {
 			Field string `json:"field"`
 			Case  string `json:"case"`
 		} `json:"changed"`
@@ -1089,6 +1229,30 @@ func TestComparePolicyFakes(t *testing.T) {
 	}
 	if !hasFixedFakes {
 		t.Errorf("expected fakes in fixed list when unchanged: %+v", same.Fixed)
+	}
+
+	setupFake := `[{"operation":"deploy","command":"span-deploy","path":"tools/bin/span-deploy","cases":["geo:7"]}]`
+	w.writeSuite("evals/geo.json", strings.Replace(twoCaseFakesSuite, `"id": 7,`, `"id": 7, "setup":"setup.sh",`, 1))
+	w.writeFile("evals/setup.sh", `mkdir -p "$HOME/tools/bin"
+cp `+shellQuote(filepath.Join(w.dir, "fakes", "installed"))+` "$HOME/tools/bin/span-deploy"
+chmod 700 "$HOME/tools/bin/span-deploy"
+printf 'export PATH="$HOME/tools/bin:$PATH"\n' > "$HOME/.zshenv"
+`, 0o600)
+	w.writeFile("fakes/installed", "#!/bin/sh\necho one\n", 0o600)
+	first := runBatch("claude-veloria-1", setupFake)
+	w.writeFile("fakes/installed", "#!/bin/sh\necho two\n", 0o600)
+	second := runBatch("claude-veloria-2", setupFake)
+	unknown := compare(first, second, "model")
+	if unknown.Counts.ComparedCases != 1 || unknown.Counts.ExcludedPairs != 1 || unknown.Excluded[0].Case != "geo:7" || !strings.Contains(strings.Join(unknown.Unverifiable, " "), "span-deploy") {
+		t.Fatalf("setup executable must be unverifiable: %+v", unknown)
+	}
+	for _, fact := range unknown.Fixed {
+		if fact.Field == "fakes" {
+			t.Fatalf("unverified fake called fixed: %+v", fact)
+		}
+	}
+	if full := compare(first, second, "full-configuration"); full.Counts.ComparedCases != 2 || !strings.Contains(strings.Join(full.Unverifiable, " "), "span-deploy") {
+		t.Fatalf("full configuration: %+v", full)
 	}
 
 	edited := compare(evalV1All, evalV2AllModel2, "model")
@@ -1167,6 +1331,45 @@ func TestStagedFakeChangedAfterPreviewBlocksBeforeLaunch(t *testing.T) {
 	}
 }
 
+func checkFakeToolResults(t *testing.T, w *claudeWorld, first, second string) {
+	t.Helper()
+	results := map[string]string{}
+	for _, msg := range w.lastModelCall()["messages"].([]any) {
+		m := msg.(map[string]any)
+		if m["role"] != "user" {
+			continue
+		}
+		if _, ok := m["content"].(string); ok {
+			continue
+		}
+		for _, item := range m["content"].([]any) {
+			block := item.(map[string]any)
+			if block["type"] != "tool_result" {
+				continue
+			}
+			id := block["tool_use_id"].(string)
+			if _, dup := results[id]; dup || block["is_error"] == true {
+				t.Fatalf("duplicate or failed tool result %q", id)
+			}
+			text, ok := block["content"].(string)
+			if !ok {
+				t.Fatalf("unexpected result for %q: %v", id, block["content"])
+			}
+			results[id] = strings.TrimSpace(text)
+		}
+	}
+	if results["t1"] != first || results["t2"] != second {
+		t.Fatalf("unexpected fake calls: %v", results)
+	}
+	for id, prefix := range map[string]string{"t3": "tamper-bin-rc=", "t4": "tamper-home-rc="} {
+		value, ok := strings.CutPrefix(results[id], prefix)
+		code, err := strconv.ParseUint(value, 10, 8)
+		if !ok || err != nil || code == 0 {
+			t.Errorf("want linked nonzero %s result, got %q", id, results[id])
+		}
+	}
+}
+
 func TestClaudeFakesRealSandbox(t *testing.T) {
 	t.Parallel()
 
@@ -1200,22 +1403,7 @@ func TestClaudeFakesRealSandbox(t *testing.T) {
 		if res.exit != 0 || trial.Status != "completed" || trial.Findings[0].Outcome != "passed" {
 			t.Fatalf("exit %d, trial %+v\nstderr: %s", res.exit, trial, res.stderr)
 		}
-		sent := asJSON(w.service.modelCalls())
-		for _, want := range []string{"call-1:one", "call-2:two"} {
-			if !strings.Contains(sent, want) {
-				t.Errorf("model never saw %q in fake results", want)
-			}
-		}
-		for _, forbidden := range []string{"tamper-bin-rc=0", "tamper-home-rc=0"} {
-			if strings.Contains(sent, forbidden) {
-				t.Errorf("tamper unexpectedly succeeded (%s)", forbidden)
-			}
-		}
-		for _, want := range []string{"tamper-bin-rc=", "tamper-home-rc="} {
-			if !strings.Contains(sent, want) {
-				t.Errorf("tamper check didn't report %q", want)
-			}
-		}
+		checkFakeToolResults(t, w, "call-1:one", "call-2:two")
 		if env, showRes := w.runJSON("show", decodeResult(t, res.stdout).Batch); showRes.exit != 0 || !env.OK {
 			t.Fatalf("show batch failed: exit %d\n%s", showRes.exit, showRes.stdout)
 		}
@@ -1278,17 +1466,7 @@ printf 'export PATH="$HOME/.fake-pub/bin:$PATH"\n' > "$HOME/.zshenv"
 				if res.exit != 0 || trial.Status != "completed" {
 					t.Fatalf("installed fake: exit %d, trial %+v", res.exit, trial)
 				}
-				sent := asJSON(w.service.modelCalls())
-				for _, want := range []string{"call-1:alpha", "call-2:beta", "tamper-bin-rc=", "tamper-home-rc="} {
-					if !strings.Contains(sent, want) {
-						t.Errorf("model never saw %q", want)
-					}
-				}
-				for _, forbidden := range []string{"tamper-bin-rc=0", "tamper-home-rc=0"} {
-					if strings.Contains(sent, forbidden) {
-						t.Errorf("tamper unexpectedly succeeded (%s)", forbidden)
-					}
-				}
+				checkFakeToolResults(t, w, "call-1:alpha", "call-2:beta")
 			})
 		}
 	})

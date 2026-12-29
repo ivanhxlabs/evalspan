@@ -555,6 +555,8 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 			if caseFakes := p.FakesFor(cs.Case); len(caseFakes) > 0 {
 				spec, builtIn := builtin.Lookup(t.Adapter)
 				if !builtIn || spec.LaunchCheck == nil {
+					preview.Launches.Trials -= pair.Trials
+					pair.Trials = 0
 					reason := fmt.Sprintf("target %q uses adapter %q, which doesn't verify declared fakes in a launch check yet", t.Name, t.Adapter)
 					preview.Blockers = append(preview.Blockers, previewBlocker{
 						Case:   cs.Case,
@@ -709,8 +711,13 @@ func runCommand(c commandContext) int {
 		return c.fail(e)
 	}
 	defer pr.close()
-	if len(pr.preview.Blockers) > 0 {
-		return c.fail(blockedError(pr.preview.Blockers))
+	type pairing struct{ target, ref string }
+	blocked := make(map[pairing]string)
+	for _, b := range pr.preview.Blockers {
+		if b.Field != "fakes" || pr.preview.Launches.Total == 0 {
+			return c.fail(blockedError(pr.preview.Blockers))
+		}
+		blocked[pairing{b.Target, b.Case}] = b.Reason
 	}
 	text := formatPreview(pr.preview)
 	question := fmt.Sprintf("Launch %d trials now?", pr.preview.Launches.Total)
@@ -752,14 +759,15 @@ func runCommand(c commandContext) int {
 			n := pr.plan.TrialsFor(cs)
 			for i := range n {
 				launch := batch.Launch{
-					Target:       t,
-					Registration: pr.regs[t.Name],
-					BuiltIn:      pr.builtIn[t.Name],
-					Capabilities: pr.capabilities[t.Name],
-					Compat:       pr.compatChecks[t.Name],
-					Case:         cs,
-					Fakes:        pr.plan.FakesFor(cs.Ref()),
-					Trial:        i + 1,
+					Target:        t,
+					Registration:  pr.regs[t.Name],
+					BuiltIn:       pr.builtIn[t.Name],
+					Capabilities:  pr.capabilities[t.Name],
+					Compat:        pr.compatChecks[t.Name],
+					Case:          cs,
+					Fakes:         pr.plan.FakesFor(cs.Ref()),
+					BlockedReason: blocked[pairing{t.Name, cs.Ref()}],
+					Trial:         i + 1,
 				}
 				trial, err := owner.Run(ctx, launch)
 				if err != nil {
