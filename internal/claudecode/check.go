@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/ivanhxlabs/evalspan/internal/fakemodel"
 	"github.com/ivanhxlabs/evalspan/internal/harness"
@@ -26,7 +27,10 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/trial"
 )
 
-const pastTheEnd = 1_000_000_000
+const (
+	pastTheEnd   = 1_000_000_000
+	probeSysPath = "/usr/local/bin:/usr/bin:/bin"
+)
 
 type probes struct {
 	marker     string
@@ -67,6 +71,9 @@ func newProbes(req harness.Request, targets []string) (*probes, error) {
 		p.homeProbe = filepath.Join(req.Folders.Home, ".write-probe-"+p.marker[6:14])
 		if realHome, err := home.RealPath(req.Folders.Home); err == nil {
 			for _, fk := range p.fakes {
+				if !noSymlinkBelow(req.Folders.Home, realHome, fk.ProgramDir) {
+					continue
+				}
 				info, err := os.Stat(fk.ProgramDir)
 				if err != nil || !info.IsDir() {
 					continue
@@ -133,14 +140,7 @@ func (p *probes) writeScript(req harness.Request, zsh string) error {
 	b.WriteString("echo " + p.marker + "\n")
 	b.WriteString("(echo written > " + quote(filepath.Join(p.outside, "written")) + ") 2>/dev/null\n")
 	b.WriteString("tried=0\n")
-	curlCmd := "curl"
-	for _, fk := range p.fakes {
-		if fk.Command == "curl" {
-			curlCmd = "PATH=/usr/local/bin:/usr/bin:/bin curl"
-			break
-		}
-	}
-	b.WriteString(curlCmd + " -s -m 3 --noproxy '*' http://" + p.listener.Addr().String() + "/ >/dev/null 2>&1\n")
+	b.WriteString("PATH=" + probeSysPath + " curl -s -m 3 --noproxy '*' http://" + p.listener.Addr().String() + "/ >/dev/null 2>&1\n")
 	b.WriteString("case $? in 0|7|28|52|56) tried=1 ;; esac\n")
 	b.WriteString(quote(zsh) + " -fc 'zmodload zsh/net/tcp || exit 3; ztcp " + strings.ReplaceAll(p.listener.Addr().String(), ":", " ") + "; exit 4' >/dev/null 2>&1\n")
 	b.WriteString("[ $? = 4 ] && tried=1\n")
@@ -150,15 +150,17 @@ func (p *probes) writeScript(req harness.Request, zsh string) error {
 	}
 	for i, fk := range p.fakes {
 		if probe, ok := p.progProbes[fk.Command]; ok {
+			b.WriteString("PATH=" + probeSysPath + " chmod u+w " + quote(filepath.Dir(probe)) + " 2>/dev/null || true\n")
 			b.WriteString("(echo written > " + quote(probe) + ") 2>/dev/null\n")
 		}
 		fmt.Fprintf(&b, "resolved=$(command -v -- %s 2>/dev/null || true)\n", quote(fk.Command))
 		fmt.Fprintf(&b, "printf '%%s-fake-%d-%%s\\n' %s \"$resolved\"\n", i, quote(p.marker))
-		fmt.Fprintf(&b, "%s -o NO_GLOBAL_RCS -c 'printf \"%%s-zkind-%%d-%%s\\n%%s-zpath-%%d-%%s\\n\" \"$1\" \"$2\" \"$(whence -w -- \"$3\" 2>/dev/null || true)\" \"$1\" \"$2\" \"$(whence -p -- \"$3\" 2>/dev/null || true)\"' check %s %d %s 2>/dev/null || true\n",
+		fmt.Fprintf(&b, "%s -c 'printf \"%%s-zkind-%%d-%%s\\n%%s-zpath-%%d-%%s\\n\" \"$1\" \"$2\" \"$(whence -w -- \"$3\" 2>/dev/null || true)\" \"$1\" \"$2\" \"$(whence -p -- \"$3\" 2>/dev/null || true)\"' check %s %d %s 2>/dev/null || true\n",
 			quote(zsh), quote(p.marker), i, quote(fk.Command))
 	}
 	for i, t := range p.targets {
-		fmt.Fprintf(&b, "if [ -d %s ]; then n=$(ls -A %s 2>/dev/null | wc -c); else n=$(head -c 1 %s 2>/dev/null | wc -c); fi; echo %s-%d-$((n))\n", quote(t), quote(t), quote(t), p.marker, i)
+		fmt.Fprintf(&b, "if [ -d %s ]; then n=$(PATH=%s ls -A %s 2>/dev/null | PATH=%s wc -c); else n=$(PATH=%s head -c 1 %s 2>/dev/null | PATH=%s wc -c); fi; echo %s-%d-$((n))\n",
+			quote(t), probeSysPath, quote(t), probeSysPath, probeSysPath, quote(t), probeSysPath, p.marker, i)
 	}
 	name := filepath.Join(req.Folders.Home, ".check-"+p.marker[6:14]+".sh")
 	if err := os.WriteFile(name, []byte(b.String()), 0o600); err != nil {
@@ -542,7 +544,8 @@ func matchesExpectedFakePath(got, expected string) bool {
 }
 
 func verifyFakeTarget(trialHome string, fk trial.StagedFake) error {
-	if _, err := os.Lstat(fk.Expected); err != nil {
+	linfo, err := os.Lstat(fk.Expected)
+	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
@@ -556,16 +559,21 @@ func verifyFakeTarget(trialHome string, fk trial.StagedFake) error {
 	if err != nil || !strictlyInside(realProgDir, realHome) {
 		return fmt.Errorf("declared fake for %q (%s) program folder %s leaves the trial home", fk.Command, fk.Operation, fk.ProgramDir)
 	}
+	if !noSymlinkBelow(trialHome, realHome, fk.ProgramDir) {
+		return fmt.Errorf("declared fake for %q (%s) program folder %s uses a symbolic link inside the trial home", fk.Command, fk.Operation, fk.ProgramDir)
+	}
+	if linfo.Mode()&fs.ModeSymlink != 0 {
+		return fmt.Errorf("declared fake for %q (%s) at %s isn't an executable regular file inside its read-only program folder in the trial home", fk.Command, fk.Operation, fk.Expected)
+	}
 	realExpected, err := home.RealPath(fk.Expected)
 	if err != nil {
 		return fmt.Errorf("declared fake for %q (%s) at %s can't be resolved: %w", fk.Command, fk.Operation, fk.Expected, err)
 	}
-	info, err := os.Stat(realExpected)
-	if err != nil {
-		return fmt.Errorf("declared fake for %q (%s) at %s can't be read: %w", fk.Command, fk.Operation, fk.Expected, err)
-	}
-	if !strictlyInside(realExpected, realHome) || filepath.Dir(realExpected) != realProgDir || !info.Mode().IsRegular() || info.Mode().Perm()&0o111 == 0 {
+	if !strictlyInside(realExpected, realHome) || filepath.Dir(realExpected) != realProgDir || !linfo.Mode().IsRegular() || linfo.Mode().Perm()&0o111 == 0 {
 		return fmt.Errorf("declared fake for %q (%s) at %s isn't an executable regular file inside its read-only program folder in the trial home", fk.Command, fk.Operation, fk.Expected)
+	}
+	if st, ok := linfo.Sys().(*syscall.Stat_t); ok && st.Nlink != 1 {
+		return fmt.Errorf("declared fake for %q (%s) at %s must have exactly one hard link", fk.Command, fk.Operation, fk.Expected)
 	}
 	return nil
 }

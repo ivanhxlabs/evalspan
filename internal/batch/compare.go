@@ -877,6 +877,7 @@ func evaluateCasePair(caseRef, change string, baseSrc, candSrc compareSource, bS
 	checkSkills(change, controlled, bSide, cSide, &res, addControlledExclusion)
 	checkContextFiles(change, controlled, bSide, cSide, &res, addControlledExclusion)
 	checkAgents(change, controlled, bSide, cSide, &res, addControlledExclusion)
+	checkFakes(caseRef, change, controlled, baseSrc.plan.fakesFor(caseRef), candSrc.plan.fakesFor(caseRef), &res, addControlledExclusion)
 	checkDeniedReads(caseRef, bSide, cSide, &res)
 	checkHistory(caseRef, change, controlled, bSide, cSide, &res, addControlledExclusion)
 	if err := checkCaseInputs(caseRef, baseSrc.batchID != candSrc.batchID, controlled, bSide, cSide, &res, addExclusion, addControlledExclusion); err != nil {
@@ -1667,6 +1668,88 @@ func checkAgents(change string, controlled bool, bSide, cSide *sideCaseData, res
 		Candidate: sortedAgentSnapshots(cMap),
 	})
 	if change != "agent-definition" && change != "full-configuration" && controlled {
+		exclude(fmt.Sprintf("%s, which isn't allowed by %q", summary, change))
+	}
+}
+
+type fakeSnapshot struct {
+	Operation string          `json:"operation"`
+	Command   string          `json:"command"`
+	Source    plan.FakeSource `json:"source"`
+	Program   string          `json:"program,omitempty"`
+	SHA256    string          `json:"sha256,omitempty"`
+	Path      string          `json:"path,omitempty"`
+}
+
+func fakeMap(fakes []plan.Fake) map[string]fakeSnapshot {
+	out := make(map[string]fakeSnapshot, len(fakes))
+	for _, f := range fakes {
+		out[f.Command] = fakeSnapshot{
+			Operation: f.Operation,
+			Command:   f.Command,
+			Source:    f.Source(),
+			Program:   f.Program,
+			SHA256:    f.SHA256,
+			Path:      f.Path,
+		}
+	}
+	return out
+}
+
+func fakeSnapshotEqual(a, b fakeSnapshot) bool {
+	return a.Operation == b.Operation &&
+		a.Command == b.Command &&
+		a.Source == b.Source &&
+		a.SHA256 == b.SHA256 &&
+		a.Path == b.Path
+}
+
+func sortedFakeSnapshots(m map[string]fakeSnapshot) []fakeSnapshot {
+	out := make([]fakeSnapshot, 0, len(m))
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		out = append(out, m[k])
+	}
+	return out
+}
+
+func checkFakes(caseRef, change string, controlled bool, bFakes, cFakes []plan.Fake, res *casePairCheck, exclude func(string)) {
+	if len(bFakes) == 0 && len(cFakes) == 0 {
+		return
+	}
+	bMap := fakeMap(bFakes)
+	cMap := fakeMap(cFakes)
+	added, removed, revised := diffNamedSnapshots(bMap, cMap, fakeSnapshotEqual)
+	if len(added) == 0 && len(removed) == 0 && len(revised) == 0 {
+		res.fixed = append(res.fixed, ComparisonFact{
+			Field:     "fakes",
+			Summary:   fmt.Sprintf("fakes stayed fixed (%s)", strings.Join(slices.Sorted(maps.Keys(bMap)), ", ")),
+			Baseline:  sortedFakeSnapshots(bMap),
+			Candidate: sortedFakeSnapshots(cMap),
+			Case:      caseRef,
+		})
+		return
+	}
+	var parts []string
+	if len(added) > 0 {
+		parts = append(parts, "added: "+strings.Join(added, ", "))
+	}
+	if len(removed) > 0 {
+		parts = append(parts, "removed: "+strings.Join(removed, ", "))
+	}
+	for _, cmd := range revised {
+		before, after := bMap[cmd], cMap[cmd]
+		parts = append(parts, fmt.Sprintf("revised: %s (source %s -> %s; sha256 %s -> %s; path %q -> %q)",
+			cmd, before.Source, after.Source, before.SHA256, after.SHA256, before.Path, after.Path))
+	}
+	summary := "fakes changed (" + strings.Join(parts, "; ") + ")"
+	res.changed = append(res.changed, ComparisonFact{
+		Field:     "fakes",
+		Summary:   summary,
+		Baseline:  sortedFakeSnapshots(bMap),
+		Candidate: sortedFakeSnapshots(cMap),
+		Case:      caseRef,
+	})
+	if controlled {
 		exclude(fmt.Sprintf("%s, which isn't allowed by %q", summary, change))
 	}
 }

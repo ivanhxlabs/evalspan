@@ -29,7 +29,7 @@ const (
 
 var fakeCommandPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._+-]*$`)
 
-var reservedFakeRoots = []string{".claude", ".claude.json", ".codex", ".pi", "Library", ".zshenv", FakeStageDir}
+var reservedFakeRoots = []string{".agents", ".claude", ".claude.json", ".codex", ".pi", "Library", ".zshenv", FakeStageDir}
 
 type fakeEntry struct {
 	Operation *string   `json:"operation"`

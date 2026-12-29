@@ -459,7 +459,7 @@ const (
 )
 
 func (p *Prepared) launch(ctx context.Context, stream captureStream, args ...string) *exec.Cmd {
-	return p.launchWith(ctx, nil, p.h.BypassLoopbackProxy, stream, args...)
+	return p.h.launchWith(ctx, p.home.dir, p.tmpdir(), p.req.Folders.Workspace, p.privateTmp, p.req.Env, nil, nil, p.h.BypassLoopbackProxy, stream, args...)
 }
 
 var exportName = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)

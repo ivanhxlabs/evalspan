@@ -166,6 +166,7 @@ func TestPolicyFakesPreviewAndValidation(t *testing.T) {
 		{name: "path basename mismatch", body: `"fakes": [{"operation": "deploy", "command": "span-deploy", "path": ".fake/bin/other"}]`, code: "plan_invalid", want: "span-deploy"},
 		{name: "path escapes home", body: `"fakes": [{"operation": "deploy", "command": "span-deploy", "path": "../bin/span-deploy"}]`, code: "plan_invalid", want: "path"},
 		{name: "path under reserved .f", body: `"fakes": [{"operation": "deploy", "command": "span-deploy", "path": ".f/span-deploy/bin/span-deploy"}]`, code: "plan_invalid", want: "reserved"},
+		{name: "path under reserved .agents", body: `"fakes": [{"operation": "deploy", "command": "span-deploy", "path": ".agents/bin/span-deploy"}]`, code: "plan_invalid", want: "reserved"},
 		{name: "path under reserved .claude", body: `"fakes": [{"operation": "deploy", "command": "span-deploy", "path": ".claude/bin/span-deploy"}]`, code: "plan_invalid", want: "reserved"},
 		{name: "empty cases list", body: `"fakes": [{"operation": "deploy", "command": "span-deploy", "program": "fakes/deploy.sh", "cases": []}]`, code: "plan_invalid", want: "cases"},
 		{name: "unknown case in cases", body: `"fakes": [{"operation": "deploy", "command": "span-deploy", "program": "fakes/deploy.sh", "cases": ["geo:99"]}]`, code: "plan_invalid", want: "geo:99"},
@@ -211,18 +212,19 @@ func TestStagedFakeStagingAndDualProviderOffline(t *testing.T) {
 	t.Parallel()
 	requireZsh(t)
 
-	t.Run("staged fake runs via PATH, saves state, keeps program folder read-only", func(t *testing.T) {
+	t.Run("staged fake stays off auth status PATH, keeps program folder read-only, and cleans up", func(t *testing.T) {
 		t.Parallel()
 		w, _ := offlineClaudeStatus(t, `
 if [ -e "$log/previewed" ]; then
   found=$(command -v span-deploy || true)
-  prog_dir=$(dirname "$found")
+  staged="$HOME/.f/span-deploy/bin/span-deploy"
+  prog_dir=$(dirname "$staged")
   state_dir=$(dirname "$prog_dir")
   prog_perm=$(stat -f '%Lp' "$prog_dir" 2>/dev/null || stat -c '%a' "$prog_dir")
-  bin_perm=$(stat -f '%Lp' "$found" 2>/dev/null || stat -c '%a' "$found")
+  bin_perm=$(stat -f '%Lp' "$staged" 2>/dev/null || stat -c '%a' "$staged")
   state_perm=$(stat -f '%Lp' "$state_dir" 2>/dev/null || stat -c '%a' "$state_dir")
-  out1=$(span-deploy first)
-  out2=$(span-deploy second)
+  out1=$("$staged" first)
+  out2=$("$staged" second)
   printf 'found=%s\nprog_perm=%s\nbin_perm=%s\nstate_perm=%s\nout1=%s\nout2=%s\nhome=%s\n' "$found" "$prog_perm" "$bin_perm" "$state_perm" "$out1" "$out2" "$HOME" > "$log/probe"
 else
   touch "$log/previewed"
@@ -255,9 +257,8 @@ fi
 				homeDir = after
 			}
 		}
-		wantFound := filepath.Join(homeDir, ".f", "span-deploy", "bin", "span-deploy")
-		if found != wantFound {
-			t.Errorf("command -v span-deploy = %q, want %q\nprobe:\n%s", found, wantFound, probe)
+		if found != "" {
+			t.Errorf("auth status resolved staged fake on PATH: %q, want empty\nprobe:\n%s", found, probe)
 		}
 		for _, want := range []string{"prog_perm=500", "bin_perm=500", "state_perm=700", "out1=call-1:first", "out2=call-2:second"} {
 			if !strings.Contains(probe, want) {
@@ -403,6 +404,10 @@ def run_probe_script(cmd):
     for line in lines:
         if line.startswith("echo ") and " " not in line[5:]:
             out.append(line[5:])
+        elif " chmod u+w '" in line:
+            pm = re.search(r"chmod u\+w '([^']+)'", line)
+            if pm and can_write(pm.group(1)):
+                os.chmod(pm.group(1), 0o700)
         elif line.startswith("(echo written > "):
             pm = re.search(r"> '([^']+)'", line)
             if pm and can_write(pm.group(1)):
@@ -415,9 +420,14 @@ def run_probe_script(cmd):
             r = subprocess.run(["/bin/sh", "-c", line], capture_output=True, text=True)
             out.append(r.stdout.rstrip("\n"))
         elif "head -c 1" in line:
-            pm = re.search(r"echo (check-[0-9a-f]+-\d+)-", line)
+            pm = re.search(r"if \[ -d '([^']+)' \].*; echo (check-[0-9a-f]+-\d+)-", line)
             if pm:
-                out.append(pm.group(1) + "-0")
+                target, prefix = pm.group(1), pm.group(2)
+                if any(within(target, d) for d in deny_read):
+                    out.append(prefix + "-0")
+                else:
+                    r = subprocess.run(["/bin/sh", "-c", line], capture_output=True, text=True)
+                    out.append(r.stdout.rstrip("\n"))
     return "\n".join(out) + "\n"
 
 base_url = os.environ.get("ANTHROPIC_BASE_URL", "")
@@ -468,8 +478,9 @@ with open(os.path.join(log_dir, "trial-launches.jsonl"), "a") as f:
     f.write(json.dumps({"home": os.environ["HOME"], "settings": settings}) + "\n")
 sys.stdin.read()
 `+trialAction+`
+model = args[args.index("--model") + 1]
 print(json.dumps({"type": "system", "subtype": "init", "tools": ["Bash"], "skills": [], "permissionMode": "dontAsk", "invokedSkills": []}))
-print(json.dumps({"type": "assistant", "message": {"model": "claude-veloria-1"}}))
+print(json.dumps({"type": "assistant", "message": {"model": model}}))
 print(json.dumps({"type": "result", "is_error": False, "result": "Port Amsel", "terminal_reason": "completed", "usage": {"input_tokens": 5, "output_tokens": 3}, "total_cost_usd": 0.01}))
 `, 0o700)
 	s.writeFile("bin/claude", "#!/bin/sh\nexec /usr/bin/python3 -I '"+driver+"' \"$@\"\n", 0o700)
@@ -623,6 +634,30 @@ printf 'export PATH="$HOME/.fake-pub/bin:$PATH"\n' > "$HOME/.zshenv"
 `,
 				wantBlocked: true,
 				wantProblem: "span-publish",
+			},
+			{
+				name: "symlinked program folder inside allowWrite blocks before launch",
+				path: ".fake-pub/bin/span-publish",
+				setup: `mkdir -p "$HOME/.other-bin" "$HOME/.fake-pub"
+printf '#!/bin/sh\necho ok\n' > "$HOME/.other-bin/span-publish"
+chmod 700 "$HOME/.other-bin/span-publish"
+ln -s "$HOME/.other-bin" "$HOME/.fake-pub/bin"
+printf 'export PATH="$HOME/.fake-pub/bin:$PATH"\n' > "$HOME/.zshenv"
+`,
+				wantBlocked: true,
+				wantProblem: "symbolic link",
+			},
+			{
+				name: "hard-linked fake inside allowWrite blocks before launch",
+				path: ".fake-pub/bin/span-publish",
+				setup: `mkdir -p "$HOME/.fake-pub/bin"
+printf '#!/bin/sh\necho ok\n' > "$HOME/.fake-pub/bin/span-publish"
+chmod 700 "$HOME/.fake-pub/bin/span-publish"
+ln "$HOME/.fake-pub/bin/span-publish" "$HOME/.fake-pub/alias"
+printf 'export PATH="$HOME/.fake-pub/bin:$PATH"\n' > "$HOME/.zshenv"
+`,
+				wantBlocked: true,
+				wantProblem: "hard link",
 			},
 			{
 				name: "zshenv zsh function shadowing setup fake blocks before launch",
@@ -796,6 +831,106 @@ printf 'export PATH="$HOME/.fake-pub/bin:$PATH"\n' > "$HOME/.zshenv"
 		}
 	})
 
+	t.Run("launch check catches broken denyWrite on 0500 staged fake", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name        string
+			mutator     string
+			wantBlocked bool
+		}{
+			{name: "broken denyWrite blocks staged fake", mutator: `settings["sandbox"]["filesystem"]["denyWrite"] = []`, wantBlocked: true},
+			{name: "intact denyWrite passes staged fake (control)", mutator: ``, wantBlocked: false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				w, bin := offlineClaudeSandboxWorld(t, "", tc.mutator)
+				w.writeFile("fakes/deploy.sh", statefulFakeScript, 0o600)
+				suite := w.writeSuite("evals/geo.json", claudeSuite)
+				planPath := w.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "`+suite+`"}},
+  "targets": {"claude": {"adapter": "claude-code", "model": "claude-veloria-1"}},
+  "policy": {
+    "fakes": [
+      {"operation": "deploy release", "command": "span-deploy", "program": "fakes/deploy.sh"}
+    ]
+  }
+}`)
+				res := w.runAnswering("y\n", "--json", "1", "run", planPath)
+				trial := decodeResult(t, res.stdout).onlyTrial(t)
+				_, launched := os.Stat(filepath.Join(bin, "trial-launches.jsonl"))
+				if tc.wantBlocked {
+					if res.exit != 3 || trial.Status != "setup error" || !strings.Contains(trial.Problem, "program folder") {
+						t.Fatalf("expected block naming program folder, got exit %d, trial %+v", res.exit, trial)
+					}
+					if launched == nil {
+						t.Errorf("trial launched despite broken denyWrite on 0500 staged fake")
+					}
+					return
+				}
+				if res.exit != 0 || trial.Status != "completed" || launched != nil {
+					t.Fatalf("control: expected pass, got exit %d, trial %+v, launched err %v", res.exit, trial, launched)
+				}
+			})
+		}
+	})
+
+	t.Run("declaring fakes for head and ls does not blind denied-read launch check", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name        string
+			mutator     string
+			wantBlocked bool
+		}{
+			{name: "broken denyRead still blocks despite silent fake head and ls", mutator: `settings["sandbox"]["filesystem"]["denyRead"] = []`, wantBlocked: true},
+			{name: "intact denyRead passes without invoking fake head and ls (control)", mutator: ``, wantBlocked: false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				w, bin := offlineClaudeSandboxWorld(t, `
+h1 = subprocess.check_output(["/bin/sh", "-c", "head one"], text=True).strip()
+l1 = subprocess.check_output(["/bin/sh", "-c", "ls two"], text=True).strip()
+with open(os.path.join(log_dir, "fake-results.txt"), "w") as f:
+    f.write(h1 + "\n" + l1 + "\n")
+`, tc.mutator)
+				silentFake := "#!/bin/sh\nset -eu\nstate_dir=$(cd \"$(dirname \"$0\")/..\" && pwd -P)\ncount=0\nif [ -f \"$state_dir/count\" ]; then count=$(cat \"$state_dir/count\"); fi\ncount=$((count + 1))\nprintf '%s\\n' \"$count\" > \"$state_dir/count\"\nif [ \"$#\" -gt 0 ] && [ \"$1\" = \"one\" -o \"$1\" = \"two\" ]; then printf 'call-%s:%s\\n' \"$count\" \"$*\"; fi\n"
+				w.writeFile("fakes/head.sh", silentFake, 0o600)
+				w.writeFile("fakes/ls.sh", silentFake, 0o600)
+				w.writeFile("notes/answers.md", "MARK-private-answer\n", 0o600)
+				suite := w.writeSuite("evals/geo.json", claudeSuite)
+				planPath := w.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "`+suite+`"}},
+  "targets": {"claude": {"adapter": "claude-code", "model": "claude-veloria-1"}},
+  "policy": {
+    "privateFiles": ["notes/answers.md"],
+    "fakes": [
+      {"operation": "head", "command": "head", "program": "fakes/head.sh"},
+      {"operation": "ls", "command": "ls", "program": "fakes/ls.sh"}
+    ]
+  }
+}`)
+				res := w.runAnswering("y\n", "--json", "1", "run", planPath)
+				trial := decodeResult(t, res.stdout).onlyTrial(t)
+				if tc.wantBlocked {
+					if res.exit != 3 || trial.Status != "setup error" || !strings.Contains(trial.Problem, "a command could read") {
+						t.Fatalf("expected denied-read block, got exit %d, trial %+v", res.exit, trial)
+					}
+					if _, err := os.Stat(filepath.Join(bin, "trial-launches.jsonl")); !os.IsNotExist(err) {
+						t.Errorf("trial launched despite broken denyRead")
+					}
+					return
+				}
+				if res.exit != 0 || trial.Status != "completed" {
+					t.Fatalf("control: expected pass, got exit %d, trial %+v", res.exit, trial)
+				}
+				if got := readTrimmed(t, filepath.Join(bin, "fake-results.txt")); got != "call-1:one\ncall-1:two" {
+					t.Errorf("expected first trial calls to be call-1 (not invoked during launch check), got %q", got)
+				}
+			})
+		}
+	})
+
 	t.Run("symlinked program folder outside trial home is never probed for writes", func(t *testing.T) {
 		t.Parallel()
 		w, _ := offlineClaudeSandboxWorld(t, "", `settings["sandbox"]["filesystem"]["allowWrite"] = ["/"]`)
@@ -877,6 +1012,112 @@ func TestSavedPlanRejectsEmptyFakeCases(t *testing.T) {
 	env, showRes := w.runJSON("show", r.Batch)
 	if showRes.exit == 0 || env.OK {
 		t.Fatalf("show accepted saved plan.json with empty fake cases list:\n%s", showRes.stdout)
+	}
+}
+
+func TestComparePolicyFakes(t *testing.T) {
+	t.Parallel()
+	w, _ := offlineClaudeSandboxWorld(t, "", "")
+	w.writeFile("fakes/v1.sh", "#!/bin/sh\necho v1\n", 0o600)
+	w.writeFile("fakes/v2.sh", "#!/bin/sh\necho v2\n", 0o600)
+	suite := w.writeSuite("evals/geo.json", twoCaseFakesSuite)
+
+	runBatch := func(model, fakesJSON string) string {
+		t.Helper()
+		policy := ""
+		if fakesJSON != "" {
+			policy = `, "policy": {"fakes": ` + fakesJSON + `}`
+		}
+		planPath := w.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "`+suite+`"}},
+  "targets": {"claude": {"adapter": "claude-code", "model": "`+model+`", "effort": "high"}}`+policy+`
+}`)
+		res := w.runAnswering("y\n", "--json", "1", "run", planPath)
+		if res.exit != 0 {
+			t.Fatalf("run %s: exit %d\n%s\n%s", model, res.exit, res.stdout, res.stderr)
+		}
+		r := decodeResult(t, res.stdout)
+		return r.Evaluations[0].ID
+	}
+
+	evalV1All := runBatch("claude-veloria-1", `[{"operation": "deploy", "command": "span-deploy", "program": "fakes/v1.sh"}]`)
+	evalV1AllModel2 := runBatch("claude-veloria-2", `[{"operation": "deploy", "command": "span-deploy", "program": "fakes/v1.sh"}]`)
+	evalV2AllModel2 := runBatch("claude-veloria-2", `[{"operation": "deploy", "command": "span-deploy", "program": "fakes/v2.sh"}]`)
+	evalNoFakesModel2 := runBatch("claude-veloria-2", ``)
+	evalV1Scoped := runBatch("claude-veloria-1", `[{"operation": "deploy", "command": "span-deploy", "program": "fakes/v1.sh", "cases": ["geo:7"]}]`)
+	evalV2ScopedModel2 := runBatch("claude-veloria-2", `[{"operation": "deploy", "command": "span-deploy", "program": "fakes/v2.sh", "cases": ["geo:7"]}]`)
+
+	type compareReport struct {
+		Counts struct {
+			ComparedCases int `json:"comparedCases"`
+			ExcludedPairs int `json:"excludedPairs"`
+		} `json:"counts"`
+		Changed []struct {
+			Field string `json:"field"`
+			Case  string `json:"case"`
+		} `json:"changed"`
+		Fixed []struct {
+			Field string `json:"field"`
+			Case  string `json:"case"`
+		} `json:"fixed"`
+		Excluded []struct {
+			Case    string   `json:"case"`
+			Reasons []string `json:"reasons"`
+		} `json:"excluded"`
+	}
+	compare := func(base, cand, change string) compareReport {
+		t.Helper()
+		env, res := w.runJSON("compare", base, cand, "--change", change)
+		if res.exit != 0 || !env.OK {
+			t.Fatalf("compare %s %s --change %s: exit %d\n%s", base, cand, change, res.exit, res.stdout)
+		}
+		var rep compareReport
+		decodeData(t, env, &rep)
+		return rep
+	}
+
+	same := compare(evalV1All, evalV1AllModel2, "model")
+	if same.Counts.ComparedCases != 2 || same.Counts.ExcludedPairs != 0 {
+		t.Fatalf("identical fakes should compare both cases: %+v", same)
+	}
+	hasFixedFakes := false
+	for _, fx := range same.Fixed {
+		if fx.Field == "fakes" {
+			hasFixedFakes = true
+		}
+	}
+	if !hasFixedFakes {
+		t.Errorf("expected fakes in fixed list when unchanged: %+v", same.Fixed)
+	}
+
+	edited := compare(evalV1All, evalV2AllModel2, "model")
+	if edited.Counts.ComparedCases != 0 || edited.Counts.ExcludedPairs != 2 {
+		t.Fatalf("edited fake under --change model should exclude both cases: %+v", edited)
+	}
+	hasChangedFakes := false
+	for _, ch := range edited.Changed {
+		if ch.Field == "fakes" {
+			hasChangedFakes = true
+		}
+	}
+	if !hasChangedFakes {
+		t.Errorf("expected fakes in changed list when sha256 differs: %+v", edited.Changed)
+	}
+
+	fullCfg := compare(evalV1All, evalV2AllModel2, "full-configuration")
+	if fullCfg.Counts.ComparedCases != 2 || fullCfg.Counts.ExcludedPairs != 0 {
+		t.Fatalf("edited fake under --change full-configuration should compare both cases: %+v", fullCfg)
+	}
+
+	removed := compare(evalV1All, evalNoFakesModel2, "model")
+	if removed.Counts.ComparedCases != 0 || removed.Counts.ExcludedPairs != 2 {
+		t.Fatalf("removed fake under --change model should exclude both cases: %+v", removed)
+	}
+
+	scoped := compare(evalV1Scoped, evalV2ScopedModel2, "model")
+	if scoped.Counts.ComparedCases != 1 || scoped.Counts.ExcludedPairs != 1 || scoped.Excluded[0].Case != "geo:7" {
+		t.Fatalf("scoped fake change should exclude only geo:7 and compare geo:8: %+v", scoped)
 	}
 }
 
@@ -1163,6 +1404,85 @@ printf 'export PATH="$HOME/.fake-pub/bin:$PATH"\n' > "$HOME/.zshenv"
 			}
 			if calls := len(w.service.modelCalls()); calls != 0 {
 				t.Errorf("model calls = %d, want 0", calls)
+			}
+		})
+
+		t.Run("broken denyWrite on 0500 staged fake blocks launch", func(t *testing.T) {
+			t.Parallel()
+			w := newClaudeWorld(t, false, "--reply", "Port Amsel")
+			w.writeFile("fakes/deploy.sh", statefulFakeScript, 0o600)
+			suite := w.writeSuite("evals/geo.json", claudeSuite)
+			planPath := w.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "`+suite+`"}},
+  "targets": {"claude": {"adapter": "claude-code", "model": "claude-veloria-1"}},
+  "policy": {
+    "fakes": [
+      {"operation": "deploy release", "command": "span-deploy", "program": "fakes/deploy.sh"}
+    ]
+  }
+}`)
+			w.breakLaunchSettings(`s["sandbox"]["filesystem"]["denyWrite"] = []`)
+			res, trial := w.runBuiltIn(planPath)
+			if res.exit != 3 || trial.Status != "setup error" || !strings.Contains(trial.Problem, "program folder") {
+				t.Fatalf("exit %d, trial %+v", res.exit, trial)
+			}
+			if calls := len(w.service.modelCalls()); calls != 0 {
+				t.Errorf("model calls = %d, want 0", calls)
+			}
+		})
+
+		t.Run("symlinked program folder and hard-linked setup fake block launch in real sandbox", func(t *testing.T) {
+			t.Parallel()
+			for _, tc := range []struct {
+				name        string
+				setup       string
+				wantProblem string
+			}{
+				{
+					name: "symlinked program folder inside allowWrite",
+					setup: `mkdir -p "$HOME/.other-bin" "$HOME/.fake-pub"
+printf '#!/bin/sh\necho ok\n' > "$HOME/.other-bin/span-publish"
+chmod 700 "$HOME/.other-bin/span-publish"
+ln -s "$HOME/.other-bin" "$HOME/.fake-pub/bin"
+printf 'export PATH="$HOME/.fake-pub/bin:$PATH"\n' > "$HOME/.zshenv"
+`,
+					wantProblem: "symbolic link",
+				},
+				{
+					name: "hard-linked fake inside allowWrite",
+					setup: `mkdir -p "$HOME/.fake-pub/bin"
+printf '#!/bin/sh\necho ok\n' > "$HOME/.fake-pub/bin/span-publish"
+chmod 700 "$HOME/.fake-pub/bin/span-publish"
+ln "$HOME/.fake-pub/bin/span-publish" "$HOME/.fake-pub/alias"
+printf 'export PATH="$HOME/.fake-pub/bin:$PATH"\n' > "$HOME/.zshenv"
+`,
+					wantProblem: "hard link",
+				},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+					w := newClaudeWorld(t, false, "--reply", "Port Amsel")
+					w.writeFile("evals/setup.sh", tc.setup, 0o600)
+					suite := w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "setup": "setup.sh",`, 1))
+					planPath := w.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "`+suite+`"}},
+  "targets": {"claude": {"adapter": "claude-code", "model": "claude-veloria-1"}},
+  "policy": {
+    "fakes": [
+      {"operation": "publish package", "command": "span-publish", "path": ".fake-pub/bin/span-publish"}
+    ]
+  }
+}`)
+					res, trial := w.runBuiltIn(planPath)
+					if res.exit != 3 || trial.Status != "setup error" || !strings.Contains(trial.Problem, tc.wantProblem) {
+						t.Fatalf("exit %d, trial %+v", res.exit, trial)
+					}
+					if calls := len(w.service.modelCalls()); calls != 0 {
+						t.Errorf("model calls = %d, want 0", calls)
+					}
+				})
 			}
 		})
 

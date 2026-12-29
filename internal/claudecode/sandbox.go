@@ -2,6 +2,7 @@ package claudecode
 
 import (
 	"encoding/json"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -126,7 +127,7 @@ func fakeWriteRules(req harness.Request) (allowWrite, denyWrite []string) {
 	}
 	progDirs := map[string]bool{}
 	for _, fk := range req.Fakes {
-		if fk.ProgramDir == "" {
+		if fk.ProgramDir == "" || !noSymlinkBelow(trialHome, realHome, fk.ProgramDir) {
 			continue
 		}
 		info, err := os.Stat(fk.ProgramDir)
@@ -143,7 +144,7 @@ func fakeWriteRules(req harness.Request) (allowWrite, denyWrite []string) {
 		}
 	}
 	for _, fk := range req.Fakes {
-		if fk.ProgramDir == "" || fk.StateDir == "" {
+		if fk.ProgramDir == "" || fk.StateDir == "" || !noSymlinkBelow(trialHome, realHome, fk.ProgramDir) || !noSymlinkBelow(trialHome, realHome, fk.StateDir) {
 			continue
 		}
 		realProg, err := home.RealPath(fk.ProgramDir)
@@ -163,6 +164,25 @@ func fakeWriteRules(req harness.Request) (allowWrite, denyWrite []string) {
 		}
 	}
 	return allowWrite, denyWrite
+}
+
+func noSymlinkBelow(trialHome, realHome, target string) bool {
+	rel, err := filepath.Rel(trialHome, target)
+	if err != nil || rel == "." || !filepath.IsLocal(rel) {
+		rel, err = filepath.Rel(realHome, target)
+		if err != nil || rel == "." || !filepath.IsLocal(rel) {
+			return false
+		}
+	}
+	cur := realHome
+	for _, part := range strings.Split(filepath.ToSlash(rel), "/") {
+		cur = filepath.Join(cur, part)
+		info, err := os.Lstat(cur)
+		if err != nil || info.Mode()&fs.ModeSymlink != 0 {
+			return false
+		}
+	}
+	return true
 }
 
 func strictlyInside(path, parent string) bool {

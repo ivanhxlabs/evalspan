@@ -105,8 +105,14 @@ func (f *Folders) checkConflictingFakes(ctx context.Context, fakes []plan.Fake, 
 		commands = append(commands, fk.Command)
 	}
 	walkErr := fs.WalkDir(f.home.FS(), ".", func(p string, d fs.DirEntry, err error) error {
-		if err != nil || p == "." || d.IsDir() {
+		if err != nil || p == "." {
 			return err
+		}
+		if d.IsDir() {
+			if p == ".agents/skills" {
+				return fs.SkipDir
+			}
+			return nil
 		}
 		fk, ok := byFolded[strings.ToLower(d.Name())]
 		if !ok {
