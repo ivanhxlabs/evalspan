@@ -16,10 +16,11 @@ type fingerprintPreview struct {
 	Cases []struct {
 		Case   string `json:"case"`
 		Inputs []struct {
-			Entry       string `json:"entry"`
-			Source      string `json:"source"`
-			Destination string `json:"destination"`
-			SHA256      string `json:"sha256"`
+			Entry           string `json:"entry"`
+			Source          string `json:"source"`
+			Destination     string `json:"destination"`
+			SHA256          string `json:"sha256"`
+			OwnerExecutable *bool  `json:"ownerExecutable"`
 		} `json:"inputs"`
 		Setup *struct {
 			Script  string `json:"script"`
@@ -51,6 +52,12 @@ func previewFingerprints(t *testing.T, s *sandbox, planPath string) (fingerprint
 	return data, plain.stdout
 }
 
+const scaffoldCasePath = "plugin-cases/one/case.yaml"
+
+func writeScaffoldCase(s *sandbox, script string) {
+	s.writeFile(scaffoldCasePath, pluginCase+"context:\n  scaffold_script: "+script+"\n", 0o600)
+}
+
 func TestPreviewReportsInputAndSetupFingerprints(t *testing.T) {
 	t.Parallel()
 	s, _, planPath := workspaceSetup(t)
@@ -61,17 +68,7 @@ func TestPreviewReportsInputAndSetupFingerprints(t *testing.T) {
 	}
 	s.writeFile("evals/setup.sh", "echo native-setup\n", 0o600)
 	s.writeSuite("evals/geo.json", suiteWith(`"files":["other.txt","fixtures"],"setup":"setup.sh",`, ""))
-	s.writeFile("plugin-cases/one/case.yaml", `schema_version: "1.1"
-name: plugin-one
-execution:
-  prompt: "Say Port Amsel."
-context:
-  scaffold_script: "scaffold.sh"
-graders:
-  - name: names-capital
-    type: regex
-    pattern: "Port Amsel"
-`, 0o600)
+	writeScaffoldCase(s, "scaffold.sh")
 	s.writeFile("plugin-cases/one/scaffold.sh", "echo plugin-scaffold\n", 0o600)
 	s.writePlan("plan.json", `{
   "version": 1,
@@ -99,6 +96,20 @@ graders:
 	wantPluginSetup := sha256Text("echo plugin-scaffold\n")
 	if native.Inputs[0].SHA256 != wantSingle {
 		t.Errorf("single-file input sha256 = %q, want %q", native.Inputs[0].SHA256, wantSingle)
+	}
+	if mode := native.Inputs[0].OwnerExecutable; mode == nil || *mode || native.Inputs[1].OwnerExecutable != nil || !strings.Contains(plain, "owner executable: false") {
+		t.Errorf("unexpected executable evidence: %+v", native.Inputs)
+	}
+	standalone := filepath.Join(s.dir, "evals/other.txt")
+	if err := os.Chmod(standalone, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	executable, text := previewFingerprints(t, s, planPath)
+	if in := executable.Cases[0].Inputs[0]; in.SHA256 != wantSingle || in.OwnerExecutable == nil || !*in.OwnerExecutable || !strings.Contains(text, "owner executable: true") {
+		t.Errorf("mode change must preserve raw digest: %+v", in)
+	}
+	if err := os.Chmod(standalone, 0o600); err != nil {
+		t.Fatal(err)
 	}
 	folderHash := native.Inputs[1].SHA256
 	if !sha256HexPattern.MatchString(folderHash) {
@@ -219,64 +230,26 @@ func TestProtectedAndPrivateInputsAndSetupRejectedWithoutReading(t *testing.T) {
 			}
 
 			if tc.kind == "plugin_setup" {
-				s.writeFile("plugin-cases/one/case.yaml", `schema_version: "1.1"
-name: plugin-one
-execution:
-  prompt: "Say Port Amsel."
-context:
-  scaffold_script: "target.sh"
-graders:
-  - name: names-capital
-    type: regex
-    pattern: "Port Amsel"
-`, 0o600)
+				plan := pluginEvalsPlan(scaffoldCasePath)
 				if tc.target == "private" {
 					p := s.writeFile("plugin-cases/one/target.sh", "echo private\n", 0o600)
 					if err := os.Chmod(p, 0o000); err != nil {
 						t.Fatal(err)
 					}
 					t.Cleanup(func() { _ = os.Chmod(p, 0o600) })
-					s.writePlan("plan.json", `{
-  "version": 1,
-  "suites": {"pe": {"format": "plugin-evals", "file": "plugin-cases/one/case.yaml"}},
-  "targets": {"main": {"adapter": "replay", "model": "replay-model-1", "turnLimit": "use-time-limit"}},
-  "policy": {"privateFiles": ["plugin-cases/one/target.sh"]}
-}`)
+					writeScaffoldCase(s, "target.sh")
+					plan = strings.Replace(plan, `"targets":`, `"policy":{"privateFiles":["plugin-cases/one/target.sh"]}, "targets":`, 1)
 				} else {
-					s.writeFile("plugin-cases/one/case.yaml", `schema_version: "1.1"
-name: plugin-one
-execution:
-  prompt: "Say Port Amsel."
-context:
-  scaffold_script: "case.yaml"
-graders:
-  - name: names-capital
-    type: regex
-    pattern: "Port Amsel"
-`, 0o600)
-					s.writePlan("plan.json", `{
-  "version": 1,
-  "suites": {"pe": {"format": "plugin-evals", "file": "plugin-cases/one/case.yaml"}},
-  "targets": {"main": {"adapter": "replay", "model": "replay-model-1", "turnLimit": "use-time-limit"}}
-}`)
+					writeScaffoldCase(s, "case.yaml")
 				}
+				s.writePlan("plan.json", plan)
 				env, res := s.runJSON("preview", planPath)
 				expectError(t, env, res, 2, tc.wantCode)
 				if strings.Contains(strings.ToLower(env.Error.Message), "permission denied") || !strings.Contains(env.Error.Message, tc.wantSubstr) {
 					t.Errorf("unexpected error message %q (want %q and no permission denied)", env.Error.Message, tc.wantSubstr)
 				}
 				s.writeFile("plugin-cases/one/ok.sh", "echo ok\n", 0o600)
-				s.writeFile("plugin-cases/one/case.yaml", `schema_version: "1.1"
-name: plugin-one
-execution:
-  prompt: "Say Port Amsel."
-context:
-  scaffold_script: "ok.sh"
-graders:
-  - name: names-capital
-    type: regex
-    pattern: "Port Amsel"
-`, 0o600)
+				writeScaffoldCase(s, "ok.sh")
 				okData, _ := previewFingerprints(t, s, planPath)
 				if okData.Cases[0].Setup == nil || !sha256HexPattern.MatchString(okData.Cases[0].Setup.SHA256) {
 					t.Errorf("control plugin setup preview failed: %+v", okData.Cases[0].Setup)
@@ -354,6 +327,75 @@ graders:
 	}
 }
 
+func TestIncompletePrivateInventoryBlocksPreview(t *testing.T) {
+	t.Parallel()
+	for _, field := range []string{`"files":["other.txt"],`, `"setup":"other.txt",`} {
+		t.Run(field, func(t *testing.T) {
+			s, _, planPath := workspaceSetup(t)
+			s.writeSuite("evals/geo.json", suiteWith(field, ""))
+			s.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
+  "targets": {"main": {"adapter": "replay", "model": "replay-model-1"}},
+  "policy": {"privateFiles": ["private"]}
+}`)
+			dir := filepath.Join(s.dir, "private")
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			alias := filepath.Join(dir, "answer")
+			if err := os.Link(filepath.Join(s.dir, "evals/other.txt"), alias); err != nil {
+				t.Fatal(err)
+			}
+			if os.Geteuid() != 0 {
+				if err := os.Chmod(dir, 0o100); err != nil {
+					t.Fatal(err)
+				}
+				env, res := s.runJSON("preview", planPath)
+				if err := os.Chmod(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				expectError(t, env, res, 2, "plan_invalid")
+			}
+			env, res := s.runJSON("preview", planPath)
+			expectError(t, env, res, 2, "case_needs_private_file")
+			if err := os.Remove(alias); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("missing", alias); err != nil {
+				t.Fatal(err)
+			}
+			env, res = s.runJSON("preview", planPath)
+			expectError(t, env, res, 2, "plan_invalid")
+			if err := os.Remove(alias); err != nil {
+				t.Fatal(err)
+			}
+			previewFingerprints(t, s, planPath)
+		})
+	}
+}
+
+func TestSetupExecutesVerifiedSnapshot(t *testing.T) {
+	t.Parallel()
+	s, replay, planPath := workspaceSetup(t)
+	record := replay.recordWorkspace(answerEvents("Port Amsel"), nil)
+	s.writeSuite("evals/geo.json", suiteWith(`"setup":"setup.sh",`, ""))
+	s.writePlan("plan.json", planFor("evals/geo.json", "replay"))
+	source := filepath.Join(s.dir, "evals/setup.sh")
+	prefix := "set -eu\ncp " + shellQuote(filepath.Join(s.dir, "replacement")) + " " + shellQuote(source) + "\n" + strings.Repeat("# padding beyond Bash read-ahead\n", 8192)
+	s.writeFile("evals/setup.sh", prefix+"echo original > marker\n", 0o600)
+	s.writeFile("replacement", prefix+"echo replaced > marker\n", 0o600)
+	for _, want := range []string{"original\n", "replaced\n"} {
+		_, res := runConfirmed(t, s, planPath)
+		if res.exit != 0 {
+			t.Fatalf("setup failed: %s", res.stdout)
+		}
+		if got := readWorkspaceRecord(t, record).Files["marker"]; got != want {
+			t.Fatalf("setup wrote %q, want confirmed %q", got, want)
+		}
+	}
+}
+
 func TestSameSizeSameMtimePostPreviewEditFailsLaunchAsSetupError(t *testing.T) {
 	t.Parallel()
 	overwritePreservingMeta := func(rel, newBytes string) string {
@@ -376,6 +418,7 @@ after=$(ls -li ` + shellQuote(rel) + ` | awk '{print $1, $2, $6}')
 			runs               int
 		}{
 			{"modified same size and mtime", overwritePreservingMeta("other.txt", "OTHER\n"), "setup error", 1},
+			{"owner executable changed", "chmod 700 other.txt\n", "setup error", 1},
 			{"unchanged control", "true\n", "completed", 2},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
@@ -502,18 +545,7 @@ func TestSavedPlanRejectsNullOrInvalidInputSetupSHA256(t *testing.T) {
 		t.Fatalf("run failed: exit %d stdout=%s", res.exit, res.stdout)
 	}
 	evalID := r.Evaluations[0].ID
-	savedPlanPath := filepath.Join(r.Folder, "plan.json")
-	origBytes, err := os.ReadFile(savedPlanPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	restore := func() {
-		if err := os.WriteFile(savedPlanPath, origBytes, 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	edit := savedDocumentWriter(t, savedPlanPath)
+	edit := savedDocumentWriter(t, filepath.Join(r.Folder, "plan.json"))
 	badValues := []struct {
 		name string
 		val  any
@@ -529,7 +561,6 @@ func TestSavedPlanRejectsNullOrInvalidInputSetupSHA256(t *testing.T) {
 	for _, target := range []string{"input", "setup"} {
 		for _, tc := range badValues {
 			t.Run(target+"/"+tc.name, func(t *testing.T) {
-				restore()
 				edit(func(doc map[string]any) {
 					c := doc["cases"].([]any)[0].(map[string]any)
 					if target == "input" {
@@ -552,8 +583,33 @@ func TestSavedPlanRejectsNullOrInvalidInputSetupSHA256(t *testing.T) {
 		}
 	}
 
+	for name, value := range map[string]any{"null": nil, "string": "false", "number": 0} {
+		t.Run("ownerExecutable/"+name, func(t *testing.T) {
+			edit(func(doc map[string]any) {
+				doc["cases"].([]any)[0].(map[string]any)["inputs"].([]any)[0].(map[string]any)["ownerExecutable"] = value
+			})
+			env, out := s.runJSON("show", r.Batch)
+			expectError(t, env, out, 6, "batch_unreadable")
+		})
+	}
+
+	for _, name := range []string{"duplicate entry", "executable on folder"} {
+		t.Run(name, func(t *testing.T) {
+			edit(func(doc map[string]any) {
+				c := doc["cases"].([]any)[0].(map[string]any)
+				inputs := c["inputs"].([]any)
+				if name == "duplicate entry" {
+					c["inputs"] = append(inputs, inputs[0])
+				} else {
+					inputs[0].(map[string]any)["dir"] = true
+				}
+			})
+			env, out := s.runJSON("compare", evalID, evalID, "--change", "model")
+			expectError(t, env, out, 6, "batch_unreadable")
+		})
+	}
+
 	t.Run("setup/whitespace-legacy-string", func(t *testing.T) {
-		restore()
 		edit(func(doc map[string]any) {
 			doc["cases"].([]any)[0].(map[string]any)["setup"] = "   "
 		})
@@ -567,7 +623,6 @@ func TestSavedPlanRejectsNullOrInvalidInputSetupSHA256(t *testing.T) {
 	})
 
 	t.Run("setup/empty-legacy-string-control", func(t *testing.T) {
-		restore()
 		other, otherRes := runConfirmed(t, s, planPath)
 		if otherRes.exit != 0 {
 			t.Fatalf("second run failed: exit %d stdout=%s", otherRes.exit, otherRes.stdout)
@@ -615,7 +670,7 @@ func TestSavedPlanRejectsNullOrInvalidInputSetupSHA256(t *testing.T) {
 		}
 	})
 
-	restore()
+	edit(func(map[string]any) {})
 	showEnv, showOut := s.runJSON("show", r.Batch)
 	if showOut.exit != 0 || !showEnv.OK {
 		t.Fatalf("restored show failed: exit %d stdout=%s", showOut.exit, showOut.stdout)
@@ -643,6 +698,17 @@ func TestCompareDetectsEditedInputsAndSetupScripts(t *testing.T) {
 			wantName:  "other.txt",
 			mutate: func(t *testing.T, s *sandbox) {
 				s.writeFile("evals/other.txt", "other edited\n", 0o600)
+			},
+		},
+		{
+			name:        "single-file owner executable changed",
+			wantField:   "inputs",
+			wantName:    "other.txt",
+			wantSubstrs: []string{"owner executable", "false -> true"},
+			mutate: func(t *testing.T, s *sandbox) {
+				if err := os.Chmod(filepath.Join(s.dir, "evals/other.txt"), 0o700); err != nil {
+					t.Fatal(err)
+				}
 			},
 		},
 		{
@@ -701,18 +767,7 @@ func TestCompareDetectsEditedInputsAndSetupScripts(t *testing.T) {
 			s, replay, planPath := workspaceSetup(t)
 			s.writeFile("evals/setup.sh", "echo initial-setup\n", 0o600)
 			if tc.plugin {
-				s.writeFile("plugin-cases/one/case.yaml", `schema_version: "1.1"
-name: plugin-one
-runs: 1
-execution:
-  prompt: "Say Port Amsel."
-context:
-  scaffold_script: "scaffold.sh"
-graders:
-  - name: names-capital
-    type: regex
-    pattern: "Port Amsel"
-`, 0o600)
+				writeScaffoldCase(s, "scaffold.sh")
 				s.writeFile("plugin-cases/one/scaffold.sh", "echo initial-scaffold\n", 0o600)
 			} else {
 				s.writeSuite("evals/geo.json", suiteWith(`"files":["other.txt","fixtures"],"setup":"setup.sh",`, ""))
@@ -721,11 +776,7 @@ graders:
 			runModel := func(model string) string {
 				replay.setRun(answerEventsFor(model, "low", "Port Amsel"), "", 0)
 				if tc.plugin {
-					s.writePlan("plan.json", `{
-  "version": 1,
-  "suites": {"pe": {"format": "plugin-evals", "file": "plugin-cases/one/case.yaml"}},
-  "targets": {"main": {"adapter": "replay", "model": "`+model+`", "effort": "low", "turnLimit": "use-time-limit"}}
-}`)
+					s.writePlan("plan.json", strings.Replace(pluginEvalsPlan(scaffoldCasePath), "replay-model-1", model, 1))
 				} else {
 					s.writePlan("plan.json", `{
   "version": 1,
@@ -804,6 +855,87 @@ graders:
 	}
 }
 
+func TestCompareInputStructureAndFingerprintEvidence(t *testing.T) {
+	t.Parallel()
+	s, _, planPath := workspaceSetup(t)
+	s.writePlan("plan.json", planFor("evals/geo.json", "replay"))
+	s.writeFile("evals/setup.sh", "echo setup\n", 0o600)
+	s.writeSuite("evals/geo.json", suiteWith(`"files":["other.txt"],"setup":"setup.sh",`, ""))
+	run := func() runResult {
+		t.Helper()
+		r, res := runConfirmed(t, s, planPath)
+		if res.exit != 0 {
+			t.Fatalf("exit %d: %s", res.exit, res.stdout)
+		}
+		return r
+	}
+	base := run()
+	baseID := base.Evaluations[0].ID
+	sameID := run().Evaluations[0].ID
+	control := comparisonFor(t, s, baseID, sameID, "model")
+	plain := s.run("compare", baseID, sameID, "--change", "model")
+	_, fixed, ok := strings.Cut(plain.stdout, "\nFixed:\n")
+	if plain.exit != 0 || !ok || control.Counts.ComparedCases != 1 {
+		t.Fatalf("control: %s", plain.stdout)
+	}
+	fixed, _, _ = strings.Cut(fixed, "\n\n")
+	for field, entry := range map[string]string{"inputs": "other.txt", "setup": "setup.sh"} {
+		found := false
+		for _, fact := range control.Fixed {
+			if fact.Field == field && strings.Contains(fact.Summary, entry) && strings.Contains(fixed, fact.Summary) {
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("missing fixed %s in JSON or terminal: %+v / %s", field, control.Fixed, fixed)
+		}
+	}
+
+	s.writeFile("evals/other.txt", "edited\n", 0o600)
+	s.writeFile("evals/renamed.sh", "echo setup\n", 0o600)
+	s.writeSuite("evals/geo.json", suiteWith(`"files":["fixtures","other.txt"],"setup":"renamed.sh",`, ""))
+	candidate := run().Evaluations[0].ID
+	mixed := comparisonFor(t, s, baseID, candidate, "model")
+	if mixed.Counts.ExcludedPairs != 1 {
+		t.Fatalf("mixed edit not excluded: %+v", mixed.Counts)
+	}
+	var summaries []string
+	for _, fact := range mixed.Changed {
+		if fact.Field == "inputs" {
+			summaries = append(summaries, fact.Summary)
+		}
+	}
+	for _, want := range []string{"fixtures", sha256Text("other\n"), sha256Text("edited\n")} {
+		if !strings.Contains(strings.Join(summaries, " "), want) || !strings.Contains(strings.Join(mixed.Excluded[0].Reasons, " "), want) {
+			t.Errorf("missing %q in changes %v or exclusions %+v", want, summaries, mixed.Excluded)
+		}
+	}
+
+	savedDocumentWriter(t, filepath.Join(base.Folder, "plan.json"))(func(doc map[string]any) {
+		c := doc["cases"].([]any)[0].(map[string]any)
+		in := c["inputs"].([]any)[0].(map[string]any)
+		delete(in, "sha256")
+		delete(in, "ownerExecutable")
+		c["setup"] = "setup.sh"
+	})
+	for _, pair := range [][2]string{{baseID, sameID}, {baseID, candidate}, {candidate, baseID}} {
+		full := comparisonFor(t, s, pair[0], pair[1], "full-configuration")
+		if full.Counts.ComparedCases != 1 || full.Counts.ExcludedPairs != 0 {
+			t.Fatalf("legacy full comparison: %+v", full.Counts)
+		}
+		for _, name := range []string{"other.txt", "setup.sh"} {
+			if !strings.Contains(strings.Join(full.Unverifiable, " "), name) {
+				t.Errorf("missing legacy disclosure for %q: %v", name, full.Unverifiable)
+			}
+		}
+		for _, fact := range full.Fixed {
+			if fact.Field == "inputs" || fact.Field == "setup" {
+				t.Errorf("legacy evidence reported as fixed: %+v", fact)
+			}
+		}
+	}
+}
+
 func TestCompareLegacyFormat1BatchesWithoutInputSetupSHA256(t *testing.T) {
 	t.Parallel()
 	type legacyCase struct {
@@ -826,6 +958,9 @@ func TestCompareLegacyFormat1BatchesWithoutInputSetupSHA256(t *testing.T) {
 	}
 
 	cases := []legacyCase{
+		{name: "baseline omits owner executable", stripBase: func(doc map[string]any) {
+			delete(doc["cases"].([]any)[0].(map[string]any)["inputs"].([]any)[0].(map[string]any), "ownerExecutable")
+		}, wantName: "other.txt"},
 		{name: "baseline input omits sha256", stripBase: dropInputSHA, wantName: "other.txt"},
 		{name: "both inputs omit sha256", stripBase: dropInputSHA, stripCand: dropInputSHA, wantName: "other.txt"},
 		{name: "baseline setup object omits sha256", stripBase: dropSetupSHA, wantName: "setup.sh"},

@@ -85,12 +85,13 @@ type savedSkill struct {
 }
 
 type savedInput struct {
-	Entry  string  `json:"entry"`
-	Root   string  `json:"root" added:"214"`
-	From   string  `json:"from"`
-	To     string  `json:"to"`
-	Dir    bool    `json:"dir"`
-	SHA256 *string `json:"sha256" added:"297" nullable:"no"`
+	Entry           string  `json:"entry"`
+	Root            string  `json:"root" added:"214"`
+	From            string  `json:"from"`
+	To              string  `json:"to"`
+	Dir             bool    `json:"dir"`
+	SHA256          *string `json:"sha256" added:"297" nullable:"no"`
+	OwnerExecutable *bool   `json:"ownerExecutable" added:"297" nullable:"no"`
 }
 
 type savedSetup struct {
@@ -146,8 +147,11 @@ func parseSavedSetup(raw json.RawMessage) (savedSetupInfo, error) {
 	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
 		return savedSetupInfo{}, nil
 	}
-	var legacyPath string
-	if err := strictjson.Decode(trimmed, &legacyPath); err == nil {
+	if trimmed[0] == '"' {
+		var legacyPath string
+		if err := strictjson.Decode(trimmed, &legacyPath); err != nil {
+			return savedSetupInfo{}, err
+		}
 		if legacyPath == "" {
 			return savedSetupInfo{}, nil
 		}
@@ -169,11 +173,6 @@ func parseSavedSetup(raw json.RawMessage) (savedSetupInfo, error) {
 		info.hasSHA256 = true
 	}
 	return info, nil
-}
-
-func validateSavedSetup(raw json.RawMessage) error {
-	_, err := parseSavedSetup(raw)
-	return err
 }
 
 func readSavedPlan(folder *home.Folder) (*savedPlan, error) {
@@ -330,10 +329,18 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 		if cases[ref] != nil {
 			return nil, fmt.Errorf("saved plan has duplicate case %q", ref)
 		}
-		if err := validateSavedSetup(c.Setup); err != nil {
+		if _, err := parseSavedSetup(c.Setup); err != nil {
 			return nil, fmt.Errorf("saved plan case %q has invalid setup: %w", ref, err)
 		}
+		entries := make(map[string]bool, len(c.Inputs))
 		for _, in := range c.Inputs {
+			if entries[in.Entry] {
+				return nil, fmt.Errorf("saved plan case %q has duplicate input %q", ref, in.Entry)
+			}
+			entries[in.Entry] = true
+			if in.Dir && in.OwnerExecutable != nil {
+				return nil, fmt.Errorf("saved plan case %q folder %q has unexpected ownerExecutable", ref, in.Entry)
+			}
 			if in.SHA256 != nil && !plan.IsValidSHA256(*in.SHA256) {
 				return nil, fmt.Errorf("saved plan case %q input %q has invalid sha256", ref, in.Entry)
 			}

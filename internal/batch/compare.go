@@ -1829,10 +1829,11 @@ func checkHistory(caseRef, change string, controlled bool, bSide, cSide *sideCas
 }
 
 type inputSnapshot struct {
-	Entry  string `json:"entry"`
-	To     string `json:"to"`
-	Dir    bool   `json:"dir"`
-	SHA256 string `json:"sha256,omitempty"`
+	Entry           string `json:"entry"`
+	To              string `json:"to"`
+	Dir             bool   `json:"dir"`
+	SHA256          string `json:"sha256,omitempty"`
+	OwnerExecutable *bool  `json:"ownerExecutable,omitempty"`
 }
 
 type setupSnapshot struct {
@@ -1840,46 +1841,31 @@ type setupSnapshot struct {
 	SHA256 string `json:"sha256,omitempty"`
 }
 
-func sortSavedInputs(inputs []savedInput) []savedInput {
-	ordered := slices.Clone(inputs)
-	slices.SortFunc(ordered, func(a, b savedInput) int {
-		if c := strings.Compare(a.Entry, b.Entry); c != 0 {
-			return c
-		}
-		if c := strings.Compare(a.To, b.To); c != 0 {
-			return c
-		}
-		if a.Dir != b.Dir {
-			if a.Dir {
-				return 1
-			}
-			return -1
-		}
-		var aSHA, bSHA string
-		if a.SHA256 != nil {
-			aSHA = *a.SHA256
-		}
-		if b.SHA256 != nil {
-			bSHA = *b.SHA256
-		}
-		return strings.Compare(aSHA, bSHA)
-	})
-	return ordered
+func (in inputSnapshot) missingEvidence() string {
+	var missing []string
+	if in.SHA256 == "" {
+		missing = append(missing, "sha256 fingerprint")
+	}
+	if !in.Dir && in.OwnerExecutable == nil {
+		missing = append(missing, "owner executable bit")
+	}
+	return strings.Join(missing, " and ")
 }
 
 func snapshotSavedInputs(inputs []savedInput) []inputSnapshot {
 	out := make([]inputSnapshot, 0, len(inputs))
 	for _, in := range inputs {
-		snap := inputSnapshot{Entry: in.Entry, To: in.To, Dir: in.Dir}
+		snap := inputSnapshot{Entry: in.Entry, To: in.To, Dir: in.Dir, OwnerExecutable: in.OwnerExecutable}
 		if in.SHA256 != nil {
 			snap.SHA256 = *in.SHA256
 		}
 		out = append(out, snap)
 	}
+	slices.SortFunc(out, func(a, b inputSnapshot) int { return strings.Compare(a.Entry, b.Entry) })
 	return out
 }
 
-func formatInputEntries(inputs []savedInput) string {
+func formatInputEntries(inputs []inputSnapshot) string {
 	if len(inputs) == 0 {
 		return "none"
 	}
@@ -1916,46 +1902,12 @@ func compareSavedInputs(caseRef string, crossBatch, controlled bool, bInputs, cI
 	if len(bInputs) == 0 && len(cInputs) == 0 {
 		return
 	}
-	bSorted := sortSavedInputs(bInputs)
-	cSorted := sortSavedInputs(cInputs)
-	bSnap := snapshotSavedInputs(bSorted)
-	cSnap := snapshotSavedInputs(cSorted)
-
-	sameShape := len(bSorted) == len(cSorted)
-	if sameShape {
-		for i := range bSorted {
-			if bSorted[i].Entry != cSorted[i].Entry || bSorted[i].To != cSorted[i].To || bSorted[i].Dir != cSorted[i].Dir {
-				sameShape = false
-				break
-			}
-		}
-	}
-	if !sameShape {
-		summary := fmt.Sprintf("case %s inputs changed (baseline: %s; candidate: %s)", caseRef, formatInputEntries(bSorted), formatInputEntries(cSorted))
-		recordControlledChange(res, controlled, excludeControlled, ComparisonFact{
-			Field:     "inputs",
-			Summary:   summary,
-			Baseline:  bSnap,
-			Candidate: cSnap,
-			Case:      caseRef,
-		})
-		return
-	}
-
-	var changedParts []string
-	var missingEntries []string
-	for i := range bSorted {
-		b, c := bSorted[i], cSorted[i]
-		if b.SHA256 != nil && c.SHA256 != nil {
-			if *b.SHA256 != *c.SHA256 {
-				changedParts = append(changedParts, fmt.Sprintf("%q (sha256 %s -> %s)", b.Entry, *b.SHA256, *c.SHA256))
-			}
-		} else if crossBatch {
-			missingEntries = append(missingEntries, fmt.Sprintf("%q", b.Entry))
-		}
-	}
-	if len(changedParts) > 0 {
-		summary := fmt.Sprintf("case %s input content changed: %s", caseRef, strings.Join(changedParts, "; "))
+	bSnap := snapshotSavedInputs(bInputs)
+	cSnap := snapshotSavedInputs(cInputs)
+	if !slices.EqualFunc(bSnap, cSnap, func(b, c inputSnapshot) bool {
+		return b.Entry == c.Entry && b.To == c.To && b.Dir == c.Dir
+	}) {
+		summary := fmt.Sprintf("case %s inputs changed (baseline: %s; candidate: %s)", caseRef, formatInputEntries(bSnap), formatInputEntries(cSnap))
 		recordControlledChange(res, controlled, excludeControlled, ComparisonFact{
 			Field:     "inputs",
 			Summary:   summary,
@@ -1964,9 +1916,42 @@ func compareSavedInputs(caseRef string, crossBatch, controlled bool, bInputs, cI
 			Case:      caseRef,
 		})
 	}
-	if len(missingEntries) > 0 {
-		msg := fmt.Sprintf("case %s input %s has no saved sha256 fingerprint on one or both evaluations; file contents can't be verified across batches", caseRef, strings.Join(missingEntries, ", "))
-		recordControlledUnverifiable(res, controlled, excludeControlled, msg)
+	if crossBatch {
+		disclose := func(side string, inputs []inputSnapshot) {
+			for _, in := range inputs {
+				if missing := in.missingEvidence(); missing != "" {
+					msg := fmt.Sprintf("case %s %s input %q has no saved %s", caseRef, side, in.Entry, missing)
+					recordControlledUnverifiable(res, controlled, excludeControlled, msg)
+				}
+			}
+		}
+		disclose("baseline", bSnap)
+		disclose("candidate", cSnap)
+	}
+	byEntry := make(map[string]inputSnapshot, len(cSnap))
+	for _, c := range cSnap {
+		byEntry[c.Entry] = c
+	}
+	for _, b := range bSnap {
+		c, ok := byEntry[b.Entry]
+		if !ok || b.Dir != c.Dir {
+			continue
+		}
+		var changes []string
+		if b.SHA256 != "" && c.SHA256 != "" && b.SHA256 != c.SHA256 {
+			changes = append(changes, fmt.Sprintf("sha256 %s -> %s", b.SHA256, c.SHA256))
+		}
+		if b.OwnerExecutable != nil && c.OwnerExecutable != nil && *b.OwnerExecutable != *c.OwnerExecutable {
+			changes = append(changes, fmt.Sprintf("owner executable %t -> %t", *b.OwnerExecutable, *c.OwnerExecutable))
+		}
+		fact := ComparisonFact{Case: caseRef, Field: "inputs", Baseline: []inputSnapshot{b}, Candidate: []inputSnapshot{c}}
+		if len(changes) > 0 {
+			fact.Summary = fmt.Sprintf("case %s input %q changed (%s)", caseRef, b.Entry, strings.Join(changes, "; "))
+			recordControlledChange(res, controlled, excludeControlled, fact)
+		} else if b.To == c.To && b.missingEvidence() == "" && c.missingEvidence() == "" {
+			fact.Summary = fmt.Sprintf("input %q stayed fixed (sha256 %s)", b.Entry, b.SHA256)
+			res.fixed = append(res.fixed, fact)
+		}
 	}
 }
 
@@ -1989,6 +1974,14 @@ func compareSavedSetup(caseRef string, crossBatch, controlled bool, bRaw, cRaw j
 	if cSetup.present {
 		cSnap = &setupSnapshot{Entry: cSetup.entry, SHA256: cSetup.sha256}
 	}
+	if crossBatch {
+		if bSetup.present && !bSetup.hasSHA256 {
+			recordControlledUnverifiable(res, controlled, excludeControlled, fmt.Sprintf("case %s baseline setup script %q has no saved sha256 fingerprint", caseRef, bSetup.entry))
+		}
+		if cSetup.present && !cSetup.hasSHA256 {
+			recordControlledUnverifiable(res, controlled, excludeControlled, fmt.Sprintf("case %s candidate setup script %q has no saved sha256 fingerprint", caseRef, cSetup.entry))
+		}
+	}
 	switch {
 	case bSetup.present && !cSetup.present:
 		summary := fmt.Sprintf("case %s setup script %q was removed on candidate", caseRef, bSetup.entry)
@@ -2003,10 +1996,10 @@ func compareSavedSetup(caseRef string, crossBatch, controlled bool, bRaw, cRaw j
 		if bSetup.sha256 != cSetup.sha256 {
 			summary := fmt.Sprintf("case %s setup script %q content changed (sha256 %s -> %s)", caseRef, bSetup.entry, bSetup.sha256, cSetup.sha256)
 			recordControlledChange(res, controlled, excludeControlled, ComparisonFact{Field: "setup", Summary: summary, Baseline: bSnap, Candidate: cSnap, Case: caseRef})
+		} else {
+			summary := fmt.Sprintf("setup script %q stayed fixed (sha256 %s)", bSetup.entry, bSetup.sha256)
+			res.fixed = append(res.fixed, ComparisonFact{Field: "setup", Summary: summary, Baseline: bSnap, Candidate: cSnap, Case: caseRef})
 		}
-	case crossBatch:
-		msg := fmt.Sprintf("case %s setup script %q has no saved sha256 fingerprint on one or both evaluations; file contents can't be verified across batches", caseRef, bSetup.entry)
-		recordControlledUnverifiable(res, controlled, excludeControlled, msg)
 	}
 	return nil
 }

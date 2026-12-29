@@ -161,56 +161,51 @@ func (s Setup) touches(private []string, files [][]privateFile) string {
 }
 
 func (s *Setup) fingerprint() error {
-	file, sum, err := s.openVerified(false)
+	sum, err := s.copyAndHash(io.Discard)
 	if err != nil {
-		return err
-	}
-	if err := file.Close(); err != nil {
 		return err
 	}
 	s.SHA256 = sum
 	return nil
 }
 
-func (s Setup) Open() (*os.File, error) {
-	file, _, err := s.openVerified(true)
-	return file, err
+func (s Setup) CopyVerified(dst io.Writer) error {
+	sum, err := s.copyAndHash(dst)
+	if err != nil {
+		return err
+	}
+	if sum != s.SHA256 {
+		return fmt.Errorf("%q changed after preview", s.Entry)
+	}
+	return nil
 }
 
-func (s Setup) openVerified(verifyHash bool) (*os.File, string, error) {
+func (s Setup) copyAndHash(dst io.Writer) (_ string, err error) {
 	root, rel, err := openSource(s.Root, s.Entry, s.Path)
 	if err != nil {
-		return nil, "", err
+		return "", err
 	}
-	defer func() { _ = root.Close() }()
+	defer func() { err = errors.Join(err, root.Close()) }()
 	file, err := fileio.OpenRegular(root, rel)
 	if err != nil {
-		return nil, "", err
+		return "", err
 	}
+	defer func() { err = errors.Join(err, file.Close()) }()
 	info, err := file.Stat()
-	if err == nil {
-		err = s.checkProtected(info)
-	}
-	if err == nil && !unchanged(s.info, info) {
-		err = fmt.Errorf("%q changed after preview", s.Entry)
-	}
 	if err != nil {
-		return nil, "", errors.Join(err, file.Close())
+		return "", err
+	}
+	if err := s.checkProtected(info); err != nil {
+		return "", err
+	}
+	if !unchanged(s.info, info) {
+		return "", fmt.Errorf("%q changed after preview", s.Entry)
 	}
 	h := sha256.New()
-	if _, err := io.Copy(h, file); err != nil {
-		return nil, "", errors.Join(err, file.Close())
+	if _, err := io.Copy(io.MultiWriter(dst, h), file); err != nil {
+		return "", err
 	}
-	sum := hex.EncodeToString(h.Sum(nil))
-	if verifyHash && sum != s.SHA256 {
-		return nil, "", errors.Join(fmt.Errorf("%q changed after preview", s.Entry), file.Close())
-	}
-	if verifyHash {
-		if _, err := file.Seek(0, io.SeekStart); err != nil {
-			return nil, "", errors.Join(err, file.Close())
-		}
-	}
-	return file, sum, nil
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func unchanged(before, now os.FileInfo) bool {

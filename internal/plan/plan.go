@@ -620,7 +620,10 @@ func Read(path string, getenv func(string) string) (*Plan, error) {
 		p.Cases = append(p.Cases, cases...)
 	}
 
-	privateFiles := privateInfos(p.PrivateFiles)
+	privateFiles, err := privateInfos(p.PrivateFiles)
+	if err != nil {
+		return fail("can't inspect policy.privateFiles: %v", err)
+	}
 	privateFileErr := func(caseRef, kind, entry, private string) error {
 		return &Error{Code: "case_needs_private_file", Field: "privateFiles",
 			Message: fmt.Sprintf("plan %s: case %s needs %s %q, which holds or sits in %s, a file the plan marks private. A trial is never given a private file", path, caseRef, kind, entry, private)}

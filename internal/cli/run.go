@@ -120,10 +120,11 @@ type previewCase struct {
 }
 
 type previewInput struct {
-	Entry       string `json:"entry"`
-	Source      string `json:"source"`
-	Destination string `json:"destination"`
-	SHA256      string `json:"sha256"`
+	Entry           string `json:"entry"`
+	Source          string `json:"source"`
+	Destination     string `json:"destination"`
+	SHA256          string `json:"sha256"`
+	OwnerExecutable *bool  `json:"ownerExecutable,omitempty"`
 }
 
 const setupWarning = "runs as you, outside any sandbox, in the workspace before the harness starts"
@@ -455,7 +456,7 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 			preview.Blockers = append(preview.Blockers, previewBlocker{Case: cs.Ref(), Field: b.Field, Reason: b.Reason})
 		}
 		for _, in := range cs.Inputs {
-			previewed.Inputs = append(previewed.Inputs, previewInput{Entry: in.Entry, Source: in.From, Destination: in.To, SHA256: in.SHA256})
+			previewed.Inputs = append(previewed.Inputs, previewInput{Entry: in.Entry, Source: in.From, Destination: in.To, SHA256: in.SHA256, OwnerExecutable: in.OwnerExecutable})
 		}
 		if cs.Setup != nil {
 			previewed.Setup = &previewSetup{Script: cs.Setup.Entry, Path: cs.Setup.Path, SHA256: cs.Setup.SHA256, Runs: setupWarning, Seconds: int(plan.SetupLimit.Seconds())}
@@ -927,6 +928,9 @@ func formatPreview(p previewData) string {
 			fmt.Fprintf(&b, "  input %s: copied to %s in the workspace\n", terminalText(in.Entry), terminalText(in.Destination))
 			if in.SHA256 != "" {
 				fmt.Fprintf(&b, "    sha256: %s\n", in.SHA256)
+			}
+			if in.OwnerExecutable != nil {
+				fmt.Fprintf(&b, "    owner executable: %t\n", *in.OwnerExecutable)
 			}
 		}
 		if cs.Setup != nil {

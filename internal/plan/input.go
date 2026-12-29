@@ -20,12 +20,13 @@ import (
 )
 
 type Input struct {
-	Entry  string `json:"entry"`
-	Root   string `json:"root"`
-	From   string `json:"from"`
-	To     string `json:"to"`
-	Dir    bool   `json:"dir"`
-	SHA256 string `json:"sha256"`
+	Entry           string `json:"entry"`
+	Root            string `json:"root"`
+	From            string `json:"from"`
+	To              string `json:"to"`
+	Dir             bool   `json:"dir"`
+	SHA256          string `json:"sha256"`
+	OwnerExecutable *bool  `json:"ownerExecutable,omitempty"`
 
 	previewed map[string]os.FileInfo
 	protected []os.FileInfo
@@ -86,6 +87,9 @@ func readInput(dir, entry string) (Input, error) {
 	in := Input{Entry: entry, Root: dir, From: real, To: entry, Dir: info.IsDir(), previewed: map[string]os.FileInfo{".": info}}
 	if !in.Dir && !info.Mode().IsRegular() {
 		return Input{}, fmt.Errorf("%q is neither a file nor a folder", entry)
+	}
+	if !in.Dir {
+		in.OwnerExecutable = new(info.Mode().Perm()&0o100 != 0)
 	}
 	if in.Dir {
 		err := filepath.WalkDir(real, func(p string, d os.DirEntry, err error) error {
@@ -323,20 +327,27 @@ type privateFile struct {
 	info os.FileInfo
 }
 
-func privateInfos(private []string) [][]privateFile {
+func privateInfos(private []string) ([][]privateFile, error) {
 	files := make([][]privateFile, len(private))
 	for i, p := range private {
-		_ = filepath.WalkDir(p, func(name string, _ fs.DirEntry, err error) error {
+		err := filepath.WalkDir(p, func(name string, _ fs.DirEntry, err error) error {
 			if err != nil {
-				return nil
+				return err
 			}
-			if info, err := os.Stat(name); err == nil && !info.IsDir() {
+			info, err := os.Stat(name)
+			if err != nil {
+				return err
+			}
+			if !info.IsDir() {
 				files[i] = append(files[i], privateFile{path: name, info: info})
 			}
 			return nil
 		})
+		if err != nil {
+			return nil, err
+		}
 	}
-	return files
+	return files, nil
 }
 
 func (in Input) touches(private []string, files [][]privateFile) string {
