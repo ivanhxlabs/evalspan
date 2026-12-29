@@ -360,7 +360,7 @@ func (r checkRunner) check(ctx context.Context, spec ScenarioSpec, attempt int) 
 func (r checkRunner) runTranslate(parent context.Context, w *scenarioWorld, spec ScenarioSpec, attempt int) (_ ScenarioResult, err error) {
 	var extrasDir string
 	var extrasRoot *os.Root
-	if r.spec.Prelaunch != nil {
+	if r.spec.ReadExtras != nil {
 		extrasDir, err = os.MkdirTemp(r.scratch, "extras-")
 		if err != nil {
 			return ScenarioResult{}, err

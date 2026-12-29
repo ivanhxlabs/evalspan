@@ -1346,19 +1346,19 @@ esac
 		t.Fatalf("stale built-in with older optional tool scenario should load as stale: status=%q reason=%q cmd=%q", status, reason, cmd)
 	}
 
-	if err := os.WriteFile(checksPath, []byte(buildSaved("0.1.3", "", false)), 0o600); err != nil {
+	if err := os.WriteFile(checksPath, []byte(buildSaved("0.1.4", "", false)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if status, _, _, _ := previewCompatOf(t, s, planPath); status != "passed" {
 		t.Fatalf("valid current record: %s", status)
 	}
-	if err := os.WriteFile(checksPath, []byte(buildSaved("0.1.3", "", true)), 0o600); err != nil {
+	if err := os.WriteFile(checksPath, []byte(buildSaved("0.1.4", "", true)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	bad, result := s.runJSON("preview", planPath)
 	expectError(t, bad, result, 6, "compat_checks_unreadable")
 
-	if err := os.WriteFile(checksPath, []byte(buildSaved("0.1.3", "tool-bash-allowed", false)), 0o600); err != nil {
+	if err := os.WriteFile(checksPath, []byte(buildSaved("0.1.4", "tool-bash-allowed", false)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	env, res := s.runJSON("preview", planPath)

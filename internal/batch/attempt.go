@@ -641,6 +641,10 @@ func (o *Owner) runBuiltInSubprocess(ctx context.Context, attempt *home.Folder, 
 		effort := l.Target.Effort
 		wire.Effort = &effort
 	}
+	if l.Case.MaxTurns != nil && prep.Spec.EnforcesTurnLimit {
+		mt := *l.Case.MaxTurns
+		wire.BuiltIn.MaxTurns = &mt
+	}
 	if len(prep.Denied) > 0 {
 		denied := slices.Clone(prep.Denied)
 		wire.Denied = &denied
@@ -687,7 +691,7 @@ func (o *Owner) runBuiltInSubprocess(ctx context.Context, attempt *home.Folder, 
 		}
 	}
 	if prep.ExtrasRoot != nil {
-		invalid, saveErr := copyExtras(prep.ExtrasDir, prep.ExtrasRoot, attempt)
+		invalid, saveErr := copyExtras(prep, attempt)
 		if invalid != nil {
 			problems = append(problems, fmt.Sprintf("adapter %q saved invalid extra evidence: %v", l.Target.Adapter, invalid))
 		}
@@ -732,7 +736,8 @@ type extraEvidenceError struct{ err error }
 
 func (e *extraEvidenceError) Error() string { return e.err.Error() }
 
-func copyExtras(extrasDir string, extrasRoot *os.Root, attempt *home.Folder) (invalid, saveErr error) {
+func copyExtras(prep *PreparedBuiltIn, attempt *home.Folder) (invalid, saveErr error) {
+	extrasDir, extrasRoot := prep.ExtrasDir, prep.ExtrasRoot
 	if err := fileio.VerifyDirectory(extrasDir, extrasRoot); err != nil {
 		return err, nil
 	}
@@ -742,7 +747,9 @@ func copyExtras(extrasDir string, extrasRoot *os.Root, attempt *home.Folder) (in
 	}
 	for _, entry := range entries {
 		name := entry.Name()
-		if !codexcli.ValidTelemetryName(name) {
+		valid := prep.Spec.Name == codexcli.Name && codexcli.ValidTelemetryName(name) ||
+			prep.Spec.Name == claudecode.Name && name == claudecode.ExitFile
+		if !valid {
 			if invalid == nil {
 				invalid = fmt.Errorf("unexpected extra file %q", name)
 			}

@@ -511,16 +511,19 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 				}
 			}
 			if cs.MaxTurns != nil && t.TurnLimit == "" {
-				reason := fmt.Sprintf(`case field "max_turns" isn't enforced by built-in adapter %q yet`, t.Adapter)
-				if !isBuiltInTarget {
-					reason = fmt.Sprintf(`case field "max_turns" isn't sent to external adapter %q in contract 1; set "turnLimit": "use-time-limit" on the target to accept the time limit instead`, t.Adapter)
+				spec, builtIn := builtin.Lookup(t.Adapter)
+				if !builtIn || !spec.EnforcesTurnLimit {
+					reason := fmt.Sprintf(`case field "max_turns" isn't enforced by built-in adapter %q yet`, t.Adapter)
+					if !isBuiltInTarget {
+						reason = fmt.Sprintf(`case field "max_turns" isn't sent to external adapter %q in contract 1; set "turnLimit": "use-time-limit" on the target to accept the time limit instead`, t.Adapter)
+					}
+					preview.Blockers = append(preview.Blockers, previewBlocker{
+						Case:   cs.Case,
+						Target: t.Name,
+						Field:  "max_turns",
+						Reason: reason,
+					})
 				}
-				preview.Blockers = append(preview.Blockers, previewBlocker{
-					Case:   cs.Case,
-					Target: t.Name,
-					Field:  "max_turns",
-					Reason: reason,
-				})
 			}
 			preview.Pairings = append(preview.Pairings, pair)
 		}
@@ -533,6 +536,9 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 
 func checkBuiltInTarget(t plan.Target, spec harness.Spec) *Error {
 	if t.TurnLimit != "" {
+		if spec.EnforcesTurnLimit {
+			return invalid("plan_invalid", `target %q: "turnLimit" isn't allowed on %s because it enforces turn limits directly`, t.Name, spec.Label)
+		}
 		return invalid("plan_invalid", `target %q: "turnLimit" isn't supported by built-in adapter %q yet`, t.Name, t.Adapter)
 	}
 	if e := checkShortName(t, spec.ShortModelNames); e != nil {
@@ -737,8 +743,12 @@ func runCommand(c commandContext) int {
 
 func prepareBuiltIn(h *harness.Harness, t plan.Target, confirmed harness.SignIn, deniedPaths []string) batch.BuiltIn {
 	return func(ctx context.Context, cs plan.Case, folders *trial.Folders, skills []trial.StagedSkill) (*batch.PreparedBuiltIn, error) {
-		session, err := h.Prepare(ctx, harness.Request{Prompt: cs.Prompt, Model: t.Model, Effort: t.Effort, Env: cs.Env,
-			Folders: folders, Denied: deniedPaths, Skills: skills})
+		req := harness.Request{Prompt: cs.Prompt, Model: t.Model, Effort: t.Effort, Env: cs.Env,
+			Folders: folders, Denied: deniedPaths, Skills: skills}
+		if h.EnforcesTurnLimit {
+			req.MaxTurns = cs.MaxTurns
+		}
+		session, err := h.Prepare(ctx, req)
 		if err != nil {
 			if p, ok := errors.AsType[*harness.Problem](err); ok {
 				if p.Code == harness.LiveGroupErrorCode {
@@ -761,7 +771,7 @@ func prepareBuiltIn(h *harness.Harness, t plan.Target, confirmed harness.SignIn,
 		}
 		var extrasDir string
 		var extrasRoot *os.Root
-		if h.Prelaunch != nil {
+		if h.ReadExtras != nil {
 			extrasDir, extrasRoot, err = folders.MakeExtras()
 			if err != nil {
 				return nil, errors.Join(fmt.Errorf("the trial home couldn't be prepared: create extras directory: %w", err), session.Close())

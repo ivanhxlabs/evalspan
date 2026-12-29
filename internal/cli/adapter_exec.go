@@ -353,6 +353,7 @@ func runAdapter(ctx context.Context, spec harness.Spec, env Env, wire harness.Ru
 	var extraTools []string
 	var refuseTools []string
 	var agentsFile string
+	var maxTurns *int
 	if wire.BuiltIn != nil {
 		realHome = wire.BuiltIn.RealHome
 		privateTmp = wire.BuiltIn.PrivateTemp
@@ -361,6 +362,10 @@ func runAdapter(ctx context.Context, spec harness.Spec, env Env, wire harness.Ru
 		extraTools = slices.Clone(wire.BuiltIn.ExtraTools)
 		refuseTools = slices.Clone(wire.BuiltIn.RefuseTools)
 		agentsFile = wire.BuiltIn.AgentsFile
+		if wire.BuiltIn.MaxTurns != nil {
+			mt := *wire.BuiltIn.MaxTurns
+			maxTurns = &mt
+		}
 		if wire.BuiltIn.InheritOutput || wire.BuiltIn.ObserveLaunch {
 			flags, err := unix.FcntlInt(3, unix.F_GETFD, 0)
 			if err != nil {
@@ -492,6 +497,7 @@ func runAdapter(ctx context.Context, spec harness.Spec, env Env, wire harness.Ru
 		Prompt:        *wire.Prompt,
 		Model:         *wire.Model,
 		Effort:        effort,
+		MaxTurns:      maxTurns,
 		Env:           wire.Env,
 		Home:          *wire.Home,
 		Workspace:     *wire.Workspace,

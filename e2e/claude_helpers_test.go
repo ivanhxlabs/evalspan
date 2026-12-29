@@ -309,6 +309,12 @@ func (w *claudeWorld) spyOnClaude() string {
   echo "--- launch"
   echo "args: $*"
   echo "cwd: $(pwd -P)"
+  if [ "$1" = -p ] && [ -z "${ANTHROPIC_BASE_URL:-}" ] && [ -d '` + spyLog + `.prompts' ]; then
+    input=$(mktemp '` + spyLog + `.prompts/input.XXXXXX') || exit 1
+    cat > "$input" || exit 1
+    echo "input: $input"
+    exec < "$input"
+  fi
   echo "parent: $(ps -o comm= -p $PPID 2>/dev/null)"
   for l in "$HOME/.claude" "$HOME/Library/Keychains"; do
     if [ -L "$l" ]; then echo "link: ${l#$HOME/} -> $(readlink "$l")"; fi
@@ -337,6 +343,7 @@ exec '` + claudeBin + `' "$@"
 
 type launchSeen struct {
 	args  string
+	input string
 	cwd   string
 	links map[string]string
 	env   map[string]string
@@ -366,6 +373,8 @@ func readSpyLaunches(t *testing.T, path string) []launchSeen {
 			switch {
 			case strings.HasPrefix(line, "args: "):
 				l.args = strings.TrimPrefix(line, "args: ")
+			case strings.HasPrefix(line, "input: "):
+				l.input = readTrimmed(t, strings.TrimPrefix(line, "input: "))
 			case strings.HasPrefix(line, "cwd: "):
 				l.cwd = strings.TrimPrefix(line, "cwd: ")
 			case strings.HasPrefix(line, "link: "):

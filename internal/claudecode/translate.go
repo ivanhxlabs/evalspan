@@ -8,12 +8,14 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"unicode"
 
 	"github.com/ivanhxlabs/evalspan/internal/events"
+	"github.com/ivanhxlabs/evalspan/internal/fileio"
 	"github.com/ivanhxlabs/evalspan/internal/harness"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 	"github.com/ivanhxlabs/evalspan/internal/trial"
@@ -22,6 +24,8 @@ import (
 
 type translator struct {
 	out            io.Writer
+	save           func(string, io.Reader) error
+	exitCode       int
 	harnessVersion string
 	prompt         string
 	promptOmitted  bool
@@ -30,16 +34,17 @@ type translator struct {
 	stagedSkills   []trial.StagedSkill
 	err            error
 
-	init           map[string]json.RawMessage
-	model          string
-	modelConflict  error
-	answerConflict error
-	answer         *string
-	pendingMessage *pendingMessage
-	streamErr      error
-	result         *streamResult
-	requests       map[string]*observedRequest
-	blindSpots     map[string]bool
+	init             map[string]json.RawMessage
+	model            string
+	modelConflict    error
+	answerConflict   error
+	answer           *string
+	pendingMessage   *pendingMessage
+	streamErr        error
+	result           *streamResult
+	turnLimitReached bool
+	requests         map[string]*observedRequest
+	blindSpots       map[string]bool
 }
 
 const (
@@ -151,7 +156,10 @@ func (p *pendingMessage) matches(result string) bool {
 	return s == ""
 }
 
+const resultErrorMaxTurns = "error_max_turns"
+
 type streamResult struct {
+	Subtype             string                `json:"subtype"`
 	IsError             *bool                 `json:"is_error"`
 	Result              *string               `json:"result"`
 	TotalCost           *float64              `json:"total_cost_usd"`
@@ -165,6 +173,10 @@ type streamResult struct {
 		CacheCreationTokens *int64 `json:"cache_creation_input_tokens"`
 		CacheReadTokens     *int64 `json:"cache_read_input_tokens"`
 	} `json:"usage"`
+}
+
+func (r streamResult) hasFinalAnswer() bool {
+	return !*r.IsError && r.Subtype != resultErrorMaxTurns && r.Result != nil
 }
 
 type modelUsage struct {
@@ -193,6 +205,7 @@ func newTranslator(harnessVersion string, req harness.Request, out io.Writer) ha
 	}
 	t := &translator{
 		out:            out,
+		save:           req.Save,
 		harnessVersion: harnessVersion,
 		prompt:         req.Prompt,
 		promptOmitted:  req.PromptOmitted,
@@ -266,6 +279,7 @@ type parsedRequest struct {
 type parsedResult struct {
 	toolUseID, kind string
 	failed          bool
+	content         json.RawMessage
 }
 
 type assistantItem struct {
@@ -353,8 +367,8 @@ func decodeField(raw json.RawMessage, path string, dst any) error {
 	return nil
 }
 
-func decodeStreamResult(record map[string]json.RawMessage) (streamResult, error) {
-	var r streamResult
+func decodeStreamResult(record map[string]json.RawMessage, subtype string) (streamResult, error) {
+	r := streamResult{Subtype: subtype}
 	if err := decodeField(record["is_error"], "is_error", &r.IsError); err != nil {
 		return r, err
 	}
@@ -578,7 +592,7 @@ func parseUserToolResults(raw json.RawMessage) ([]parsedResult, error) {
 		if err != nil {
 			return nil, err
 		}
-		results = append(results, parsedResult{toolUseID: id, kind: blockType, failed: failed})
+		results = append(results, parsedResult{toolUseID: id, kind: blockType, failed: failed, content: obj["content"]})
 	}
 	return results, nil
 }
@@ -778,14 +792,18 @@ func (t *translator) Line(raw []byte) {
 		t.streamErr = fmt.Errorf("invalid Claude Code stream record: %w", err)
 		return
 	}
-	var recordType, subtype string
+	subtype, err := decodeOptionalString(record, "subtype", "a Claude Code stream record")
+	if err != nil {
+		t.streamErr = err
+		return
+	}
+	var recordType string
 	var parent *string
 	for _, field := range []struct {
 		key string
 		dst any
 	}{
 		{"type", &recordType},
-		{"subtype", &subtype},
 		{"parent_tool_use_id", &parent},
 	} {
 		if err := decodeField(record[field.key], field.key, field.dst); err != nil {
@@ -919,7 +937,7 @@ func (t *translator) Line(raw []byte) {
 		}
 	case "result":
 		t.result = nil
-		r, err := decodeStreamResult(record)
+		r, err := decodeStreamResult(record, subtype)
 		if err != nil {
 			t.streamErr = fmt.Errorf("invalid Claude Code result.%w", err)
 			return
@@ -933,7 +951,12 @@ func (t *translator) Line(raw []byte) {
 		if r.StartedInBackground > 0 {
 			t.addBlindSpot("background-agents")
 		}
-		if !*r.IsError && r.Result != nil {
+		if t.turnLimitReached && subtype != resultErrorMaxTurns {
+			t.streamErr = errors.New("conflicting Claude Code result after reaching the turn limit")
+			return
+		}
+		t.turnLimitReached = subtype == resultErrorMaxTurns
+		if r.hasFinalAnswer() {
 			if escapedTextBytes(*r.Result) > maxMessageText+1 {
 				t.streamErr = errMessageTooLarge
 				return
@@ -1035,7 +1058,67 @@ func detectPromptInvokedSkills(prompt string, rawInitSkills json.RawMessage, sta
 	return []string{}, true
 }
 
+const ExitFile = "claude-exit.json"
+
+type processExit struct {
+	Code int `json:"exitCode"`
+}
+
+func readExit(paths []string) (func(harness.Stream) error, error) {
+	if len(paths) != 1 || filepath.Base(paths[0]) != ExitFile {
+		return nil, fmt.Errorf("expected one Claude Code extra named %s", ExitFile)
+	}
+	f, err := fileio.OpenRegularPath(paths[0])
+	if err != nil {
+		return nil, err
+	}
+	data, err := io.ReadAll(io.LimitReader(f, 1025))
+	if err := errors.Join(err, f.Close()); err != nil {
+		return nil, err
+	}
+	if len(data) > 1024 {
+		return nil, fmt.Errorf("%s exceeds 1024 bytes", ExitFile)
+	}
+	var exit processExit
+	if err := strictjson.DecodeRecord(data, &exit); err != nil {
+		return nil, fmt.Errorf("invalid %s: %w", ExitFile, err)
+	}
+	if exit.Code < -1 || exit.Code > 255 {
+		return nil, fmt.Errorf("invalid Claude Code exitCode %d", exit.Code)
+	}
+	return func(stream harness.Stream) error {
+		tr, ok := stream.(*translator)
+		if !ok {
+			return errors.New("unexpected Claude Code stream")
+		}
+		tr.exitCode = exit.Code
+		return nil
+	}, nil
+}
+
 func (t *translator) Finish(ctxErr, scanErr, waitErr error) error {
+	if waitErr != nil {
+		t.exitCode = -1
+		if exit, ok := errors.AsType[*exec.ExitError](waitErr); ok {
+			t.exitCode = exit.ExitCode()
+		}
+	}
+	if t.save != nil {
+		data, err := json.Marshal(processExit{Code: t.exitCode})
+		if err != nil {
+			return err
+		}
+		if err := t.save(ExitFile, bytes.NewReader(data)); err != nil {
+			return fmt.Errorf("save Claude Code process exit: %w", err)
+		}
+	}
+	if waitErr == nil && t.exitCode != 0 {
+		if t.exitCode == -1 {
+			waitErr = errors.New("abnormal process termination")
+		} else {
+			waitErr = fmt.Errorf("exit status %d", t.exitCode)
+		}
+	}
 	t.finish(ctxErr, scanErr, waitErr)
 	return t.err
 }
@@ -1050,7 +1133,7 @@ func (t *translator) finish(ctxErr, scanErr, waitErr error) {
 			t.err = errors.Join(t.err, err)
 			return
 		}
-		if ctxErr == nil && conflict == nil && !*r.IsError && r.Result != nil {
+		if ctxErr == nil && conflict == nil && r.hasFinalAnswer() {
 			t.pendingMessage = nil
 			t.emitMessage(*r.Result, true)
 		} else {
@@ -1095,6 +1178,10 @@ func (t *translator) finish(ctxErr, scanErr, waitErr error) {
 			reason = fmt.Sprintf("Claude Code ended without a result: %v", waitErr)
 		}
 		end["status"], end["reason"], end["captured"] = "failed", reason, false
+	case t.result.Subtype == resultErrorMaxTurns && (t.exitCode == 0 || t.exitCode == 1):
+		end["status"], end["reason"], end["captured"] = "stopped", "the attempt reached its turn limit", true
+	case t.result.Subtype == resultErrorMaxTurns:
+		end["status"], end["reason"], end["captured"] = "failed", fmt.Sprintf("Claude Code exited with an error after reaching its turn limit: %v", waitErr), true
 	case *t.result.IsError:
 		reason := "Claude Code reported an error"
 		if t.result.Result != nil {
@@ -1110,4 +1197,12 @@ func (t *translator) finish(ctxErr, scanErr, waitErr error) {
 		}
 	}
 	t.emit(end)
+}
+
+func maxTurnsExitOK(waitErr error) bool {
+	if waitErr == nil {
+		return true
+	}
+	var exitErr *exec.ExitError
+	return errors.As(waitErr, &exitErr) && exitErr.ExitCode() == 1
 }

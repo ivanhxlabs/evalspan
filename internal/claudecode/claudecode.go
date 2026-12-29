@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/ivanhxlabs/evalspan/internal/harness"
@@ -12,18 +13,19 @@ import (
 )
 
 const Name = "claude-code"
-const AdapterVersion = "0.1.3"
+const AdapterVersion = "0.1.4"
 
 var Spec = harness.Spec{
 	Name: Name, AdapterVersion: AdapterVersion, Label: "Claude Code", Binary: "claude",
-	Capabilities:     []string{"answer", "trace", "requests", "results", "delegation"},
-	UnavailableTools: []string{"MultiEdit"},
-	Efforts:          []string{"low", "medium", "high", "xhigh", "max"},
-	ShortModelNames:  []string{"default", "best", "fable", "opus", "sonnet", "haiku", "sonnet[1m]", "opus[1m]", "opusplan", "opusplan[1m]"},
-	Links:            signInLinks(), Inherit: []string{"CLAUDE_CODE_OAUTH_TOKEN"}, PrivateTempVar: "CLAUDE_CODE_TMPDIR",
+	Capabilities:      []string{"answer", "trace", "requests", "results", "delegation"},
+	UnavailableTools:  []string{"MultiEdit"},
+	Efforts:           []string{"low", "medium", "high", "xhigh", "max"},
+	EnforcesTurnLimit: true,
+	ShortModelNames:   []string{"default", "best", "fable", "opus", "sonnet", "haiku", "sonnet[1m]", "opus[1m]", "opusplan", "opusplan[1m]"},
+	Links:             signInLinks(), Inherit: []string{"CLAUDE_CODE_OAUTH_TOKEN"}, PrivateTempVar: "CLAUDE_CODE_TMPDIR",
 	Environment: []string{"CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "DISABLE_AUTOUPDATER=1"},
 	StatusArgs:  func(string) []string { return []string{"auth", "status", "--json"} }, ParseStatus: parseStatus,
-	Args: args, NewStream: newTranslator, LaunchCheck: launchCheck, AlsoDenied: sharedTemps,
+	Args: args, NewStream: newTranslator, ReadExtras: readExit, LaunchCheck: launchCheck, AlsoDenied: sharedTemps,
 	Shell:      &harness.Shell{Grant: "Bash, Read, Grep, Glob, Edit and Write in Claude Code's sandbox", Warning: "Claude Code's sandbox covers shell commands only; its file tools are limited by permission rules instead. Both stop accidents, not attacks."},
 	SkillGrant: "Bash, Read, Grep, Glob, Edit, Write and Skill in Claude Code's sandbox",
 	Warning:    "Claude Code tells the model which paths it can't read; whether that changes its behavior wasn't measured.",
@@ -104,6 +106,9 @@ func args(req harness.Request) ([]string, string) {
 	}
 	if req.Effort != "" {
 		args = append(args, "--effort", req.Effort)
+	}
+	if req.MaxTurns != nil && *req.MaxTurns > 0 {
+		args = append(args, "--max-turns", strconv.Itoa(*req.MaxTurns))
 	}
 	return args, req.Prompt
 }

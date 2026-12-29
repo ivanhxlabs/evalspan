@@ -28,6 +28,7 @@ type Spec struct {
 	Name, AdapterVersion, Label, Binary string
 	Capabilities, UnavailableTools      []string
 	Efforts, ShortModelNames            []string
+	EnforcesTurnLimit                   bool
 	Links, Inherit, Environment         []string
 	PrivateTempVar                      string
 	Warning                             string
@@ -57,7 +58,7 @@ type Spec struct {
 type CheckRun struct {
 	Request Request
 	Zsh     string
-	Launch  func(ctx context.Context, exports map[string]string, args []string, stdin string) error
+	Launch  func(ctx context.Context, exports map[string]string, args []string, stdin string) ([]byte, error)
 }
 
 type Shell struct {
@@ -83,6 +84,7 @@ type Request struct {
 	PromptOmitted       bool
 	Model               string
 	Effort              string
+	MaxTurns            *int
 	Env                 map[string]string
 	Folders             *trial.Folders
 	Home                string
@@ -450,8 +452,7 @@ func (p *Prepared) tmpdir() string {
 type captureStream int
 
 const (
-	captureNone captureStream = iota
-	captureStdout
+	captureStdout captureStream = iota
 	captureStderr
 )
 
@@ -510,8 +511,12 @@ func (p *Prepared) capture(parent context.Context, stream captureStream, args ..
 	ctx, cancel := context.WithTimeout(parent, statusTimeout)
 	defer cancel()
 	cmd := p.launch(ctx, stream, args...)
-	drainTimeout := cmd.WaitDelay
 	name := p.h.Binary + " " + strings.Join(args, " ")
+	return captureCommand(parent, ctx, cancel, cmd, name, false)
+}
+
+func captureCommand(parent, ctx context.Context, cancel context.CancelFunc, cmd *exec.Cmd, name string, launchCheck bool) ([]byte, error) {
+	drainTimeout := cmd.WaitDelay
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		return nil, err
@@ -528,7 +533,7 @@ func (p *Prepared) capture(parent context.Context, stream captureStream, args ..
 		copied <- err
 	}()
 	waitErr := cmd.Wait()
-	_, remaining, groupErr := KillGroup(cmd.Process.Pid)
+	live, remaining, groupErr := KillGroup(cmd.Process.Pid)
 	if groupErr != nil {
 		groupErr = fmt.Errorf("terminate %s process group: %w", name, groupErr)
 	}
@@ -546,6 +551,18 @@ func (p *Prepared) capture(parent context.Context, stream captureStream, args ..
 	}
 	if parent.Err() != nil {
 		return nil, parent.Err()
+	}
+	if launchCheck {
+		if live {
+			return nil, errors.New("the launch check left processes running")
+		}
+		if out.Truncated {
+			return nil, errors.New("the launch check output exceeded its capture limit")
+		}
+		if err := errors.Join(closeErr, groupErr, copyErr); err != nil {
+			return nil, err
+		}
+		return out.Bytes(), waitErr
 	}
 	if out.Truncated {
 		return nil, &Problem{Code: "harness_signed_out", Message: fmt.Sprintf("%s printed more than %d bytes", name, maxCommandOutput)}
@@ -606,24 +623,12 @@ func (p *Prepared) LaunchCheck(ctx context.Context) error {
 	return err
 }
 
-func (p *Prepared) runCheck(ctx context.Context, exports map[string]string, args []string, stdin string) error {
-	cmd := p.launchWith(ctx, exports, true, captureNone, args...)
+func (p *Prepared) runCheck(parent context.Context, exports map[string]string, args []string, stdin string) ([]byte, error) {
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	cmd := p.launchWith(ctx, exports, true, captureStdout, args...)
 	cmd.Stdin = strings.NewReader(stdin)
-	cmd.Stdout = io.Discard
-	cmd.Stderr = io.Discard
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	waitErr := cmd.Wait()
-	live := LiveMembers(cmd.Process.Pid)
-	var killErr error
-	if err := cmd.Cancel(); err != nil && !errors.Is(err, unix.ESRCH) {
-		killErr = err
-	}
-	if live {
-		return errors.Join(&Problem{Code: "launch_check_failed", Message: "the launch check left processes running, so " + p.h.Label + " wasn't started"}, killErr)
-	}
-	return errors.Join(waitErr, killErr)
+	return captureCommand(parent, ctx, cancel, cmd, p.h.Label+" launch check", true)
 }
 
 func (p *Prepared) Close() error {

@@ -45,5 +45,5 @@ Preconditions:
 ## Gotchas
 
 - `plugin-evals` defaults `runs` to `3` (unlike native cases which default to `1`), so a default run needs 3 replayed attempts unless the case sets `runs: 1` or the plan sets `"trials": 1`.
-- Built-in targets (`claude-code`, `pi`, `codex-cli`) also add a `max_turns` blocker in `preview`/`run` until turn-limit enforcement lands; use `scripted-adapter` for `#132` runs.
+- `claude-code` enforces `max_turns` directly via `--max-turns` and rejects `"turnLimit": "use-time-limit"` with exit 2 `plan_invalid`; built-in targets without turn limits (`pi`, `codex-cli`) still add a `max_turns` blocker in `preview`/`run` until `turnLimit: "use-time-limit"` lands for them.
 - Pass `--json 1` assertions on `error.code` and exit code, and check plain-text `preview` and `show` at least once for pinned models, limits, `weight`/`arm` and blockers.

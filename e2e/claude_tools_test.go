@@ -363,8 +363,8 @@ func TestClaudeCodeToolEventsAndRefusals(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := []string{"answer", "trace", "requests", "results", "delegation"}
-		if desc.Adapter.Version != "0.1.3" || !reflect.DeepEqual(desc.Capabilities, want) {
-			t.Fatalf("describe version=%q capabilities=%v, want 0.1.3 %v", desc.Adapter.Version, desc.Capabilities, want)
+		if desc.Adapter.Version != "0.1.4" || !reflect.DeepEqual(desc.Capabilities, want) {
+			t.Fatalf("describe version=%q capabilities=%v, want 0.1.4 %v", desc.Adapter.Version, desc.Capabilities, want)
 		}
 	})
 }
