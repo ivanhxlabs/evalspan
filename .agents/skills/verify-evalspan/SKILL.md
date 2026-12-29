@@ -20,7 +20,7 @@ Everything goes through [`scripts/verify.sh`](scripts/verify.sh) (executable, ru
 # RUN=/private/tmp/evalspan-verify/20261217-175733-93202
 ```
 
-Keep the `RUN=` path; every other command takes it. Launch builds both executables from the current checkout with `CGO_ENABLED=0 go build -trimpath ./cmd/...` (same as CI). If `go` doesn't run (for example a mise shim with no global version set), it falls back to `mise exec go@<version from go.mod>`. It creates:
+Keep the `RUN=` path; every other command takes it. Launch builds all three executables (`evalspan`, `scripted-adapter` and `fake-model`) from the current checkout with `CGO_ENABLED=0 go build -trimpath ./cmd/...` (same as CI). If `go` doesn't run (for example a mise shim with no global version set), it falls back to `mise exec go@<version from go.mod>`. It creates:
 
 | Path | What it is |
 | --- | --- |
@@ -40,7 +40,7 @@ Ready means `verify: ready` was printed and `doctor` passes. Rebuild (a new `lau
 .agents/skills/verify-evalspan/scripts/verify.sh doctor "$RUN"
 ```
 
-Read-only. It checks that both binaries exist, that they were built from the checkout as it is now (HEAD plus a hash of uncommitted Go changes; a `FAIL binaries match the checkout` means launch again), that the working folder isn't in a repository, that `EVALSPAN_HOME` points at the sandbox, that `evalspan --json 1 --help` returns `"ok":true` and that the scripted adapter replays its fixture. It also says whether registrations exist and how many evidence steps were recorded. Exit 0 means the run is worth driving. Run it first, and again whenever a result looks wrong.
+Read-only. It checks that all three binaries exist, that they were built from the checkout as it is now (HEAD plus a hash of uncommitted Go changes; a `FAIL binaries match the checkout` means launch again), that the working folder isn't in a repository, that `EVALSPAN_HOME` points at the sandbox, that `evalspan --json 1 --help` returns `"ok":true` and that the scripted adapter replays its fixture. It also says whether registrations exist and how many evidence steps were recorded. Exit 0 means the run is worth driving. Run it first, and again whenever a result looks wrong.
 
 ## Drive
 
@@ -119,3 +119,9 @@ Starts the fake model service in the background, writes a fake ChatGPT sign-in f
 ```
 
 It stops the fake model service and removes only `$RUN/sandbox`, `$RUN/bin` and `$RUN/harness-bin`, and refuses any directory outside `/tmp/evalspan-verify` or without the `run.env` that launch wrote. `$RUN/evidence`, `$RUN/fixtures` and `$RUN/run.env` stay as the proof. Only the fake model service outlives a command, and cleanup stops it. After cleanup, `doctor` reports the run as cleaned up and `run` refuses it. Delete old evidence by hand with `rm -rf /tmp/evalspan-verify/<id>` once nobody needs it. Run cleanup after a failed attempt too.
+
+To verify the harness script and proxy guard themselves after editing `scripts/verify.sh` or `scripts/guard.py`, run the self-test:
+
+```sh
+.agents/skills/verify-evalspan/scripts/verify_test.sh
+```

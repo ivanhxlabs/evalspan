@@ -43,7 +43,7 @@ Preconditions:
 
 ## Gotchas
 
-- The built-in adapters list missing usage fields in the order `inputTokens`, `outputTokens`, `cost`, `estimated`; older saved batches may hold another order, which is just as valid. Shared encoding is a source fact: check that `internal/usage/event.go` builds every built-in `usage` event and that no adapter under `internal/claudecode`, `internal/pi` or `internal/codexcli` builds its own `missing` list for one (`rg -n 'missing' internal/{claudecode,pi,codexcli}/translate.go` shows only settings).
+- The built-in adapters list missing usage fields in the order `inputTokens`, `outputTokens`, `cost`, `estimated`; older saved batches may hold another order, which is just as valid. Shared encoding is a source fact: check that `internal/usage/event.go` builds every built-in `usage` event and that no adapter under `internal/claudecode`, `internal/pi` or `internal/codexcli` builds its own `missing` list for a `usage` event (in `translate.go`, `missing` lists appear only for `settings` and `claude-code` tool requests).
 - Keep `missing` lists exact: a field both sent and listed as missing is itself a contract break.
 - Compare the `run` and `show` JSON data byte for byte; reading `result.json` alone doesn't show what the maintainer sees.
 - Reasons and the warning are wording: assert that a reason is present and nonblank, that the overflow, no-usage, no-usage-before-a-break and missing-cost reasons differ from one another, and whether the warning is there, not their exact text.

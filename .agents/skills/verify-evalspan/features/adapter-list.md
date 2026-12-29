@@ -21,7 +21,7 @@ Preconditions:
 
 - Baseline run, `doctor` passes.
 
-- **Empty.** `verify.sh run "$RUN" list-empty -- adapter list`. Exit 0, stdout lists `claude-code (built-in)`, `pi (built-in)` and `codex-cli (built-in)` and ends `No adapters are registered.`. All three JSON entries have `"builtIn":true` and an `error` with code `harness_not_found` on the empty sandbox PATH. For Pi installed on its own see [Pi](pi.md).
+- **Empty.** `verify.sh run "$RUN" list-empty -- adapter list` (plain text) and `verify.sh run "$RUN" list-empty-json -- --json 1 adapter list`. Both exit 0; plain stdout lists `claude-code (built-in)`, `pi (built-in)` and `codex-cli (built-in)` and ends `No adapters are registered.`. In JSON, all three entries have `"builtIn":true` and an `error` with code `harness_not_found` on the empty sandbox PATH. For Pi installed on its own see [Pi](pi.md).
 - **Built-in with Claude Code.** After `verify.sh claude "$RUN" --reply x` (see claude-code.md), `verify.sh run "$RUN" list-builtin -- --json 1 adapter list`: the `claude-code` entry has `describe.harness.name` `Claude Code`, its version, `describe.settings[0].name` `effort` and `opus` among `describe.shortModelNames`; `fake-model.log` gains no `model` line.
 - **Two adapters.** Copy the fixture to `$RUN/fixtures/broken.json` (`verify.sh exec "$RUN" copy -- /bin/cp "$F" "$RUN/fixtures/broken.json"`), register `working` with `$F` and `broken` with `broken.json`.
 - **Described.** `verify.sh run "$RUN" list -- --json 1 adapter list`. After the three built-ins, both registered entries have `describe` and no `error`, `broken` before `working`.

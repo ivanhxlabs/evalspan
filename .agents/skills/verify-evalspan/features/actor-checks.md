@@ -1,6 +1,6 @@
 # Name the agent a check is about
 
-A maintainer defines named agents in a plan (`defaults.agents` and `targets.<name>.agents`) with a `definition` file, an `allow` tool list and an optional `sha256` pin, then writes `actor` on checks (`"caller"` or a defined agent's name) so the caller's actions are never blamed on a delegated agent. EvalSpan records agent definition fingerprints at preview and re-checks them before launch, counts multiple copies of one agent together while reporting which copy made each request, keeps an agent that never ran from passing absence checks, isolates missing result or agent links to only the findings that depend on them, gates `tool: Agent` on `delegation` and `actor` on `agents`, supports `--agent` filtering on `preview` and `run`, and lifts a `plugin-evals` plugin block when a target lists an agent from that plugin.
+A maintainer defines named agents in a plan (`defaults.agents` and `targets.<name>.agents`) with a `definition` file, an `allow` tool list and an optional `sha256` pin, then writes `actor` on checks (`"caller"` or a defined agent's name) so the caller's actions are never blamed on a delegated agent. EvalSpan records agent definition fingerprints at preview and re-checks them before launch, counts multiple copies of one agent together while reporting which copy made each request, keeps an agent that never ran from passing absence checks, isolates missing result or agent links to only the findings that depend on them, gates `tool: Agent` on `delegation` and `actor` on `agents`, supports `--agent` filtering on `preview`, `run` and `show`, and lifts a `plugin-evals` plugin block when a target lists an agent from that plugin.
 
 ## Sub-features
 
@@ -11,7 +11,7 @@ A maintainer defines named agents in a plan (`defaults.agents` and `targets.<nam
 - `never-ran-agent` an agent with no verified copy in the trial cannot pass an absence check (`tool_used` with `min: 0` and an upper `max` bound, or `regex` `not_contains`/`count:0` on `last_message`), returning `inconclusive`, while an unbounded `min: 0` (no `max`) still passes, a required `min >= 1` check still fails with coverage, and the same trial passes once the agent runs.
 - `link-isolation` removing one `result` link (`missing: ["request"]`), one `request` agent link (`missing: ["agent"]`), or one `agent` creation link (`missing: ["createdBy"]`) turns only the findings that depend on that link `inconclusive` while leaving unrelated findings unchanged.
 - `delegation-and-agents-caps` `tool: "Agent"` (in `tool_used` and `tool_order`) requires the `delegation` capability, and `actor` requires the `agents` capability; without `actor`, a tool check covers the whole trial and `last_message` reads only the caller's final answer even without `agents`.
-- `agent-filter` repeatable `--agent NAME` filters `preview` and `run` (OR across repeated `--agent`, AND with `--case`/`--target`/`--skill`), rejects empty selections (`selection_empty`, exit 2) and is rejected on `show` (`invalid_flag`, exit 2).
+- `agent-filter` repeatable `--agent NAME` filters `preview`, `run` (matching plan agent name, frontmatter `name`, or `caller`; OR across repeated `--agent`, AND with `--case`/`--target`/`--skill`/`--tag`, exiting 2 `selection_empty` on empty selection) and `show` (see [history-and-show.md](./history-and-show.md)), and is rejected on other commands such as `adapter list` (`invalid_flag`, exit 2).
 - `plugin-agent-unblock` listing a plugin's actual agent definition file (matched by file identity) under `agents` lifts that `plugin-evals` case's `plugins` blocker and lists it under `includedAgents` in `preview`, while an unrelated copy outside the plugin stays blocked.
 
 ## How to get to it (user POV)
@@ -20,7 +20,7 @@ A maintainer defines named agents in a plan (`defaults.agents` and `targets.<nam
 - Add `"actor": "caller"` or `"actor": "<agent>"` on checks in a native suite JSON file.
 - `evalspan [--json 1] preview PLAN [--agent NAME]...`
 - `evalspan [--json 1] run PLAN [--agent NAME]...` (answered `y` at a terminal)
-- `evalspan [--json 1] show BATCH_ID`
+- `evalspan [--json 1] show BATCH_ID [--agent NAME]...`
 
 ## Driving it with verify.sh
 
@@ -72,13 +72,13 @@ Preconditions:
     - `no-del` claiming `["answer", "requests", "results", "agents"]` (no `delegation`): `tool_used` `tool: "Agent"` and `tool_order` `before: "Agent"` are `inconclusive` naming `delegation`, while `actor: "verifier"` checks still pass.
     - `no-agents` claiming `["answer", "requests", "results", "delegation"]` (no `agents`): `tool: "Agent"` checks pass, `actor: "verifier"` checks are `inconclusive` naming `agents`, while `tool_used` `Read` `min: 2, max: 2` (no `actor`) passes across both agents and `regex` `last_message` (no `actor`) matches `"Port Amsel"` and `not_contains` `"Verified OK"`.
 
-- **8. `--agent` filtering on `preview` and `run` (`agent-filter`).**
+- **8. `--agent` filtering on `preview`, `run` and `show` (`agent-filter`).**
   - Write a 2-target (`both` with `verifier`+`reviewer`, `only-verifier` with `verifier`) and 3-case suite (`s:1` checks `actor: "verifier"`, `s:2` checks `actor: "reviewer"`, `s:3` has no `actor`).
   - `verify.sh run "$RUN" filter-v -- --json 1 preview plan.json --agent verifier` selects only `s:1` on both targets (`launches.trials: 2`).
   - `verify.sh run "$RUN" filter-r -- --json 1 preview plan.json --agent reviewer` selects only `s:2` on `both` (`launches.trials: 1`).
   - `verify.sh run "$RUN" filter-none -- --json 1 preview plan.json --agent ghost` exits 2 with `selection_empty`.
-  - `verify.sh run "$RUN" filter-show -- --json 1 show b-20260101-000000-00000000 --agent verifier` exits 2 with `invalid_flag`.
-  - `verify.sh answer "$RUN" run-filtered $'y\n' -- --json 1 run plan.json --agent verifier --target only-verifier` launches the adapter exactly once (verified from the launch log).
+  - `verify.sh run "$RUN" filter-invalid -- --json 1 adapter list --agent verifier` exits 2 with `invalid_flag`.
+  - `verify.sh answer "$RUN" run-filtered $'y\n' -- --json 1 run plan.json --agent verifier --target only-verifier` launches the adapter exactly once (verified from the launch log). Then `verify.sh run "$RUN" show-agent -- --json 1 show <BATCH_ID> --agent verifier` exits 0 returning only `verifier`'s findings (see [history-and-show.md](./history-and-show.md)).
 
 - **9. Plugin-evals agent lifts the plugin block (`plugin-agent-unblock`).**
   - Set `runs: 1` in `case.yaml` and name `../plugin` containing `plugin/agents/verifier.md` and `plugin/agents/reviewer.md`, plus an unrelated copy `other/verifier.md`.
