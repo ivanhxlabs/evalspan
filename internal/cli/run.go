@@ -166,6 +166,7 @@ type previewTarget struct {
 	SignIn             *harness.SignIn        `json:"signIn,omitempty"`
 	Warning            string                 `json:"warning,omitempty"`
 	Denies             bool                   `json:"deniesReads"`
+	deniedNote         string
 	CompatibilityCheck compat.PreviewStatus   `json:"compatibilityCheck"`
 	ToolsGranted       string                 `json:"toolsGranted"`
 }
@@ -367,6 +368,7 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 				prep.compatChecks[t.Name] = saved
 			}
 			target.Denies = spec.LaunchCheck != nil
+			target.deniedNote = spec.DeniedNote
 			if spec.AlsoDenied != nil {
 				for _, d := range spec.AlsoDenied() {
 					if !slices.Contains(preview.Denied, d) {
@@ -1073,24 +1075,19 @@ func formatPreview(p previewData) string {
 		fmt.Fprintf(&b, "Tools granted: %s\n", strings.Join(grantSummaries, "; "))
 	}
 	var denying []string
-	var denyingAdapters []string
+	var deniedNotes []string
 	for _, target := range p.Targets {
 		if target.Denies {
 			denying = append(denying, terminalText(target.Name))
-			if !slices.Contains(denyingAdapters, target.Adapter) {
-				denyingAdapters = append(denyingAdapters, target.Adapter)
+			if target.deniedNote != "" && !slices.Contains(deniedNotes, target.deniedNote) {
+				deniedNotes = append(deniedNotes, target.deniedNote)
 			}
 		}
 	}
 	if len(denying) > 0 {
-		note := "Each sandbox covers shell commands only; file tools are held by permission rules instead."
-		if len(denyingAdapters) == 1 {
-			switch denyingAdapters[0] {
-			case "claude-code":
-				note = "Claude Code's sandbox covers shell commands only; its file tools are held to the trial's own folders by permission rules."
-			case "codex-cli":
-				note = "Codex CLI's sandbox covers shell commands only; its file tools are held to the same denied paths by its permission profile."
-			}
+		note := "Each sandbox covers shell commands only; file tools are held to the allowed folders or denied paths by each harness's permission settings."
+		if len(deniedNotes) == 1 {
+			note = deniedNotes[0]
 		}
 		fmt.Fprintf(&b, "Denied paths (targets: %s): a trial can't read these. %s\n", strings.Join(denying, ", "), note)
 		for _, d := range p.Denied {

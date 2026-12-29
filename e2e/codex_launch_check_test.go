@@ -817,6 +817,46 @@ esac
 	}
 }
 
+func TestMixedClaudeAndCodexPreviewDeniedNote(t *testing.T) {
+	t.Parallel()
+	if _, err := os.Stat("/bin/zsh"); os.IsNotExist(err) {
+		if _, err := os.Stat("/usr/bin/zsh"); os.IsNotExist(err) {
+			t.Skip("zsh isn't installed")
+		}
+	}
+	s := newSandbox(t)
+	bin := filepath.Join(s.dir, "bin")
+	s.env["TMPDIR"] = neutralTemp(t)
+	s.env["PATH"] = bin + ":/usr/bin:/bin"
+	s.writeHome(".codex/auth.json", `{"auth_mode":"chatgpt"}`)
+	s.writeHome(".claude.json", `{"hasCompletedOnboarding": true}`)
+	s.writeHome(".claude/.credentials.json", `{}`)
+	s.writeFile("bin/codex", "#!/bin/sh\ncase \"$1\" in\n--version) echo codex-cli 0.177.4 ;;\nlogin) echo \"Logged in using ChatGPT\" >&2 ;;\n*) exit 2 ;;\nesac\n", 0o700)
+	s.writeFile("bin/claude", "#!/bin/sh\ncase \"$1\" in\n--version) echo '2.1.352 (Claude Code)' ;;\nauth) echo '{\"loggedIn\":true,\"authMethod\":\"claude.ai\",\"subscriptionType\":\"pro\",\"apiProvider\":\"firstParty\"}' ;;\n*) exit 2 ;;\nesac\n", 0o700)
+	suite := s.writeSuite("evals/geo.json", claudeSuite)
+	mixed := s.writePlan("mixed.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "`+suite+`"}},
+  "targets": {
+    "claude": {"adapter": "claude-code", "model": "claude-veloria-1"},
+    "codex": {"adapter": "codex-cli", "model": "gpt-veloria-1"}
+  }
+}`)
+	res := s.run("preview", mixed)
+	if res.exit != 0 {
+		t.Fatalf("mixed preview: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
+	}
+	if !strings.Contains(res.stdout, "Denied paths (targets: claude, codex):") || !strings.Contains(res.stdout, "sandbox covers shell commands only") {
+		t.Errorf("mixed preview missing denied paths header:\n%s", res.stdout)
+	}
+	if strings.Contains(res.stdout, "held by permission rules instead") {
+		t.Errorf("mixed preview wrongly describes Codex CLI file tools as held by permission rules:\n%s", res.stdout)
+	}
+	if !strings.Contains(res.stdout, "permission settings") {
+		t.Errorf("mixed preview missing neutral permission settings note:\n%s", res.stdout)
+	}
+}
+
 func TestCodexPreviewListsDeniedPathsFakesAndSandboxScope(t *testing.T) {
 	t.Parallel()
 	w := newCodexCheckWorld(t)

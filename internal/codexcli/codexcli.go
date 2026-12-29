@@ -36,6 +36,7 @@ var Spec = harness.Spec{
 	VersionPattern:      regexp.MustCompile(`^codex-cli (\d+\.\d+\.\d+)`),
 	Shell:               &harness.Shell{Grant: "shell commands in the Codex CLI sandbox", Warning: "Codex CLI has no tool allowlist, so its model can always run commands in its sandbox. Codex CLI's sandbox covers shell commands only; it and the read protection stop accidents, not attacks."},
 	Warning:             "Codex CLI tells the model which paths it can't read; whether that changes its behavior wasn't measured. Signed-in Codex CLI telemetry holds the account ID and email, and the saved evidence keeps both. The reported model is the one Codex CLI requested, not confirmation of which model answered.",
+	DeniedNote:          "Codex CLI's sandbox covers shell commands only; its file tools are held to the same denied paths by its permission profile.",
 	ValidateModel:       validateModel,
 	LinkTarget:          linkTarget,
 	StatusArgs:          func(string) []string { return []string{"login", "status", "-c", `cli_auth_credentials_store="file"`} },

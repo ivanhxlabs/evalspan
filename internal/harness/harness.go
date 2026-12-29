@@ -33,6 +33,7 @@ type Spec struct {
 	Links, Inherit, Environment         []string
 	PrivateTempVar                      string
 	Warning                             string
+	DeniedNote                          string
 	Shell                               *Shell
 	SkillGrant                          string
 	ValidateModel                       func(string) error
