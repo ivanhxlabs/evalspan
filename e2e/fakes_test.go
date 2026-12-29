@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -37,6 +38,7 @@ func TestPolicyFakesPreviewAndValidation(t *testing.T) {
 	replay.register("replay")
 	s.writeFile("fakes/deploy.sh", "#!/bin/sh\necho fake-deploy\n", 0o700)
 	s.writeFile("notes/answers.md", "MARK-private-answer\n", 0o600)
+	s.writeHome(".codex/auth.json", `{"auth_mode":"chatgpt"}`)
 	suite := s.writeSuite("evals/geo.json", twoCaseFakesSuite)
 
 	validPlan := `{
@@ -145,6 +147,7 @@ func TestPolicyFakesPreviewAndValidation(t *testing.T) {
 		{name: "absolute program", body: `"fakes": [{"operation": "deploy", "command": "span-deploy", "program": "/bin/sh"}]`, code: "plan_invalid", want: "relative"},
 		{name: "program is a directory", body: `"fakes": [{"operation": "deploy", "command": "span-deploy", "program": "fakes"}]`, code: "plan_invalid", want: "file"},
 		{name: "program is a private file", body: `"privateFiles": ["notes/answers.md"], "fakes": [{"operation": "deploy", "command": "span-deploy", "program": "notes/answers.md"}]`, code: "fake_needs_private_file", want: "answers.md"},
+		{name: "program is a sign-in file", body: `"fakes": [{"operation": "deploy", "command": "span-deploy", "program": "home/.codex/auth.json"}]`, code: "plan_invalid", want: "sign-in file"},
 		{name: "program is suite file", body: `"fakes": [{"operation": "deploy", "command": "span-deploy", "program": "evals/geo.json"}]`, code: "plan_invalid", want: "geo.json"},
 		{name: "path directly in home", body: `"fakes": [{"operation": "deploy", "command": "span-deploy", "path": "span-deploy"}]`, code: "plan_invalid", want: "folder"},
 		{name: "path basename mismatch", body: `"fakes": [{"operation": "deploy", "command": "span-deploy", "path": ".fake/bin/other"}]`, code: "plan_invalid", want: "span-deploy"},
@@ -1217,18 +1220,31 @@ printf 'export PATH="$HOME/.fake-pub/bin:$PATH"\n' > "$HOME/.zshenv"
 
 		t.Run("declaring a fake for curl does not invoke fake during launch check", func(t *testing.T) {
 			t.Parallel()
-			turns := [][]map[string]any{
-				{{"id": "t1", "name": "Bash", "input": map[string]any{"command": "curl https://example.invalid/ping", "description": "invoke fake curl"}}},
-			}
-			callsJSON, _ := json.Marshal(turns)
-			w := newClaudeWorld(t, false, "--reply", "Port Amsel")
-			w.service = startFakeService(t, w.dir, "--reply", "Port Amsel", "--tool-calls", w.writeFile("turns.json", string(callsJSON), 0o600))
-			w.env["HTTPS_PROXY"] = w.service.proxy
-			w.env["NODE_EXTRA_CA_CERTS"] = w.service.ca
-			w.signIn(false)
-			w.writeFile("fakes/curl.sh", statefulFake, 0o600)
-			suite := w.writeSuite("evals/geo.json", claudeSuite)
-			planPath := w.writePlan("plan.json", `{
+			for _, tc := range []struct {
+				name       string
+				openLoop   bool
+				wantStatus string
+			}{
+				{name: "sandbox blocks listener without invoking fake curl", openLoop: false, wantStatus: "completed"},
+				{name: "open loopback still catches listener with fake curl (control)", openLoop: true, wantStatus: "setup error"},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+					if tc.openLoop && runtime.GOOS != "darwin" {
+						t.Skip("allowLocalBinding only opens loopback on macOS")
+					}
+					turns := [][]map[string]any{
+						{{"id": "t1", "name": "Bash", "input": map[string]any{"command": "curl https://example.invalid/ping", "description": "invoke fake curl"}}},
+					}
+					callsJSON, _ := json.Marshal(turns)
+					w := newClaudeWorld(t, false, "--reply", "Port Amsel")
+					w.service = startFakeService(t, w.dir, "--reply", "Port Amsel", "--tool-calls", w.writeFile("turns.json", string(callsJSON), 0o600))
+					w.env["HTTPS_PROXY"] = w.service.proxy
+					w.env["NODE_EXTRA_CA_CERTS"] = w.service.ca
+					w.signIn(false)
+					w.writeFile("fakes/curl.sh", statefulFake, 0o600)
+					suite := w.writeSuite("evals/geo.json", claudeSuite)
+					planPath := w.writePlan("plan.json", `{
   "version": 1,
   "suites": {"geo": {"format": "evalspan", "file": "`+suite+`"}},
   "targets": {"claude": {"adapter": "claude-code", "model": "claude-veloria-1"}},
@@ -1238,13 +1254,27 @@ printf 'export PATH="$HOME/.fake-pub/bin:$PATH"\n' > "$HOME/.zshenv"
     ]
   }
 }`)
-			res, trial := w.runBuiltIn(planPath)
-			if res.exit != 0 || trial.Status != "completed" {
-				t.Fatalf("exit %d, trial %+v", res.exit, trial)
-			}
-			sent := asJSON(w.service.modelCalls())
-			if !strings.Contains(sent, "call-1:https://example.invalid/ping") {
-				t.Errorf("expected fake curl first call to be count 1 (not invoked during launch check); model saw: %s", sent)
+					if tc.openLoop {
+						w.breakLaunchSettings(`s["sandbox"]["network"]["allowLocalBinding"] = True`)
+					}
+					res, trial := w.runBuiltIn(planPath)
+					if tc.openLoop {
+						if res.exit != 3 || trial.Status != "setup error" || !strings.Contains(trial.Problem, "reached a local listener") {
+							t.Fatalf("control: expected listener block, got exit %d, trial %+v", res.exit, trial)
+						}
+						if calls := len(w.service.modelCalls()); calls != 0 {
+							t.Errorf("control: model calls = %d, want 0", calls)
+						}
+						return
+					}
+					if res.exit != 0 || trial.Status != "completed" {
+						t.Fatalf("exit %d, trial %+v", res.exit, trial)
+					}
+					sent := asJSON(w.service.modelCalls())
+					if !strings.Contains(sent, "call-1:https://example.invalid/ping") {
+						t.Errorf("expected fake curl first call to be count 1 (not invoked during launch check); model saw: %s", sent)
+					}
+				})
 			}
 		})
 	})

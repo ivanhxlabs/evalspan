@@ -93,7 +93,7 @@ func (p *Plan) FakesFor(caseRef string) []Fake {
 	return out
 }
 
-func resolveFakes(planPath, planDir string, entries []fakeEntry, cases []Case, protected []os.FileInfo, privatePaths []string, privateFiles [][]privateFile) ([]Fake, error) {
+func (r sourceReader) resolveFakes(planPath, planDir string, entries []fakeEntry, cases []Case, protected []os.FileInfo, privatePaths []string, privateFiles [][]privateFile) ([]Fake, error) {
 	fail := func(i int, format string, args ...any) ([]Fake, error) {
 		return nil, &Error{Code: "plan_invalid", Message: fmt.Sprintf("plan %s: policy.fakes[%d]: ", planPath, i) + fmt.Sprintf(format, args...)}
 	}
@@ -159,6 +159,9 @@ func resolveFakes(planPath, planDir string, entries []fakeEntry, cases []Case, p
 			}
 			if !linfo.Mode().IsRegular() {
 				return fail(i, "program %q isn't a regular file", prog)
+			}
+			if r.isSignIn(linfo) {
+				return fail(i, "program %q is a sign-in file", prog)
 			}
 			for _, prot := range protected {
 				if os.SameFile(linfo, prot) {

@@ -650,7 +650,7 @@ func Read(path string, getenv func(string) string) (*Plan, error) {
 		return fail("can't inspect policy.privateFiles: %v", err)
 	}
 	if f.Policy != nil && f.Policy.Fakes != nil {
-		fakes, err := resolveFakes(path, dir, *f.Policy.Fakes, p.Cases, protected, p.PrivateFiles, privateFiles)
+		fakes, err := reader.resolveFakes(path, dir, *f.Policy.Fakes, p.Cases, protected, p.PrivateFiles, privateFiles)
 		if err != nil {
 			return nil, err
 		}
