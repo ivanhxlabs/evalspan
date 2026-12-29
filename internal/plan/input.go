@@ -1,7 +1,11 @@
 package plan
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"hash"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -16,14 +20,59 @@ import (
 )
 
 type Input struct {
-	Entry string `json:"entry"`
-	Root  string `json:"root"`
-	From  string `json:"from"`
-	To    string `json:"to"`
-	Dir   bool   `json:"dir"`
+	Entry           string `json:"entry"`
+	Root            string `json:"root"`
+	From            string `json:"from"`
+	To              string `json:"to"`
+	Dir             bool   `json:"dir"`
+	SHA256          string `json:"sha256"`
+	OwnerExecutable *bool  `json:"ownerExecutable,omitempty"`
 
 	previewed map[string]os.FileInfo
 	protected []os.FileInfo
+}
+
+type inputManifestEntry struct {
+	rel    string
+	dir    bool
+	exec   bool
+	size   int64
+	sha256 string
+}
+
+type hashReader struct {
+	r io.Reader
+	h hash.Hash
+	n int64
+}
+
+func (hr *hashReader) Read(p []byte) (int, error) {
+	n, err := hr.r.Read(p)
+	if n > 0 {
+		hr.n += int64(n)
+		_, _ = hr.h.Write(p[:n])
+	}
+	return n, err
+}
+
+func computeFolderFingerprint(entries []inputManifestEntry) string {
+	ordered := slices.Clone(entries)
+	slices.SortFunc(ordered, func(a, b inputManifestEntry) int {
+		return strings.Compare(a.rel, b.rel)
+	})
+	h := sha256.New()
+	for _, e := range ordered {
+		if e.dir {
+			_, _ = fmt.Fprintf(h, "dir\x00%s\x00", e.rel)
+			continue
+		}
+		execFlag := "-"
+		if e.exec {
+			execFlag = "x"
+		}
+		_, _ = fmt.Fprintf(h, "file\x00%s\x00%s\x00%d\x00%s\x00", e.rel, execFlag, e.size, e.sha256)
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func readInput(dir, entry string) (Input, error) {
@@ -38,6 +87,9 @@ func readInput(dir, entry string) (Input, error) {
 	in := Input{Entry: entry, Root: dir, From: real, To: entry, Dir: info.IsDir(), previewed: map[string]os.FileInfo{".": info}}
 	if !in.Dir && !info.Mode().IsRegular() {
 		return Input{}, fmt.Errorf("%q is neither a file nor a folder", entry)
+	}
+	if !in.Dir {
+		in.OwnerExecutable = new(info.Mode().Perm()&0o100 != 0)
 	}
 	if in.Dir {
 		err := filepath.WalkDir(real, func(p string, d os.DirEntry, err error) error {
@@ -61,13 +113,35 @@ func readInput(dir, entry string) (Input, error) {
 	return in, nil
 }
 
-func (in Input) Walk(visit func(rel string, file *os.File, mode fs.FileMode) error) error {
-	src, entry, err := openSource(in.Root, in.Entry, in.From)
+func (in *Input) fingerprint() error {
+	sum, err := in.walkAndHash(nil)
 	if err != nil {
 		return err
 	}
+	in.SHA256 = sum
+	return nil
+}
+
+func (in Input) Walk(visit func(rel string, content io.Reader, mode fs.FileMode) error) error {
+	sum, err := in.walkAndHash(visit)
+	if err != nil {
+		return err
+	}
+	if sum != in.SHA256 {
+		return fmt.Errorf("%q changed after preview", in.Entry)
+	}
+	return nil
+}
+
+func (in Input) walkAndHash(visit func(rel string, content io.Reader, mode fs.FileMode) error) (string, error) {
+	src, entry, err := openSource(in.Root, in.Entry, in.From)
+	if err != nil {
+		return "", err
+	}
 	defer func() { _ = src.Close() }()
 	seen := make(map[string]bool, len(in.previewed))
+	var entries []inputManifestEntry
+	var singleHash string
 	err = fs.WalkDir(src.FS(), filepath.ToSlash(entry), func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -82,14 +156,31 @@ func (in Input) Walk(visit func(rel string, file *os.File, mode fs.FileMode) err
 			return fmt.Errorf("%q appeared after preview", in.suitePath(rel))
 		}
 		seen[rel] = true
-		var file *os.File
-		var info os.FileInfo
 		if d.IsDir() {
-			info, err = d.Info()
-		} else if file, err = fileio.OpenRegular(src, p); err == nil {
-			defer func() { _ = file.Close() }()
-			info, err = file.Stat()
+			info, err := d.Info()
+			if err != nil {
+				return err
+			}
+			if err := in.checkProtected(info); err != nil {
+				return err
+			}
+			if !unchanged(before, info) {
+				return fmt.Errorf("%q changed after preview", in.suitePath(rel))
+			}
+			if in.Dir {
+				entries = append(entries, inputManifestEntry{rel: rel, dir: true})
+			}
+			if visit != nil {
+				return visit(rel, nil, info.Mode())
+			}
+			return nil
 		}
+		file, err := fileio.OpenRegular(src, p)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = file.Close() }()
+		info, err := file.Stat()
 		if err != nil {
 			return err
 		}
@@ -99,20 +190,42 @@ func (in Input) Walk(visit func(rel string, file *os.File, mode fs.FileMode) err
 		if !unchanged(before, info) {
 			return fmt.Errorf("%q changed after preview", in.suitePath(rel))
 		}
-		return visit(rel, file, info.Mode())
+		hr := &hashReader{r: file, h: sha256.New()}
+		if visit != nil {
+			if err := visit(rel, hr, info.Mode()); err != nil {
+				return err
+			}
+		}
+		if _, err := io.Copy(io.Discard, hr); err != nil {
+			return err
+		}
+		sum := hex.EncodeToString(hr.h.Sum(nil))
+		if in.Dir {
+			entries = append(entries, inputManifestEntry{
+				rel:    rel,
+				exec:   info.Mode().Perm()&0o100 != 0,
+				size:   hr.n,
+				sha256: sum,
+			})
+		} else {
+			singleHash = sum
+		}
+		return nil
 	})
 	if err != nil {
-		return err
+		return "", err
 	}
-	if len(seen) == len(in.previewed) {
-		return nil
-	}
-	for _, rel := range slices.Sorted(maps.Keys(in.previewed)) {
-		if !seen[rel] {
-			return fmt.Errorf("%q is missing since the preview", in.suitePath(rel))
+	if len(seen) != len(in.previewed) {
+		for _, rel := range slices.Sorted(maps.Keys(in.previewed)) {
+			if !seen[rel] {
+				return "", fmt.Errorf("%q is missing since the preview", in.suitePath(rel))
+			}
 		}
 	}
-	return nil
+	if in.Dir {
+		return computeFolderFingerprint(entries), nil
+	}
+	return singleHash, nil
 }
 
 func (in *Input) protect(protected []os.FileInfo) error {
@@ -128,9 +241,13 @@ func (in *Input) protect(protected []os.FileInfo) error {
 func (in Input) suitePath(rel string) string { return path.Join(in.Entry, rel) }
 
 func (in Input) checkProtected(info os.FileInfo) error {
-	for _, private := range in.protected {
+	return checkProtectedFile("input", in.Entry, info, in.protected)
+}
+
+func checkProtectedFile(kind, entry string, info os.FileInfo, protected []os.FileInfo) error {
+	for _, private := range protected {
 		if os.SameFile(info, private) {
-			return fmt.Errorf("input %q holds %s, which a trial must never see", in.Entry, private.Name())
+			return fmt.Errorf("%s %q holds %s, which a trial must never see", kind, entry, private.Name())
 		}
 	}
 	return nil
@@ -210,20 +327,27 @@ type privateFile struct {
 	info os.FileInfo
 }
 
-func privateInfos(private []string) [][]privateFile {
+func privateInfos(private []string) ([][]privateFile, error) {
 	files := make([][]privateFile, len(private))
 	for i, p := range private {
-		_ = filepath.WalkDir(p, func(name string, _ fs.DirEntry, err error) error {
+		err := filepath.WalkDir(p, func(name string, _ fs.DirEntry, err error) error {
 			if err != nil {
-				return nil
+				return err
 			}
-			if info, err := os.Stat(name); err == nil && !info.IsDir() {
+			info, err := os.Stat(name)
+			if err != nil {
+				return err
+			}
+			if !info.IsDir() {
 				files[i] = append(files[i], privateFile{path: name, info: info})
 			}
 			return nil
 		})
+		if err != nil {
+			return nil, err
+		}
 	}
-	return files
+	return files, nil
 }
 
 func (in Input) touches(private []string, files [][]privateFile) string {

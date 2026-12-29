@@ -6,6 +6,7 @@ import (
 )
 
 func TestSettingsMetadataConsistency(t *testing.T) {
+	t.Parallel()
 	settings := func(details string) string {
 		return strings.TrimSuffix(evSettings, "}") + `,"details":` + details + `}`
 	}
@@ -23,6 +24,7 @@ func TestSettingsMetadataConsistency(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			trial, result, out := runEvents(t, []string{evStart, settings(tc.first), settings(tc.second), evAnswer, evEnd}, 0)
 			if tc.good {
 				if out.exit != 0 || result.Outcome != "passed" || trial.Status != "completed" || trial.Events["settings"] != 2 || len(trial.Findings) != 1 || trial.Findings[0].Outcome != "passed" {
@@ -42,6 +44,7 @@ func TestSettingsMetadataConsistency(t *testing.T) {
 }
 
 func TestCompareMetadataRepeatedSettings(t *testing.T) {
+	t.Parallel()
 	s := newSandbox(t)
 	settings := func(i string) string {
 		return strings.TrimSuffix(evSettings, "}") + `,"details":{"sampleIndex":` + i + `,"contextFiles":[]}}`

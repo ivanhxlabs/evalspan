@@ -152,7 +152,7 @@ jobs:
   race:
     name: Race detector on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
     strategy:

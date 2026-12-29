@@ -1,9 +1,12 @@
 package plan
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -115,10 +118,13 @@ type Case struct {
 const SetupLimit = 120 * time.Second
 
 type Setup struct {
-	Entry string `json:"entry"`
-	Root  string `json:"root"`
-	Path  string `json:"path"`
-	info  os.FileInfo
+	Entry  string `json:"entry"`
+	Root   string `json:"root"`
+	Path   string `json:"path"`
+	SHA256 string `json:"sha256"`
+
+	info      os.FileInfo
+	protected []os.FileInfo
 }
 
 func openSource(dir, entry, previewed string) (*os.Root, string, error) {
@@ -141,24 +147,65 @@ func openSource(dir, entry, previewed string) (*os.Root, string, error) {
 	return root, rel, err
 }
 
-func (s Setup) Open() (*os.File, error) {
+func (s *Setup) protect(protected []os.FileInfo) error {
+	s.protected = protected
+	return s.checkProtected(s.info)
+}
+
+func (s Setup) checkProtected(info os.FileInfo) error {
+	return checkProtectedFile("setup script", s.Entry, info, s.protected)
+}
+
+func (s Setup) touches(private []string, files [][]privateFile) string {
+	return touchesPrivate(s.Path, []os.FileInfo{s.info}, private, files)
+}
+
+func (s *Setup) fingerprint() error {
+	sum, err := s.copyAndHash(io.Discard)
+	if err != nil {
+		return err
+	}
+	s.SHA256 = sum
+	return nil
+}
+
+func (s Setup) CopyVerified(dst io.Writer) error {
+	sum, err := s.copyAndHash(dst)
+	if err != nil {
+		return err
+	}
+	if sum != s.SHA256 {
+		return fmt.Errorf("%q changed after preview", s.Entry)
+	}
+	return nil
+}
+
+func (s Setup) copyAndHash(dst io.Writer) (_ string, err error) {
 	root, rel, err := openSource(s.Root, s.Entry, s.Path)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
-	defer func() { _ = root.Close() }()
+	defer func() { err = errors.Join(err, root.Close()) }()
 	file, err := fileio.OpenRegular(root, rel)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
+	defer func() { err = errors.Join(err, file.Close()) }()
 	info, err := file.Stat()
-	if err == nil && !unchanged(s.info, info) {
-		err = fmt.Errorf("%q changed after preview", s.Entry)
-	}
 	if err != nil {
-		return nil, errors.Join(err, file.Close())
+		return "", err
 	}
-	return file, nil
+	if err := s.checkProtected(info); err != nil {
+		return "", err
+	}
+	if !unchanged(s.info, info) {
+		return "", fmt.Errorf("%q changed after preview", s.Entry)
+	}
+	h := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(dst, h), file); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func unchanged(before, now os.FileInfo) bool {

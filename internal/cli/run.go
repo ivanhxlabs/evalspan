@@ -120,9 +120,11 @@ type previewCase struct {
 }
 
 type previewInput struct {
-	Entry       string `json:"entry"`
-	Source      string `json:"source"`
-	Destination string `json:"destination"`
+	Entry           string `json:"entry"`
+	Source          string `json:"source"`
+	Destination     string `json:"destination"`
+	SHA256          string `json:"sha256"`
+	OwnerExecutable *bool  `json:"ownerExecutable,omitempty"`
 }
 
 const setupWarning = "runs as you, outside any sandbox, in the workspace before the harness starts"
@@ -130,6 +132,7 @@ const setupWarning = "runs as you, outside any sandbox, in the workspace before 
 type previewSetup struct {
 	Script  string `json:"script"`
 	Path    string `json:"path"`
+	SHA256  string `json:"sha256"`
 	Runs    string `json:"runs"`
 	Seconds int    `json:"timeoutSeconds"`
 }
@@ -453,10 +456,10 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 			preview.Blockers = append(preview.Blockers, previewBlocker{Case: cs.Ref(), Field: b.Field, Reason: b.Reason})
 		}
 		for _, in := range cs.Inputs {
-			previewed.Inputs = append(previewed.Inputs, previewInput{Entry: in.Entry, Source: in.From, Destination: in.To})
+			previewed.Inputs = append(previewed.Inputs, previewInput{Entry: in.Entry, Source: in.From, Destination: in.To, SHA256: in.SHA256, OwnerExecutable: in.OwnerExecutable})
 		}
 		if cs.Setup != nil {
-			previewed.Setup = &previewSetup{Script: cs.Setup.Entry, Path: cs.Setup.Path, Runs: setupWarning, Seconds: int(plan.SetupLimit.Seconds())}
+			previewed.Setup = &previewSetup{Script: cs.Setup.Entry, Path: cs.Setup.Path, SHA256: cs.Setup.SHA256, Runs: setupWarning, Seconds: int(plan.SetupLimit.Seconds())}
 		}
 		preview.Cases = append(preview.Cases, previewed)
 		if previewed.Trials > (math.MaxInt-preview.Launches.Trials)/len(p.Targets) {
@@ -923,9 +926,18 @@ func formatPreview(p previewData) string {
 		}
 		for _, in := range cs.Inputs {
 			fmt.Fprintf(&b, "  input %s: copied to %s in the workspace\n", terminalText(in.Entry), terminalText(in.Destination))
+			if in.SHA256 != "" {
+				fmt.Fprintf(&b, "    sha256: %s\n", in.SHA256)
+			}
+			if in.OwnerExecutable != nil {
+				fmt.Fprintf(&b, "    owner executable: %t\n", *in.OwnerExecutable)
+			}
 		}
 		if cs.Setup != nil {
 			fmt.Fprintf(&b, "  setup script %s (%s): %s, with a %d-second limit\n", terminalText(cs.Setup.Script), terminalText(cs.Setup.Path), cs.Setup.Runs, cs.Setup.Seconds)
+			if cs.Setup.SHA256 != "" {
+				fmt.Fprintf(&b, "    sha256: %s\n", cs.Setup.SHA256)
+			}
 		}
 		for _, ch := range cs.Checks {
 			info := ch.Info()

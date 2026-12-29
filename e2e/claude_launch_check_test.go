@@ -140,9 +140,8 @@ func TestAnUnlistableDeniedFolderBlocksTheTrial(t *testing.T) {
 	w := newCheckWorld(t)
 	notes := filepath.Dir(w.private)
 	plan := w.writePlan("plan.json", strings.Replace(w.planText(), `"notes/answers.md"`, `"notes"`, 1))
-	if err := os.Chmod(notes, 0o300); err != nil {
-		t.Fatal(err)
-	}
+	w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "setup": "setup.sh",`, 1))
+	w.writeFile("evals/setup.sh", "chmod 300 "+shellQuote(notes)+"\n", 0o600)
 	t.Cleanup(func() { _ = os.Chmod(notes, 0o700) })
 	res, trial := w.runBuiltIn(plan)
 	if res.exit != 3 || trial.Status != "setup error" || !strings.Contains(trial.Problem, "couldn't list denied folder "+notes) {
@@ -150,6 +149,14 @@ func TestAnUnlistableDeniedFolderBlocksTheTrial(t *testing.T) {
 	}
 	if calls := len(w.service.modelCalls()); calls != 0 {
 		t.Errorf("the case's prompt reached the model %d times", calls)
+	}
+	if err := os.Chmod(notes, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	w.writeFile("evals/setup.sh", "chmod 700 "+shellQuote(notes)+"\n", 0o600)
+	res, trial = w.runBuiltIn(plan)
+	if calls := len(w.service.modelCalls()); res.exit != 0 || trial.Status != "completed" || calls != 1 {
+		t.Fatalf("readable control: exit %d, %d model calls, trial %+v", res.exit, calls, trial)
 	}
 }
 

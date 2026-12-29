@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ivanhxlabs/evalspan/internal/capture"
+	"github.com/ivanhxlabs/evalspan/internal/fileio"
 	"github.com/ivanhxlabs/evalspan/internal/plan"
 )
 
@@ -21,15 +22,42 @@ type SetupOutput struct {
 	Truncated bool
 }
 
-func (f *Folders) RunSetup(parent context.Context, s *plan.Setup, getenv func(string) string) (SetupOutput, error) {
+func (f *Folders) setupSnapshot(s *plan.Setup) (*os.File, error) {
+	const name = "setup"
+	out, err := f.root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o400)
+	if err != nil {
+		return nil, err
+	}
+	script, err := fileio.OpenRegular(f.root, name)
+	if err != nil {
+		return nil, errors.Join(err, f.root.Remove(name), out.Close())
+	}
+	if err := f.root.Remove(name); err != nil {
+		return nil, errors.Join(err, out.Close(), script.Close())
+	}
+	written, writeErr := out.Stat()
+	opened, readErr := script.Stat()
+	if err := errors.Join(writeErr, readErr); err != nil {
+		return nil, errors.Join(err, out.Close(), script.Close())
+	}
+	if !os.SameFile(written, opened) {
+		return nil, errors.Join(errors.New("setup snapshot was replaced"), out.Close(), script.Close())
+	}
+	if err := errors.Join(s.CopyVerified(out), out.Close()); err != nil {
+		return nil, errors.Join(err, script.Close())
+	}
+	return script, nil
+}
+
+func (f *Folders) RunSetup(parent context.Context, s *plan.Setup, getenv func(string) string) (result SetupOutput, err error) {
 	if s == nil {
 		return SetupOutput{}, nil
 	}
-	script, err := s.Open()
+	script, err := f.setupSnapshot(s)
 	if err != nil {
 		return SetupOutput{}, fmt.Errorf("setup script %s: %w", s.Entry, err)
 	}
-	defer func() { _ = script.Close() }()
+	defer func() { err = errors.Join(err, script.Close()) }()
 	if err := f.verify(); err != nil {
 		return SetupOutput{}, err
 	}
@@ -42,7 +70,7 @@ func (f *Folders) RunSetup(parent context.Context, s *plan.Setup, getenv func(st
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	out := &capture.Buffer{Limit: MaxSetupOutput}
 	err = runGroup(ctx, cmd, out)
-	result := SetupOutput{Bytes: out.Bytes(), Truncated: out.Truncated}
+	result = SetupOutput{Bytes: out.Bytes(), Truncated: out.Truncated}
 	if err != nil {
 		return result, fmt.Errorf("setup script %s: %w", s.Entry, err)
 	}

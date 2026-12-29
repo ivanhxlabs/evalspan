@@ -18,16 +18,16 @@ func copyInput(in plan.Input, dst *os.Root) error {
 	if err := dst.MkdirAll(filepath.Dir(in.To), 0o700); err != nil {
 		return err
 	}
-	return in.Walk(func(rel string, file *os.File, mode fs.FileMode) error {
+	return in.Walk(func(rel string, content io.Reader, mode fs.FileMode) error {
 		target := filepath.Join(in.To, filepath.FromSlash(rel))
-		if file == nil {
+		if content == nil {
 			return dst.Mkdir(target, 0o700)
 		}
 		out, err := dst.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode.Perm()&0o700|0o600)
 		if err != nil {
 			return err
 		}
-		_, err = io.Copy(out, file)
+		_, err = io.Copy(out, content)
 		return errors.Join(err, out.Close())
 	})
 }

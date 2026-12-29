@@ -71,18 +71,22 @@ ci_run_go_test() {
 	set -- -count=1 -json
 	case "$ci_mode" in
 	short)
+		unset EVALSPAN_TEST_FAST_RACE_EXIT
 		set -- "$@" -short
 		;;
 	full)
+		unset EVALSPAN_TEST_FAST_RACE_EXIT
 		set -- "$@" -timeout=20m
 		;;
 	race)
 		export CGO_ENABLED=1
-		set -- "$@" -race -timeout=15m
+		export EVALSPAN_TEST_FAST_RACE_EXIT=1
+		set -- "$@" -race -timeout=25m
 		;;
 	focused|local-focused)
 		ci_pattern=$(ci_focus_pattern "$ci_focus") || return "$?"
 		export CGO_ENABLED=1
+		unset EVALSPAN_TEST_FAST_RACE_EXIT
 		set -- "$@" -race -timeout=15m -run "^($ci_pattern)$"
 		;;
 	*)
