@@ -743,8 +743,12 @@ func runCommand(c commandContext) int {
 
 func prepareBuiltIn(h *harness.Harness, t plan.Target, confirmed harness.SignIn, deniedPaths []string) batch.BuiltIn {
 	return func(ctx context.Context, cs plan.Case, folders *trial.Folders, skills []trial.StagedSkill) (*batch.PreparedBuiltIn, error) {
-		session, err := h.Prepare(ctx, harness.Request{Prompt: cs.Prompt, Model: t.Model, Effort: t.Effort, Env: cs.Env,
-			Folders: folders, Denied: deniedPaths, Skills: skills})
+		req := harness.Request{Prompt: cs.Prompt, Model: t.Model, Effort: t.Effort, Env: cs.Env,
+			Folders: folders, Denied: deniedPaths, Skills: skills}
+		if h.EnforcesTurnLimit {
+			req.MaxTurns = cs.MaxTurns
+		}
+		session, err := h.Prepare(ctx, req)
 		if err != nil {
 			if p, ok := errors.AsType[*harness.Problem](err); ok {
 				if p.Code == harness.LiveGroupErrorCode {
@@ -767,7 +771,7 @@ func prepareBuiltIn(h *harness.Harness, t plan.Target, confirmed harness.SignIn,
 		}
 		var extrasDir string
 		var extrasRoot *os.Root
-		if h.Prelaunch != nil {
+		if h.ReadExtras != nil {
 			extrasDir, extrasRoot, err = folders.MakeExtras()
 			if err != nil {
 				return nil, errors.Join(fmt.Errorf("the trial home couldn't be prepared: create extras directory: %w", err), session.Close())

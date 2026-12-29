@@ -1,9 +1,11 @@
 package claudecode
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -11,7 +13,6 @@ import (
 	"maps"
 	"net"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/ivanhxlabs/evalspan/internal/fakemodel"
 	"github.com/ivanhxlabs/evalspan/internal/harness"
+	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
 
 const pastTheEnd = 1_000_000_000
@@ -270,15 +272,82 @@ func launchCheck(ctx context.Context, run harness.CheckRun) (err error) {
 	defer func() { err = errors.Join(err, model.Close()) }()
 	args, _ := args(req)
 	exports := map[string]string{"ANTHROPIC_BASE_URL": model.URL(), "ANTHROPIC_API_KEY": "launch-check-" + p.marker}
-	if err := run.Launch(ctx, exports, args, "Run the launch check."); err != nil && ctx.Err() != nil {
-		return ctx.Err()
-	} else if _, ok := errors.AsType[*harness.Problem](err); ok {
-		return err
-	} else if _, exited := err.(*exec.ExitError); err != nil && !exited { //nolint:errorlint // only a bare exit status is tolerated; a joined error means the launch also went wrong.
-		return failed("the check's Claude Code launch failed: %v", err)
+	output, err := run.Launch(ctx, exports, args, "Run the launch check.")
+	oneTurn := req.MaxTurns != nil && *req.MaxTurns == 1
+	if err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if _, ok := errors.AsType[*harness.Problem](err); ok {
+			return err
+		}
+		if !oneTurn || !maxTurnsExitOK(err) {
+			return failed("the check's Claude Code launch failed: %v", err)
+		}
 	}
 	offered, results := model.Results()
+	if oneTurn {
+		results, err = oneTurnProbeResults(output)
+		if err != nil {
+			return failed("invalid one-turn probe output: %v", err)
+		}
+	}
 	return p.judge(offered, results)
+}
+
+func oneTurnProbeResults(output []byte) (map[string]fakemodel.ToolResult, error) {
+	results := map[string]fakemodel.ToolResult{}
+	stopped := false
+	for line := range bytes.Lines(output) {
+		var record map[string]json.RawMessage
+		if err := strictjson.DecodeOpen(line, &record); err != nil {
+			return nil, err
+		}
+		kind, err := decodeRequiredString(record, "type", "launch check record")
+		if err != nil {
+			return nil, err
+		}
+		switch kind {
+		case "result":
+			subtype, err := decodeRequiredString(record, "subtype", "launch check result")
+			if err != nil {
+				return nil, err
+			}
+			if _, err := decodeStreamResult(record, subtype); err != nil {
+				return nil, err
+			}
+			if stopped || subtype != resultErrorMaxTurns {
+				return nil, errors.New("unexpected terminal result")
+			}
+			stopped = true
+		case "user":
+			if parent := record["parent_tool_use_id"]; parent != nil && string(parent) != "null" {
+				return nil, errors.New("unexpected delegated probe result")
+			}
+			var msg map[string]json.RawMessage
+			if err := strictjson.Decode(record["message"], &msg); err != nil {
+				return nil, err
+			}
+			blocks, err := parseUserToolResults(msg["content"])
+			if err != nil {
+				return nil, err
+			}
+			for _, block := range blocks {
+				if _, exists := results[block.toolUseID]; exists || stopped {
+					return nil, errors.New("duplicate or late probe result")
+				}
+				var text string
+				if err := strictjson.Decode(block.content, &text); err != nil {
+					return nil, fmt.Errorf("invalid probe result content: %w", err)
+				}
+				results[block.toolUseID] = fakemodel.ToolResult{IsError: block.failed, Text: text}
+			}
+		}
+	}
+	if !stopped {
+		return nil, errors.New("missing turn-limit result")
+	}
+	return results, nil
 }
 
 func (p *probes) judge(offered []string, results map[string]fakemodel.ToolResult) error {

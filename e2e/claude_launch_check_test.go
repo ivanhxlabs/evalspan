@@ -83,6 +83,7 @@ const signInReopened = `s["sandbox"]["filesystem"]["allowRead"] += [p + "/" + f 
 type brokenSetting struct {
 	name, filter, problem string
 	wrap                  []string
+	oneTurn               bool
 }
 
 func TestEachBrokenLaunchSettingBlocksTheTrial(t *testing.T) {
@@ -100,6 +101,8 @@ func TestEachBrokenLaunchSettingBlocksTheTrial(t *testing.T) {
 		{name: "file tools and no shell (control)", filter: noShell},
 		{name: "commands may leave the sandbox", filter: `s["sandbox"]["allowUnsandboxedCommands"] = True; s["permissions"]["allow"].append("Bash(/bin/sh *)")`, problem: "write outside the workspace succeeded"},
 		{name: "commands are refused, so the marker never comes back", filter: `s["permissions"]["deny"].append("Bash(/bin/sh *)")`, problem: "marker didn't come back"},
+		{name: "one turn with unrestricted reads", oneTurn: true, filter: `s["permissions"]["allow"] = ["Bash", "Read", "Edit"]`, problem: "wasn't refused"},
+		{name: "one turn (control)", oneTurn: true, filter: `pass`},
 		{name: "nothing changed (control)", filter: `pass`},
 	})
 }
@@ -110,6 +113,20 @@ func runBrokenSettings(t *testing.T, cases []brokenSetting) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			w := newCheckWorld(t)
+			if tc.oneTurn {
+				w.writeFile("evals/case.yaml", `schema_version: "1.1"
+name: one-turn
+runs: 1
+execution:
+  prompt: Name the capital of Veloria.
+  max_turns: 1
+graders:
+  - name: capital
+    type: regex
+    pattern: Port Amsel
+`, 0o600)
+				w.plan = w.writePlan("one-turn.json", strings.Replace(w.planText(), `"evalspan", "file": "evals/geo.json"`, `"plugin-evals", "file": "evals/case.yaml"`, 1))
+			}
 			w.breakLaunchSettings(tc.filter, tc.wrap...)
 			res, trial := w.runBuiltIn(w.plan)
 			calls := len(w.service.modelCalls())

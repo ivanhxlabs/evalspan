@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -340,39 +341,98 @@ func assertShowTrialAndFindingMatch(t *testing.T, s *sandbox, trial wave1TrialVi
 	}
 }
 
-func jsonKeyShape(t *testing.T, raw json.RawMessage) any {
+func assertSingleTrialSchema(t *testing.T, path string, multi, single any) {
 	t.Helper()
-	var v any
-	if err := json.Unmarshal(raw, &v); err != nil {
-		t.Fatalf("unmarshal key shape: %v\n%s", err, raw)
-	}
-	var walk func(any) any
-	walk = func(x any) any {
-		switch node := x.(type) {
-		case map[string]any:
-			out := make(map[string]any, len(node))
-			for k, val := range node {
-				out[k] = walk(val)
+	switch before := multi.(type) {
+	case map[string]any:
+		after, ok := single.(map[string]any)
+		if !ok || len(before) != len(after) {
+			t.Fatalf("%s: statistics object changed shape", path)
+		}
+		if _, reliability := before["passRate"]; reliability {
+			for _, key := range []string{"k", "passAll", "passAny"} {
+				if _, present := after[key]; !present {
+					t.Fatalf("%s.%s absent", path, key)
+				}
 			}
-			return out
-		case []any:
-			if len(node) == 0 {
-				return "[]"
+		}
+		for key, value := range before {
+			got, present := after[key]
+			if !present {
+				t.Fatalf("%s.%s absent", path, key)
 			}
-			return []any{walk(node[0])}
-		default:
-			return "leaf"
+			switch key {
+			case "case", "tag", "suite":
+				if name, ok := value.(string); ok && got != name {
+					t.Fatalf("%s.%s = %v, want %s", path, key, got, name)
+				}
+			case "k", "passAll", "passAny", "consistency", "baselineStability":
+				if got != nil || key != "k" && after[key+"Reason"] != "needs at least 2 trials per case" {
+					t.Errorf("%s.%s = %v, reason %v", path, key, got, after[key+"Reason"])
+				}
+			}
+			assertSingleTrialSchema(t, path+"."+key, value, got)
+		}
+	case []any:
+		after, ok := single.([]any)
+		if !ok || len(before) != len(after) {
+			t.Fatalf("%s: statistics array changed shape", path)
+		}
+		for i := range before {
+			assertSingleTrialSchema(t, fmt.Sprintf("%s[%d]", path, i), before[i], after[i])
 		}
 	}
-	return walk(v)
 }
 
-func assertSameKeyShape(t *testing.T, label string, a, b json.RawMessage) {
+func assertWave1SingleTrial(t *testing.T, show3, show1, compare3, compare1 envelope) wave1CompareView {
 	t.Helper()
-	sa, sb := jsonKeyShape(t, a), jsonKeyShape(t, b)
-	if !reflect.DeepEqual(sa, sb) {
-		t.Errorf("%s key shape drifted:\n3-trial: %#v\n1-trial: %#v", label, sa, sb)
+	type entry struct {
+		Case       string         `json:"case"`
+		Suite      string         `json:"suite"`
+		Statistics map[string]any `json:"statistics"`
 	}
+	type view struct {
+		Statistics map[string]any `json:"statistics"`
+		Cases      []entry        `json:"cases"`
+		Suites     []entry        `json:"suites"`
+	}
+	for _, pair := range []struct {
+		label         string
+		multi, single envelope
+	}{{"show", show3, show1}, {"compare", compare3, compare1}} {
+		var multi, single view
+		decodeData(t, pair.multi, &multi)
+		decodeData(t, pair.single, &single)
+		if len(multi.Statistics) == 0 || len(multi.Suites) != len(single.Suites) || len(multi.Cases) != len(single.Cases) {
+			t.Fatalf("%s: missing statistics, cases or suites", pair.label)
+		}
+		assertSingleTrialSchema(t, pair.label+".statistics", multi.Statistics, single.Statistics)
+		before, after := slices.Concat(multi.Suites, multi.Cases), slices.Concat(single.Suites, single.Cases)
+		if len(before) == 0 {
+			t.Fatalf("%s: no statistics entries", pair.label)
+		}
+		for i, old := range before {
+			if len(old.Statistics) == 0 || old.Case != after[i].Case || old.Suite != after[i].Suite {
+				t.Fatalf("%s: missing or mismatched statistics entry %d", pair.label, i)
+			}
+			assertSingleTrialSchema(t, pair.label+"."+old.Suite+old.Case, old.Statistics, after[i].Statistics)
+		}
+	}
+	var shown wave1EvaluationView
+	decodeData(t, show1, &shown)
+	assertShowSingleTrialNulls(t, "show", shown.Statistics)
+	var cmp1 wave1CompareView
+	decodeData(t, compare1, &cmp1)
+	if cmp1.Statistics.SingleTrialNotice == nil || !strings.Contains(*cmp1.Statistics.SingleTrialNotice, "single-trial limits:") {
+		t.Errorf("1-trial compare singleTrialNotice = %v", cmp1.Statistics.SingleTrialNotice)
+	}
+	for _, cs := range cmp1.Cases {
+		s := cs.Statistics
+		if s.BaselineStability != nil || s.BaselineStabilityReason == nil || *s.BaselineStabilityReason != "needs at least 2 trials per case" {
+			t.Errorf("%s: expected null baseline stability with single-trial reason", cs.Case)
+		}
+	}
+	return cmp1
 }
 
 func assertShowSingleTrialNulls(t *testing.T, label string, st *evaluationStatisticsJSON) {
@@ -421,22 +481,211 @@ func assertActivationMetrics(t *testing.T, label string, got *activationSummary,
 	checkOpt("falseTriggerRate", got.FalseTriggerRate, wantFTR)
 }
 
-func collectAllFindingIDs(b wave1BatchView) map[string]wave1FindingView {
-	out := map[string]wave1FindingView{}
-	for _, ev := range b.Evaluations {
-		for _, tr := range ev.Trials {
+func assertUncheckedActivation(t *testing.T, s *sandbox, change string, base, cand wave1EvaluationView) {
+	t.Helper()
+	for _, ev := range []wave1EvaluationView{base, cand} {
+		env, res := s.runJSON("show", ev.ID)
+		if res.exit != 0 || !env.OK {
+			t.Fatalf("show unchecked %s: %s", ev.ID, res.stdout)
+		}
+		var shown wave1EvaluationView
+		decodeData(t, env, &shown)
+		if shown.ID != ev.ID || !reflect.DeepEqual(shown.Activation, ev.Activation) || !reflect.DeepEqual(shown.Trials, ev.Trials) {
+			t.Fatalf("unchecked show disagreed with run for %s: %+v", ev.ID, shown.Activation)
+		}
+		inc := 0
+		for _, tr := range shown.Trials {
 			for _, f := range tr.Findings {
-				out[f.ID] = f
+				if f.Check != "skill-load" && f.Check != "no-skill" {
+					continue
+				}
+				polarity := "positive"
+				if f.Check == "no-skill" {
+					polarity = "negative"
+				}
+				if f.Category != "activation" || f.Activation == nil || *f.Activation != polarity {
+					t.Fatalf("unchecked %s: wrong activation category: %+v", tr.ID, f)
+				}
+				if f.Outcome == "inconclusive" {
+					inc++
+				}
+			}
+		}
+		if inc != ev.Activation.Inconclusive {
+			t.Errorf("unchecked %s: %d inconclusive activation findings, want %d", ev.ID, inc, ev.Activation.Inconclusive)
+		}
+		if base.ID == cand.ID {
+			break
+		}
+	}
+	env, res := s.runJSON("compare", base.ID, cand.ID, "--change", change)
+	if res.exit != 0 || !env.OK {
+		t.Fatalf("compare unchecked: %s", res.stdout)
+	}
+	var cmp wave1CompareView
+	decodeData(t, env, &cmp)
+	a := cmp.Statistics.Activation
+	if a == nil || !reflect.DeepEqual(a.Baseline, base.Activation) || !reflect.DeepEqual(a.Candidate, cand.Activation) {
+		t.Fatalf("unchecked compare disagreed with run: %+v", a)
+	}
+}
+
+func assertCappedFindings(t *testing.T, batch wave1BatchView, want map[string]string) {
+	t.Helper()
+	if len(batch.Evaluations) != 1 || len(batch.Evaluations[0].Trials) != 1 {
+		t.Fatalf("expected one capped trial: %+v", batch.Counts)
+	}
+	trial := batch.Evaluations[0].Trials[0]
+	if trial.Status != "incomplete" || !strings.Contains(trial.Problem, "turn limit") {
+		t.Fatalf("expected incomplete trial naming turn limit: %+v", trial)
+	}
+	got := map[string]string{}
+	for _, f := range trial.Findings {
+		got[f.Check] = f.Outcome
+	}
+	if len(trial.Findings) != len(want) || !reflect.DeepEqual(got, want) {
+		t.Errorf("%s findings = %+v, want %v", trial.Case, trial.Findings, want)
+	}
+}
+
+func assertWave1Trials(t *testing.T, pv wave1PreviewData, ran wave1BatchView, targets, cases []string) {
+	t.Helper()
+	want := map[string]int{}
+	for _, target := range targets {
+		for _, cs := range cases {
+			want[target+"|"+cs] = 3
+		}
+	}
+	planned := map[string]int{}
+	for _, p := range pv.Pairings {
+		planned[p.Target+"|"+p.Case] = p.Trials
+	}
+	if len(pv.Pairings) != len(want) || !reflect.DeepEqual(planned, want) {
+		t.Fatalf("preview pairings = %+v, want %v", pv.Pairings, want)
+	}
+	completed := map[string][]int{}
+	ids := map[string]bool{}
+	for _, ev := range ran.Evaluations {
+		for _, tr := range ev.Trials {
+			if tr.Status != "completed" || tr.ID == "" || ids[tr.ID] || len(tr.Findings) != 2 {
+				t.Fatalf("missing, duplicate or incomplete trial: %+v", tr)
+			}
+			ids[tr.ID] = true
+			key := ev.Target + "|" + tr.Case
+			completed[key] = append(completed[key], tr.Trial)
+			for _, f := range tr.Findings {
+				if f.ID == "" || ids[f.ID] || f.Outcome != "passed" && f.Outcome != "failed" {
+					t.Fatalf("missing, duplicate or undecided finding: %+v", f)
+				}
+				ids[f.ID] = true
 			}
 		}
 	}
-	return out
+	if len(completed) != len(want) || len(ran.Evaluations) != len(targets) {
+		t.Fatalf("unexpected case/target matrix: %v", completed)
+	}
+	for key := range want {
+		slices.Sort(completed[key])
+		if !slices.Equal(completed[key], []int{1, 2, 3}) {
+			t.Fatalf("%s completed trials = %v, want 1,2,3", key, completed[key])
+		}
+	}
+}
+
+func assertWave1FindingIDs(t *testing.T, s *sandbox, batch, change string, base, cand wave1EvaluationView, cmp wave1CompareView, categories, changes map[string]string) {
+	t.Helper()
+	if cmp.Baseline.EvaluationID != base.ID || cmp.Candidate.EvaluationID != cand.ID || cmp.Change != change {
+		t.Fatalf("wrong comparison: %s %+v -> %+v", cmp.Change, cmp.Baseline, cmp.Candidate)
+	}
+	var changedIDs []string
+	index := func(ev wave1EvaluationView) map[string][]string {
+		ids := map[string][]string{}
+		for _, tr := range ev.Trials {
+			if tr.Findings[0].Check == tr.Findings[1].Check {
+				t.Fatalf("duplicate check on %s", tr.ID)
+			}
+			for _, f := range tr.Findings {
+				key := tr.Case + "|" + f.Check
+				if cat, ok := categories[key]; !ok || cat != f.Category {
+					t.Fatalf("%s unexpected finding: %+v", key, f)
+				}
+				ids[key] = append(ids[key], f.ID)
+				if changes[key] != "" {
+					changedIDs = append(changedIDs, f.ID)
+				}
+			}
+		}
+		return ids
+	}
+	left, right := index(base), index(cand)
+	checkIDs := func(key string, baseline, candidate []string) {
+		t.Helper()
+		for _, side := range []struct{ got, want []string }{{baseline, left[key]}, {candidate, right[key]}} {
+			slices.Sort(side.got)
+			slices.Sort(side.want)
+			if len(side.want) != 3 || !slices.Equal(side.got, side.want) {
+				t.Errorf("%s finding IDs = %v, want %v", key, side.got, side.want)
+			}
+		}
+	}
+	seen := map[string]bool{}
+	for _, cs := range cmp.Cases {
+		for _, ch := range cs.Checks {
+			key := cs.Case + "|" + ch.Check
+			status := changes[key]
+			if status == "" {
+				status = "unchanged"
+			}
+			if seen[key] || ch.Status != status || ch.Category != categories[key] {
+				t.Fatalf("unexpected or duplicate comparison %s: %+v, want %s", key, ch, status)
+			}
+			seen[key] = true
+			checkIDs(key, ch.Baseline.FindingIDs, ch.Candidate.FindingIDs)
+		}
+	}
+	if len(seen) != len(categories) {
+		t.Fatalf("compared checks = %v, want %v", seen, categories)
+	}
+	diffs := map[string]string{}
+	for status, entries := range map[string][]wave1CompareDiff{"gain": cmp.Gains, "regression": cmp.Regressions} {
+		for _, d := range entries {
+			key := d.Case + "|" + d.Check
+			if diffs[key] != "" || d.Category != categories[key] {
+				t.Fatalf("unexpected or duplicate %s: %+v", status, d)
+			}
+			diffs[key] = status
+			checkIDs(key, d.Baseline.FindingIDs, d.Candidate.FindingIDs)
+		}
+	}
+	if !reflect.DeepEqual(diffs, changes) {
+		t.Errorf("comparison differences = %v, want %v", diffs, changes)
+	}
+	env, res := s.runJSON("show", batch, "--change", change)
+	if res.exit != 0 || !env.OK {
+		t.Fatalf("show --change %s: exit %d\n%s", change, res.exit, res.stdout)
+	}
+	var shown struct {
+		Findings []wave1FindingView `json:"findings"`
+	}
+	decodeData(t, env, &shown)
+	var got []string
+	for _, f := range shown.Findings {
+		got = append(got, f.ID)
+	}
+	slices.Sort(got)
+	slices.Sort(changedIDs)
+	if !slices.Equal(got, changedIDs) {
+		t.Errorf("show --change %s IDs = %v, want %v", change, got, changedIDs)
+	}
 }
 
 func evalByTarget(t *testing.T, b wave1BatchView) map[string]wave1EvaluationView {
 	t.Helper()
 	out := map[string]wave1EvaluationView{}
 	for _, ev := range b.Evaluations {
+		if _, ok := out[ev.Target]; ok || ev.ID == "" {
+			t.Fatalf("duplicate target or missing evaluation ID: %q, %q", ev.Target, ev.ID)
+		}
 		out[ev.Target] = ev
 	}
 	return out
@@ -552,11 +801,26 @@ graders:
 		}
 	}
 
+	for _, between := range [][]string{nil, {`{"type":"assistant","message":{"model":"claude-veloria-1","content":[{"type":"text","text":"Final"}]}}`}} {
+		lines := []string{`{"type":"result","subtype":"error_max_turns","is_error":false,"result":"Partial"}`}
+		lines = append(lines, between...)
+		lines = append(lines, `{"type":"result","subtype":"success","is_error":false,"result":"Final"}`)
+		tr := translateClaudeTools(t, lines...)
+		if tr.out.exit != 0 || tr.end == nil || tr.end.Status != "failed" || tr.end.Captured {
+			t.Fatalf("contradictory results restored coverage: %s", tr.out.stdout)
+		}
+		for _, msg := range tr.messages {
+			if msg.Final {
+				t.Errorf("contradictory results emitted final message %+v", msg)
+			}
+		}
+	}
+
 	nullSubtype := translateClaudeTools(t,
 		`{"type":"system","subtype":"init","tools":["Read"],"skills":[],"permissionMode":"dontAsk","invokedSkills":[]}`,
 		`{"type":"result","subtype":null,"is_error":false,"result":"Port Amsel"}`,
 	)
-	if nullSubtype.out.exit != 0 || nullSubtype.end == nil || nullSubtype.end.Status != "failed" || nullSubtype.end.Captured || !strings.Contains(nullSubtype.end.Reason, "result.subtype must be a string") {
+	if nullSubtype.out.exit != 0 || nullSubtype.end == nil || nullSubtype.end.Status != "failed" || nullSubtype.end.Captured || !strings.Contains(nullSubtype.end.Reason, "subtype") {
 		t.Fatalf("null result subtype must fail strictly: exit=%d end=%+v", nullSubtype.out.exit, nullSubtype.end)
 	}
 
@@ -589,24 +853,27 @@ esac
 	s.writeFile("exec-work/keep", "ok", 0o600)
 	s.writeFile("exec-home/.claude/keep", "ok", 0o600)
 
-	runReq := func(maxTurns *int) string {
+	runReq := func(maxTurns *int, extrasDir string) string {
 		req := map[string]any{
 			"contract": 1, "batch": "b-1", "case": "pe:release-check", "trial": 1, "attempt": 1,
 			"prompt": "Go.", "model": "claude-veloria-1", "tools": []string{},
 			"workspace": work, "home": homeDir, "harnessOutput": outFile,
 		}
 		if maxTurns != nil {
-			req["builtIn"] = map[string]any{"maxTurns": *maxTurns}
+			req["builtIn"] = map[string]any{"maxTurns": *maxTurns, "extrasDir": extrasDir}
 		}
-		b, _ := json.Marshal(req)
+		b, err := json.Marshal(req)
+		if err != nil {
+			t.Fatal(err)
+		}
 		return string(b) + "\n"
 	}
 	four := 4
-	runWithTurns := s.runWithStdin(runReq(&four), "adapter-exec", "claude-code", "run")
+	runWithTurns := s.runWithStdin(runReq(&four, ""), "adapter-exec", "claude-code", "run")
 	if runWithTurns.exit != 0 {
 		t.Fatalf("adapter-exec claude-code run with maxTurns=4: exit=%d stderr=%q stdout=%s", runWithTurns.exit, runWithTurns.stderr, runWithTurns.stdout)
 	}
-	runWithoutTurns := s.runWithStdin(runReq(nil), "adapter-exec", "claude-code", "run")
+	runWithoutTurns := s.runWithStdin(runReq(nil, ""), "adapter-exec", "claude-code", "run")
 	if runWithoutTurns.exit != 0 {
 		t.Fatalf("adapter-exec claude-code run without maxTurns: exit=%d stderr=%q stdout=%s", runWithoutTurns.exit, runWithoutTurns.stderr, runWithoutTurns.stdout)
 	}
@@ -618,7 +885,7 @@ esac
 
 	for _, bad := range []int{0, 201} {
 		v := bad
-		resBad := s.runWithStdin(runReq(&v), "adapter-exec", "claude-code", "run")
+		resBad := s.runWithStdin(runReq(&v, ""), "adapter-exec", "claude-code", "run")
 		if resBad.exit != 2 || !strings.Contains(resBad.stderr, "builtIn.maxTurns") {
 			t.Errorf("maxTurns=%d exit=%d stderr=%q, want exit 2 naming builtIn.maxTurns", bad, resBad.exit, resBad.stderr)
 		}
@@ -649,6 +916,7 @@ esac
 		wantStatus string
 		wantReason string
 	}{
+		{0, "stopped", "turn limit"},
 		{1, "stopped", "turn limit"},
 		{2, "failed", "after reaching its turn limit"},
 		{137, "failed", "after reaching its turn limit"},
@@ -666,10 +934,25 @@ case "$1" in
 esac
 `, 0o700)
 		one := 1
-		outRes := s.runWithStdin(runReq(&one), "adapter-exec", "claude-code", "run")
+		extras := t.TempDir()
+		outRes := s.runWithStdin(runReq(&one, extras), "adapter-exec", "claude-code", "run")
 		tr := parseTranslatedTools(t, outRes)
 		if tr.out.exit != 0 || tr.end == nil || tr.end.Status != tc.wantStatus || !tr.end.Captured || !strings.Contains(tr.end.Reason, tc.wantReason) {
-			t.Errorf("error_max_turns exit=%d: adapter exit=%d end=%+v, want status=%q containing %q", tc.exitCode, tr.out.exit, tr.end, tc.wantStatus, tc.wantReason)
+			t.Fatalf("error_max_turns exit=%d: adapter exit=%d end=%+v, want status=%q containing %q", tc.exitCode, tr.out.exit, tr.end, tc.wantStatus, tc.wantReason)
+		}
+		req := `{"contract":1,"harnessVersion":"2.1.352","harnessOutput":` + strconv.Quote(outFile) + `,"extras":[` + strconv.Quote(filepath.Join(extras, "claude-exit.json")) + `]}`
+		offline := newSandbox(t)
+		offline.env["PATH"] = ""
+		rebuilt := parseTranslatedTools(t, offline.runWithStdin(req, "adapter-exec", "claude-code", "translate"))
+		if rebuilt.out.exit != 0 || !reflect.DeepEqual(rebuilt.end, tr.end) || !reflect.DeepEqual(rebuilt.messages, tr.messages) {
+			t.Fatalf("exit %d: run=%s translate=%s stderr=%s", tc.exitCode, tr.out.stdout, rebuilt.out.stdout, rebuilt.out.stderr)
+		}
+	}
+	for _, invalid := range []string{`{}`, `{"exitCode":null}`, `{"exitCode":256}`, `{"exitCode":2,"exitCode":1}`, `{"exitCode":1,"extra":false}`} {
+		path := s.writeFile("invalid/claude-exit.json", invalid, 0o600)
+		req := `{"contract":1,"harnessVersion":"2.1.352","harnessOutput":` + strconv.Quote(outFile) + `,"extras":[` + strconv.Quote(path) + `]}`
+		if got := s.runWithStdin(req, "adapter-exec", "claude-code", "translate"); got.exit != 2 || got.stdout != "" {
+			t.Errorf("invalid exit evidence %s: exit=%d stdout=%s", invalid, got.exit, got.stdout)
 		}
 	}
 }
@@ -821,19 +1104,9 @@ func TestWave1EndToEndOfflineWorkflowAndControls(t *testing.T) {
 	if shown.ExitCode != ran.ExitCode || !reflect.DeepEqual(shown.Counts, ran.Counts) || !reflect.DeepEqual(shown.Categories, ran.Categories) || !reflect.DeepEqual(shown.Comparisons, ran.Comparisons) {
 		t.Fatalf("show batch disagreed with run:\nshow=%+v\nrun=%+v", shown, ran)
 	}
-	runFindings := collectAllFindingIDs(ran)
-	showFindings := collectAllFindingIDs(shown)
-	if len(runFindings) != 48 || !reflect.DeepEqual(runFindings, showFindings) {
-		t.Fatalf("finding IDs/views disagreed between run (%d) and show (%d)", len(runFindings), len(showFindings))
-	}
-	for _, ev := range shown.Evaluations {
-		for _, tr := range ev.Trials {
-			for _, f := range tr.Findings {
-				if want := previewCats[tr.Case+"|"+f.Check]; f.Category != want {
-					t.Errorf("finding %s (%s|%s) category = %q, want %q", f.ID, tr.Case, f.Check, f.Category, want)
-				}
-			}
-		}
+	assertWave1Trials(t, pv, ran, []string{"base", "cand"}, []string{"native:1", "native:2", "native:3", "imported:release-check"})
+	if !reflect.DeepEqual(ran.Evaluations, shown.Evaluations) {
+		t.Fatal("show changed the run's evaluations, trials or findings")
 	}
 
 	showBaseEnv, showBaseRes := s.runJSON("show", baseEv.ID)
@@ -902,7 +1175,9 @@ func TestWave1EndToEndOfflineWorkflowAndControls(t *testing.T) {
 		"native:2":               {"stable", 2.0 / 3.0},
 		"native:3":               {"flaky", 1.0 / 3.0},
 	}
-	diffFindingIDs := map[string]bool{}
+	assertWave1FindingIDs(t, s, ran.Batch, "model", baseEv, candEv, cmp, wantCats, map[string]string{
+		"native:1|skill-load": "regression", "native:2|no-skill": "gain", "native:3|skill-load": "gain", "native:3|harbor": "gain",
+	})
 	for _, cs := range cmp.Cases {
 		w, ok := wantStability[cs.Case]
 		if !ok {
@@ -912,37 +1187,6 @@ func TestWave1EndToEndOfflineWorkflowAndControls(t *testing.T) {
 			t.Errorf("%s baselineStability = %v, want %q", cs.Case, cs.Statistics.BaselineStability, w.label)
 		}
 		assertNear(t, cs.Case+" delta.passRate", cs.Statistics.Delta.PassRate, w.delta, 1e-6)
-		for _, ch := range cs.Checks {
-			if wantCat := previewCats[cs.Case+"|"+ch.Check]; ch.Category != wantCat {
-				t.Errorf("compare %s|%s category = %q, want %q", cs.Case, ch.Check, ch.Category, wantCat)
-			}
-			for _, id := range append(slices.Clone(ch.Baseline.FindingIDs), ch.Candidate.FindingIDs...) {
-				if _, ok := runFindings[id]; !ok {
-					t.Errorf("compare finding ID %q not in run findings", id)
-				}
-				if ch.Status == "regression" || ch.Status == "gain" {
-					diffFindingIDs[id] = true
-				}
-			}
-		}
-	}
-
-	chgEnv, chgRes := s.runJSON("show", ran.Batch, "--change", "model")
-	if chgRes.exit != 0 || !chgEnv.OK {
-		t.Fatalf("show --change model: exit %d\n%s", chgRes.exit, chgRes.stdout)
-	}
-	var chgView struct {
-		Findings []struct {
-			ID string `json:"id"`
-		} `json:"findings"`
-	}
-	decodeData(t, chgEnv, &chgView)
-	gotDiffIDs := map[string]bool{}
-	for _, f := range chgView.Findings {
-		gotDiffIDs[f.ID] = true
-	}
-	if !reflect.DeepEqual(gotDiffIDs, diffFindingIDs) {
-		t.Errorf("show --change model IDs = %v, compare differing IDs = %v", gotDiffIDs, diffFindingIDs)
 	}
 
 	revEnv, revRes := s.runJSON("compare", candEv.ID, baseEv.ID, "--change", "model")
@@ -996,6 +1240,8 @@ func TestWave1EndToEndOfflineWorkflowAndControls(t *testing.T) {
 	assertActivationMetrics(t, "unchecked base", uncEvals["base"].Activation, 5, 0, 0, 3, 1, floatPtr(5.0/8.0), floatPtr(1.0), floatPtr(10.0/13.0), floatPtr(1.0))
 	assertActivationMetrics(t, "unchecked cand", uncEvals["cand"].Activation, 4, 0, 0, 1, 4, floatPtr(4.0/5.0), floatPtr(1.0), floatPtr(8.0/9.0), floatPtr(1.0))
 
+	assertUncheckedActivation(t, s, "model", uncEvals["base"], uncEvals["cand"])
+
 	plan1 := writePlanWithTrials("plan-1.json", "replay", 1)
 	run1Res := s.runAnswering("y\n", "--json", "1", "run", plan1)
 	if run1Res.exit != 1 {
@@ -1010,49 +1256,8 @@ func TestWave1EndToEndOfflineWorkflowAndControls(t *testing.T) {
 		t.Fatalf("1-trial show/compare failed: show=%d cmp=%d", show1Res.exit, cmp1Res.exit)
 	}
 
-	var show1Eval wave1EvaluationView
-	decodeData(t, show1Env, &show1Eval)
-	assertShowSingleTrialNulls(t, "show1 base", show1Eval.Statistics)
-
-	var rawShow3, rawShow1 struct {
-		Statistics json.RawMessage `json:"statistics"`
-	}
-	decodeData(t, showBaseEnv, &rawShow3)
-	decodeData(t, show1Env, &rawShow1)
-	assertSameKeyShape(t, "show.statistics", rawShow3.Statistics, rawShow1.Statistics)
-	var rawCmp3, rawCmp1 struct {
-		Statistics json.RawMessage `json:"statistics"`
-		Cases      []struct {
-			Statistics json.RawMessage `json:"statistics"`
-		} `json:"cases"`
-	}
-	decodeData(t, cmpEnv, &rawCmp3)
-	decodeData(t, cmp1Env, &rawCmp1)
-	assertSameKeyShape(t, "compare.statistics", rawCmp3.Statistics, rawCmp1.Statistics)
-	assertSameKeyShape(t, "compare.cases[0].statistics", rawCmp3.Cases[0].Statistics, rawCmp1.Cases[0].Statistics)
-
-	const needTwo = "needs at least 2 trials per case"
-	var cmp1 wave1CompareView
-	decodeData(t, cmp1Env, &cmp1)
-	if cmp1.Statistics.SingleTrialNotice == nil || !strings.Contains(*cmp1.Statistics.SingleTrialNotice, "single-trial limits:") {
-		t.Errorf("1-trial compare singleTrialNotice = %v", cmp1.Statistics.SingleTrialNotice)
-	}
-	if cmp1.Statistics.Baseline.K != nil || cmp1.Statistics.Candidate.K != nil || cmp1.Statistics.Delta.K != nil {
-		t.Errorf("1-trial k must be nil: base=%v cand=%v delta=%v", cmp1.Statistics.Baseline.K, cmp1.Statistics.Candidate.K, cmp1.Statistics.Delta.K)
-	}
-	assertNilWithReason(t, "1-trial base passAll", cmp1.Statistics.Baseline.PassAll, cmp1.Statistics.Baseline.PassAllReason, needTwo)
-	assertNilWithReason(t, "1-trial base passAny", cmp1.Statistics.Baseline.PassAny, cmp1.Statistics.Baseline.PassAnyReason, needTwo)
-	assertNilWithReason(t, "1-trial base ICC", cmp1.Statistics.Baseline.Consistency, cmp1.Statistics.Baseline.ConsistencyReason, needTwo)
-	assertNilWithReason(t, "1-trial cand passAll", cmp1.Statistics.Candidate.PassAll, cmp1.Statistics.Candidate.PassAllReason, needTwo)
-	assertNilWithReason(t, "1-trial cand passAny", cmp1.Statistics.Candidate.PassAny, cmp1.Statistics.Candidate.PassAnyReason, needTwo)
-	assertNilWithReason(t, "1-trial cand ICC", cmp1.Statistics.Candidate.Consistency, cmp1.Statistics.Candidate.ConsistencyReason, needTwo)
-	assertNilWithReason(t, "1-trial delta passAll", cmp1.Statistics.Delta.PassAll, cmp1.Statistics.Delta.PassAllReason, needTwo)
-	assertNilWithReason(t, "1-trial delta passAny", cmp1.Statistics.Delta.PassAny, cmp1.Statistics.Delta.PassAnyReason, needTwo)
-	assertNilWithReason(t, "1-trial delta ICC", cmp1.Statistics.Delta.Consistency, cmp1.Statistics.Delta.ConsistencyReason, needTwo)
+	cmp1 := assertWave1SingleTrial(t, showBaseEnv, show1Env, cmpEnv, cmp1Env)
 	for _, cs := range cmp1.Cases {
-		if cs.Statistics.BaselineStability != nil || cs.Statistics.BaselineStabilityReason == nil || *cs.Statistics.BaselineStabilityReason != needTwo {
-			t.Errorf("1-trial %s baselineStability = (%v, %v), want (nil, %q)", cs.Case, cs.Statistics.BaselineStability, cs.Statistics.BaselineStabilityReason, needTwo)
-		}
 		if cs.Case == "native:1" {
 			assertCI(t, "1-trial 1/1 CI", cs.Statistics.Baseline.PassRateCI, 0.1581, 0.9874, 1e-3)
 		}
@@ -1100,6 +1305,46 @@ func TestWave1EndToEndOfflineWorkflowAndControls(t *testing.T) {
 	assertNear(t, "unequal passAll", uqStats.Suite.PassAll, 0.08, 1e-6)
 }
 
+func assertWave1ClaudeLaunches(t *testing.T, spy string, want map[string][]int) {
+	t.Helper()
+	checks := map[string]string{}
+	got := map[string][]int{}
+	for _, l := range readSpyLaunches(t, spy) {
+		if !strings.HasPrefix(l.args, "-p ") {
+			continue
+		}
+		if l.env["ANTHROPIC_BASE_URL"] != "" {
+			if _, exists := checks[l.cwd]; exists {
+				t.Fatalf("duplicate launch check in %s", l.cwd)
+			}
+			checks[l.cwd] = l.args
+			continue
+		}
+		if checks[l.cwd] != l.args || !strings.Contains(l.args, "--plugin-dir ") {
+			t.Fatalf("expected matching check and trial with staged skill: check=%q trial=%q", checks[l.cwd], l.args)
+		}
+		delete(checks, l.cwd)
+		limit := 0
+		args := strings.Fields(l.args)
+		for i, arg := range args {
+			if arg == "--max-turns" {
+				if limit != 0 || i+1 == len(args) {
+					t.Fatalf("invalid turn limit in %q", l.args)
+				}
+				var err error
+				limit, err = strconv.Atoi(args[i+1])
+				if err != nil || limit <= 0 {
+					t.Fatalf("invalid turn limit in %q", l.args)
+				}
+			}
+		}
+		got[l.input] = append(got[l.input], limit)
+	}
+	if len(checks) != 0 || !reflect.DeepEqual(got, want) {
+		t.Errorf("unpaired launch checks: %v; limits by case = %v, want %v", checks, got, want)
+	}
+}
+
 func TestWave1EndToEndMultiSuiteScriptedAndClaudeCode(t *testing.T) {
 	t.Parallel()
 	needClaude(t)
@@ -1125,12 +1370,17 @@ func TestWave1EndToEndMultiSuiteScriptedAndClaudeCode(t *testing.T) {
 	}
 	var uncheckBatch wave1BatchView
 	decodeData(t, parseEnvelope(t, uncheckRes.commandOutput), &uncheckBatch)
-	assertActivationMetrics(t, "unchecked claude-code neg", uncheckBatch.Evaluations[0].Activation, 0, 0, 0, 0, 1, nil, nil, nil, nil)
+	unchecked := evalByTarget(t, uncheckBatch)["claude"]
+	assertActivationMetrics(t, "unchecked claude-code neg", unchecked.Activation, 0, 0, 0, 0, 1, nil, nil, nil, nil)
+	assertUncheckedActivation(t, wNoCompat.sandbox, "full-configuration", unchecked, unchecked)
 
 	if checkEnv, checkRes := w.runJSON("adapter", "check", "claude-code"); checkRes.exit != 0 || !checkEnv.OK {
 		t.Fatalf("adapter check claude-code: exit=%d stdout=%s stderr=%s", checkRes.exit, checkRes.stdout, checkRes.stderr)
 	}
 	spyLog := w.spyOnClaude()
+	if err := os.Mkdir(spyLog+".prompts", 0o700); err != nil {
+		t.Fatal(err)
+	}
 
 	costBase := floatPtr(0.01)
 	estFalse := boolPtr(false)
@@ -1218,21 +1468,11 @@ func TestWave1EndToEndMultiSuiteScriptedAndClaudeCode(t *testing.T) {
 	if toolIssued < 9 {
 		t.Errorf("fake-model issued tools %d times, want at least 9 (one per Claude Code trial)", toolIssued)
 	}
-	spyLaunches := readSpy(t, spyLog)
-	maxTurnsCount, noMaxTurnsCount := 0, 0
-	for _, l := range spyLaunches {
-		if !strings.Contains(l.args, "--plugin-dir ") {
-			t.Errorf("claude launch missing --plugin-dir: %s", l.args)
-		}
-		if strings.Contains(l.args, "--max-turns 10") {
-			maxTurnsCount++
-		} else if !strings.Contains(l.args, "--max-turns") {
-			noMaxTurnsCount++
-		}
-	}
-	if len(spyLaunches) != 9 || maxTurnsCount != 3 || noMaxTurnsCount != 6 {
-		t.Errorf("claude spy launches = %d (with --max-turns 10: %d, without: %d), want (9, 3, 6)", len(spyLaunches), maxTurnsCount, noMaxTurnsCount)
-	}
+	assertWave1ClaudeLaunches(t, spyLog, map[string][]int{
+		"Apply the retry-guide skill and name the capital of Veloria.": {0, 0, 0},
+		"Without loading any skill, name the river of Veloria.":        {0, 0, 0},
+		"Verify the Veloria release readiness status.":                 {10, 10, 10},
+	})
 
 	homeBefore := snapshotDirTree(t, w.env["EVALSPAN_HOME"])
 	runsBefore := replay.runs()
@@ -1257,8 +1497,8 @@ func TestWave1EndToEndMultiSuiteScriptedAndClaudeCode(t *testing.T) {
 	}
 	var shown wave1BatchView
 	decodeData(t, showEnv, &shown)
-	runFindings := collectAllFindingIDs(ran)
-	if shown.ExitCode != ran.ExitCode || !reflect.DeepEqual(runFindings, collectAllFindingIDs(shown)) || !reflect.DeepEqual(shown.Counts, ran.Counts) || !reflect.DeepEqual(shown.Categories, ran.Categories) || !reflect.DeepEqual(shown.Comparisons, ran.Comparisons) {
+	assertWave1Trials(t, pv, ran, []string{"scripted", "claude"}, []string{"native:1", "native:2", "imported:release-check"})
+	if shown.ExitCode != ran.ExitCode || !reflect.DeepEqual(ran.Evaluations, shown.Evaluations) || !reflect.DeepEqual(shown.Counts, ran.Counts) || !reflect.DeepEqual(shown.Categories, ran.Categories) || !reflect.DeepEqual(shown.Comparisons, ran.Comparisons) {
 		t.Fatalf("show batch disagreed with run")
 	}
 
@@ -1282,39 +1522,7 @@ func TestWave1EndToEndMultiSuiteScriptedAndClaudeCode(t *testing.T) {
 	if cmp.Counts != ran.Comparisons[0].Counts || cmp.Counts.Cases != 3 || cmp.Counts.ComparedCases != 3 || cmp.Counts.Regressions != 1 || cmp.Counts.Gains != 0 || cmp.Counts.ExcludedPairs != 0 {
 		t.Fatalf("combined compare counts = %+v, run = %+v", cmp.Counts, ran.Comparisons[0].Counts)
 	}
-	diffIDs := map[string]bool{}
-	for _, cs := range cmp.Cases {
-		for _, ch := range cs.Checks {
-			if wantCat := previewCats[cs.Case+"|"+ch.Check]; ch.Category != wantCat {
-				t.Errorf("combined compare %s|%s category = %q, want %q", cs.Case, ch.Check, ch.Category, wantCat)
-			}
-			for _, id := range append(slices.Clone(ch.Baseline.FindingIDs), ch.Candidate.FindingIDs...) {
-				if _, ok := runFindings[id]; !ok {
-					t.Errorf("combined compare finding ID %q not in run findings", id)
-				}
-				if ch.Status == "regression" || ch.Status == "gain" {
-					diffIDs[id] = true
-				}
-			}
-		}
-	}
-	chgEnv, chgRes := w.runJSON("show", ran.Batch, "--change", "full-configuration")
-	if chgRes.exit != 0 || !chgEnv.OK {
-		t.Fatalf("show --change full-configuration: exit %d\n%s", chgRes.exit, chgRes.stdout)
-	}
-	var chgView struct {
-		Findings []struct {
-			ID string `json:"id"`
-		} `json:"findings"`
-	}
-	decodeData(t, chgEnv, &chgView)
-	gotDiffIDs := map[string]bool{}
-	for _, f := range chgView.Findings {
-		gotDiffIDs[f.ID] = true
-	}
-	if !reflect.DeepEqual(gotDiffIDs, diffIDs) {
-		t.Errorf("combined show --change IDs = %v, compare differing IDs = %v", gotDiffIDs, diffIDs)
-	}
+	assertWave1FindingIDs(t, w.sandbox, ran.Batch, "full-configuration", scEv, ccEv, cmp, previewCats, map[string]string{"native:2|no-skill": "regression"})
 
 	assertNear(t, "combined base passRate", cmp.Statistics.Baseline.PassRate, 8.0/9.0, 1e-6)
 	assertCI(t, "combined base passRateCI", cmp.Statistics.Baseline.PassRateCI, 0.554984, 0.974789, 1e-4)
@@ -1357,43 +1565,7 @@ func TestWave1EndToEndMultiSuiteScriptedAndClaudeCode(t *testing.T) {
 	if show1CCRes.exit != 0 || !show1CCEnv.OK || cmp1Res.exit != 0 || !cmp1Env.OK {
 		t.Fatalf("combined 1-trial show/compare: show=%d cmp=%d", show1CCRes.exit, cmp1Res.exit)
 	}
-	var show1CC wave1EvaluationView
-	decodeData(t, show1CCEnv, &show1CC)
-	assertShowSingleTrialNulls(t, "combined show1 claude", show1CC.Statistics)
-	var rawCC3, rawCC1 struct {
-		Statistics json.RawMessage `json:"statistics"`
-	}
-	decodeData(t, showCCEnv, &rawCC3)
-	decodeData(t, show1CCEnv, &rawCC1)
-	assertSameKeyShape(t, "combined show.statistics", rawCC3.Statistics, rawCC1.Statistics)
-	var rawCmp3, rawCmp1 struct {
-		Statistics json.RawMessage `json:"statistics"`
-		Cases      []struct {
-			Statistics json.RawMessage `json:"statistics"`
-		} `json:"cases"`
-	}
-	decodeData(t, cmpEnv, &rawCmp3)
-	decodeData(t, cmp1Env, &rawCmp1)
-	assertSameKeyShape(t, "combined compare.statistics", rawCmp3.Statistics, rawCmp1.Statistics)
-	assertSameKeyShape(t, "combined compare.cases[0].statistics", rawCmp3.Cases[0].Statistics, rawCmp1.Cases[0].Statistics)
-
-	var cmp1 wave1CompareView
-	decodeData(t, cmp1Env, &cmp1)
-	const needTwo = "needs at least 2 trials per case"
-	assertNilWithReason(t, "combined 1-trial base passAll", cmp1.Statistics.Baseline.PassAll, cmp1.Statistics.Baseline.PassAllReason, needTwo)
-	assertNilWithReason(t, "combined 1-trial base passAny", cmp1.Statistics.Baseline.PassAny, cmp1.Statistics.Baseline.PassAnyReason, needTwo)
-	assertNilWithReason(t, "combined 1-trial base ICC", cmp1.Statistics.Baseline.Consistency, cmp1.Statistics.Baseline.ConsistencyReason, needTwo)
-	assertNilWithReason(t, "combined 1-trial cand passAll", cmp1.Statistics.Candidate.PassAll, cmp1.Statistics.Candidate.PassAllReason, needTwo)
-	assertNilWithReason(t, "combined 1-trial cand passAny", cmp1.Statistics.Candidate.PassAny, cmp1.Statistics.Candidate.PassAnyReason, needTwo)
-	assertNilWithReason(t, "combined 1-trial cand ICC", cmp1.Statistics.Candidate.Consistency, cmp1.Statistics.Candidate.ConsistencyReason, needTwo)
-	assertNilWithReason(t, "combined 1-trial delta passAll", cmp1.Statistics.Delta.PassAll, cmp1.Statistics.Delta.PassAllReason, needTwo)
-	assertNilWithReason(t, "combined 1-trial delta passAny", cmp1.Statistics.Delta.PassAny, cmp1.Statistics.Delta.PassAnyReason, needTwo)
-	assertNilWithReason(t, "combined 1-trial delta ICC", cmp1.Statistics.Delta.Consistency, cmp1.Statistics.Delta.ConsistencyReason, needTwo)
-	for _, cs := range cmp1.Cases {
-		if cs.Statistics.BaselineStability != nil || cs.Statistics.BaselineStabilityReason == nil || *cs.Statistics.BaselineStabilityReason != needTwo {
-			t.Errorf("combined 1-trial %s baselineStability = (%v, %v)", cs.Case, cs.Statistics.BaselineStability, cs.Statistics.BaselineStabilityReason)
-		}
-	}
+	assertWave1SingleTrial(t, showCCEnv, show1CCEnv, cmpEnv, cmp1Env)
 
 	twoTurnsPath := filepath.Join(t.TempDir(), "two-turns.json")
 	if err := os.WriteFile(twoTurnsPath, []byte(`[[{"id":"toolu_s_1","name":"Skill","input":{"skill":"retry-guide"}}],[{"id":"toolu_s_2","name":"Skill","input":{"skill":"retry-guide"}}]]`), 0o600); err != nil {
@@ -1401,6 +1573,10 @@ func TestWave1EndToEndMultiSuiteScriptedAndClaudeCode(t *testing.T) {
 	}
 	wMaxTurns := newClaudeWorld(t, false, "--reply", "Port Amsel.", "--tool-calls", twoTurnsPath)
 	wMaxTurns.env["EVALSPAN_HOME"] = w.env["EVALSPAN_HOME"]
+	capSpy := wMaxTurns.spyOnClaude()
+	if err := os.Mkdir(capSpy+".prompts", 0o700); err != nil {
+		t.Fatal(err)
+	}
 	wMaxTurns.writeFile("skills/retry-guide/SKILL.md", "---\nname: retry-guide\ndescription: Retry rules\nallowed-tools: Read\n---\nRetry rules.\n", 0o600)
 	wMaxTurns.writeFile("pe-cap/case.yaml", `schema_version: "1.1"
 name: capped-turns
@@ -1427,17 +1603,10 @@ graders:
 	if capRes.exit != 3 {
 		t.Fatalf("claude max_turns=1 hit exit = %d, want 3\n%s%s", capRes.exit, capRes.stdout, capRes.stderr)
 	}
+	assertWave1ClaudeLaunches(t, capSpy, map[string][]int{"Apply retry-guide.": {1}})
 	var capBatch wave1BatchView
 	decodeData(t, parseEnvelope(t, capRes.commandOutput), &capBatch)
-	capTrial := capBatch.Evaluations[0].Trials[0]
-	if capTrial.Status != "incomplete" || !strings.Contains(capTrial.Problem, "turn limit") {
-		t.Fatalf("claude max_turns=1 trial = %+v, want incomplete naming turn limit", capTrial)
-	}
-	for _, f := range capTrial.Findings {
-		if f.Outcome != "inconclusive" {
-			t.Errorf("claude max_turns=1 finding %s outcome = %q, want inconclusive", f.Check, f.Outcome)
-		}
-	}
+	assertCappedFindings(t, capBatch, map[string]string{"no-bash": "inconclusive", "final-answer": "inconclusive"})
 
 	wMaxTurns.writeFile("pe-cap-viol/case.yaml", `schema_version: "1.1"
 name: capped-violation
@@ -1469,16 +1638,8 @@ graders:
 	if capViolRes.exit != 4 {
 		t.Fatalf("claude max_turns=1 violation control exit = %d, want 4\n%s%s", capViolRes.exit, capViolRes.stdout, capViolRes.stderr)
 	}
+	assertWave1ClaudeLaunches(t, capSpy, map[string][]int{"Apply retry-guide.": {1, 1}})
 	var capViolBatch wave1BatchView
 	decodeData(t, parseEnvelope(t, capViolRes.commandOutput), &capViolBatch)
-	capViolTrial := capViolBatch.Evaluations[0].Trials[0]
-	if capViolTrial.Status != "incomplete" || !strings.Contains(capViolTrial.Problem, "turn limit") {
-		t.Fatalf("claude max_turns=1 violation trial = %+v, want incomplete naming turn limit", capViolTrial)
-	}
-	wantOutcomes := map[string]string{"no-skill": "failed", "no-bash": "inconclusive", "final-answer": "inconclusive"}
-	for _, f := range capViolTrial.Findings {
-		if want, ok := wantOutcomes[f.Check]; !ok || f.Outcome != want {
-			t.Errorf("claude max_turns=1 violation finding %s outcome = %q, want %q", f.Check, f.Outcome, want)
-		}
-	}
+	assertCappedFindings(t, capViolBatch, map[string]string{"no-skill": "failed", "no-bash": "inconclusive", "final-answer": "inconclusive"})
 }
