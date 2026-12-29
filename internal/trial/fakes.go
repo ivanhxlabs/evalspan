@@ -20,6 +20,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/ivanhxlabs/evalspan/internal/fileio"
+	"github.com/ivanhxlabs/evalspan/internal/home"
 	"github.com/ivanhxlabs/evalspan/internal/plan"
 )
 
@@ -226,16 +227,19 @@ func runGroupFD3(ctx context.Context, cmd *exec.Cmd, r, w *os.File, output io.Wr
 }
 
 func pathInsideRoot(candidate, root string) bool {
+	if !filepath.IsAbs(candidate) {
+		return false
+	}
 	within := func(p, base string) bool {
 		p = filepath.Clean(p)
 		base = filepath.Clean(base)
 		return p == base || strings.HasPrefix(p, base+"/")
 	}
-	if within(candidate, root) {
+	if !strings.Contains(candidate, "/..") && within(candidate, root) {
 		return true
 	}
-	realCand, err1 := filepath.EvalSymlinks(candidate)
-	realRoot, err2 := filepath.EvalSymlinks(root)
+	realCand, err1 := home.RealPath(candidate)
+	realRoot, err2 := home.RealPath(root)
 	return err1 == nil && err2 == nil && within(realCand, realRoot)
 }
 

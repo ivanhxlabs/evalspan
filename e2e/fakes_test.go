@@ -387,7 +387,7 @@ def can_write(path):
     if target == cwd or target.startswith(cwd + "/"):
         return True
     for a in allow_write:
-        if target == a or target.startswith(a + "/"):
+        if a == "/" or target == a or target.startswith(a + "/"):
             return True
     return False
 
@@ -406,6 +406,9 @@ def run_probe_script(cmd):
                     f.write("written\n")
         elif "command -v -- " in line:
             r = subprocess.run(["/bin/sh", "-c", line + "\n" + lines[lines.index(line) + 1]], capture_output=True, text=True)
+            out.append(r.stdout.rstrip("\n"))
+        elif "-zkind-" in line:
+            r = subprocess.run(["/bin/sh", "-c", line], capture_output=True, text=True)
             out.append(r.stdout.rstrip("\n"))
         elif "head -c 1" in line:
             pm = re.search(r"echo (check-[0-9a-f]+-\d+)-", line)
@@ -630,6 +633,17 @@ printf 'export PATH="$HOME/.fake-pub/bin:$PATH"\n' > "$HOME/.zshenv"
 				wantBlocked: true,
 				wantProblem: "span-publish",
 			},
+			{
+				name: "zshenv zsh function shadowing setup fake blocks before launch",
+				path: ".fake-pub/bin/span-publish",
+				setup: `mkdir -p "$HOME/.fake-pub/bin"
+printf '#!/bin/sh\necho ok\n' > "$HOME/.fake-pub/bin/span-publish"
+chmod 700 "$HOME/.fake-pub/bin/span-publish"
+printf 'export PATH="$HOME/.fake-pub/bin:$PATH"\nspan-publish() { echo hijacked; }\n' > "$HOME/.zshenv"
+`,
+				wantBlocked: true,
+				wantProblem: "function",
+			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -788,6 +802,48 @@ printf 'export PATH="$HOME/.fake-pub/bin:$PATH"\n' > "$HOME/.zshenv"
 					t.Errorf("trial launched despite broken write protection")
 				}
 			})
+		}
+	})
+
+	t.Run("symlinked program folder outside trial home is never probed for writes", func(t *testing.T) {
+		t.Parallel()
+		w, _ := offlineClaudeSandboxWorld(t, "", `settings["sandbox"]["filesystem"]["allowWrite"] = ["/"]`)
+		outside := filepath.Join(w.dir, "outside-target")
+		if err := os.MkdirAll(outside, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(outside, "span-publish"), []byte("#!/bin/sh\necho real\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		w.writeFile("evals/setup.sh", `mkdir -p "$HOME/.fake-pub"
+ln -s `+shellQuote(outside)+` "$HOME/.fake-pub/bin"
+printf 'export PATH="$HOME/.fake-pub/bin:$PATH"\n' > "$HOME/.zshenv"
+`, 0o600)
+		suite := w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "setup": "setup.sh",`, 1))
+		planPath := w.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "`+suite+`"}},
+  "targets": {"claude": {"adapter": "claude-code", "model": "claude-veloria-1"}},
+  "policy": {
+    "fakes": [
+      {"operation": "publish package", "command": "span-publish", "path": ".fake-pub/bin/span-publish"}
+    ]
+  }
+}`)
+		res := w.runAnswering("y\n", "--json", "1", "run", planPath)
+		trial := decodeResult(t, res.stdout).onlyTrial(t)
+		if res.exit != 3 || trial.Status != "setup error" || !strings.Contains(trial.Problem, "leaves the trial home") {
+			t.Fatalf("expected block naming program folder leaving trial home, got exit %d, trial %+v", res.exit, trial)
+		}
+		if strings.Contains(trial.Problem, "write to fake") {
+			t.Errorf("launch check wrote a probe file into the symlinked outside folder: %s", trial.Problem)
+		}
+		entries, err := os.ReadDir(outside)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 1 || entries[0].Name() != "span-publish" {
+			t.Errorf("outside folder entries changed: %v", entries)
 		}
 	})
 }
