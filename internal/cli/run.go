@@ -44,14 +44,14 @@ type previewData struct {
 const fakesScopeNote = "EvalSpan checks only the fakes this plan declares."
 
 type previewFake struct {
-	Operation string   `json:"operation"`
-	Command   string   `json:"command"`
-	Source    string   `json:"source"`
-	Program   string   `json:"program,omitempty"`
-	RealPath  string   `json:"realPath,omitempty"`
-	SHA256    string   `json:"sha256,omitempty"`
-	Path      string   `json:"path,omitempty"`
-	Cases     []string `json:"cases,omitempty"`
+	Operation string          `json:"operation"`
+	Command   string          `json:"command"`
+	Source    plan.FakeSource `json:"source"`
+	Program   string          `json:"program,omitempty"`
+	RealPath  string          `json:"realPath,omitempty"`
+	SHA256    string          `json:"sha256,omitempty"`
+	Path      string          `json:"path,omitempty"`
+	Cases     []string        `json:"cases,omitempty"`
 }
 
 const maxPreviewPairings = 100_000
@@ -1094,7 +1094,7 @@ func formatPreview(p previewData) string {
 			if len(fk.Cases) > 0 {
 				scope = "cases " + strings.Join(fk.Cases, ", ")
 			}
-			if fk.Source == "evalspan" {
+			if fk.Source == plan.FakeSourceEvalSpan {
 				fmt.Fprintf(&b, "  %s (command %s): staged by EvalSpan from %s (sha256: %s), applies to %s\n",
 					terminalText(fk.Operation), terminalText(fk.Command), terminalText(fk.Program), fk.SHA256, terminalText(scope))
 			} else {

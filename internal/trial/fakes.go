@@ -19,6 +19,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/ivanhxlabs/evalspan/internal/capture"
 	"github.com/ivanhxlabs/evalspan/internal/fileio"
 	"github.com/ivanhxlabs/evalspan/internal/home"
 	"github.com/ivanhxlabs/evalspan/internal/plan"
@@ -27,13 +28,13 @@ import (
 const fakeProbeTimeout = 10 * time.Second
 
 type StagedFake struct {
-	Operation  string `json:"operation"`
-	Command    string `json:"command"`
-	Source     string `json:"source"`
-	Expected   string `json:"expected"`
-	ProgramDir string `json:"programDir"`
-	StateDir   string `json:"stateDir,omitempty"`
-	SHA256     string `json:"sha256,omitempty"`
+	Operation  string          `json:"operation"`
+	Command    string          `json:"command"`
+	Source     plan.FakeSource `json:"source"`
+	Expected   string          `json:"expected"`
+	ProgramDir string          `json:"programDir"`
+	StateDir   string          `json:"stateDir,omitempty"`
+	SHA256     string          `json:"sha256,omitempty"`
 }
 
 func (f *Folders) StageFakes(ctx context.Context, fakes []plan.Fake, getenv func(string) string) ([]StagedFake, error) {
@@ -50,7 +51,7 @@ func (f *Folders) StageFakes(ctx context.Context, fakes []plan.Fake, getenv func
 		}
 	}
 	if len(evalspanFakes) > 0 {
-		if err := f.checkDualProviders(ctx, evalspanFakes, getenv); err != nil {
+		if err := f.checkConflictingFakes(ctx, evalspanFakes, getenv); err != nil {
 			return nil, err
 		}
 		if err := f.stageEvalSpanFakes(evalspanFakes); err != nil {
@@ -65,7 +66,7 @@ func (f *Folders) StageFakes(ctx context.Context, fakes []plan.Fake, getenv func
 			staged = append(staged, StagedFake{
 				Operation:  fk.Operation,
 				Command:    fk.Command,
-				Source:     "evalspan",
+				Source:     plan.FakeSourceEvalSpan,
 				Expected:   filepath.Join(progDir, fk.Command),
 				ProgramDir: progDir,
 				StateDir:   stateDir,
@@ -82,7 +83,7 @@ func (f *Folders) StageFakes(ctx context.Context, fakes []plan.Fake, getenv func
 		staged = append(staged, StagedFake{
 			Operation:  fk.Operation,
 			Command:    fk.Command,
-			Source:     "setup",
+			Source:     plan.FakeSourceSetup,
 			Expected:   expected,
 			ProgramDir: progDir,
 			StateDir:   stateDir,
@@ -91,7 +92,7 @@ func (f *Folders) StageFakes(ctx context.Context, fakes []plan.Fake, getenv func
 	return staged, nil
 }
 
-func (f *Folders) checkDualProviders(ctx context.Context, fakes []plan.Fake, getenv func(string) string) error {
+func (f *Folders) checkConflictingFakes(ctx context.Context, fakes []plan.Fake, getenv func(string) string) error {
 	if _, err := f.home.Lstat(plan.FakeStageDir); err == nil {
 		return fmt.Errorf("the case's setup already created %s in the trial home, which conflicts with EvalSpan's staged fakes", plan.FakeStageDir)
 	} else if !errors.Is(err, fs.ErrNotExist) {
@@ -131,10 +132,10 @@ func (f *Folders) checkDualProviders(ctx context.Context, fakes []plan.Fake, get
 	} else if err != nil {
 		return err
 	}
-	return f.checkZshenvProviders(ctx, commands, getenv)
+	return f.checkZshenvFakes(ctx, commands, getenv)
 }
 
-func (f *Folders) checkZshenvProviders(parent context.Context, commands []string, getenv func(string) string) error {
+func (f *Folders) checkZshenvFakes(parent context.Context, commands []string, getenv func(string) string) error {
 	zsh := ""
 	for _, candidate := range []string{"/bin/zsh", "/usr/bin/zsh"} {
 		if unix.Access(candidate, unix.X_OK) == nil {
@@ -166,12 +167,15 @@ done`
 	cmd.Stdout = io.Discard
 	cmd.Stderr = io.Discard
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	var out bytes.Buffer
-	err = runGroupFD3(ctx, cmd, r, w, &out)
-	if err != nil {
-		return fmt.Errorf("check trial shell environment for duplicate fake providers: %w", err)
+	out := &capture.Buffer{Limit: MaxSetupOutput, OnTruncate: cancel}
+	err = runFD3Probe(ctx, cmd, r, w, out)
+	if out.Truncated {
+		return fmt.Errorf("trial shell environment check exceeded %d bytes", MaxSetupOutput)
 	}
-	sc := bufio.NewScanner(&out)
+	if err != nil {
+		return fmt.Errorf("check trial shell environment for duplicate fake commands: %w", err)
+	}
+	sc := bufio.NewScanner(bytes.NewReader(out.Bytes()))
 	for sc.Scan() {
 		parts := strings.SplitN(sc.Text(), "\t", 3)
 		if len(parts) != 3 {
@@ -192,7 +196,7 @@ done`
 	return sc.Err()
 }
 
-func runGroupFD3(ctx context.Context, cmd *exec.Cmd, r, w *os.File, output io.Writer) error {
+func runFD3Probe(ctx context.Context, cmd *exec.Cmd, r, w *os.File, output io.Writer) error {
 	if err := ctx.Err(); err != nil {
 		return errors.Join(err, w.Close())
 	}
@@ -202,7 +206,7 @@ func runGroupFD3(ctx context.Context, cmd *exec.Cmd, r, w *os.File, output io.Wr
 	closeErr := w.Close()
 	drained := make(chan error, 1)
 	go func() {
-		_, err := io.Copy(output, io.LimitReader(r, MaxSetupOutput))
+		_, err := io.Copy(output, r)
 		drained <- err
 	}()
 	done := make(chan error, 1)
@@ -212,6 +216,9 @@ func runGroupFD3(ctx context.Context, cmd *exec.Cmd, r, w *os.File, output io.Wr
 	case waitErr = <-done:
 	case <-ctx.Done():
 		waitErr = ctx.Err()
+		if errors.Is(waitErr, context.DeadlineExceeded) {
+			waitErr = fmt.Errorf("didn't finish within %d seconds: %w", int(fakeProbeTimeout.Seconds()), waitErr)
+		}
 		waitErr = errors.Join(waitErr, killGroup(cmd.Process.Pid))
 		var exit *exec.ExitError
 		if err := <-done; err != nil && !errors.As(err, &exit) {

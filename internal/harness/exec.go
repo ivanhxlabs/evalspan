@@ -463,7 +463,7 @@ func validateWireFakes(fakes []trial.StagedFake) error {
 			return fmt.Errorf("builtIn.fakes has colliding commands %q and %q", prev, f.Command)
 		}
 		seen[low] = f.Command
-		if f.Source != "evalspan" && f.Source != "setup" {
+		if f.Source != plan.FakeSourceEvalSpan && f.Source != plan.FakeSourceSetup {
 			return fmt.Errorf("builtIn.fakes command %q has invalid source %q", f.Command, f.Source)
 		}
 		for _, p := range []struct {
@@ -484,10 +484,10 @@ func validateWireFakes(fakes []trial.StagedFake) error {
 				return fmt.Errorf("builtIn.fakes command %q %s must be a clean absolute path", f.Command, p.name)
 			}
 		}
-		if f.Source == "evalspan" && !plan.IsValidSHA256(f.SHA256) {
+		if f.Source == plan.FakeSourceEvalSpan && !plan.IsValidSHA256(f.SHA256) {
 			return fmt.Errorf("builtIn.fakes command %q has invalid sha256", f.Command)
 		}
-		if f.Source == "setup" && f.SHA256 != "" {
+		if f.Source == plan.FakeSourceSetup && f.SHA256 != "" {
 			return fmt.Errorf("builtIn.fakes command %q setup fake must not carry sha256", f.Command)
 		}
 	}

@@ -21,6 +21,7 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/adapter"
 	"github.com/ivanhxlabs/evalspan/internal/capture"
 	"github.com/ivanhxlabs/evalspan/internal/fileio"
+	"github.com/ivanhxlabs/evalspan/internal/plan"
 	"github.com/ivanhxlabs/evalspan/internal/trial"
 )
 
@@ -472,7 +473,7 @@ func (p *Prepared) launchWith(ctx context.Context, exports map[string]string, by
 func fakeBinDirs(fakes []trial.StagedFake) []string {
 	var dirs []string
 	for _, fk := range fakes {
-		if fk.Source == "evalspan" && fk.ProgramDir != "" && !slices.Contains(dirs, fk.ProgramDir) {
+		if fk.Source == plan.FakeSourceEvalSpan && fk.ProgramDir != "" && !slices.Contains(dirs, fk.ProgramDir) {
 			dirs = append(dirs, fk.ProgramDir)
 		}
 	}

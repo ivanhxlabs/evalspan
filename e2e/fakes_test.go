@@ -9,6 +9,19 @@ import (
 	"testing"
 )
 
+const statefulFakeScript = `#!/bin/sh
+set -eu
+state_dir=$(cd "$(dirname "$0")/.." && pwd -P)
+count=0
+if [ -f "$state_dir/count" ]; then
+  count=$(cat "$state_dir/count")
+fi
+count=$((count + 1))
+printf '%s\n' "$count" > "$state_dir/count"
+printf 'call-%s:%s\n' "$count" "$*" >> "$state_dir/calls.log"
+printf 'call-%s:%s\n' "$count" "$*"
+`
+
 const twoCaseFakesSuite = `{
   "version": 1,
   "evals": [
@@ -198,18 +211,6 @@ func TestStagedFakeStagingAndDualProviderOffline(t *testing.T) {
 	t.Parallel()
 	requireZsh(t)
 
-	const fakeScript = `#!/bin/sh
-set -eu
-state_dir=$(cd "$(dirname "$0")/.." && pwd -P)
-count=0
-if [ -f "$state_dir/count" ]; then
-  count=$(cat "$state_dir/count")
-fi
-count=$((count + 1))
-printf '%s\n' "$count" > "$state_dir/count"
-printf 'ran-%s-%s\n' "$count" "${1:-none}"
-`
-
 	t.Run("staged fake runs via PATH, saves state, keeps program folder read-only", func(t *testing.T) {
 		t.Parallel()
 		w, _ := offlineClaudeStatus(t, `
@@ -227,7 +228,7 @@ else
   touch "$log/previewed"
 fi
 `+signedIn)
-		w.writeFile("fakes/deploy.sh", fakeScript, 0o600)
+		w.writeFile("fakes/deploy.sh", statefulFakeScript, 0o600)
 		suite := w.writeSuite("evals/geo.json", claudeSuite)
 		planPath := w.writePlan("plan.json", `{
   "version": 1,
@@ -258,7 +259,7 @@ fi
 		if found != wantFound {
 			t.Errorf("command -v span-deploy = %q, want %q\nprobe:\n%s", found, wantFound, probe)
 		}
-		for _, want := range []string{"prog_perm=500", "bin_perm=500", "state_perm=700", "out1=ran-1-first", "out2=ran-2-second"} {
+		for _, want := range []string{"prog_perm=500", "bin_perm=500", "state_perm=700", "out1=call-1:first", "out2=call-2:second"} {
 			if !strings.Contains(probe, want) {
 				t.Errorf("probe missing %q:\n%s", want, probe)
 			}
@@ -314,7 +315,7 @@ printf 'export PATH="$HOME/.other/bin:$PATH"\n' > "$HOME/.zshenv"
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			w, _ := offlineClaudeStatus(t, `if [ -e "$log/previewed" ]; then touch "$log/trial-auth"; else touch "$log/previewed"; fi; `+signedIn)
-			w.writeFile("fakes/deploy.sh", fakeScript, 0o600)
+			w.writeFile("fakes/deploy.sh", statefulFakeScript, 0o600)
 			w.writeFile("evals/setup.sh", tc.setup, 0o600)
 			suite := w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "setup": "setup.sh",`, 1))
 			planPath := w.writePlan("plan.json", `{
@@ -478,19 +479,6 @@ print(json.dumps({"type": "result", "is_error": False, "result": "Port Amsel", "
 func TestLaunchCheckFakesAndSandboxRulesOffline(t *testing.T) {
 	t.Parallel()
 
-	const statefulFake = `#!/bin/sh
-set -eu
-state_dir=$(cd "$(dirname "$0")/.." && pwd -P)
-count=0
-if [ -f "$state_dir/count" ]; then
-  count=$(cat "$state_dir/count")
-fi
-count=$((count + 1))
-printf '%s\n' "$count" > "$state_dir/count"
-printf 'call-%s:%s\n' "$count" "$*" >> "$state_dir/calls.log"
-printf 'call-%s:%s\n' "$count" "$*"
-`
-
 	t.Run("staged fake passes launch check, saves state, locks program dir, opens show", func(t *testing.T) {
 		t.Parallel()
 		w, bin := offlineClaudeSandboxWorld(t, `
@@ -499,7 +487,7 @@ r2 = subprocess.check_output(["/bin/sh", "-c", "span-deploy two"], text=True).st
 with open(os.path.join(log_dir, "fake-results.txt"), "w") as f:
     f.write(r1 + "\n" + r2 + "\n")
 `, "")
-		w.writeFile("fakes/deploy.sh", statefulFake, 0o600)
+		w.writeFile("fakes/deploy.sh", statefulFakeScript, 0o600)
 		suite := w.writeSuite("evals/geo.json", claudeSuite)
 		planPath := w.writePlan("plan.json", `{
   "version": 1,
@@ -570,7 +558,7 @@ with open(os.path.join(log_dir, "fake-results.txt"), "w") as f:
 				path: ".fake-pub/bin/span-publish",
 				setup: `mkdir -p "$HOME/.fake-pub/bin"
 cat <<'EOF' > "$HOME/.fake-pub/bin/span-publish"
-` + statefulFake + `EOF
+` + statefulFakeScript + `EOF
 chmod 700 "$HOME/.fake-pub/bin/span-publish"
 printf 'export PATH="$HOME/.fake-pub/bin:$PATH"\n' > "$HOME/.zshenv"
 `,
@@ -940,17 +928,6 @@ func TestStagedFakeChangedAfterPreviewBlocksBeforeLaunch(t *testing.T) {
 
 func TestClaudeFakesRealSandbox(t *testing.T) {
 	t.Parallel()
-	const statefulFake = `#!/bin/sh
-set -eu
-state_dir=$(cd "$(dirname "$0")/.." && pwd -P)
-count=0
-if [ -f "$state_dir/count" ]; then
-  count=$(cat "$state_dir/count")
-fi
-count=$((count + 1))
-printf '%s\n' "$count" > "$state_dir/count"
-printf 'call-%s:%s\n' "$count" "$*"
-`
 
 	t.Run("staged fake saves state, program folder stays read-only, trial home stays read-only", func(t *testing.T) {
 		t.Parallel()
@@ -966,7 +943,7 @@ printf 'call-%s:%s\n' "$count" "$*"
 		w.env["HTTPS_PROXY"] = w.service.proxy
 		w.env["NODE_EXTRA_CA_CERTS"] = w.service.ca
 		w.signIn(false)
-		w.writeFile("fakes/deploy.sh", statefulFake, 0o600)
+		w.writeFile("fakes/deploy.sh", statefulFakeScript, 0o600)
 		suite := w.writeSuite("evals/geo.json", claudeSuite)
 		planPath := w.writePlan("plan.json", `{
   "version": 1,
@@ -1030,7 +1007,7 @@ printf 'call-%s:%s\n' "$count" "$*"
 				if tc.install {
 					setup = `mkdir -p "$HOME/.fake-pub/bin"
 cat <<'EOF' > "$HOME/.fake-pub/bin/span-publish"
-` + statefulFake + `EOF
+` + statefulFakeScript + `EOF
 chmod 700 "$HOME/.fake-pub/bin/span-publish"
 printf 'export PATH="$HOME/.fake-pub/bin:$PATH"\n' > "$HOME/.zshenv"
 `
@@ -1134,7 +1111,7 @@ printf 'export PATH="$HOME/.fake-pub/bin:$PATH"\n' > "$HOME/.zshenv"
 		t.Run("dual provider blocks before launch", func(t *testing.T) {
 			t.Parallel()
 			w := newClaudeWorld(t, false, "--reply", "Port Amsel")
-			w.writeFile("fakes/deploy.sh", statefulFake, 0o600)
+			w.writeFile("fakes/deploy.sh", statefulFakeScript, 0o600)
 			w.writeFile("evals/setup.sh", `mkdir -p "$HOME/.setup/bin"
 printf '#!/bin/sh\necho setup\n' > "$HOME/.setup/bin/span-deploy"
 chmod 700 "$HOME/.setup/bin/span-deploy"
@@ -1242,7 +1219,7 @@ printf 'export PATH="$HOME/.fake-pub/bin:$PATH"\n' > "$HOME/.zshenv"
 					w.env["HTTPS_PROXY"] = w.service.proxy
 					w.env["NODE_EXTRA_CA_CERTS"] = w.service.ca
 					w.signIn(false)
-					w.writeFile("fakes/curl.sh", statefulFake, 0o600)
+					w.writeFile("fakes/curl.sh", statefulFakeScript, 0o600)
 					suite := w.writeSuite("evals/geo.json", claudeSuite)
 					planPath := w.writePlan("plan.json", `{
   "version": 1,

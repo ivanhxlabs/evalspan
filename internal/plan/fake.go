@@ -20,6 +20,13 @@ import (
 
 const FakeStageDir = ".f"
 
+type FakeSource string
+
+const (
+	FakeSourceEvalSpan FakeSource = "evalspan"
+	FakeSourceSetup    FakeSource = "setup"
+)
+
 var fakeCommandPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._+-]*$`)
 
 var reservedFakeRoots = []string{".claude", ".claude.json", ".codex", ".pi", "Library", ".zshenv", FakeStageDir}
@@ -72,11 +79,11 @@ func ValidateFakePath(p, command string) error {
 	return nil
 }
 
-func (f Fake) Source() string {
+func (f Fake) Source() FakeSource {
 	if f.Program != "" {
-		return "evalspan"
+		return FakeSourceEvalSpan
 	}
-	return "setup"
+	return FakeSourceSetup
 }
 
 func (f Fake) AppliesTo(caseRef string) bool {
