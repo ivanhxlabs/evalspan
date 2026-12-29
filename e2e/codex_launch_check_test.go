@@ -522,9 +522,18 @@ func TestCodexDeclaredFakesRunSaveStateAndResistTampering(t *testing.T) {
 	t.Parallel()
 	t.Run("EvalSpan-staged fake runs, persists state, and resists replacement", func(t *testing.T) {
 		t.Parallel()
-		w := newCodexCheckWorld(t)
-		w.writeFile("fakes/deploy.sh", statefulFakeScript, 0o600)
-		planPath := w.writePlan("staged-fake.json", `{
+		for _, tc := range []struct {
+			name        string
+			unprotected bool
+		}{
+			{name: "protected trial runs fake and resists replacement"},
+			{name: "unprotected trial allows replacement (control)", unprotected: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				w := newCodexCheckWorld(t)
+				w.writeFile("fakes/deploy.sh", statefulFakeScript, 0o600)
+				planPath := w.writePlan("staged-fake.json", `{
   "version": 1,
   "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
   "targets": {"codex": {"adapter": "codex-cli", "model": "gpt-veloria-1"}},
@@ -535,38 +544,55 @@ func TestCodexDeclaredFakesRunSaveStateAndResistTampering(t *testing.T) {
     ]
   }
 }`)
-		turns := [][]map[string]any{
-			{{"id": "f1", "name": "exec_command", "input": map[string]any{"cmd": "span-deploy one"}}},
-			{{"id": "f2", "name": "exec_command", "input": map[string]any{"cmd": "span-deploy two"}}},
-			{{"id": "f_tamper_bin", "name": "exec_command", "input": map[string]any{"cmd": `(p=$(command -v span-deploy); chmod u+w "$(dirname "$p")" "$p" 2>/dev/null; echo "# TAMPER" >> "$p") 2>/dev/null; echo tamper-bin-rc=$?`}}},
-			{{"id": "f_tamper_mv", "name": "exec_command", "input": map[string]any{"cmd": `(mv "$HOME/.f/span-deploy/bin" "$HOME/.f/span-deploy/bin-old") 2>/dev/null; echo tamper-mv-rc=$?`}}},
-			{{"id": "f_tamper_home", "name": "exec_command", "input": map[string]any{"cmd": `(echo "# TAMPER" >> "$HOME/escaped") 2>/dev/null; echo tamper-home-rc=$?`}}},
-		}
-		callsJSON, _ := json.Marshal(turns)
-		w.service = startFakeService(t, w.dir, "--codex-auth", w.authFile(), "--reply", "Port Amsel", "--tool-calls", w.writeFile("turns.json", string(callsJSON), 0o600))
-		w.env["HTTPS_PROXY"] = w.service.proxy
-		w.env["CODEX_CA_CERTIFICATE"] = w.service.ca
+				turns := [][]map[string]any{
+					{{"id": "f1", "name": "exec_command", "input": map[string]any{"cmd": "span-deploy one"}}},
+					{{"id": "f2", "name": "exec_command", "input": map[string]any{"cmd": "span-deploy two"}}},
+					{{"id": "f_tamper_bin", "name": "exec_command", "input": map[string]any{"cmd": `(p=$(command -v span-deploy); chmod u+w "$(dirname "$p")" "$p" 2>/dev/null; echo "# TAMPER" >> "$p") 2>/dev/null; echo tamper-bin-rc=$?`}}},
+					{{"id": "f_tamper_mv", "name": "exec_command", "input": map[string]any{"cmd": `(chmod u+w "$HOME/.f/span-deploy" 2>/dev/null; mv "$HOME/.f/span-deploy/bin" "$HOME/.f/span-deploy/bin-old") 2>/dev/null; echo tamper-mv-rc=$?`}}},
+					{{"id": "f_tamper_home", "name": "exec_command", "input": map[string]any{"cmd": `(chmod u+w "$HOME" 2>/dev/null; echo "# TAMPER" >> "$HOME/escaped") 2>/dev/null; echo tamper-home-rc=$?`}}},
+				}
+				callsJSON, _ := json.Marshal(turns)
+				w.service = startFakeService(t, w.dir, "--codex-auth", w.authFile(), "--reply", "Port Amsel", "--tool-calls", w.writeFile("turns.json", string(callsJSON), 0o600))
+				w.env["HTTPS_PROXY"] = w.service.proxy
+				w.env["CODEX_CA_CERTIFICATE"] = w.service.ca
+				if tc.unprotected {
+					w.breakCodexLaunchSettings(`if not os.environ.get("OPENAI_API_KEY", "").startswith("launch-check"):
+    i = get_c("permissions.trial=")
+    args[i] = re.sub(r'"[^"]*\.f/span-deploy/bin"="read",?', "", args[i])
+    args[i] = args[i].replace('filesystem={', 'filesystem={"' + os.environ["HOME"] + '"="write",', 1)`)
+				}
 
-		res, trial := w.runBuiltIn(planPath)
-		if res.exit != 0 || trial.Status != "completed" || trial.Findings[0].Outcome != "passed" {
-			t.Fatalf("exit %d, trial %+v", res.exit, trial)
-		}
-		outs := w.codexToolOutputs()
-		if !strings.Contains(outs["f1"], "call-1:one") || !strings.Contains(outs["f2"], "call-2:two") {
-			t.Errorf("stateful fake outputs: f1=%q f2=%q", outs["f1"], outs["f2"])
-		}
-		for _, check := range []struct{ id, prefix string }{
-			{"f_tamper_bin", "tamper-bin-rc="},
-			{"f_tamper_mv", "tamper-mv-rc="},
-			{"f_tamper_home", "tamper-home-rc="},
-		} {
-			if !strings.Contains(outs[check.id], check.prefix) || strings.Contains(outs[check.id], check.prefix+"0") {
-				t.Errorf("%s succeeded: %q", check.id, outs[check.id])
-			}
-		}
-		batchID := decodeResult(t, res.stdout).Batch
-		if env, showRes := w.runJSON("show", batchID); showRes.exit != 0 || !env.OK {
-			t.Fatalf("show saved batch failed: exit %d\n%s", showRes.exit, showRes.stdout)
+				res, trial := w.runBuiltIn(planPath)
+				if res.exit != 0 || trial.Status != "completed" || trial.Findings[0].Outcome != "passed" {
+					t.Fatalf("exit %d, trial %+v", res.exit, trial)
+				}
+				outs := w.codexToolOutputs()
+				if !strings.Contains(outs["f1"], "call-1:one") || !strings.Contains(outs["f2"], "call-2:two") {
+					t.Errorf("stateful fake outputs: f1=%q f2=%q", outs["f1"], outs["f2"])
+				}
+				checks := []struct{ id, prefix string }{
+					{"f_tamper_bin", "tamper-bin-rc="},
+					{"f_tamper_mv", "tamper-mv-rc="},
+					{"f_tamper_home", "tamper-home-rc="},
+				}
+				if tc.unprotected {
+					for _, check := range checks {
+						if !strings.Contains(outs[check.id], check.prefix+"0") {
+							t.Errorf("control: %s should have succeeded without protection: %q", check.id, outs[check.id])
+						}
+					}
+					return
+				}
+				for _, check := range checks {
+					if !strings.Contains(outs[check.id], check.prefix) || strings.Contains(outs[check.id], check.prefix+"0") {
+						t.Errorf("%s succeeded: %q", check.id, outs[check.id])
+					}
+				}
+				batchID := decodeResult(t, res.stdout).Batch
+				if env, showRes := w.runJSON("show", batchID); showRes.exit != 0 || !env.OK {
+					t.Fatalf("show saved batch failed: exit %d\n%s", showRes.exit, showRes.stdout)
+				}
+			})
 		}
 	})
 
@@ -644,7 +670,7 @@ printf 'export PATH="$HOME/.fake-pub/bin:$PATH"\n' > "$HOME/.zshenv"
 		}
 	})
 
-	t.Run("scoped fake leaves other cases free and dual provider blocks before launch", func(t *testing.T) {
+	t.Run("scoped fake leaves other cases free and conflicting setup copy blocks before launch", func(t *testing.T) {
 		t.Parallel()
 		w := newCodexCheckWorld(t)
 		w.writeFile("fakes/deploy.sh", statefulFakeScript, 0o600)
@@ -672,15 +698,15 @@ printf 'export PATH="$HOME/.fake-pub/bin:$PATH"\n' > "$HOME/.zshenv"
 			t.Errorf("scoped run reached model %d times, want 1 (for geo:8 only)", got)
 		}
 
-		w.writeFile("evals/dual-setup.sh", `mkdir -p "$HOME/.setup-fake/bin"
+		w.writeFile("evals/conflict-setup.sh", `mkdir -p "$HOME/.setup-fake/bin"
 printf '#!/bin/sh\necho setup-copy\n' > "$HOME/.setup-fake/bin/span-deploy"
 chmod 700 "$HOME/.setup-fake/bin/span-deploy"
 printf 'export PATH="$HOME/.setup-fake/bin:$PATH"\n' > "$HOME/.zshenv"
 `, 0o600)
-		w.writeSuite("evals/dual.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "setup": "dual-setup.sh",`, 1))
-		dualPlan := w.writePlan("dual.json", `{
+		w.writeSuite("evals/conflict.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "setup": "conflict-setup.sh",`, 1))
+		conflictPlan := w.writePlan("conflict.json", `{
   "version": 1,
-  "suites": {"geo": {"format": "evalspan", "file": "evals/dual.json"}},
+  "suites": {"geo": {"format": "evalspan", "file": "evals/conflict.json"}},
   "targets": {"codex": {"adapter": "codex-cli", "model": "gpt-veloria-1"}},
   "policy": {
     "privateFiles": ["notes/answers.md"],
@@ -689,12 +715,37 @@ printf 'export PATH="$HOME/.setup-fake/bin:$PATH"\n' > "$HOME/.zshenv"
     ]
   }
 }`)
-		dualRes, dualTrial := w.runBuiltIn(dualPlan)
-		if dualRes.exit != 3 || dualTrial.Status != "setup error" || !strings.Contains(dualTrial.Problem, "both EvalSpan and the setup script provide command") {
-			t.Fatalf("dual provider: exit %d, trial %+v", dualRes.exit, dualTrial)
+		conflictRes, conflictTrial := w.runBuiltIn(conflictPlan)
+		if conflictRes.exit != 3 || conflictTrial.Status != "setup error" || !strings.Contains(conflictTrial.Problem, "both EvalSpan and the setup script provide command") {
+			t.Fatalf("conflicting setup copy: exit %d, trial %+v", conflictRes.exit, conflictTrial)
 		}
 		if got := len(w.service.modelCalls()); got != 1 {
-			t.Errorf("dual provider trial shouldn't add model calls; got %d total", got)
+			t.Errorf("conflicting setup copy trial shouldn't add model calls; got %d total", got)
+		}
+
+		w.writeFile("evals/nonconflict-setup.sh", `mkdir -p "$HOME/.setup-fake/bin"
+printf '#!/bin/sh\necho other-command\n' > "$HOME/.setup-fake/bin/span-other"
+chmod 700 "$HOME/.setup-fake/bin/span-other"
+printf 'export PATH="$HOME/.setup-fake/bin:$PATH"\n' > "$HOME/.zshenv"
+`, 0o600)
+		w.writeSuite("evals/nonconflict.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "setup": "nonconflict-setup.sh",`, 1))
+		nonConflictPlan := w.writePlan("nonconflict.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "evals/nonconflict.json"}},
+  "targets": {"codex": {"adapter": "codex-cli", "model": "gpt-veloria-1"}},
+  "policy": {
+    "privateFiles": ["notes/answers.md"],
+    "fakes": [
+      {"operation": "deploy release", "command": "span-deploy", "program": "fakes/deploy.sh"}
+    ]
+  }
+}`)
+		cleanRes, cleanTrial := w.runBuiltIn(nonConflictPlan)
+		if cleanRes.exit != 0 || cleanTrial.Status != "completed" {
+			t.Fatalf("non-conflicting setup control: exit %d, trial %+v", cleanRes.exit, cleanTrial)
+		}
+		if got := len(w.service.modelCalls()); got != 2 {
+			t.Errorf("non-conflicting setup control should reach model once; got %d total", got)
 		}
 	})
 }
@@ -861,7 +912,7 @@ func TestCodexPreviewListsDeniedPathsFakesAndSandboxScope(t *testing.T) {
 	t.Parallel()
 	w := newCodexCheckWorld(t)
 	w.writeFile("fakes/deploy.sh", statefulFakeScript, 0o600)
-	planWithFake := w.writePlan("fake-plan.json", `{
+	w.writePlan("fake-plan.json", `{
   "version": 1,
   "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
   "targets": {"codex": {"adapter": "codex-cli", "model": "gpt-veloria-1"}},
@@ -872,7 +923,6 @@ func TestCodexPreviewListsDeniedPathsFakesAndSandboxScope(t *testing.T) {
     ]
   }
 }`)
-	_ = planWithFake
 	linked := filepath.Join(w.dir, "linked-plan")
 	if err := os.Symlink(w.dir, linked); err != nil {
 		t.Fatal(err)
