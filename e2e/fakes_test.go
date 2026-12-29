@@ -848,6 +848,47 @@ printf 'export PATH="$HOME/.fake-pub/bin:$PATH"\n' > "$HOME/.zshenv"
 	})
 }
 
+func TestSavedPlanRejectsEmptyFakeCases(t *testing.T) {
+	t.Parallel()
+	w, _ := offlineClaudeSandboxWorld(t, "", "")
+	w.writeFile("fakes/deploy.sh", "#!/bin/sh\necho ok\n", 0o600)
+	suite := w.writeSuite("evals/geo.json", claudeSuite)
+	planPath := w.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "`+suite+`"}},
+  "targets": {"claude": {"adapter": "claude-code", "model": "claude-veloria-1"}},
+  "policy": {
+    "fakes": [
+      {"operation": "deploy release", "command": "span-deploy", "program": "fakes/deploy.sh", "cases": ["geo:7"]}
+    ]
+  }
+}`)
+	res := w.runAnswering("y\n", "--json", "1", "run", planPath)
+	r := decodeResult(t, res.stdout)
+	if res.exit != 0 {
+		t.Fatalf("run: exit %d\n%s", res.exit, res.stdout)
+	}
+	if env, showRes := w.runJSON("show", r.Batch); showRes.exit != 0 || !env.OK {
+		t.Fatalf("control show before tampering failed: exit %d\n%s", showRes.exit, showRes.stdout)
+	}
+	savedPlanPath := filepath.Join(r.Folder, "plan.json")
+	raw, err := os.ReadFile(savedPlanPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tampered := strings.Replace(string(raw), `"geo:7"`, ``, 1)
+	if tampered == string(raw) {
+		t.Fatalf("couldn't locate cases entry in saved plan.json:\n%s", raw)
+	}
+	if err := os.WriteFile(savedPlanPath, []byte(tampered), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env, showRes := w.runJSON("show", r.Batch)
+	if showRes.exit == 0 || env.OK {
+		t.Fatalf("show accepted saved plan.json with empty fake cases list:\n%s", showRes.stdout)
+	}
+}
+
 func decodeRaw(t *testing.T, raw []byte, dst any) {
 	t.Helper()
 	if err := json.Unmarshal(raw, dst); err != nil {

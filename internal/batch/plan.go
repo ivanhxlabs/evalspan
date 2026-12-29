@@ -46,13 +46,13 @@ type savedPlanFile struct {
 }
 
 type savedFake struct {
-	Operation string   `json:"operation"`
-	Command   string   `json:"command"`
-	Program   string   `json:"program,omitempty"`
-	RealPath  string   `json:"realPath,omitempty"`
-	SHA256    string   `json:"sha256,omitempty"`
-	Path      string   `json:"path,omitempty"`
-	Cases     []string `json:"cases,omitempty"`
+	Operation string    `json:"operation"`
+	Command   string    `json:"command"`
+	Program   string    `json:"program,omitempty"`
+	RealPath  string    `json:"realPath,omitempty"`
+	SHA256    string    `json:"sha256,omitempty"`
+	Path      string    `json:"path,omitempty"`
+	Cases     *[]string `json:"cases,omitempty" nullable:"no"`
 }
 
 type savedSuite struct {
@@ -504,15 +504,22 @@ func validateSavedFakes(fakes []savedFake, casesByRef map[string]savedCase) erro
 				return fmt.Errorf("fakes[%d]: %w", i, err)
 			}
 		}
-		seenCases := make(map[string]bool, len(f.Cases))
-		for _, ref := range f.Cases {
-			if _, ok := casesByRef[ref]; !ok {
-				return fmt.Errorf("fakes[%d] references unknown case %q", i, ref)
+		var fakeCases []string
+		if f.Cases != nil {
+			if len(*f.Cases) == 0 {
+				return fmt.Errorf("fakes[%d] has empty cases list", i)
 			}
-			if seenCases[ref] {
-				return fmt.Errorf("fakes[%d] lists duplicate case %q", i, ref)
+			seenCases := make(map[string]bool, len(*f.Cases))
+			for _, ref := range *f.Cases {
+				if _, ok := casesByRef[ref]; !ok {
+					return fmt.Errorf("fakes[%d] references unknown case %q", i, ref)
+				}
+				if seenCases[ref] {
+					return fmt.Errorf("fakes[%d] lists duplicate case %q", i, ref)
+				}
+				seenCases[ref] = true
 			}
-			seenCases[ref] = true
+			fakeCases = *f.Cases
 		}
 		resolved = append(resolved, plan.Fake{
 			Operation: f.Operation,
@@ -521,7 +528,7 @@ func validateSavedFakes(fakes []savedFake, casesByRef map[string]savedCase) erro
 			RealPath:  f.RealPath,
 			SHA256:    f.SHA256,
 			Path:      f.Path,
-			Cases:     f.Cases,
+			Cases:     fakeCases,
 		})
 	}
 	caseRefs := slices.Sorted(maps.Keys(casesByRef))
