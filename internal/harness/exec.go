@@ -67,6 +67,7 @@ type BuiltInPlumbing struct {
 	ExtraTools    []string `json:"extraTools,omitempty"`
 	RefuseTools   []string `json:"refuseTools,omitempty"`
 	AgentsFile    string   `json:"agentsFile,omitempty"`
+	MaxTurns      *int     `json:"maxTurns,omitempty"`
 	InheritOutput bool     `json:"inheritOutput,omitempty"`
 	ObserveLaunch bool     `json:"observeLaunch,omitempty"`
 }
@@ -357,6 +358,14 @@ func DecodeRunRequest(spec Spec, data []byte) (RunWireRequest, error) {
 		for _, tool := range req.BuiltIn.RefuseTools {
 			if strings.TrimSpace(tool) == "" {
 				return RunWireRequest{}, errors.New("builtIn.refuseTools contains a blank tool name")
+			}
+		}
+		if req.BuiltIn.MaxTurns != nil {
+			if !spec.EnforcesTurnLimit {
+				return RunWireRequest{}, fmt.Errorf("builtIn.maxTurns isn't supported by %s", spec.Label)
+			}
+			if *req.BuiltIn.MaxTurns < 1 || *req.BuiltIn.MaxTurns > 200 {
+				return RunWireRequest{}, errors.New("builtIn.maxTurns must be between 1 and 200")
 			}
 		}
 	}

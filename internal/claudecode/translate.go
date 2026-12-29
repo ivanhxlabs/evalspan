@@ -152,6 +152,7 @@ func (p *pendingMessage) matches(result string) bool {
 }
 
 type streamResult struct {
+	Subtype             string                `json:"subtype"`
 	IsError             *bool                 `json:"is_error"`
 	Result              *string               `json:"result"`
 	TotalCost           *float64              `json:"total_cost_usd"`
@@ -367,6 +368,7 @@ func decodeStreamResult(record map[string]json.RawMessage) (streamResult, error)
 		key string
 		dst any
 	}{
+		{"subtype", &r.Subtype},
 		{"result", &r.Result},
 		{"total_cost_usd", &r.TotalCost},
 		{"terminal_reason", &r.Terminal},
@@ -933,7 +935,7 @@ func (t *translator) Line(raw []byte) {
 		if r.StartedInBackground > 0 {
 			t.addBlindSpot("background-agents")
 		}
-		if !*r.IsError && r.Result != nil {
+		if !*r.IsError && r.Subtype != "error_max_turns" && r.Result != nil {
 			if escapedTextBytes(*r.Result) > maxMessageText+1 {
 				t.streamErr = errMessageTooLarge
 				return
@@ -1050,7 +1052,7 @@ func (t *translator) finish(ctxErr, scanErr, waitErr error) {
 			t.err = errors.Join(t.err, err)
 			return
 		}
-		if ctxErr == nil && conflict == nil && !*r.IsError && r.Result != nil {
+		if ctxErr == nil && conflict == nil && !*r.IsError && r.Subtype != "error_max_turns" && r.Result != nil {
 			t.pendingMessage = nil
 			t.emitMessage(*r.Result, true)
 		} else {
@@ -1101,6 +1103,8 @@ func (t *translator) finish(ctxErr, scanErr, waitErr error) {
 			reason += ": " + *t.result.Result
 		}
 		end["status"], end["reason"], end["captured"] = "failed", reason, true
+	case t.result.Subtype == "error_max_turns":
+		end["status"], end["reason"], end["captured"] = "stopped", "the attempt reached its turn limit", true
 	case waitErr != nil:
 		end["status"], end["reason"], end["captured"] = "failed", fmt.Sprintf("Claude Code exited with an error after its result: %v", waitErr), true
 	default:

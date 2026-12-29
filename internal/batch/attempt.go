@@ -641,6 +641,10 @@ func (o *Owner) runBuiltInSubprocess(ctx context.Context, attempt *home.Folder, 
 		effort := l.Target.Effort
 		wire.Effort = &effort
 	}
+	if l.Case.MaxTurns != nil && prep.Spec.EnforcesTurnLimit {
+		mt := *l.Case.MaxTurns
+		wire.BuiltIn.MaxTurns = &mt
+	}
 	if len(prep.Denied) > 0 {
 		denied := slices.Clone(prep.Denied)
 		wire.Denied = &denied

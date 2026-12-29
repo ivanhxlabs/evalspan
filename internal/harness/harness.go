@@ -28,6 +28,7 @@ type Spec struct {
 	Name, AdapterVersion, Label, Binary string
 	Capabilities, UnavailableTools      []string
 	Efforts, ShortModelNames            []string
+	EnforcesTurnLimit                   bool
 	Links, Inherit, Environment         []string
 	PrivateTempVar                      string
 	Warning                             string
@@ -83,6 +84,7 @@ type Request struct {
 	PromptOmitted       bool
 	Model               string
 	Effort              string
+	MaxTurns            *int
 	Env                 map[string]string
 	Folders             *trial.Folders
 	Home                string
