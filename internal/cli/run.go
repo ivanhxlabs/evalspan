@@ -167,8 +167,8 @@ type previewTarget struct {
 	Warning            string                 `json:"warning,omitempty"`
 	Denies             bool                   `json:"deniesReads"`
 	deniedNote         string
-	CompatibilityCheck compat.PreviewStatus   `json:"compatibilityCheck"`
-	ToolsGranted       string                 `json:"toolsGranted"`
+	CompatibilityCheck compat.PreviewStatus `json:"compatibilityCheck"`
+	ToolsGranted       string               `json:"toolsGranted"`
 }
 
 type previewLaunches struct {
