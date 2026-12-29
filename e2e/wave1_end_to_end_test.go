@@ -538,7 +538,7 @@ graders:
 		rawFile := s.writeFile("raw/max-turns-"+strconv.FormatBool(isErr)+".jsonl", strings.Join([]string{
 			`{"type":"system","subtype":"init","tools":["Read"],"skills":[],"permissionMode":"dontAsk","invokedSkills":[]}`,
 			`{"type":"assistant","parent_tool_use_id":null,"message":{"id":"m1","model":"claude-veloria-1","content":[{"type":"text","text":"Partial answer"}]}}`,
-			`{"type":"result","subtype":"error_max_turns","is_error":`+strconv.FormatBool(isErr)+`,"result":"Partial answer"}`,
+			`{"type":"result","subtype":"error_max_turns","is_error":` + strconv.FormatBool(isErr) + `,"result":"Partial answer"}`,
 		}, "\n")+"\n", 0o600)
 		trEnv := s.runWithStdin(`{"contract":1,"harnessVersion":"2.1.352","harnessOutput":`+strconv.Quote(rawFile)+`}`, "adapter-exec", "claude-code", "translate")
 		tr := parseTranslatedTools(t, trEnv)
