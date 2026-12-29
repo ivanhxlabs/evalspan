@@ -36,7 +36,22 @@ type previewData struct {
 	Comparisons []plan.Comparison `json:"comparisons,omitempty"`
 	Launches    previewLaunches   `json:"launches"`
 	Denied      []string          `json:"denied"`
+	Fakes       []previewFake     `json:"fakes"`
+	FakesNote   string            `json:"fakesNote"`
 	Blockers    []previewBlocker  `json:"blockers,omitempty"`
+}
+
+const fakesScopeNote = "EvalSpan checks only the fakes this plan declares."
+
+type previewFake struct {
+	Operation string   `json:"operation"`
+	Command   string   `json:"command"`
+	Source    string   `json:"source"`
+	Program   string   `json:"program,omitempty"`
+	RealPath  string   `json:"realPath,omitempty"`
+	SHA256    string   `json:"sha256,omitempty"`
+	Path      string   `json:"path,omitempty"`
+	Cases     []string `json:"cases,omitempty"`
 }
 
 const maxPreviewPairings = 100_000
@@ -241,7 +256,19 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 		saved, _ := compat.Find(checks, name)
 		return compat.EvaluateStatus(name, saved, compat.Identity{Adapter: ad, Harness: hr, System: currentSystem})
 	}
-	preview := previewData{Plan: p.Path, Denied: []string{}}
+	preview := previewData{Plan: p.Path, Denied: []string{}, Fakes: []previewFake{}, FakesNote: fakesScopeNote}
+	for _, fk := range p.Fakes {
+		preview.Fakes = append(preview.Fakes, previewFake{
+			Operation: fk.Operation,
+			Command:   fk.Command,
+			Source:    fk.Source(),
+			Program:   fk.Program,
+			RealPath:  fk.RealPath,
+			SHA256:    fk.SHA256,
+			Path:      fk.Path,
+			Cases:     slices.Clone(fk.Cases),
+		})
+	}
 	described := map[string]adapter.Description{}
 	var deniedPaths []string
 	for _, t := range p.Targets {
@@ -525,6 +552,18 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 					})
 				}
 			}
+			if caseFakes := p.FakesFor(cs.Case); len(caseFakes) > 0 {
+				spec, builtIn := builtin.Lookup(t.Adapter)
+				if !builtIn || spec.LaunchCheck == nil {
+					reason := fmt.Sprintf("target %q uses adapter %q, which doesn't verify declared fakes in a launch check yet", t.Name, t.Adapter)
+					preview.Blockers = append(preview.Blockers, previewBlocker{
+						Case:   cs.Case,
+						Target: t.Name,
+						Field:  "fakes",
+						Reason: reason,
+					})
+				}
+			}
 			preview.Pairings = append(preview.Pairings, pair)
 		}
 	}
@@ -719,6 +758,7 @@ func runCommand(c commandContext) int {
 					Capabilities: pr.capabilities[t.Name],
 					Compat:       pr.compatChecks[t.Name],
 					Case:         cs,
+					Fakes:        pr.plan.FakesFor(cs.Ref()),
 					Trial:        i + 1,
 				}
 				trial, err := owner.Run(ctx, launch)
@@ -742,9 +782,9 @@ func runCommand(c commandContext) int {
 }
 
 func prepareBuiltIn(h *harness.Harness, t plan.Target, confirmed harness.SignIn, deniedPaths []string) batch.BuiltIn {
-	return func(ctx context.Context, cs plan.Case, folders *trial.Folders, skills []trial.StagedSkill) (*batch.PreparedBuiltIn, error) {
+	return func(ctx context.Context, cs plan.Case, folders *trial.Folders, skills []trial.StagedSkill, fakes []trial.StagedFake) (*batch.PreparedBuiltIn, error) {
 		req := harness.Request{Prompt: cs.Prompt, Model: t.Model, Effort: t.Effort, Env: cs.Env,
-			Folders: folders, Denied: deniedPaths, Skills: skills}
+			Folders: folders, Denied: deniedPaths, Skills: skills, Fakes: fakes}
 		if h.EnforcesTurnLimit {
 			req.MaxTurns = cs.MaxTurns
 		}
@@ -789,6 +829,7 @@ func prepareBuiltIn(h *harness.Harness, t plan.Target, confirmed harness.SignIn,
 			PrivateTemp: session.PrivateTemp(),
 			TmpDir:      session.TmpDir(),
 			Denied:      slices.Clone(deniedPaths),
+			Fakes:       slices.Clone(fakes),
 			ExtrasDir:   extrasDir,
 			ExtrasRoot:  extrasRoot,
 			Close:       closeFn,
@@ -1045,6 +1086,24 @@ func formatPreview(p previewData) string {
 		fmt.Fprintf(&b, "Setup scripts: %d. Each %s. Only run suites you trust.\n", scripts, setupWarning)
 	} else {
 		b.WriteString("Setup scripts: none\n")
+	}
+	if len(p.Fakes) > 0 {
+		fmt.Fprintf(&b, "Declared fakes (%s):\n", terminalText(p.FakesNote))
+		for _, fk := range p.Fakes {
+			scope := "all cases"
+			if len(fk.Cases) > 0 {
+				scope = "cases " + strings.Join(fk.Cases, ", ")
+			}
+			if fk.Source == "evalspan" {
+				fmt.Fprintf(&b, "  %s (command %s): staged by EvalSpan from %s (sha256: %s), applies to %s\n",
+					terminalText(fk.Operation), terminalText(fk.Command), terminalText(fk.Program), fk.SHA256, terminalText(scope))
+			} else {
+				fmt.Fprintf(&b, "  %s (command %s): installed by setup at %s, applies to %s\n",
+					terminalText(fk.Operation), terminalText(fk.Command), terminalText(fk.Path), terminalText(scope))
+			}
+		}
+	} else {
+		fmt.Fprintf(&b, "Declared fakes: none (%s)\n", terminalText(p.FakesNote))
 	}
 	return b.String()
 }

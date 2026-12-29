@@ -42,6 +42,17 @@ type savedPlanFile struct {
 	Cases        []savedCase       `json:"cases"`
 	Comparisons  []plan.Comparison `json:"comparisons,omitempty" added:"162"`
 	PrivateFiles []string          `json:"privateFiles" added:"125"`
+	Fakes        []savedFake       `json:"fakes,omitempty" added:"126"`
+}
+
+type savedFake struct {
+	Operation string   `json:"operation"`
+	Command   string   `json:"command"`
+	Program   string   `json:"program,omitempty"`
+	RealPath  string   `json:"realPath,omitempty"`
+	SHA256    string   `json:"sha256,omitempty"`
+	Path      string   `json:"path,omitempty"`
+	Cases     []string `json:"cases,omitempty"`
 }
 
 type savedSuite struct {
@@ -419,6 +430,9 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 	if err := plan.ValidateComparisons(saved.Comparisons, knownTargets); err != nil {
 		return nil, fmt.Errorf("saved plan: %w", err)
 	}
+	if err := validateSavedFakes(saved.Fakes, casesByRef); err != nil {
+		return nil, fmt.Errorf("saved plan: %w", err)
+	}
 	return &savedPlan{
 		checks:        cases,
 		pinnedModels:  pinnedModels,
@@ -456,4 +470,60 @@ func validateSavedCheckActor(caseRef string, ch savedCheck, targets []savedTarge
 		}
 	}
 	return nil
+}
+
+func validateSavedFakes(fakes []savedFake, casesByRef map[string]savedCase) error {
+	if len(fakes) == 0 {
+		return nil
+	}
+	resolved := make([]plan.Fake, 0, len(fakes))
+	for i, f := range fakes {
+		if strings.TrimSpace(f.Operation) == "" || strings.ContainsAny(f.Operation, "\x00\r\n") {
+			return fmt.Errorf("fakes[%d] has invalid operation %q", i, f.Operation)
+		}
+		if !plan.ValidFakeCommand(f.Command) {
+			return fmt.Errorf("fakes[%d] has invalid command %q", i, f.Command)
+		}
+		hasProgram := f.Program != "" || f.RealPath != "" || f.SHA256 != ""
+		hasPath := f.Path != ""
+		if hasProgram == hasPath {
+			return fmt.Errorf("fakes[%d] must specify either program or path", i)
+		}
+		if hasProgram {
+			if strings.TrimSpace(f.Program) == "" || strings.ContainsRune(f.Program, 0) || filepath.IsAbs(f.Program) {
+				return fmt.Errorf("fakes[%d] has invalid program", i)
+			}
+			if !filepath.IsAbs(f.RealPath) || strings.ContainsRune(f.RealPath, 0) {
+				return fmt.Errorf("fakes[%d] has invalid realPath", i)
+			}
+			if !plan.IsValidSHA256(f.SHA256) {
+				return fmt.Errorf("fakes[%d] has invalid sha256", i)
+			}
+		} else {
+			if err := plan.ValidateFakePath(f.Path, f.Command); err != nil {
+				return fmt.Errorf("fakes[%d]: %w", i, err)
+			}
+		}
+		seenCases := make(map[string]bool, len(f.Cases))
+		for _, ref := range f.Cases {
+			if _, ok := casesByRef[ref]; !ok {
+				return fmt.Errorf("fakes[%d] references unknown case %q", i, ref)
+			}
+			if seenCases[ref] {
+				return fmt.Errorf("fakes[%d] lists duplicate case %q", i, ref)
+			}
+			seenCases[ref] = true
+		}
+		resolved = append(resolved, plan.Fake{
+			Operation: f.Operation,
+			Command:   f.Command,
+			Program:   f.Program,
+			RealPath:  f.RealPath,
+			SHA256:    f.SHA256,
+			Path:      f.Path,
+			Cases:     f.Cases,
+		})
+	}
+	caseRefs := slices.Sorted(maps.Keys(casesByRef))
+	return plan.ValidateFakeOverlaps(resolved, caseRefs)
 }

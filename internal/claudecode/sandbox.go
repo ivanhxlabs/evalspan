@@ -3,12 +3,15 @@ package claudecode
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/ivanhxlabs/evalspan/internal/harness"
+	"github.com/ivanhxlabs/evalspan/internal/home"
 )
 
 var Tools = []string{"Bash", "Read", "Grep", "Glob", "Edit", "Write"}
@@ -85,17 +88,85 @@ func settings(req harness.Request) string {
 	if len(req.RefuseTools) > 0 {
 		permissions["ask"] = slices.Clone(req.RefuseTools)
 	}
+	fsSettings := map[string]any{
+		"denyRead":  DeniedReads(req),
+		"allowRead": allowRead,
+	}
+	if allowWrite, denyWrite := fakeWriteRules(req); len(allowWrite) > 0 || len(denyWrite) > 0 {
+		if len(allowWrite) > 0 {
+			fsSettings["allowWrite"] = allowWrite
+		}
+		if len(denyWrite) > 0 {
+			fsSettings["denyWrite"] = denyWrite
+		}
+	}
 	s := map[string]any{
 		"sandbox": map[string]any{
 			"enabled": true, "failIfUnavailable": true, "allowUnsandboxedCommands": false,
-			"network": map[string]any{"strictAllowlist": true},
-			"filesystem": map[string]any{
-				"denyRead":  DeniedReads(req),
-				"allowRead": allowRead,
-			},
+			"network":    map[string]any{"strictAllowlist": true},
+			"filesystem": fsSettings,
 		},
 		"permissions": permissions,
 	}
 	data, _ := json.Marshal(s)
 	return string(data)
+}
+
+func fakeWriteRules(req harness.Request) (allowWrite, denyWrite []string) {
+	if len(req.Fakes) == 0 {
+		return nil, nil
+	}
+	trialHome := req.Home
+	if req.Folders != nil {
+		trialHome = req.Folders.Home
+	}
+	realHome, err := home.RealPath(trialHome)
+	if err != nil {
+		return nil, nil
+	}
+	progDirs := map[string]bool{}
+	for _, fk := range req.Fakes {
+		if fk.ProgramDir == "" {
+			continue
+		}
+		info, err := os.Stat(fk.ProgramDir)
+		if err != nil || !info.IsDir() {
+			continue
+		}
+		realProg, err := home.RealPath(fk.ProgramDir)
+		if err != nil || !strictlyInside(realProg, realHome) {
+			continue
+		}
+		progDirs[realProg] = true
+		if !slices.Contains(denyWrite, realProg) {
+			denyWrite = append(denyWrite, realProg)
+		}
+	}
+	for _, fk := range req.Fakes {
+		if fk.ProgramDir == "" || fk.StateDir == "" {
+			continue
+		}
+		realProg, err := home.RealPath(fk.ProgramDir)
+		if err != nil || !progDirs[realProg] {
+			continue
+		}
+		info, err := os.Stat(fk.StateDir)
+		if err != nil || !info.IsDir() {
+			continue
+		}
+		realState, err := home.RealPath(fk.StateDir)
+		if err != nil || !strictlyInside(realState, realHome) || progDirs[realState] {
+			continue
+		}
+		if !slices.Contains(allowWrite, realState) {
+			allowWrite = append(allowWrite, realState)
+		}
+	}
+	return allowWrite, denyWrite
+}
+
+func strictlyInside(path, parent string) bool {
+	path = filepath.Clean(path)
+	parent = filepath.Clean(parent)
+	return path != parent && strings.HasPrefix(path, parent+"/")
 }

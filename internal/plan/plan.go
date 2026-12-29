@@ -54,7 +54,7 @@ type defaultsEntry struct {
 
 type policyEntry struct {
 	PrivateFiles      *[]string       `json:"privateFiles"`
-	Fakes             json.RawMessage `json:"fakes" built:"no"`
+	Fakes             *[]fakeEntry    `json:"fakes"`
 	SensitivePatterns json.RawMessage `json:"sensitivePatterns" built:"no"`
 }
 
@@ -84,6 +84,7 @@ type Plan struct {
 	Cases        []Case       `json:"cases"`
 	Comparisons  []Comparison `json:"comparisons,omitempty"`
 	PrivateFiles []string     `json:"privateFiles"`
+	Fakes        []Fake       `json:"fakes,omitempty"`
 
 	allSuitePaths    []string
 	allSkillPaths    []string
@@ -327,6 +328,30 @@ func (p *Plan) Select(cases, targets, skills, agents, tags []string) error {
 			}
 		}
 		p.Comparisons = keptComparisons
+	}
+	if len(p.Fakes) > 0 {
+		keptCases := make(map[string]bool, len(p.Cases))
+		for _, c := range p.Cases {
+			keptCases[c.Ref()] = true
+		}
+		var keptFakes []Fake
+		for _, fk := range p.Fakes {
+			if len(fk.Cases) == 0 {
+				keptFakes = append(keptFakes, fk)
+				continue
+			}
+			var matching []string
+			for _, ref := range fk.Cases {
+				if keptCases[ref] {
+					matching = append(matching, ref)
+				}
+			}
+			if len(matching) > 0 {
+				fk.Cases = matching
+				keptFakes = append(keptFakes, fk)
+			}
+		}
+		p.Fakes = keptFakes
 	}
 	return nil
 }
@@ -623,6 +648,13 @@ func Read(path string, getenv func(string) string) (*Plan, error) {
 	privateFiles, err := privateInfos(p.PrivateFiles)
 	if err != nil {
 		return fail("can't inspect policy.privateFiles: %v", err)
+	}
+	if f.Policy != nil && f.Policy.Fakes != nil {
+		fakes, err := resolveFakes(path, dir, *f.Policy.Fakes, p.Cases, protected, p.PrivateFiles, privateFiles)
+		if err != nil {
+			return nil, err
+		}
+		p.Fakes = fakes
 	}
 	privateFileErr := func(caseRef, kind, entry, private string) error {
 		return &Error{Code: "case_needs_private_file", Field: "privateFiles",

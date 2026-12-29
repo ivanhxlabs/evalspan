@@ -48,10 +48,11 @@ type Launch struct {
 	Capabilities []string
 	Compat       *compat.Record
 	Case         plan.Case
+	Fakes        []plan.Fake
 	Trial        int
 }
 
-type BuiltIn func(ctx context.Context, c plan.Case, folders *trial.Folders, skills []trial.StagedSkill) (*PreparedBuiltIn, error)
+type BuiltIn func(ctx context.Context, c plan.Case, folders *trial.Folders, skills []trial.StagedSkill, fakes []trial.StagedFake) (*PreparedBuiltIn, error)
 
 type PreparedBuiltIn struct {
 	Spec        harness.Spec
@@ -59,6 +60,7 @@ type PreparedBuiltIn struct {
 	PrivateTemp string
 	TmpDir      string
 	Denied      []string
+	Fakes       []trial.StagedFake
 	ExtrasDir   string
 	ExtrasRoot  *os.Root
 	Close       func() error
@@ -143,6 +145,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	var setupOutput trial.SetupOutput
 	var stagedSkills []trial.StagedSkill
 	var stagedAgents []trial.StagedAgent
+	var stagedFakes []trial.StagedFake
 	skillsSubdir := trial.DefaultSkillsSubdir
 	if l.Target.Adapter == codexcli.Name {
 		skillsSubdir = trial.CodexSkillsSubdir
@@ -165,6 +168,9 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		}
 		if setupErr == nil {
 			setupOutput, setupErr = folders.RunSetup(parent, l.Case.Setup, o.getenv)
+		}
+		if setupErr == nil && len(l.Fakes) > 0 {
+			stagedFakes, setupErr = folders.StageFakes(parent, l.Fakes, o.getenv)
 		}
 		if setupErr == nil && l.BuiltIn != nil && l.Case.Setup != nil {
 			setupErr = folders.VerifyStagedSkills(l.Target.Skills, skillsSubdir)
@@ -208,7 +214,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	}()
 	if l.BuiltIn != nil {
 		var prepErr error
-		prep, prepErr = l.BuiltIn(parent, l.Case, folders, stagedSkills)
+		prep, prepErr = l.BuiltIn(parent, l.Case, folders, stagedSkills, stagedFakes)
 		if err := parent.Err(); err != nil {
 			return t, errors.Join(err, prepErr)
 		}
@@ -634,6 +640,7 @@ func (o *Owner) runBuiltInSubprocess(ctx context.Context, attempt *home.Folder, 
 			PrivateTemp:   prep.PrivateTemp,
 			TrialRoot:     folders.Root,
 			ExtrasDir:     prep.ExtrasDir,
+			Fakes:         slices.Clone(prep.Fakes),
 			InheritOutput: true,
 		},
 	}

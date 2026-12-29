@@ -100,6 +100,7 @@ type Request struct {
 	Denied              []string
 	VerbatimDeniedReads []string
 	Skills              []trial.StagedSkill
+	Fakes               []trial.StagedFake
 	PrivateTemp         string
 	RealHome            string
 }
@@ -465,16 +466,30 @@ var exportName = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
 var providerSwitches = []string{"ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "CLAUDE_CODE_OAUTH_TOKEN"}
 
 func (p *Prepared) launchWith(ctx context.Context, exports map[string]string, bypassProxy bool, stream captureStream, args ...string) *exec.Cmd {
-	return p.h.launchWith(ctx, p.home.dir, p.tmpdir(), p.req.Folders.Workspace, p.privateTmp, p.req.Env, exports, bypassProxy, stream, args...)
+	return p.h.launchWith(ctx, p.home.dir, p.tmpdir(), p.req.Folders.Workspace, p.privateTmp, p.req.Env, exports, fakeBinDirs(p.req.Fakes), bypassProxy, stream, args...)
 }
 
-func (h *Harness) launchWith(ctx context.Context, home, tmpdir, workspace, privateTmp string, reqEnv, exports map[string]string, bypassProxy bool, stream captureStream, args ...string) *exec.Cmd {
+func fakeBinDirs(fakes []trial.StagedFake) []string {
+	var dirs []string
+	for _, fk := range fakes {
+		if fk.Source == "evalspan" && fk.ProgramDir != "" && !slices.Contains(dirs, fk.ProgramDir) {
+			dirs = append(dirs, fk.ProgramDir)
+		}
+	}
+	return dirs
+}
+
+func (h *Harness) launchWith(ctx context.Context, home, tmpdir, workspace, privateTmp string, reqEnv, exports map[string]string, prependPath []string, bypassProxy bool, stream captureStream, args ...string) *exec.Cmd {
 	script := `unset PI_CODING_AGENT_DIR CLAUDE_CONFIG_DIR EVALSPAN_HOME && export HOME="$1" TMPDIR="$2"`
 	names := slices.Sorted(maps.Keys(h.HomeVars))
 	for _, name := range names {
 		script += " " + name + `="$1/` + h.HomeVars[name] + `"`
 	}
 	positional := []string{home, tmpdir}
+	if len(prependPath) > 0 {
+		positional = append(positional, strings.Join(prependPath, ":"))
+		script += fmt.Sprintf(` && export PATH="${%d}${PATH:+:$PATH}"`, len(positional))
+	}
 	if len(exports) > 0 {
 		script += " && unset " + strings.Join(providerSwitches, " ") + " && export"
 		for _, name := range slices.Sorted(maps.Keys(exports)) {
@@ -676,7 +691,7 @@ func (h *Harness) RunDirect(ctx context.Context, req Request, events io.Writer) 
 		stop = stopPrelaunch
 	}
 	args, stdin := h.Args(req)
-	cmd := h.launchWith(ctx, req.Home, req.TmpDir, req.Workspace, req.PrivateTemp, req.Env, nil, h.BypassLoopbackProxy, captureStdout, args...)
+	cmd := h.launchWith(ctx, req.Home, req.TmpDir, req.Workspace, req.PrivateTemp, req.Env, nil, fakeBinDirs(req.Fakes), h.BypassLoopbackProxy, captureStdout, args...)
 	drainTimeout := cmd.WaitDelay
 	var stopDeadline time.Time
 	if req.StopGrace > 0 {

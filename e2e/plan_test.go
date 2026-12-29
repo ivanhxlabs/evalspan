@@ -234,7 +234,7 @@ func TestSettingsAndChecksNotBuiltYetAreRefusedByName(t *testing.T) {
 	}
 	for _, setting := range []struct{ field, name string }{
 		{`"judge": {}`, "judge"}, {`"exceptions": []`, "exceptions"}, {`"limits": {}`, "limits"},
-		{`"policy": {"fakes": []}`, "fakes"}, {`"policy": {"sensitivePatterns": []}`, "sensitivePatterns"}, {`"mappings": []`, "mappings"},
+		{`"policy": {"sensitivePatterns": []}`, "sensitivePatterns"}, {`"mappings": []`, "mappings"},
 	} {
 		field, name := setting.field, setting.name
 		t.Run("plan setting "+name, func(t *testing.T) {
