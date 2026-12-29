@@ -24,7 +24,7 @@ Preconditions:
 
 - Baseline run, `doctor` passes, no registrations.
 
-- **Register.** `verify.sh run "$RUN" register -- --json 1 adapter register replay scripted-adapter --fixture "$F" --log "$L"`. Exit 0, `"action":"adapter.register","ok":true`, `data.program` is `$RUN/bin/scripted-adapter` (absolute), `data.args` is the four words after the program (`--fixture`, `$F`, `--log`, `$L`), `data.describe.harness` is `Replay Harness 7.2.0`. `adapters.json.after` holds the same registration; `$L` holds one `describe` line.
+- **Register.** `verify.sh run "$RUN" register -- --json 1 adapter register replay scripted-adapter --fixture "$F" --log "$L"`. Exit 0, `"action":"adapter.register","ok":true`, `data.program` is `$RUN/bin/scripted-adapter` (absolute), `data.args` is the four words after the program (`--fixture`, `$F`, `--log`, `$L`), `data.describe.harness` is `{"name":"Replay Harness","version":"7.2.0"}`. `adapters.json.after` holds the same registration; `$L` holds one `describe` line.
 - **Second view.** `verify.sh run "$RUN" list -- --json 1 adapter list`. `replay` is listed with the same description; `$L` now has two lines.
 - **Plain text.** Register a second name without JSON: `verify.sh run "$RUN" register-text -- adapter register replay-two scripted-adapter --fixture "$F"`. stdout starts `Registered adapter replay-two.` followed by the `program:`, `adapter:`, `harness:` lines.
 - **`--` form.** `verify.sh run "$RUN" register-dashdash -- --json 1 adapter register replay-three -- scripted-adapter --fixture "$F"`. Exit 0.
@@ -38,5 +38,5 @@ Preconditions:
 
 - A fresh `EVALSPAN_HOME` is only created on a successful register; a refused first register leaves `(no adapters.json)`, which is the correct result.
 - The adapter runs with `cwd=/` and only `PATH HOME USER LOGNAME LANG LC_ALL LC_CTYPE LC_MESSAGES TMPDIR TZ` (other `LC_*` variables are dropped); it never sees `EVALSPAN_HOME`. A fixture path must be absolute.
-- Flags after PROGRAM belong to the program. `--json 1` must come before `adapter register NAME PROGRAM`, or it is passed to the adapter.
+- Flags after `PROGRAM` (or after `--`) belong to the program. `--json 1` must come before `PROGRAM` (and before `--`), or it is passed to the adapter.
 - `describe` gets 30 seconds and 1 MiB of output. Don't wait 30 seconds to prove the timeout unless the task is about it.

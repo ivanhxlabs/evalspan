@@ -9,11 +9,11 @@ EvalSpan keeps everything it saves, adapter registrations included, in `~/.evals
 - `home-relative` refuses a relative `EVALSPAN_HOME` (exit 2 `invalid_home`).
 - `home-in-repo` refuses a folder inside a Git repository, also through a symlink (exit 2 `home_in_repository`).
 - `home-unusable` refuses a folder under a regular file (exit 6 `home_unavailable`) without launching the adapter.
-- `home-private` makes the folder 0700 and `adapters.json` 0600 under `umask 000`. A folder that was loosened by hand is read as long as only its owner can write it, and the next `run` sets it back to 0700.
+- `home-private` makes the folder 0700 and `adapters.json` 0600 under `umask 000`. A folder or file that is group- or world-writable or owned by someone else is refused before any adapter launch (exit 2 `home_writable_by_others`). A folder that was loosened by hand is read as long as only its owner can write it (e.g. `0755`), and the next mutating command (`adapter register`, `adapter remove`, `adapter check` or `run`) sets it back to 0700.
 
 ## How to get to it (user POV)
 
-- Set or unset `EVALSPAN_HOME` before any `evalspan adapter ...` command.
+- Set or unset `EVALSPAN_HOME` before any stateful `evalspan` command (`adapter ...`, `preview`, `run`, `history`, `show`, `compare`).
 
 ## Driving it with verify.sh
 
@@ -32,5 +32,5 @@ Preconditions:
 ## Gotchas
 
 - `/tmp` on macOS is `/private/tmp`; EvalSpan prints resolved paths, so compare against `/private/tmp/...`.
-- Running `git init` under `$RUN/sandbox/work` makes `doctor` report the sandbox as a repository afterwards. Do this step last, or in its own run.
+- Running `git init` directly in `$RUN/sandbox/work` (or an ancestor) makes `doctor` report the sandbox as a repository afterwards; initializing a subfolder such as `$RUN/sandbox/work/repo` leaves `doctor` green because `doctor` checks `git -C "$run/sandbox/work" rev-parse --git-dir`.
 - `EVALSPAN_VERIFY_ROOT` must itself be outside any Git repository, or every command fails with `home_in_repository`.

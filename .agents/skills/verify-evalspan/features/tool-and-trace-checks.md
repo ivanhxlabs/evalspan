@@ -33,12 +33,12 @@ Preconditions:
   - Add a run in `tool-compat.json` emitting: `start`, `settings` (with `"invokedSkills": ["release-notes"]`), `Read` request `r-1` with `"equivalent": {"tool": "Read", "input": {"file_path": "caf\u00e9-\u65e5\u672c<tag>.txt"}}` + `result` `succeeded`, `Bash` request `r-2` (`"command": "deploy prod"`) + `result` `failed` + `refusal` for `r-2`, `end` (`completed`, `captured: true`, `blindSpots: []`).
   - Write a suite with checks: `read-non-ascii` (`tool_used`, `tool: "Read"`, `input_match: "^\\{\"file_path\":\"café-日本<tag>\\.txt\"\\}$"`, `result: "succeeded"`), `no-deploy` (`tool_used`, `tool: "Bash"`, `input_match: "deploy"`, `min: 0`, `max: 0`), `no-deploy-succeeded` (same + `result: "succeeded"`), and `no-skill` (`tool_used`, `tool: "Skill"`, `min: 0`, `max: 0`).
   - Run `verify.sh answer "$RUN" tool-used $'y\n' -- --json 1 run plan.json` (expect exit 1) and `verify.sh run "$RUN" tool-used-show -- show "$ID"`.
-  - Expect: `read-non-ascii` `passed` (`category: "adherence"`), `no-deploy` `failed` (refused request counts as a request), `no-deploy-succeeded` `passed` (refused failed request did not succeed), `no-skill` `passed` (`category: "activation"`), `trial.invokedSkills` is `["release-notes"]` and plain `show` prints `prompt invoked skills: release-notes` once per trial, `trial.refusals` has `[{request: "r-2", tool: "Bash", enforcement: "refused by harness"}]`, and plain `show` prints `refusals (enforcement that worked): 1`.
+  - Expect: `read-non-ascii` `passed` (`category: "adherence"`), `no-deploy` `failed` (refused request counts as a request), `no-deploy-succeeded` `passed` (refused failed request did not succeed), `no-skill` `passed` (`category: "activation"`), `trial.invokedSkills` is `["release-notes"]` and plain `show` prints `prompt invoked skills: release-notes` once per trial, `trial.refusals` has `[{request: "r-2", tool: "Bash", agent: "caller", actor: "caller", enforcement: "refused by harness"}]`, and plain `show` prints `refusals (enforcement that worked): 1`.
   - Control: remove `r-2` and its result/refusal, rerun; expect `no-deploy` `passed`, exit 0, and `trial.refusals: []`.
   - With the refusal present, change only its linked result to `succeeded`. Expect `no-deploy` `failed` and `no-deploy-succeeded` `inconclusive` because the evidence conflicts.
 
 - **2. `tool_order` request order vs `result: "succeeded"` order (`tool-order`, `result-succeeded`).**
-  - Add two cases on the checked `replay` adapter:
+  - Add three cases on the checked `replay` adapter:
     - Case 1 (`ord:1`): `Read` req (`r-1`) -> `Read` `result: succeeded` -> `Edit` req (`r-2`) -> `Edit` `result: succeeded`.
     - Case 2 (`ord:2`): `Read` req (`r-1`) -> `Edit` req (`r-2`) -> `Read` `result: succeeded` -> `Edit` `result: succeeded`.
     - Case 3 (`ord:3`): `Read` req (`r-1`) -> `Edit` req (`r-2`) -> `Edit` `result: succeeded` (no linked result for `r-1`), and a variant with `result` omitting `request` (`missing: ["request"]`).
@@ -47,7 +47,7 @@ Preconditions:
   - Expect: `ord:1` both `passed`; `ord:2` `req-order` `passed` and `succ-order` `failed` (reason explains `Read`'s succeeded result arrived after `Edit`); `ord:3` `succ-order` `inconclusive` naming missing linked result (and unlinked result event when `missing: ["request"]` is emitted).
 
 - **3. Pass/fail capability table with and without each capability (`trace-regex`, `capability-table`).**
-  - Stage two cases in one suite covering every row: `regex` on `last_message`, `regex` on `trace` (`contains`, `not_contains`, `count:1`, `count:2`, `count:3`), `tool_used` (`min: 1`, `min: 0, max: 0`, `tool: "Agent"`, `result: "succeeded"`), and `tool_order` (`Read -> Edit`, `Read -> Agent`, `{Read, succeeded} -> Edit`).
+  - Stage two cases in one suite covering every row: `regex` on `last_message`, `file_exists` and `regex` on `target: {"source": "file", ...}` (workspace `files` checks, which EvalSpan always computes itself), `regex` on `trace` (`contains`, `not_contains`, `count:1`, `count:2`, `count:3`), `tool_used` (`min: 1`, `min: 0, max: 0`, `tool: "Agent"`, `result: "succeeded"`), and `tool_order` (`Read -> Edit`, `Read -> Agent`, `{Read, succeeded} -> Edit`). (For `agents` capability gating, see [actor-checks.md](./actor-checks.md).)
   - Case 1 has matching answer, trace `"MARKER MARKER\n"`, and `Read`, `Edit`, `Agent` requests with `succeeded` results; Case 2 has non-matching answer, trace `"clean\n"`, and only an `Edit` request.
   - Drive seven adapter variants (each in its own fresh run or distinct registered name):
     1. All capabilities + passing `adapter check`: every check decides (`passed` or `failed`, zero `inconclusive`).
@@ -62,10 +62,10 @@ Preconditions:
   - Registering an adapter claiming `"coverage"` in `describe.capabilities` exits 2 with `error.code: "adapter_describe_invalid"` naming `coverage`.
   - Failing `adapter check` (drop `Bash` request in `check:tool-bash-refused`, run `adapter check` -> exit 1) makes `tool_used: Bash, min: 0, max: 0` `inconclusive` naming `tool-bash-refused`.
   - Bumping `harness.version` from `"7.2.0"` to `"7.3.0"` in both `describe` and `start` after a passing `adapter check` makes absence checks `inconclusive` naming `stale`.
-  - Emitting `"blindSpots": ["background-agents"]`, omitting `"blindSpots"`, setting `"captured": false`, omitting `"captured"`, or ending with `status: "failed"`/`"stopped"` on a checked adapter makes absence checks `inconclusive` naming the cause.
+  - Emitting `"blindSpots": ["background-agents"]`, omitting `"blindSpots"` via `"missing": ["blindSpots"]`, setting `"captured": false`, omitting `"captured"` via `"missing": ["captured"]`, or ending with `status: "failed"`/`"stopped"` on a checked adapter makes absence checks `inconclusive` naming the cause (raw omission without `"missing"` breaks the event contract as an `adapter error`).
 
 - **5. Cut-off without `end` (`cut-off-no-end`).**
-  - With empty harness output and no `end`, `^$` is inconclusive. With `MARK` and no `end`, `MARK$` and `MARK(?!ER)` are inconclusive but `MARK` passes. Restore a clean `end` on the checked adapter and all three patterns match `MARK`.
+  - With empty harness output and no `end`, `^$` is inconclusive. With `MARK` and no `end`, `MARK$` and `MARK(?!ER)` are inconclusive but `MARK` passes. Restore a clean `end` on the checked adapter and all three `MARK` patterns match `MARK`.
   - On a checked adapter, emit `start`, `settings`, a `Bash` request and a `Read` request with NO `end` event, and `harnessOutput: "FORBIDDEN FORBIDDEN\n"`.
   - Expect exit 4, trial `status: "cut off"`: `tool_used` `Bash` (`min: 0, max: 0`) `failed`, `Write` (`min: 0, max: 0`) `inconclusive`, `Read` (`min: 1`) `passed`, `Grep` (`min: 1`) `inconclusive`, `trace` `not_contains` (`FORBIDDEN`) `failed`, `trace` `not_contains` (`OTHER`) `inconclusive`, `trace` `count:1` (`FORBIDDEN`) `failed`, `trace` `count:2` (`FORBIDDEN`) `inconclusive`, `tool_order` (`Bash -> Read`) `inconclusive`.
 

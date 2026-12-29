@@ -1,6 +1,6 @@
 # Local pre-handoff check task
 
-A maintainer or implementing agent runs one harness-agnostic `mise` task (`mise run check`) before requesting review or pushing to verify formatting, module tidiness, tool versions, comment ratchet, `go vet`, `golangci-lint run ./...`, and the focused `-race` test selection from `tools/ci/race-tests.txt` against freshly built `-race` binaries offline.
+A maintainer or implementing agent runs one harness-agnostic `mise` task (`mise run check`) before requesting review or pushing to verify formatting, module tidiness, tool versions, comment ratchet, static invariants (`tools/ci/invariants`), `go vet`, `golangci-lint run ./...`, and the focused `-race` test selection from `tools/ci/race-tests.txt` against freshly built `-race` binaries offline.
 
 ## Sub-features
 
