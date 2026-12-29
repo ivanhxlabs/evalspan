@@ -227,15 +227,19 @@ func TestStagedFakeStagingAndDualProviderOffline(t *testing.T) {
 
 	t.Run("staged fake stays off auth status PATH, keeps program folder read-only, and cleans up", func(t *testing.T) {
 		t.Parallel()
+		statMode := "stat -c '%a'"
+		if runtime.GOOS == "darwin" {
+			statMode = "stat -f '%Lp'"
+		}
 		w, _ := offlineClaudeStatus(t, `
 if [ -e "$log/previewed" ]; then
   found=$(command -v span-deploy || true)
   staged="$HOME/.f/span-deploy/bin/span-deploy"
   prog_dir=$(dirname "$staged")
   state_dir=$(dirname "$prog_dir")
-  prog_perm=$(stat -f '%Lp' "$prog_dir" 2>/dev/null || stat -c '%a' "$prog_dir")
-  bin_perm=$(stat -f '%Lp' "$staged" 2>/dev/null || stat -c '%a' "$staged")
-  state_perm=$(stat -f '%Lp' "$state_dir" 2>/dev/null || stat -c '%a' "$state_dir")
+  prog_perm=$(`+statMode+` "$prog_dir")
+  bin_perm=$(`+statMode+` "$staged")
+  state_perm=$(`+statMode+` "$state_dir")
   out1=$("$staged" first)
   out2=$("$staged" second)
   printf 'found=%s\nprog_perm=%s\nbin_perm=%s\nstate_perm=%s\nout1=%s\nout2=%s\nhome=%s\n' "$found" "$prog_perm" "$bin_perm" "$state_perm" "$out1" "$out2" "$HOME" > "$log/probe"
@@ -261,22 +265,16 @@ fi
 			t.Fatalf("expected setup error at launch check after staging, got exit %d, trial %+v", res.exit, trial)
 		}
 		probe := readTrimmed(t, filepath.Join(w.bin, "probe"))
-		var found, homeDir string
-		for line := range strings.SplitSeq(probe, "\n") {
-			if after, ok := strings.CutPrefix(line, "found="); ok {
-				found = after
-			}
-			if after, ok := strings.CutPrefix(line, "home="); ok {
-				homeDir = after
-			}
-		}
-		if found != "" {
-			t.Errorf("auth status resolved staged fake on PATH: %q, want empty\nprobe:\n%s", found, probe)
-		}
-		for _, want := range []string{"prog_perm=500", "bin_perm=500", "state_perm=700", "out1=call-1:first", "out2=call-2:second"} {
-			if !strings.Contains(probe, want) {
-				t.Errorf("probe missing %q:\n%s", want, probe)
-			}
+		const want = `found=
+prog_perm=500
+bin_perm=500
+state_perm=700
+out1=call-1:first
+out2=call-2:second
+home=`
+		homeDir, ok := strings.CutPrefix(probe, want)
+		if !ok || !filepath.IsAbs(homeDir) || strings.ContainsRune(homeDir, '\n') {
+			t.Fatalf("expected %s<trial home>\ngot:\n%s", want, probe)
 		}
 		if _, err := os.Lstat(homeDir); !os.IsNotExist(err) {
 			t.Errorf("trial home %s with 0500 fake folder wasn't cleaned up: %v", homeDir, err)
