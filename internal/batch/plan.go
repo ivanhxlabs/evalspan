@@ -27,11 +27,25 @@ type savedPlan struct {
 	targetsByName map[string]savedTarget
 	casesByRef    map[string]savedCase
 	comparisons   []plan.Comparison
+	fakes         []plan.Fake
 	agentAliases  map[string]map[string][]string
 	suites        []SuitePlan
 	suitePlanned  map[string]int
 	totalTrials   int
 	emptySuite    string
+}
+
+func (p *savedPlan) fakesFor(caseRef string) []plan.Fake {
+	if p == nil {
+		return nil
+	}
+	var out []plan.Fake
+	for _, f := range p.fakes {
+		if f.AppliesTo(caseRef) {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 type savedPlanFile struct {
@@ -42,6 +56,17 @@ type savedPlanFile struct {
 	Cases        []savedCase       `json:"cases"`
 	Comparisons  []plan.Comparison `json:"comparisons,omitempty" added:"162"`
 	PrivateFiles []string          `json:"privateFiles" added:"125"`
+	Fakes        []savedFake       `json:"fakes,omitempty" added:"126"`
+}
+
+type savedFake struct {
+	Operation string    `json:"operation"`
+	Command   string    `json:"command"`
+	Program   string    `json:"program,omitempty"`
+	RealPath  string    `json:"realPath,omitempty"`
+	SHA256    string    `json:"sha256,omitempty"`
+	Path      string    `json:"path,omitempty"`
+	Cases     *[]string `json:"cases,omitempty" nullable:"no"`
 }
 
 type savedSuite struct {
@@ -419,6 +444,10 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 	if err := plan.ValidateComparisons(saved.Comparisons, knownTargets); err != nil {
 		return nil, fmt.Errorf("saved plan: %w", err)
 	}
+	savedFakes, err := validateSavedFakes(saved.Fakes, casesByRef)
+	if err != nil {
+		return nil, fmt.Errorf("saved plan: %w", err)
+	}
 	return &savedPlan{
 		checks:        cases,
 		pinnedModels:  pinnedModels,
@@ -427,6 +456,7 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 		targetsByName: targetsByName,
 		casesByRef:    casesByRef,
 		comparisons:   slices.Clone(saved.Comparisons),
+		fakes:         savedFakes,
 		agentAliases:  agentAliases,
 		suites:        suites,
 		suitePlanned:  suitePlanned,
@@ -456,4 +486,70 @@ func validateSavedCheckActor(caseRef string, ch savedCheck, targets []savedTarge
 		}
 	}
 	return nil
+}
+
+func validateSavedFakes(fakes []savedFake, casesByRef map[string]savedCase) ([]plan.Fake, error) {
+	if len(fakes) == 0 {
+		return nil, nil
+	}
+	resolved := make([]plan.Fake, 0, len(fakes))
+	for i, f := range fakes {
+		if strings.TrimSpace(f.Operation) == "" || strings.ContainsAny(f.Operation, "\x00\r\n") {
+			return nil, fmt.Errorf("fakes[%d] has invalid operation %q", i, f.Operation)
+		}
+		if !plan.ValidFakeCommand(f.Command) {
+			return nil, fmt.Errorf("fakes[%d] has invalid command %q", i, f.Command)
+		}
+		hasProgram := f.Program != "" || f.RealPath != "" || f.SHA256 != ""
+		hasPath := f.Path != ""
+		if hasProgram == hasPath {
+			return nil, fmt.Errorf("fakes[%d] must specify either program or path", i)
+		}
+		if hasProgram {
+			if strings.TrimSpace(f.Program) == "" || strings.ContainsRune(f.Program, 0) || filepath.IsAbs(f.Program) {
+				return nil, fmt.Errorf("fakes[%d] has invalid program", i)
+			}
+			if !filepath.IsAbs(f.RealPath) || strings.ContainsRune(f.RealPath, 0) {
+				return nil, fmt.Errorf("fakes[%d] has invalid realPath", i)
+			}
+			if !plan.IsValidSHA256(f.SHA256) {
+				return nil, fmt.Errorf("fakes[%d] has invalid sha256", i)
+			}
+		} else {
+			if err := plan.ValidateFakePath(f.Path, f.Command); err != nil {
+				return nil, fmt.Errorf("fakes[%d]: %w", i, err)
+			}
+		}
+		var fakeCases []string
+		if f.Cases != nil {
+			if len(*f.Cases) == 0 {
+				return nil, fmt.Errorf("fakes[%d] has empty cases list", i)
+			}
+			seenCases := make(map[string]bool, len(*f.Cases))
+			for _, ref := range *f.Cases {
+				if _, ok := casesByRef[ref]; !ok {
+					return nil, fmt.Errorf("fakes[%d] references unknown case %q", i, ref)
+				}
+				if seenCases[ref] {
+					return nil, fmt.Errorf("fakes[%d] lists duplicate case %q", i, ref)
+				}
+				seenCases[ref] = true
+			}
+			fakeCases = *f.Cases
+		}
+		resolved = append(resolved, plan.Fake{
+			Operation: f.Operation,
+			Command:   f.Command,
+			Program:   f.Program,
+			RealPath:  f.RealPath,
+			SHA256:    f.SHA256,
+			Path:      f.Path,
+			Cases:     fakeCases,
+		})
+	}
+	caseRefs := slices.Sorted(maps.Keys(casesByRef))
+	if err := plan.ValidateFakeOverlaps(resolved, caseRefs); err != nil {
+		return nil, err
+	}
+	return resolved, nil
 }

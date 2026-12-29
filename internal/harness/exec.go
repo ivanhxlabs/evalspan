@@ -60,16 +60,17 @@ type RunWireRequest struct {
 }
 
 type BuiltInPlumbing struct {
-	RealHome      string   `json:"realHome,omitempty"`
-	PrivateTemp   string   `json:"privateTemp,omitempty"`
-	TrialRoot     string   `json:"trialRoot,omitempty"`
-	ExtrasDir     string   `json:"extrasDir,omitempty"`
-	ExtraTools    []string `json:"extraTools,omitempty"`
-	RefuseTools   []string `json:"refuseTools,omitempty"`
-	AgentsFile    string   `json:"agentsFile,omitempty"`
-	MaxTurns      *int     `json:"maxTurns,omitempty"`
-	InheritOutput bool     `json:"inheritOutput,omitempty"`
-	ObserveLaunch bool     `json:"observeLaunch,omitempty"`
+	RealHome      string             `json:"realHome,omitempty"`
+	PrivateTemp   string             `json:"privateTemp,omitempty"`
+	TrialRoot     string             `json:"trialRoot,omitempty"`
+	ExtrasDir     string             `json:"extrasDir,omitempty"`
+	ExtraTools    []string           `json:"extraTools,omitempty"`
+	RefuseTools   []string           `json:"refuseTools,omitempty"`
+	AgentsFile    string             `json:"agentsFile,omitempty"`
+	MaxTurns      *int               `json:"maxTurns,omitempty"`
+	Fakes         []trial.StagedFake `json:"fakes,omitempty"`
+	InheritOutput bool               `json:"inheritOutput,omitempty"`
+	ObserveLaunch bool               `json:"observeLaunch,omitempty"`
 }
 
 type TranslateWireRequest struct {
@@ -368,6 +369,12 @@ func DecodeRunRequest(spec Spec, data []byte) (RunWireRequest, error) {
 				return RunWireRequest{}, errors.New("builtIn.maxTurns must be between 1 and 200")
 			}
 		}
+		if len(req.BuiltIn.Fakes) > 0 && spec.LaunchCheck == nil {
+			return RunWireRequest{}, fmt.Errorf("%s cannot verify builtIn.fakes", spec.Label)
+		}
+		if err := validateWireFakes(*req.Home, req.BuiltIn.Fakes); err != nil {
+			return RunWireRequest{}, err
+		}
 	}
 	return req, nil
 }
@@ -440,6 +447,57 @@ func validateWireSkills(skills *[]trial.StagedSkill, kind string) error {
 		}
 		if !plan.IsValidSHA256(s.SHA256) {
 			return fmt.Errorf("%s request skill %q has invalid sha256", kind, s.Name)
+		}
+	}
+	return nil
+}
+
+func validateWireFakes(home string, fakes []trial.StagedFake) error {
+	seen := map[string]string{}
+	for _, f := range fakes {
+		if strings.TrimSpace(f.Operation) == "" || strings.ContainsAny(f.Operation, "\x00\r\n") {
+			return fmt.Errorf("builtIn.fakes contains invalid operation %q", f.Operation)
+		}
+		if !plan.ValidFakeCommand(f.Command) {
+			return fmt.Errorf("builtIn.fakes contains invalid command %q", f.Command)
+		}
+		low := strings.ToLower(f.Command)
+		if prev, dup := seen[low]; dup {
+			return fmt.Errorf("builtIn.fakes has colliding commands %q and %q", prev, f.Command)
+		}
+		seen[low] = f.Command
+		if f.Source != plan.FakeSourceEvalSpan && f.Source != plan.FakeSourceSetup {
+			return fmt.Errorf("builtIn.fakes command %q has invalid source %q", f.Command, f.Source)
+		}
+		for _, p := range []struct {
+			name, val string
+			required  bool
+		}{
+			{"expected", f.Expected, true},
+			{"programDir", f.ProgramDir, true},
+			{"stateDir", f.StateDir, false},
+		} {
+			if p.val == "" {
+				if p.required {
+					return fmt.Errorf("builtIn.fakes command %q is missing %s", f.Command, p.name)
+				}
+				continue
+			}
+			if strings.ContainsRune(p.val, 0) || !filepath.IsAbs(p.val) || filepath.Clean(p.val) != p.val {
+				return fmt.Errorf("builtIn.fakes command %q %s must be a clean absolute path", f.Command, p.name)
+			}
+		}
+		if err := f.ValidatePaths(home); err != nil {
+			return fmt.Errorf("builtIn.fakes command %q: %w", f.Command, err)
+		}
+		if f.CheckID != "" && !plan.IsValidSHA256(f.CheckID) {
+			return fmt.Errorf("builtIn.fakes command %q has invalid checkID", f.Command)
+		}
+		if f.Source == plan.FakeSourceEvalSpan && !plan.IsValidSHA256(f.SHA256) {
+			return fmt.Errorf("builtIn.fakes command %q has invalid sha256", f.Command)
+		}
+		if f.Source == plan.FakeSourceSetup && f.SHA256 != "" {
+			return fmt.Errorf("builtIn.fakes command %q setup fake must not carry sha256", f.Command)
 		}
 	}
 	return nil

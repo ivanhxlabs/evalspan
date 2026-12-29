@@ -354,6 +354,7 @@ func runAdapter(ctx context.Context, spec harness.Spec, env Env, wire harness.Ru
 	var refuseTools []string
 	var agentsFile string
 	var maxTurns *int
+	var fakes []trial.StagedFake
 	if wire.BuiltIn != nil {
 		realHome = wire.BuiltIn.RealHome
 		privateTmp = wire.BuiltIn.PrivateTemp
@@ -362,6 +363,7 @@ func runAdapter(ctx context.Context, spec harness.Spec, env Env, wire harness.Ru
 		extraTools = slices.Clone(wire.BuiltIn.ExtraTools)
 		refuseTools = slices.Clone(wire.BuiltIn.RefuseTools)
 		agentsFile = wire.BuiltIn.AgentsFile
+		fakes = slices.Clone(wire.BuiltIn.Fakes)
 		if wire.BuiltIn.MaxTurns != nil {
 			mt := *wire.BuiltIn.MaxTurns
 			maxTurns = &mt
@@ -511,6 +513,7 @@ func runAdapter(ctx context.Context, spec harness.Spec, env Env, wire harness.Ru
 		AgentsFile:    agentsFile,
 		Denied:        denied,
 		Skills:        skills,
+		Fakes:         fakes,
 		PrivateTemp:   privateTmp,
 		RealHome:      realHome,
 	}

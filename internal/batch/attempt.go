@@ -42,16 +42,18 @@ const maxEvidenceBytes = 64 << 20
 const maxExtraFileBytes = codexcli.MaxExtraFileBytes
 
 type Launch struct {
-	Target       plan.Target
-	Registration adapter.Registration
-	BuiltIn      BuiltIn
-	Capabilities []string
-	Compat       *compat.Record
-	Case         plan.Case
-	Trial        int
+	Target        plan.Target
+	Registration  adapter.Registration
+	BuiltIn       BuiltIn
+	Capabilities  []string
+	Compat        *compat.Record
+	Case          plan.Case
+	Fakes         []plan.Fake
+	BlockedReason string
+	Trial         int
 }
 
-type BuiltIn func(ctx context.Context, c plan.Case, folders *trial.Folders, skills []trial.StagedSkill) (*PreparedBuiltIn, error)
+type BuiltIn func(ctx context.Context, c plan.Case, folders *trial.Folders, skills []trial.StagedSkill, fakes []trial.StagedFake) (*PreparedBuiltIn, error)
 
 type PreparedBuiltIn struct {
 	Spec        harness.Spec
@@ -59,12 +61,13 @@ type PreparedBuiltIn struct {
 	PrivateTemp string
 	TmpDir      string
 	Denied      []string
+	Fakes       []trial.StagedFake
 	ExtrasDir   string
 	ExtrasRoot  *os.Root
 	Close       func() error
 }
 
-var ErrProcessGroupLive = errors.New("processes remain after forced termination")
+var ErrProcessGroupLive = trial.ErrProcessGroupLive
 
 type request struct {
 	Contract      int                 `json:"contract"`
@@ -140,9 +143,13 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		return t, err
 	}
 
+	if l.BlockedReason != "" {
+		return o.setupFailed(t, setupRec, l, errors.New(l.BlockedReason), nil)
+	}
 	var setupOutput trial.SetupOutput
 	var stagedSkills []trial.StagedSkill
 	var stagedAgents []trial.StagedAgent
+	var stagedFakes []trial.StagedFake
 	skillsSubdir := trial.DefaultSkillsSubdir
 	if l.Target.Adapter == codexcli.Name {
 		skillsSubdir = trial.CodexSkillsSubdir
@@ -166,6 +173,9 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		if setupErr == nil {
 			setupOutput, setupErr = folders.RunSetup(parent, l.Case.Setup, o.getenv)
 		}
+		if setupErr == nil && len(l.Fakes) > 0 {
+			stagedFakes, setupErr = folders.StageFakes(parent, l.Fakes, o.getenv)
+		}
 		if setupErr == nil && l.BuiltIn != nil && l.Case.Setup != nil {
 			setupErr = folders.VerifyStagedSkills(l.Target.Skills, skillsSubdir)
 		}
@@ -188,6 +198,9 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		}
 		return t, errors.Join(err, setupErr)
 	}
+	if errors.Is(setupErr, ErrProcessGroupLive) {
+		return t, setupErr
+	}
 	if setupErr != nil {
 		return o.setupFailed(t, setupRec, l, setupErr, notes)
 	}
@@ -208,7 +221,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	}()
 	if l.BuiltIn != nil {
 		var prepErr error
-		prep, prepErr = l.BuiltIn(parent, l.Case, folders, stagedSkills)
+		prep, prepErr = l.BuiltIn(parent, l.Case, folders, stagedSkills, stagedFakes)
 		if err := parent.Err(); err != nil {
 			return t, errors.Join(err, prepErr)
 		}
@@ -634,6 +647,7 @@ func (o *Owner) runBuiltInSubprocess(ctx context.Context, attempt *home.Folder, 
 			PrivateTemp:   prep.PrivateTemp,
 			TrialRoot:     folders.Root,
 			ExtrasDir:     prep.ExtrasDir,
+			Fakes:         slices.Clone(prep.Fakes),
 			InheritOutput: true,
 		},
 	}

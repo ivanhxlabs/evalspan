@@ -17,6 +17,13 @@ import (
 
 const MaxSetupOutput = 1 << 20
 
+var ErrProcessGroupLive = errors.New("processes remain after forced termination")
+
+type group struct {
+	label string
+	limit time.Duration
+}
+
 type SetupOutput struct {
 	Bytes     []byte
 	Truncated bool
@@ -69,7 +76,7 @@ func (f *Folders) RunSetup(parent context.Context, s *plan.Setup, getenv func(st
 	cmd.Env = []string{"HOME=" + f.Home, "TMPDIR=" + f.Root, "TERM=dumb", "PATH=" + getenv("PATH")}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	out := &capture.Buffer{Limit: MaxSetupOutput}
-	err = runGroup(ctx, cmd, out)
+	err = runGroup(ctx, cmd, out, group{label: "setup", limit: plan.SetupLimit}, func(w *os.File) { cmd.Stdout, cmd.Stderr = w, w })
 	result = SetupOutput{Bytes: out.Bytes(), Truncated: out.Truncated}
 	if err != nil {
 		return result, fmt.Errorf("setup script %s: %w", s.Entry, err)
@@ -77,7 +84,7 @@ func (f *Folders) RunSetup(parent context.Context, s *plan.Setup, getenv func(st
 	return result, nil
 }
 
-func runGroup(ctx context.Context, cmd *exec.Cmd, output io.Writer) error {
+func runGroup(ctx context.Context, cmd *exec.Cmd, output io.Writer, g group, attach func(w *os.File)) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -86,7 +93,7 @@ func runGroup(ctx context.Context, cmd *exec.Cmd, output io.Writer) error {
 		return err
 	}
 	defer func() { _ = r.Close() }()
-	cmd.Stdout, cmd.Stderr = w, w
+	attach(w)
 	if err := cmd.Start(); err != nil {
 		return errors.Join(err, w.Close())
 	}
@@ -104,15 +111,15 @@ func runGroup(ctx context.Context, cmd *exec.Cmd, output io.Writer) error {
 	case <-ctx.Done():
 		waitErr = ctx.Err()
 		if errors.Is(waitErr, context.DeadlineExceeded) {
-			waitErr = fmt.Errorf("didn't finish within %d seconds: %w", int(plan.SetupLimit.Seconds()), waitErr)
+			waitErr = fmt.Errorf("didn't finish within %d seconds: %w", int(g.limit.Seconds()), waitErr)
 		}
-		waitErr = errors.Join(waitErr, killGroup(cmd.Process.Pid))
+		waitErr = errors.Join(waitErr, killGroup(cmd.Process.Pid, g.label))
 		var exit *exec.ExitError
 		if err := <-done; err != nil && !errors.As(err, &exit) {
 			waitErr = errors.Join(waitErr, err)
 		}
 	}
-	killErr := killGroupUntilGone(cmd.Process.Pid, 5*time.Second)
+	killErr := killGroupUntilGone(cmd.Process.Pid, g.label, 5*time.Second)
 	deadlineErr := r.SetReadDeadline(time.Now().Add(2 * time.Second))
 	if deadlineErr != nil {
 		deadlineErr = errors.Join(deadlineErr, r.Close())
@@ -120,26 +127,26 @@ func runGroup(ctx context.Context, cmd *exec.Cmd, output io.Writer) error {
 	return errors.Join(waitErr, killErr, closeErr, deadlineErr, <-drained)
 }
 
-func killGroupUntilGone(pid int, limit time.Duration) error {
+func killGroupUntilGone(pid int, label string, limit time.Duration) error {
 	for deadline := time.Now().Add(limit); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
 		err := syscall.Kill(-pid, syscall.SIGKILL)
 		if errors.Is(err, syscall.ESRCH) {
 			return nil
 		}
 		if err != nil && !errors.Is(err, syscall.EPERM) {
-			return fmt.Errorf("terminate setup process group: %w", err)
+			return fmt.Errorf("terminate %s process group: %w", label, err)
 		}
 	}
-	return fmt.Errorf("setup process group still had members %s after it was killed", limit)
+	return fmt.Errorf("%s process group still had members %s after it was killed: %w", label, limit, ErrProcessGroupLive)
 }
 
-func killGroup(pid int) error {
+func killGroup(pid int, label string) error {
 	err := syscall.Kill(-pid, syscall.SIGKILL)
 	if errors.Is(err, syscall.ESRCH) {
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("terminate setup process group: %w", err)
+		return fmt.Errorf("terminate %s process group: %w", label, err)
 	}
 	return nil
 }

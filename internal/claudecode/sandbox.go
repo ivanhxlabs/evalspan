@@ -85,17 +85,38 @@ func settings(req harness.Request) string {
 	if len(req.RefuseTools) > 0 {
 		permissions["ask"] = slices.Clone(req.RefuseTools)
 	}
+	fsSettings := map[string]any{
+		"denyRead":  DeniedReads(req),
+		"allowRead": allowRead,
+	}
+	if allowWrite, denyWrite := fakeWriteRules(req); len(allowWrite) > 0 || len(denyWrite) > 0 {
+		if len(allowWrite) > 0 {
+			fsSettings["allowWrite"] = allowWrite
+		}
+		if len(denyWrite) > 0 {
+			fsSettings["denyWrite"] = denyWrite
+		}
+	}
 	s := map[string]any{
 		"sandbox": map[string]any{
 			"enabled": true, "failIfUnavailable": true, "allowUnsandboxedCommands": false,
-			"network": map[string]any{"strictAllowlist": true},
-			"filesystem": map[string]any{
-				"denyRead":  DeniedReads(req),
-				"allowRead": allowRead,
-			},
+			"network":    map[string]any{"strictAllowlist": true},
+			"filesystem": fsSettings,
 		},
 		"permissions": permissions,
 	}
 	data, _ := json.Marshal(s)
 	return string(data)
+}
+
+func fakeWriteRules(req harness.Request) (allowWrite, denyWrite []string) {
+	for _, fk := range req.Fakes {
+		if !slices.Contains(denyWrite, fk.ProgramDir) {
+			denyWrite = append(denyWrite, fk.ProgramDir)
+		}
+		if fk.StateDir != "" && !slices.Contains(allowWrite, fk.StateDir) {
+			allowWrite = append(allowWrite, fk.StateDir)
+		}
+	}
+	return allowWrite, denyWrite
 }
