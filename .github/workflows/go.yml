@@ -64,6 +64,8 @@ jobs:
           python3 -B tools/ci/timing-controls.py
       - name: Check local pre-handoff gate controls
         run: tools/ci/check-controls.sh
+      - name: Check Linux runner and pre-push gate controls
+        run: tools/ci/linux-controls.sh
       - name: Check harness version parity and install controls
         run: tools/ci/harness-controls.sh
       - uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0

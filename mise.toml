@@ -24,3 +24,15 @@ git config --local core.hooksPath .githooks
 [tasks.check]
 description = "Run lint, hygiene, Markdown lint, golangci-lint and offline focused race tests"
 run = "tools/ci/check.sh"
+
+[tasks.setup-linux]
+description = "Provision or verify the Ubuntu 24.04 Linux sandbox environment"
+run = "tools/ci/setup-linux.sh"
+
+[tasks.test-linux]
+description = "Run offline real-harness sandbox tests on Ubuntu 24.04"
+run = "tools/ci/test-linux.sh"
+
+[tasks.check-before-push]
+description = "Run local checks, diff hygiene, and required macOS/Linux real-harness tests at the same revision"
+run = "tools/ci/check-before-push.sh"
