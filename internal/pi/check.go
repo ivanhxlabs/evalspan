@@ -41,7 +41,7 @@ func shellProbe(home *os.Root, fakes []trial.StagedFake, marker string) (string,
 	return script.String(), nil
 }
 
-func checkFile(home *os.Root, name, contents string) error {
+func createProbeFile(home *os.Root, name, contents string) error {
 	file, err := home.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return err
@@ -65,7 +65,7 @@ func launchCheck(ctx context.Context, run harness.CheckRun) (err error) {
 		return err
 	}
 	name := ".check-" + rand.Text()
-	if err := checkFile(home, name, script); err != nil {
+	if err := createProbeFile(home, name, script); err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, home.Remove(name)) }()
@@ -83,7 +83,7 @@ func launchCheck(ctx context.Context, run harness.CheckRun) (err error) {
 
 	const catalog = ".pi/agent/models.json"
 	config := fmt.Sprintf(`{"providers":{"launch-check":{"baseUrl":"%s/v1","api":"openai-responses","apiKey":"offline","models":[{"id":"shell"}]}}}`, model.URL())
-	if err := checkFile(home, catalog, config); err != nil {
+	if err := createProbeFile(home, catalog, config); err != nil {
 		return failed("couldn't install the local model: %v", err)
 	}
 	defer func() { err = errors.Join(err, home.Remove(catalog)) }()
