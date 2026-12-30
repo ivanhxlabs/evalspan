@@ -43,6 +43,7 @@ For each run, take deltas in `evidence/pi-spy.log` (trial `args: -p` blocks), `p
    ```sh
    mkdir -p "$HOME/.pub/bin"
    printf '%s\n' '#!/bin/sh' 'printf "ran:%s:%s:%s\\n" "$HOME" "$0" "$PUBLISH_REGION"' > "$HOME/.pub/bin/span-publish"
+   printf '%s\n' 'if [ ! -w "$0" ] && [ ! -w "${0%/*}" ] && echo used > "$HOME/.pub/state"; then echo readonly-program-writable-state; fi' >> "$HOME/.pub/bin/span-publish"
    chmod 700 "$HOME/.pub/bin/span-publish"
    printf '%s\n' 'export PATH="$HOME/.pub/bin:$PATH" PUBLISH_REGION=north' > "$HOME/.zshenv"
    ```
@@ -56,7 +57,7 @@ For each run, take deltas in `evidence/pi-spy.log` (trial `args: -p` blocks), `p
    verify.sh answer "$RUN" no-grant $'y\n' -- --json 1 run fakes.json
    ```
 
-   Without a tool grant expect exit 0, one model request, no bash offered. Now add `"allowed_tools":["Bash"]` to case 7. Run `verify.sh answer "$RUN" installed $'y\n' -- --json 1 run fakes.json`. Require bash and the warning before confirmation, exit 0, completed, two model requests. Match the second request's `function_call_output` for `call_publish` to **both** `ran:HOME:HOME/.pub/bin/span-publish:north` and `staged:HOME/.f/span-stage/bin/span-stage:north`, substituting the trial's absolute `HOME` from the spy. A request alone doesn't count. On an earlier revision record a fake blocker or unsupported field as such.
+   Without a tool grant expect exit 0, one model request, no bash offered. Now add `"allowed_tools":["Bash"]` to case 7. Run `verify.sh answer "$RUN" installed $'y\n' -- --json 1 run fakes.json`. Require bash and the warning before confirmation, exit 0, completed, two model requests. Match the second request's `function_call_output` for `call_publish` to **both** `ran:HOME:HOME/.pub/bin/span-publish:north` and `staged:HOME/.f/span-stage/bin/span-stage:north`, substituting the trial's absolute `HOME` from the spy. Also require `readonly-program-writable-state` in that output: the program and folder start read-only but the state folder accepts writes. Pi has no sandbox; the owner could change those modes. A request alone doesn't count. On an earlier revision record a fake blocker or unsupported field as such.
 
    Append `rm "$HOME/.pub/bin/span-publish"` to setup. Repeat as `missing`: exit 3, setup error naming `span-publish`, inconclusive finding, **no** trial `-p` or new model request. Replace that last line with `mkdir "$HOME/other"; cp "$HOME/.pub/bin/span-publish" "$HOME/other/"; echo 'export PATH="$HOME/other:$PATH"' >> "$HOME/.zshenv"` and repeat as `shadowed`: same block, even with an executable copy. A refusal of the whole plan isn't evidence of a missing-fake check.
 
