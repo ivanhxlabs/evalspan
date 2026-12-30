@@ -192,6 +192,188 @@ func TestPiBashGrantDoesNotLaunchUnsupportedTarget(t *testing.T) {
 	}
 }
 
+func TestPiLaunchCheckRefusesSetupSuppliedModelsCatalog(t *testing.T) {
+	t.Parallel()
+	w := newPiWorld(t, "--reply", "Port Amsel")
+	probeRan := filepath.Join(w.dir, "probe-ran")
+	orig, err := os.ReadFile(filepath.Join(w.dir, "bin/pi"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	patched := strings.Replace(string(orig), piCheckDispatch, `if [ "${4:-}" = --provider ] && [ "${5:-}" = launch-check ]; then
+ echo ran > '`+probeRan+`'
+ exec installed-pi "$@"
+fi
+`, 1)
+	patched = strings.Replace(patched, "for path in settings.json AGENTS.md APPEND_SYSTEM.md skills extensions; do", "for path in models.json settings.json AGENTS.md APPEND_SYSTEM.md skills extensions; do", 1)
+	if patched == string(orig) {
+		t.Fatal("failed to patch pi wrapper")
+	}
+	w.writeFile("bin/pi", patched, 0o700)
+	w.writeSuite("geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "setup":"setup.sh",`, 1))
+
+	w.checkSetup(w.plan, `mkdir -p "$HOME/.pi/agent"
+printf '%s\n' '{"providers":{"custom":{"baseUrl":"http://127.0.0.1:1/v1","api":"openai-responses","apiKey":"offline","models":[{"id":"local"}]}}}' > "$HOME/.pi/agent/models.json"`, "local model")
+	if _, err := os.Stat(probeRan); !os.IsNotExist(err) {
+		t.Fatalf("expected launch-check probe not to run when setup supplies models.json, stat err = %v", err)
+	}
+
+	_, calls := w.checkSetup(w.plan, `mkdir -p "$HOME/.pi/agent"`, "")
+	if len(calls) != 1 {
+		t.Fatalf("control: expected 1 model call, got %d", len(calls))
+	}
+	if _, err := os.Stat(probeRan); err != nil {
+		t.Fatalf("control: expected launch-check probe to run: %v", err)
+	}
+	launches := readSpy(t, w.spy)
+	if len(launches) != 1 || launches[0].env["PERSONAL_FILE"] != "" {
+		t.Fatalf("control: probe models.json leaked into trial launch: %+v", launches)
+	}
+}
+
+func TestPiLaunchCheckReportsMissingModelCallAndBashOffer(t *testing.T) {
+	t.Parallel()
+	w := newPiWorld(t, "--reply", "Port Amsel")
+	skipFlag := filepath.Join(w.dir, "skip-probe")
+	noBashFlag := filepath.Join(w.dir, "no-bash-probe")
+	orig, err := os.ReadFile(filepath.Join(w.dir, "bin/pi"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	patched := strings.Replace(string(orig), piCheckDispatch, `if [ "${4:-}" = --provider ] && [ "${5:-}" = launch-check ]; then
+ if [ -f '`+skipFlag+`' ]; then exit 0; fi
+ if [ -f '`+noBashFlag+`' ]; then
+  prev=""
+  first=1
+  for arg in "$@"; do
+   if [ "$first" = 1 ]; then set --; first=0; fi
+   if [ "$prev" = --tools ]; then set -- "$@" read; else set -- "$@" "$arg"; fi
+   prev="$arg"
+  done
+ fi
+ exec installed-pi "$@"
+fi
+`, 1)
+	if patched == string(orig) {
+		t.Fatal("failed to patch pi check dispatch")
+	}
+	w.writeFile("bin/pi", patched, 0o700)
+
+	w.writeFile("skip-probe", "1", 0o600)
+	w.checkSetup(w.plan, "true", "stopped before it asked the model")
+	if err := os.Remove(skipFlag); err != nil {
+		t.Fatal(err)
+	}
+
+	w.writeFile("no-bash-probe", "1", 0o600)
+	w.checkSetup(w.plan, "true", "didn't offer the bash tool")
+	if err := os.Remove(noBashFlag); err != nil {
+		t.Fatal(err)
+	}
+
+	_, calls := w.checkSetup(w.plan, "true", "")
+	if len(calls) != 1 {
+		t.Fatalf("control: expected 1 model call, got %d", len(calls))
+	}
+}
+
+func TestPiAllowedToolsEmptyBlockedAndCombinedWithStagedSkills(t *testing.T) {
+	t.Parallel()
+	w := newPiWorld(t, "--reply", "Port Amsel")
+	writeSampleSkill(w.sandbox, "skills/alpha")
+	skillPlan := w.writePlan("pi-skill.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "geo.json"}},
+  "targets": {
+    "local": {
+      "adapter": "pi",
+      "model": "openai/gpt-6.2-sol",
+      "effort": "low",
+      "skills": {"alpha": {"path": "skills/alpha", "files": ["references/rules.md"]}}
+    }
+  }
+}`)
+
+	w.writeSuite("geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "allowed_tools":[],`, 1))
+	blocked := w.runAnswering("y\n", "--json", "1", "run", skillPlan)
+	expectError(t, parseEnvelope(t, blocked.commandOutput), blocked.commandOutput, 5, "case_blocked")
+	if len(w.service.modelCalls()) != 0 {
+		t.Fatalf("empty allowed_tools must not launch model calls, got %d", len(w.service.modelCalls()))
+	}
+	if _, err := os.Stat(w.spy); err == nil && len(readSpy(t, w.spy)) != 0 {
+		t.Fatalf("empty allowed_tools must not launch Pi: %+v", readSpy(t, w.spy))
+	}
+
+	w.writeSuite("geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "allowed_tools":["Bash"],`, 1))
+	env, prevRes := w.runJSON("preview", skillPlan)
+	if prevRes.exit != 0 {
+		t.Fatalf("preview with bash and skill: exit %d %s %s", prevRes.exit, prevRes.stdout, prevRes.stderr)
+	}
+	var p struct {
+		Targets []struct {
+			ToolsGranted string `json:"toolsGranted"`
+		} `json:"targets"`
+	}
+	decodeData(t, env, &p)
+	wantGrant := "read in Pi (no sandbox; required by Pi to offer staged skills); bash in Pi (no sandbox) for geo:7"
+	if len(p.Targets) != 1 || p.Targets[0].ToolsGranted != wantGrant {
+		t.Fatalf("preview toolsGranted = %+v, want %q", p.Targets, wantGrant)
+	}
+	plain := w.run("preview", skillPlan)
+	if plain.exit != 0 || !strings.Contains(plain.stdout, wantGrant) {
+		t.Fatalf("plain preview missing joined grant %q:\n%s", wantGrant, plain.stdout)
+	}
+	ran := w.runAnswering("y\n", "--json", "1", "run", skillPlan)
+	if ran.exit != 0 || decodeResult(t, ran.stdout).onlyTrial(t).Status != "completed" {
+		t.Fatalf("pi with bash and skill: exit %d %s %s", ran.exit, ran.stdout, ran.stderr)
+	}
+	launches := readSpy(t, w.spy)
+	if len(launches) != 1 || !strings.Contains(launches[0].args, "--tools bash,read") || !strings.Contains(launches[0].args, "--skill ") {
+		t.Fatalf("unexpected launch args with bash and skill: %+v", launches)
+	}
+	calls := w.service.modelCalls()
+	if len(calls) != 1 {
+		t.Fatalf("expected 1 model call with bash and skill, got %d", len(calls))
+	}
+	body := string(calls[0].Body)
+	for _, want := range []string{`"name":"bash"`, `"name":"read"`, "STAGED_ALPHA_SKILL_MARKER"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("model request missing %q", want)
+		}
+	}
+
+	w.writeSuite("geo.json", claudeSuite)
+	envCtrl, prevCtrl := w.runJSON("preview", skillPlan)
+	if prevCtrl.exit != 0 {
+		t.Fatalf("control preview: exit %d %s %s", prevCtrl.exit, prevCtrl.stdout, prevCtrl.stderr)
+	}
+	var pCtrl struct {
+		Targets []struct {
+			ToolsGranted string `json:"toolsGranted"`
+		} `json:"targets"`
+	}
+	decodeData(t, envCtrl, &pCtrl)
+	if len(pCtrl.Targets) != 1 || !strings.HasPrefix(pCtrl.Targets[0].ToolsGranted, "read in Pi") || strings.Contains(pCtrl.Targets[0].ToolsGranted, "bash in Pi") {
+		t.Fatalf("control preview toolsGranted = %+v", pCtrl.Targets)
+	}
+	ranCtrl := w.runAnswering("y\n", "--json", "1", "run", skillPlan)
+	if ranCtrl.exit != 0 || decodeResult(t, ranCtrl.stdout).onlyTrial(t).Status != "completed" {
+		t.Fatalf("control skill-only run: exit %d %s %s", ranCtrl.exit, ranCtrl.stdout, ranCtrl.stderr)
+	}
+	launchesCtrl := readSpy(t, w.spy)
+	if len(launchesCtrl) != 2 || !strings.Contains(launchesCtrl[1].args, "--tools read") || strings.Contains(launchesCtrl[1].args, "--tools bash") {
+		t.Fatalf("control launch args should grant read only: %+v", launchesCtrl)
+	}
+	callsCtrl := w.service.modelCalls()
+	if len(callsCtrl) != 2 {
+		t.Fatalf("control expected 2 total model calls, got %d", len(callsCtrl))
+	}
+	bodyCtrl := string(callsCtrl[1].Body)
+	if !strings.Contains(bodyCtrl, `"name":"read"`) || !strings.Contains(bodyCtrl, "STAGED_ALPHA_SKILL_MARKER") || strings.Contains(bodyCtrl, `"name":"bash"`) {
+		t.Errorf("control model request should offer read and staged skill without bash")
+	}
+}
+
 func TestPiLaunchCheckDisclosesMissingProtections(t *testing.T) {
 	t.Parallel()
 	w := newPiWorld(t)

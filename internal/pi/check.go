@@ -95,12 +95,18 @@ func launchCheck(ctx context.Context, run harness.CheckRun) (err error) {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	_, results, err := model.Results()
+	offered, results, err := model.Results()
 	if err != nil {
 		return failed("invalid shell result: %v", err)
 	}
 	if launchErr != nil {
 		return failed("the check's Pi launch failed: %v", launchErr)
+	}
+	if len(offered) == 0 {
+		return failed("Pi stopped before it asked the model, so nothing a trial can do was tested")
+	}
+	if !slices.Contains(offered, fakemodel.OfferedTool{Type: "function", Name: "bash"}) {
+		return failed("Pi didn't offer the bash tool to the launch check model")
 	}
 	var lines []string
 	for line := range strings.Lines(results["call_shell"]) {

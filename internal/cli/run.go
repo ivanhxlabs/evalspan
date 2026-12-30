@@ -404,7 +404,12 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 				target.ToolsGranted = spec.Shell.Grant
 			}
 			if cases := grants[t.Name]; len(cases) > 0 {
-				target.ToolsGranted = strings.TrimSpace(target.ToolsGranted + " " + spec.CaseGrant.Description + " for " + strings.Join(cases, ", "))
+				grant := spec.CaseGrant.Description + " for " + strings.Join(cases, ", ")
+				if target.ToolsGranted != "" {
+					target.ToolsGranted += "; " + grant
+				} else {
+					target.ToolsGranted = grant
+				}
 			}
 			if len(agentGrants) > 0 {
 				target.ToolsGranted = strings.TrimSpace(target.ToolsGranted + " (agent tools blocked; requested for " + strings.Join(agentGrants, "; ") + ")")
