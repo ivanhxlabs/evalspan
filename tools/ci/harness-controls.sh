@@ -341,7 +341,7 @@ for bin_name in claude pi codex; do
 	bad_dir="$tmp/verify-missing-$bin_name"
 	cp -R "$relocated" "$bad_dir"
 	rm -f "$bad_dir/bin/$bin_name"
-	expect_fail "--verify fails when $bin_name is missing" "$bin_name" \
+	expect_fail "--verify fails when $bin_name is missing" "missing or non-executable harness binary: $bad_dir/bin/$bin_name" \
 		run_harnesses FORBID_NPM=1 "$harnesses_script" --verify "$bad_dir"
 done
 
@@ -364,7 +364,7 @@ bad_pi="$tmp/verify-bad-pi"
 cp -R "$relocated" "$bad_pi"
 printf '#!/bin/sh\necho "%s"\nexit 1\n' "$PI_VERSION" >"$bad_pi/pi/node_modules/.bin/pi"
 chmod +x "$bad_pi/pi/node_modules/.bin/pi"
-expect_fail "--verify fails when pi --version exits nonzero" "pi" \
+expect_fail "--verify fails when pi --version exits nonzero" "failed to run $bad_pi/bin/pi --version" \
 	run_harnesses FORBID_NPM=1 "$harnesses_script" --verify "$bad_pi"
 
 bad_codex="$tmp/verify-bad-codex"
