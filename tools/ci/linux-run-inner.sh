@@ -189,7 +189,7 @@ run_selected() {
 		set -- -race "$@"
 	fi
 	echo "linux-runner: $label: go test $* ./e2e"
-	if ! go test "$@" ./e2e >"$events"; then
+	if ! (umask go-w && go test "$@" ./e2e) >"$events"; then
 		"$testcheck_bin" --dump-output "$events" >&2
 		return 1
 	fi
