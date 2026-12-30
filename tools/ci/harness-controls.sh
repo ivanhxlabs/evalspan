@@ -128,6 +128,64 @@ setup_versions_fixture "$vdir"
 rm -f "$vdir/tools/ci/pi/package-lock.json"
 expect_fail "missing lockfile fails" "package-lock.json" run_versions "$vdir"
 
+setup_versions_fixture "$vdir"
+sed -i.bak 's/^node = ".*"/node = "22.14.0"/' "$vdir/mise.toml"
+expect_fail "node major mismatch fails" "node" run_versions "$vdir"
+
+for bad_node in "24" "24.x" "latest" "^24.0.0" "v24.24.0"; do
+	setup_versions_fixture "$vdir"
+	sed -i.bak "s|^node = \".*\"|node = \"$bad_node\"|" "$vdir/mise.toml"
+	expect_fail "non-exact node pin ($bad_node) fails" "node" run_versions "$vdir"
+done
+
+setup_versions_fixture "$vdir"
+sed -i.bak '/^node = /d' "$vdir/mise.toml"
+expect_fail "missing node pin fails" "node" run_versions "$vdir"
+
+setup_versions_fixture "$vdir"
+awk '{ print } /^node = / { print "node = \"24.24.0\"" }' "$vdir/mise.toml" >"$vdir/mise.toml.tmp"
+mv "$vdir/mise.toml.tmp" "$vdir/mise.toml"
+expect_fail "duplicate node pin fails" "duplicate" run_versions "$vdir"
+
+setup_versions_fixture "$vdir"
+awk '{ if ($0 ~ /node-version: "24"/) { c++; if (c == 2) sub(/"24"/, "\"22\"") } print }' "$vdir/.github/workflows/go.yml" >"$vdir/.github/workflows/go.yml.tmp"
+mv "$vdir/.github/workflows/go.yml.tmp" "$vdir/.github/workflows/go.yml"
+expect_fail "drifted second setup-node job fails" "node" run_versions "$vdir"
+
+setup_versions_fixture "$vdir"
+sed -i.bak '/node-version:/d' "$vdir/.github/workflows/go.yml"
+expect_fail "missing CI node-version fails" "node" run_versions "$vdir"
+
+for bad_sc in "latest" "0.11" "v0.11.0" "^0.11.0"; do
+	setup_versions_fixture "$vdir"
+	sed -i.bak "s|^shellcheck = \".*\"|shellcheck = \"$bad_sc\"|" "$vdir/mise.toml"
+	expect_fail "non-exact shellcheck pin ($bad_sc) fails" "shellcheck" run_versions "$vdir"
+done
+
+setup_versions_fixture "$vdir"
+sed -i.bak '/^shellcheck = /d' "$vdir/mise.toml"
+expect_fail "missing shellcheck pin fails" "shellcheck" run_versions "$vdir"
+
+for bad_md in "latest" "0.24" "v0.24.2" "^0.24.2"; do
+	setup_versions_fixture "$vdir"
+	sed -i.bak "s|^\"npm:markdownlint-cli2\" = \".*\"|\"npm:markdownlint-cli2\" = \"$bad_md\"|" "$vdir/mise.toml"
+	expect_fail "non-exact markdownlint-cli2 pin ($bad_md) fails" "markdownlint-cli2" run_versions "$vdir"
+done
+
+setup_versions_fixture "$vdir"
+sed -i.bak '/^"npm:markdownlint-cli2" = /d' "$vdir/mise.toml"
+expect_fail "missing markdownlint-cli2 pin fails" "markdownlint-cli2" run_versions "$vdir"
+
+setup_versions_fixture "$vdir"
+awk '{ print } /^shellcheck = / { print "shellcheck = \"0.11.0\"" }' "$vdir/mise.toml" >"$vdir/mise.toml.tmp"
+mv "$vdir/mise.toml.tmp" "$vdir/mise.toml"
+expect_fail "duplicate shellcheck pin fails" "duplicate" run_versions "$vdir"
+
+setup_versions_fixture "$vdir"
+awk '{ print } /^"npm:markdownlint-cli2" = / { print "\"npm:markdownlint-cli2\" = \"0.24.2\"" }' "$vdir/mise.toml" >"$vdir/mise.toml.tmp"
+mv "$vdir/mise.toml.tmp" "$vdir/mise.toml"
+expect_fail "duplicate markdownlint-cli2 pin fails" "duplicate" run_versions "$vdir"
+
 harnesses_script="$repo_root/tools/ci/harnesses.sh"
 # shellcheck source=harness-versions.env
 . "$repo_root/tools/ci/harness-versions.env"

@@ -132,24 +132,54 @@ expect_fail "dump-output rejects malformed events" "invalid test event on line 3
 
 check_script="$repo_root/tools/ci/check.sh"
 test_lib="$repo_root/tools/ci/test-lib.sh"
-if [ ! -x "$check_script" ]; then
-	echo "missing executable: $check_script" >&2
-	exit 1
-fi
-if [ ! -f "$test_lib" ]; then
-	echo "missing helper: $test_lib" >&2
-	exit 1
-fi
+private_paths_script="$repo_root/tools/ci/private-paths.sh"
+shellcheck_script="$repo_root/tools/ci/shellcheck.sh"
+markdownlint_script="$repo_root/tools/ci/markdownlint.sh"
+markdownlint_cfg="$repo_root/.markdownlint.yaml"
+for req in "$check_script" "$private_paths_script" "$shellcheck_script" "$markdownlint_script"; do
+	if [ ! -x "$req" ]; then
+		echo "missing executable: $req" >&2
+		exit 1
+	fi
+done
+for req in "$test_lib" "$markdownlint_cfg"; do
+	if [ ! -f "$req" ]; then
+		echo "missing file: $req" >&2
+		exit 1
+	fi
+done
+
+sys_bin="$tmp/sysbin"
+mkdir -p "$sys_bin"
+for dir in /usr/bin /bin; do
+	for bin in "$dir"/*; do
+		name=$(basename "$bin")
+		case "$name" in
+		shellcheck|markdownlint-cli2) continue ;;
+		esac
+		if [ ! -e "$sys_bin/$name" ] && [ -x "$bin" ] && [ ! -d "$bin" ]; then
+			ln -s "$bin" "$sys_bin/$name"
+		fi
+	done
+done
 
 setup_fake_repo() {
 	fake_repo="$tmp/fake-repo-$1"
 	fake_bin="$tmp/fake-bin-$1"
 	fake_log="$tmp/fake-log-$1"
-	mkdir -p "$fake_repo/tools/ci" "$fake_bin"
+	mkdir -p "$fake_repo/tools/ci" "$fake_repo/.scratch" "$fake_repo/node_modules/pkg" "$fake_bin"
+	git -C "$fake_repo" init -q
 	cp "$check_script" "$fake_repo/tools/ci/check.sh"
 	cp "$test_lib" "$fake_repo/tools/ci/test-lib.sh"
-	chmod +x "$fake_repo/tools/ci/check.sh"
+	cp "$private_paths_script" "$fake_repo/tools/ci/private-paths.sh"
+	cp "$shellcheck_script" "$fake_repo/tools/ci/shellcheck.sh"
+	cp "$markdownlint_script" "$fake_repo/tools/ci/markdownlint.sh"
+	cp "$markdownlint_cfg" "$fake_repo/.markdownlint.yaml"
+	chmod +x "$fake_repo/tools/ci/check.sh" "$fake_repo/tools/ci/private-paths.sh" "$fake_repo/tools/ci/shellcheck.sh" "$fake_repo/tools/ci/markdownlint.sh"
 	printf '\nTestAlpha\n\nTestBeta\n' >"$fake_repo/tools/ci/race-tests.txt"
+	printf '%s\n\n%s\n' '# Demo' 'Clean content.' >"$fake_repo/README.md"
+	printf '%s\n' 'FAIL_MD_VIOLATION' >"$fake_repo/.scratch/ignored.md"
+	printf '%s\n' 'FAIL_MD_VIOLATION' >"$fake_repo/node_modules/pkg/README.md"
 	cat >"$fake_repo/tools/ci/lint.sh" <<'EOF'
 #!/bin/sh
 set -eu
@@ -160,6 +190,70 @@ if [ "${FAIL_LINT:-0}" = 1 ]; then
 fi
 EOF
 	chmod +x "$fake_repo/tools/ci/lint.sh"
+	git -C "$fake_repo" add tools/ci .markdownlint.yaml README.md
+	cat >"$fake_bin/shellcheck" <<'EOF'
+#!/bin/sh
+set -eu
+echo "shellcheck $*" >> "$FAKE_LOG"
+saw_dash=0
+for arg in "$@"; do
+	if [ "$saw_dash" = 1 ]; then
+		if grep -Fq 'echo $1' "$arg"; then
+			echo "$arg: SC2086: Double quote to prevent globbing and word splitting." >&2
+			exit 1
+		fi
+	elif [ "$arg" = -- ]; then
+		saw_dash=1
+	fi
+done
+if [ "$saw_dash" != 1 ]; then
+	echo "shellcheck missing -- separator" >&2
+	exit 1
+fi
+EOF
+	chmod +x "$fake_bin/shellcheck"
+	cat >"$fake_bin/markdownlint-cli2" <<'EOF'
+#!/bin/sh
+set -eu
+echo "markdownlint-cli2 $*" >> "$FAKE_LOG"
+cfg=""
+saw_dash=0
+while [ $# -gt 0 ]; do
+	if [ "$saw_dash" = 1 ]; then
+		case "$1" in
+		.scratch/*|node_modules/*)
+			echo "unexpected untracked file passed to markdownlint-cli2: $1" >&2
+			exit 1
+			;;
+		esac
+		if grep -Fq 'FAIL_MD_VIOLATION' "$1"; then
+			echo "$1:1 MD022/blanks-around-headings Headings should be surrounded by blank lines" >&2
+			exit 1
+		fi
+		shift
+		continue
+	fi
+	case "$1" in
+	--config)
+		cfg=$2
+		shift 2
+		;;
+	--)
+		saw_dash=1
+		shift
+		;;
+	*)
+		echo "unexpected markdownlint-cli2 arg: $1" >&2
+		exit 1
+		;;
+	esac
+done
+if [ "$cfg" != .markdownlint.yaml ] || [ ! -f "$cfg" ] || [ "$saw_dash" != 1 ]; then
+	echo "markdownlint-cli2 missing --config .markdownlint.yaml or -- separator" >&2
+	exit 1
+fi
+EOF
+	chmod +x "$fake_bin/markdownlint-cli2"
 	cat >"$fake_bin/golangci-lint" <<'EOF'
 #!/bin/sh
 set -eu
@@ -243,7 +337,7 @@ EOF
 
 run_fake_check() {
 	env -i \
-		PATH="$fake_bin:/usr/bin:/bin" \
+		PATH="$fake_bin:$sys_bin" \
 		HOME="$tmp/empty-home" \
 		TMPDIR="$tmp" \
 		GOPROXY=direct GONOPROXY='*' GOSUMDB=sum.golang.org GOTOOLCHAIN=auto \
@@ -267,10 +361,15 @@ if ! run_fake_check EVALSPAN_BIN=/nonexistent/stale EVALSPAN_RACE_TESTS=/nonexis
 	exit 1
 fi
 grep -Fxq 'tools/ci/lint.sh' "$tmp/check.out"
+grep -Fxq 'tools/ci/private-paths.sh' "$tmp/check.out"
+grep -Fxq 'tools/ci/shellcheck.sh' "$tmp/check.out"
+grep -Fxq 'tools/ci/markdownlint.sh' "$tmp/check.out"
 grep -Fxq 'golangci-lint run ./...' "$tmp/check.out"
 grep -Fq 'go build -race' "$tmp/check.out"
 grep -Fxq 'go list -deps -test ./...' "$fake_log"
 grep -Fxq 'lint' "$fake_log"
+grep -Fq 'shellcheck -x -P SCRIPTDIR -- ' "$fake_log"
+grep -Fxq 'markdownlint-cli2 --config .markdownlint.yaml -- README.md' "$fake_log"
 grep -Fxq 'golangci-lint run ./...' "$fake_log"
 grep -Fq 'go build CGO=1 -race -o ' "$fake_log"
 grep -Fq 'go test CGO=1 FAST_RACE= BIN=' "$fake_log"
@@ -368,3 +467,123 @@ if run_fake_check FAIL_TEST=1; then
 fi
 grep -Fq 'boom failure' "$tmp/check.err"
 assert_tmp_cleaned "after test failure"
+
+u_root="/Users"
+setup_fake_repo private-paths-control
+printf 'leaked: %s/alice/project\n' "$u_root" >"$fake_repo/leak.txt"
+git -C "$fake_repo" add leak.txt
+if run_fake_check; then
+	echo "expected check.sh to fail on private path" >&2
+	exit 1
+fi
+grep -Fq 'leak.txt:1:' "$tmp/check.out"
+grep -Fq 'Private filesystem paths' "$tmp/check.err"
+if grep -Fq 'shellcheck' "$fake_log" || grep -Fq 'markdownlint-cli2' "$fake_log" || grep -Fq 'golangci-lint' "$fake_log"; then
+	echo "check.sh ran later stages after private-paths failed" >&2
+	exit 1
+fi
+printf 'placeholder: %s/<name>/project\n' "$u_root" >"$fake_repo/leak.txt"
+git -C "$fake_repo" add leak.txt
+: >"$fake_log"
+if ! run_fake_check; then
+	printf 'expected check.sh to pass after fixing private path:\nstdout:\n%s\nstderr:\n%s\n' "$(cat "$tmp/check.out")" "$(cat "$tmp/check.err")" >&2
+	exit 1
+fi
+
+setup_fake_repo shellcheck-control
+cat >"$fake_repo/tools/ci/sample.sh" <<'EOF'
+#!/bin/sh
+echo $1
+EOF
+git -C "$fake_repo" add tools/ci/sample.sh
+if run_fake_check; then
+	echo "expected check.sh to fail on shellcheck violation" >&2
+	exit 1
+fi
+grep -Fq 'SC2086' "$tmp/check.err"
+if grep -Fq 'markdownlint-cli2' "$fake_log" || grep -Fq 'golangci-lint' "$fake_log"; then
+	echo "check.sh ran later stages after shellcheck failed" >&2
+	exit 1
+fi
+cat >"$fake_repo/tools/ci/sample.sh" <<'EOF'
+#!/bin/sh
+echo "$1"
+EOF
+git -C "$fake_repo" add tools/ci/sample.sh
+: >"$fake_log"
+if ! run_fake_check; then
+	printf 'expected check.sh to pass after fixing shellcheck violation:\nstdout:\n%s\nstderr:\n%s\n' "$(cat "$tmp/check.out")" "$(cat "$tmp/check.err")" >&2
+	exit 1
+fi
+
+setup_fake_repo missing-shellcheck
+rm -f "$fake_bin/shellcheck"
+if run_fake_check; then
+	echo "expected check.sh to fail when shellcheck is missing" >&2
+	exit 1
+fi
+grep -Fq 'shellcheck' "$tmp/check.err"
+grep -Fq 'mise install' "$tmp/check.err"
+if grep -Fq 'markdownlint-cli2' "$fake_log" || grep -Fq 'golangci-lint' "$fake_log"; then
+	echo "check.sh ran later stages after missing shellcheck" >&2
+	exit 1
+fi
+
+setup_fake_repo markdownlint-control
+mkdir -p "$fake_repo/docs"
+printf '%s\n' 'FAIL_MD_VIOLATION' >"$fake_repo/docs/note.md"
+git -C "$fake_repo" add docs/note.md
+if run_fake_check; then
+	echo "expected check.sh to fail on Markdown lint violation" >&2
+	exit 1
+fi
+grep -Fq 'MD022' "$tmp/check.err"
+if grep -Fq 'golangci-lint' "$fake_log" || grep -Fq 'go build' "$fake_log"; then
+	echo "check.sh ran later stages after Markdown lint failed" >&2
+	exit 1
+fi
+printf '%s\n\n%s\n' '# Note' 'Fixed content.' >"$fake_repo/docs/note.md"
+git -C "$fake_repo" add docs/note.md
+: >"$fake_log"
+if ! run_fake_check; then
+	printf 'expected check.sh to pass after fixing Markdown lint violation:\nstdout:\n%s\nstderr:\n%s\n' "$(cat "$tmp/check.out")" "$(cat "$tmp/check.err")" >&2
+	exit 1
+fi
+grep -Fq 'markdownlint-cli2 --config .markdownlint.yaml -- README.md docs/note.md' "$fake_log"
+
+setup_fake_repo missing-markdownlint
+rm -f "$fake_bin/markdownlint-cli2"
+if run_fake_check; then
+	echo "expected check.sh to fail when markdownlint-cli2 is missing" >&2
+	exit 1
+fi
+grep -Fq 'markdownlint-cli2' "$tmp/check.err"
+grep -Fq 'mise install' "$tmp/check.err"
+if grep -Fq 'golangci-lint' "$fake_log" || grep -Fq 'go build' "$fake_log"; then
+	echo "check.sh ran later stages after missing markdownlint-cli2" >&2
+	exit 1
+fi
+
+setup_fake_repo missing-markdownlint-config
+rm -f "$fake_repo/.markdownlint.yaml"
+if run_fake_check; then
+	echo "expected check.sh to fail when .markdownlint.yaml is missing" >&2
+	exit 1
+fi
+grep -Fq '.markdownlint.yaml' "$tmp/check.err"
+if grep -Fq 'golangci-lint' "$fake_log"; then
+	echo "check.sh ran later stages after missing .markdownlint.yaml" >&2
+	exit 1
+fi
+
+setup_fake_repo no-tracked-markdown
+git -C "$fake_repo" rm -qf README.md
+if run_fake_check; then
+	echo "expected check.sh to fail when no tracked Markdown files exist" >&2
+	exit 1
+fi
+grep -Fq 'no tracked Markdown files' "$tmp/check.err"
+if grep -Fq 'golangci-lint' "$fake_log"; then
+	echo "check.sh ran later stages after empty Markdown file list" >&2
+	exit 1
+fi
