@@ -105,6 +105,11 @@ install_native() {
 			"@openai/codex@$CODEX_VERSION"
 }
 
+if [ ! -f "$script_dir/pi/package.json" ] || [ ! -f "$script_dir/pi/package-lock.json" ]; then
+	echo "missing Pi manifest or lockfile in $script_dir/pi" >&2
+	exit 1
+fi
+
 mkdir -p "$dir"
 dir=$(cd "$dir" && pwd -P)
 rm -rf "${dir:?}/bin" "${dir:?}/pi" "${dir:?}/native" "${dir:?}/npm"

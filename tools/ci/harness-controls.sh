@@ -434,3 +434,16 @@ if [ "$(grep -c '^sleep ' "$fake_log")" -ne 2 ]; then
 	echo "expected 2 sleeps before exhausting native retries, got $(grep -c '^sleep ' "$fake_log")" >&2
 	exit 1
 fi
+
+setup_fake_harness_env missing-pi-lockfile Darwin arm64
+broken_ci="$tmp/broken-ci"
+mkdir -p "$broken_ci"
+cp "$harnesses_script" "$repo_root/tools/ci/harness-versions.env" "$broken_ci/"
+chmod +x "$broken_ci/harnesses.sh"
+expect_fail "missing Pi lockfile fails immediately without retrying" "missing Pi manifest or lockfile" \
+	run_harnesses FAKE_PLATFORM=darwin-arm64 FAKE_TRIPLE=aarch64-apple-darwin \
+	"$broken_ci/harnesses.sh" "$tmp/harnesses-missing-lock"
+if grep -Eq '^(npm|sleep) ' "$fake_log"; then
+	echo "missing Pi manifest/lockfile should fail before calling npm or sleep" >&2
+	exit 1
+fi
