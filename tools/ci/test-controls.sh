@@ -819,7 +819,8 @@ grep -Fq 'empty value for --shard' "$tmp/hosted.err"
 
 (
 	cd "$repo_root"
-	EVALSPAN_BIN=/bin/sh EVALSPAN_SCRIPTED_ADAPTER=/bin/sh EVALSPAN_FAKE_MODEL=/bin/sh \
+	GOPROXY=off GONOPROXY=none GOSUMDB=off GOTOOLCHAIN=local \
+		EVALSPAN_BIN=/bin/sh EVALSPAN_SCRIPTED_ADAPTER=/bin/sh EVALSPAN_FAKE_MODEL=/bin/sh \
 		go test -count=1 -json -list '^Test' ./... >"$tmp/real-list-events"
 )
 assert_exact_partition real-repo "$tmp/real-list-events" 2 "$tmp/real-full-2.sorted"
