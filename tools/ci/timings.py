@@ -35,16 +35,32 @@ def expected_jobs(profile):
     return checks | tests, tests
 
 
+CACHE = "Cache the pinned harnesses"
+INSTALL = "Install the pinned harnesses"
+VERIFY = "Verify the cached pinned harnesses"
+
+
 def measure(run, info, profile):
     jobs = {j["name"]: j for j in info["jobs"] if j["conclusion"] == "success"}
     expected_jobs_set, test_jobs = expected_jobs(profile)
     require(jobs.keys() == expected_jobs_set, f"{run}: unexpected job set {list(jobs)}")
     values = {"Workflow": seconds(info["createdAt"], info["updatedAt"])}
+    harnesses = {}
     for name, job in jobs.items():
         values[name] = seconds(job["startedAt"], job["completedAt"])
         for step in job["steps"]:
-            if step["name"].startswith(("Install the pinned", "Build the executables", "Test the ")):
-                values[f'{name} / {step["name"]}'] = seconds(step["startedAt"], step["completedAt"])
+            label = step["name"]
+            if label not in (CACHE, INSTALL, VERIFY, f"Post {CACHE}") and not label.startswith(("Build the executables", "Test the ")):
+                continue
+            key = f"{name} / {label}"
+            require(key not in values and step["conclusion"] in ("success", "skipped"), f"{run}: ambiguous {key}")
+            values[key] = None if step["conclusion"] == "skipped" else seconds(step["startedAt"], step["completedAt"])
+        if name in test_jobs:
+            setup = [f"{name} / {label}" for label in (CACHE, INSTALL, VERIFY)]
+            require(all(key in values for key in setup), f"{run}: missing harness steps for {name}")
+            cache, install, verify = (values[key] for key in setup)
+            require(cache is not None and (install is None) != (verify is None), f"{run}: ambiguous harness setup for {name}")
+            harnesses[name] = "hit" if install is None else "miss"
     caches = {name: "unknown" for name in jobs}
     observed = defaultdict(int)
     expected = {}
@@ -70,15 +86,20 @@ def measure(run, info, profile):
             observed[job] += 1
     require(observed == expected and observed.keys() == test_jobs,
             f"{run}: incomplete test logs")
-    return values, ", ".join(f"{j}: {c}" for j, c in sorted(caches.items()))
+    notes = [f"{j}: Go {c}" + (f", harnesses {harnesses[j]}" if j in harnesses else "")
+             for j, c in sorted(caches.items())]
+    return values, "; ".join(notes)
 
 
 def cell(values):
     if not values:
         return "not run"
-    if values[0] is None:
+    skipped = values.count(None)
+    if skipped == len(values):
         return "skipped"
-    return f"{median(values):g} ({min(values):g}–{max(values):g})"
+    measured = [v for v in values if v is not None]
+    result = f"{median(measured):g} ({min(measured):g}–{max(measured):g})"
+    return f"{result}; {skipped} skipped" if skipped else result
 
 
 def report(ids):
@@ -86,7 +107,7 @@ def report(ids):
     samples = {"before": defaultdict(list), "after": defaultdict(list)}
     require(len(set(ids)) == len(ids), "duplicate run IDs")
     previous = revision = event = None
-    print("| Run | Profile | SHA | Conclusion | Go cache |\n|---|---|---|---|---|")
+    print("| Run | Profile | SHA | Conclusion | Caches |\n|---|---|---|---|---|")
     for run in ids:
         info = json.loads(view(run, "--json", fields))
         profile = info["displayTitle"].removeprefix("Go / ")
@@ -105,7 +126,8 @@ def report(ids):
             group = samples[side]
             require(not group or group.keys() == values.keys(), f"{run}: inconsistent coverage")
             for key, value in values.items():
-                require(not group[key] or (group[key][0] is None) == (value is None), f"{run}: inconsistent skip for {key}")
+                if key.partition(" / ")[2] not in (INSTALL, VERIFY):
+                    require(not group[key] or (group[key][0] is None) == (value is None), f"{run}: inconsistent skip for {key}")
                 group[key].append(value)
         else:
             result += ": " + ", ".join(f'{j["name"]} {j["conclusion"]}' for j in info["jobs"]
