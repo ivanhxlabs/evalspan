@@ -1,6 +1,7 @@
 """Read one alternating PR or main experiment from GitHub Actions, in run order."""
 
 import json
+import math
 import re
 import subprocess
 import sys
@@ -72,6 +73,27 @@ INSTALL = "Install the pinned harnesses"
 VERIFY = "Verify the cached pinned harnesses"
 
 
+def log_records(run, ubuntu_shards):
+    active = {}
+    for line in view(run, "--log").splitlines():
+        fields = line.split("\t", 2)
+        if len(fields) != 3:
+            continue
+        job, step, text = fields
+        message = text.partition(" ")[2]
+        if step == "UNKNOWN STEP" and job in ubuntu_shards:
+            if message.startswith("##[group]Run "):
+                active[job] = message.removeprefix("##[group]")
+            elif message == "Post job cleanup.":
+                active.pop(job, None)
+            elif message.startswith("  SHARD: ") and active.get(job) == 'Run tools/ci/test.sh "$MODE"':
+                shard = message.removeprefix("  SHARD: ")
+                require(job == f"{UBUNTU_TEST} ({shard})", f"{run}: mismatched SHARD for {job}")
+                active[job] = "Test the built executables"
+            step = active.get(job, "")
+        yield job, step, message
+
+
 def measure(run, info, profile):
     success_jobs = [j for j in info["jobs"] if j["conclusion"] == "success"]
     jobs = {j["name"]: j for j in success_jobs}
@@ -110,24 +132,27 @@ def measure(run, info, profile):
     observed = defaultdict(int)
     expected = {}
     ubuntu_tests = set()
-    for line in view(run, "--log").splitlines():
-        fields = line.split("\t", 2)
-        if len(fields) != 3:
-            continue
-        job, step, text = fields
+    for job, step, message in log_records(run, ubuntu_shard_set):
         if step.startswith("Run actions/setup-go@"):
-            if "Cache restored from key:" in text:
+            if "Cache restored from key:" in message:
                 caches[job] = "hit"
-            elif "Cache not found" in text:
+            elif "Cache not found" in message:
                 caches[job] = "miss"
-        if not step.startswith("Test the "):
+        tag, _, payload = message.partition(" ")
+        if tag not in ("CI_COUNT", "CI_TEST"):
             continue
-        if " CI_COUNT " in text:
-            require(job in test_jobs and job not in expected, f"{run}: ambiguous CI_COUNT for {job}")
-            expected[job] = int(text.split(" CI_COUNT ", 1)[1])
-        if " CI_TEST " in text:
-            require(job in test_jobs, f"{run}: unexpected CI_TEST job {job}")
-            package, test, action, elapsed = json.loads(text.split(" CI_TEST ", 1)[1])
+        require(job in test_jobs and step.startswith("Test the ") and values.get(f"{job} / {step}") is not None,
+                f"{run}: unattributed {tag} for {job}")
+        if tag == "CI_COUNT":
+            require(job not in expected and re.fullmatch(r"[0-9]+", payload), f"{run}: invalid or duplicate CI_COUNT for {job}")
+            expected[job] = int(payload)
+        else:
+            record = json.loads(payload)
+            require(isinstance(record, list) and len(record) == 4, f"{run}: invalid CI_TEST for {job}")
+            package, test, action, elapsed = record
+            require(all(isinstance(s, str) and s for s in (package, test)) and
+                    type(elapsed) in (int, float) and math.isfinite(elapsed) and elapsed >= 0,
+                    f"{run}: invalid CI_TEST for {job}")
             short_pkg = package.removeprefix("github.com/ivanhxlabs/evalspan/")
             metric_job = UBUNTU_TEST if job in ubuntu_shard_set else job
             key = f"{metric_job} / {short_pkg} / {test}"

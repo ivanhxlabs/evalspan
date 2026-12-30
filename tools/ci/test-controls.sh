@@ -97,6 +97,17 @@ done
 	printf 'github.com/ivanhxlabs/evalspan/tools/ci/diffmap\tTestSharedName\n'
 } | LC_ALL=C sort >"$tmp/list-full-sorted"
 
+list_inventory() {
+	jq -ers '
+		map(select(.Action == "output")) | group_by(.Package)[] |
+		.[0].Package as $pkg | map(.Output) | join("") | split("\n")[] |
+		select(startswith("Test")) | [$pkg, .] | @tsv
+	' "$1" | LC_ALL=C sort
+}
+
+list_inventory "$tmp/list-events" >"$tmp/synthetic-inventory"
+diff -u "$tmp/list-full-sorted" "$tmp/synthetic-inventory"
+
 assert_exact_partition() {
 	local label=$1 list_file=$2 total=$3 out_sorted=$4
 	local union="$tmp/union-$label-$total"
@@ -154,6 +165,7 @@ expect_fail "partition rejects build-fail" "failed" --partition --shard 1/2 "$tm
 } >"$tmp/shard1-expected"
 diffmap_pkg_pass='{"Package":"github.com/ivanhxlabs/evalspan/tools/ci/diffmap","Action":"pass","Elapsed":0.02}'
 {
+	emit_e2e "\"$claude_test\"" '"run"' '""'
 	emit_e2e "\"$claude_test\"" '"pass"' '""'
 	emit_e2e "\"$claude_test/sub\"" '"pass"' '""'
 	printf '%s\n' "$e2e_pkg_pass"
@@ -196,15 +208,28 @@ expect_fail "sharded short fails on event after package pass" "test event after 
 } >"$tmp/shard1-dup"
 expect_fail "sharded short fails on duplicate test" "duplicate terminal event" --mode short --shard 1/3 --expected-list "$tmp/shard1-expected" "$tmp/shard1-dup"
 
-{
-	emit_e2e "\"$claude_test\"" '"run"' '""'
-	emit_e2e "\"$claude_test\"" '"pass"' '""'
-	emit_e2e "\"$claude_test\"" '"run"' '""'
-	printf '%s\n' "$e2e_pkg_pass"
-	emit_event '"github.com/ivanhxlabs/evalspan/tools/ci/diffmap"' '"TestDiffMap"' '"pass"' '""'
-	printf '%s\n' "$diffmap_pkg_pass"
-} >"$tmp/shard1-run-pass-run"
-expect_fail "sharded short fails on run-pass-run unfinished second run" "unfinished tests in stream" --mode short --shard 1/3 --expected-list "$tmp/shard1-expected" "$tmp/shard1-run-pass-run"
+for sequence in pass-run run-pass-run; do
+	{
+		if [ "$sequence" = run-pass-run ]; then
+			emit_e2e "\"$claude_test\"" '"run"' '""'
+		fi
+		emit_e2e "\"$claude_test\"" '"pass"' '""'
+		emit_e2e "\"$claude_test\"" '"run"' '""'
+		printf '%s\n' "$e2e_pkg_pass"
+		emit_event '"github.com/ivanhxlabs/evalspan/tools/ci/diffmap"' '"TestDiffMap"' '"pass"' '""'
+		printf '%s\n' "$diffmap_pkg_pass"
+	} >"$tmp/shard1-$sequence"
+done
+jq -c --arg test "$claude_test" 'if .Test == $test and .Action == "pass" then .Action = "skip" else . end' \
+	"$tmp/shard1-events" >"$tmp/shard1-claude-skip"
+for invalid in pass-run run-pass-run claude-skip; do
+	status=0
+	run_testcheck --mode short --shard 1/3 --expected-list "$tmp/shard1-expected" "$tmp/shard1-$invalid" || status=$?
+	if [ "$status" -ne 1 ] || [ -s "$tmp/out" ]; then
+		echo "expected $invalid to fail without emitting results" >&2
+		exit 1
+	fi
+done
 
 {
 	emit_e2e "\"$claude_test\"" '"run"' '""'
@@ -823,12 +848,52 @@ grep -Fq 'empty value for --shard' "$tmp/hosted.err"
 		EVALSPAN_BIN=/bin/sh EVALSPAN_SCRIPTED_ADAPTER=/bin/sh EVALSPAN_FAKE_MODEL=/bin/sh \
 		go test -count=1 -json -list '^Test' ./... >"$tmp/real-list-events"
 )
+list_inventory "$tmp/real-list-events" >"$tmp/real-inventory"
+check_real_partitions() {
+	diff -u "$tmp/real-inventory" "$1" && diff -u "$tmp/real-inventory" "$2"
+}
 assert_exact_partition real-repo "$tmp/real-list-events" 2 "$tmp/real-full-2.sorted"
 assert_exact_partition real-repo "$tmp/real-list-events" 3 "$tmp/real-full-3.sorted"
-cmp -s "$tmp/real-full-2.sorted" "$tmp/real-full-3.sorted"
-grep -Fq "github.com/ivanhxlabs/evalspan/e2e	$claude_test" "$tmp/real-full-3.sorted"
-grep -Fq "github.com/ivanhxlabs/evalspan/e2e	$setup_test" "$tmp/real-full-3.sorted"
-grep -Fq 'github.com/ivanhxlabs/evalspan/tools/ci/diffmap	TestDiffMap' "$tmp/real-full-3.sorted"
+check_real_partitions "$tmp/real-full-2.sorted" "$tmp/real-full-3.sorted"
+for total in 2 3; do
+	grep -Fxv 'github.com/ivanhxlabs/evalspan/tools/ci/diffmap	TestDiffMap' "$tmp/real-full-$total.sorted" >"$tmp/dropped-$total"
+done
+cp "$tmp/real-full-2.sorted" "$tmp/extra"
+printf 'github.com/ivanhxlabs/evalspan/tools/ci/diffmap\tTestUnexpected\n' >>"$tmp/extra"
+cp "$tmp/real-full-3.sorted" "$tmp/duplicate"
+tail -n 1 "$tmp/real-full-3.sorted" >>"$tmp/duplicate"
+expect_inventory_mismatch() {
+	local status=0
+	check_real_partitions "$tmp/$1" "$tmp/$2" >/dev/null || status=$?
+	if [ "$status" -ne 1 ]; then
+		echo "expected inventory mismatch for $1 and $2, got status $status" >&2
+		exit 1
+	fi
+}
+expect_inventory_mismatch dropped-2 dropped-3
+expect_inventory_mismatch extra real-full-3.sorted
+expect_inventory_mismatch real-full-2.sorted duplicate
+
+has_short_sentinels() {
+	grep -Fxq "github.com/ivanhxlabs/evalspan/e2e	$claude_test" "$1" &&
+		grep -Fxq "github.com/ivanhxlabs/evalspan/e2e	$setup_test" "$1"
+}
+has_short_sentinels "$tmp/real-inventory"
+grep -Fxq 'github.com/ivanhxlabs/evalspan/tools/ci/diffmap	TestDiffMap' "$tmp/real-inventory"
+for sentinel in "$claude_test" "$setup_test"; do
+	entry="github.com/ivanhxlabs/evalspan/e2e	$sentinel"
+	grep -Fxv "$entry" "$tmp/real-inventory" >"$tmp/missing-sentinel"
+	cp "$tmp/missing-sentinel" "$tmp/renamed-sentinel"
+	printf '%sExtra\n' "$entry" >>"$tmp/renamed-sentinel"
+	for variant in missing renamed; do
+		status=0
+		has_short_sentinels "$tmp/$variant-sentinel" || status=$?
+		if [ "$status" -ne 1 ]; then
+			echo "expected $variant $sentinel to fail inventory validation, got status $status" >&2
+			exit 1
+		fi
+	done
+done
 
 setup_fake_hosted full-ok
 if ! run_fake_hosted EVALSPAN_TEST_FAST_RACE_EXIT=1 FAKE_NO_RACE=1 FAKE_EVENTS="$tmp/full-ok" "$fake_repo/tools/ci/test.sh" full; then

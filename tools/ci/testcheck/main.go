@@ -507,7 +507,10 @@ func verify(mode, focusPath, allowAbsentArg string, count int, selector, shardSp
 			if ev.Package == "" {
 				return fmt.Errorf("invalid test event: missing Package for %s %s", ev.Action, ev.Test)
 			}
-			if (policy.selected && started[key] != terminalCount[key]) || (expected != nil && started[key] > terminalCount[key]) {
+			if expected != nil && terminal[key] != "" {
+				return fmt.Errorf("run after terminal event: %s", formatTestRef(ev.Package, ev.Test))
+			}
+			if (policy.selected || expected != nil) && started[key] != terminalCount[key] {
 				return fmt.Errorf("test already running: %s", ev.Test)
 			}
 			started[key]++

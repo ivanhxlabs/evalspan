@@ -33,15 +33,29 @@ BEFORE_UBUNTU_TESTS = [
 RACE_TESTS = [('e2e', 'TestRace', 'pass', 3)]
 
 
-def format_records(job, records):
-    lines = [f"{job}\tTest the executables\tlog CI_COUNT {len(records)}"]
+def test_step(job):
+    return "Test the race-enabled executables" if job.startswith("Race detector on ") else "Test the built executables"
+
+
+def format_records(job, records, unknown_steps):
+    shard = timings.SHARD_RE.fullmatch(job)
+    unknown = unknown_steps and shard
+    step = "UNKNOWN STEP" if unknown else test_step(job)
+    prefix = f"{job}\t{step}\t2026-01-01T00:02:21.1234567Z "
+    lines = []
+    if unknown:
+        lines.extend([prefix + '##[group]Run tools/ci/test.sh "$MODE"',
+                      prefix + "  MODE: short", prefix + f"  SHARD: {shard[1]}/{shard[2]}",
+                      prefix + "##[endgroup]"])
     for pkg, test, action, elapsed in records:
         payload = json.dumps([f"github.com/ivanhxlabs/evalspan/{pkg}", test, action, elapsed])
-        lines.append(f"{job}\tTest the executables\tlog CI_TEST {payload}")
+        lines.append(f"{prefix}CI_TEST {payload}")
+    lines.append(f"{prefix}CI_COUNT {len(records)}")
     return lines
 
 
-def make_fixture(shards=3, target="pr", omit_test=None, dup_test=False, drop_shard=None, zero_shard=None):
+def make_fixture(shards=3, target="pr", omit_test=None, dup_test=False, drop_shard=None, zero_shard=None,
+                 unknown_steps=False):
     def fixture(run, option, *args):
         profile = f"before-{target}" if int(run) % 2 else f"after-{target}"
         if profile.startswith("after-"):
@@ -65,7 +79,7 @@ def make_fixture(shards=3, target="pr", omit_test=None, dup_test=False, drop_sha
                         recs = []
                 else:
                     recs = [('e2e', 'TestOne', 'pass', 1)]
-                lines.extend(format_records(name, recs))
+                lines.extend(format_records(name, recs, unknown_steps))
             return "\n".join(lines)
         hit = int(run) > 2
         steps = [
@@ -89,7 +103,9 @@ def make_fixture(shards=3, target="pr", omit_test=None, dup_test=False, drop_sha
             elif name == "Test on ubuntu-24.04 (3/3)":
                 start_s, end_s = 4, 24
             job_list.append({
-                "name": name, "conclusion": "success", "steps": steps if name in tests else [],
+                "name": name, "conclusion": "success",
+                "steps": steps + [{"name": test_step(name), "conclusion": "success",
+                                   "startedAt": timestamp(run, 16), "completedAt": timestamp(run, end_s)}] if name in tests else [],
                 "startedAt": timestamp(run, start_s), "completedAt": timestamp(run, end_s),
             })
         return json.dumps({
@@ -135,6 +151,40 @@ class TimingControls(unittest.TestCase):
         self.assertIn("| Test on ubuntu-24.04 (1/2) | not run | 49 (49–49) |", text)
         self.assertIn("| Test on ubuntu-24.04 (2/2) | not run | 49 (49–49) |", text)
         self.assertIn("| Test on ubuntu-24.04 / tools/ci/diffmap / TestDiffMap | 2 (2–2) | 2 (2–2) |", text)
+
+    def test_hosted_unknown_steps_match_named_shards(self):
+        named = make_fixture()
+        hosted = make_fixture(unknown_steps=True)
+        info = json.loads(hosted("2", "--json"))
+        with patch.object(timings, "view", named):
+            expected = timings.measure("2", info, "after-pr")
+        with patch.object(timings, "view", hosted):
+            self.assertEqual(timings.measure("2", info, "after-pr"), expected)
+
+    def test_hosted_shard_requires_attributed_complete_records(self):
+        hosted = make_fixture(unknown_steps=True)
+        info = json.loads(hosted("2", "--json"))
+        log = hosted("2", "--log")
+        for original, replacement in [
+            ('Run tools/ci/test.sh "$MODE"', 'Run go build'),
+            ('SHARD: 1/3', 'SHARD: 2/3'),
+            ('##[endgroup]', 'Post job cleanup.'),
+            ('CI_COUNT 2', 'CI_COUNT 3'),
+            ('CI_COUNT 2', 'CI_COUNT +2'),
+            ('"TestOne", "pass", 1]', '"TestOne", "pass", null]'),
+            ('CI_COUNT 2', 'missing count'),
+            ('CI_TEST ["github.com/ivanhxlabs/evalspan/e2e", "TestOne"', 'missing test'),
+        ]:
+            with self.subTest(replacement=replacement), patch.object(timings, "view", return_value=log.replace(original, replacement, 1)):
+                with self.assertRaises(SystemExit):
+                    timings.measure("2", info, "after-pr")
+
+    def test_hosted_shard_malformed_json_is_not_ignored(self):
+        hosted = make_fixture(unknown_steps=True)
+        info = json.loads(hosted("2", "--json"))
+        log = hosted("2", "--log").replace('"TestOne", "pass", 1]', '"TestOne", "pass", ]', 1)
+        with patch.object(timings, "view", return_value=log), self.assertRaises(json.JSONDecodeError):
+            timings.measure("2", info, "after-pr")
 
     def test_no_setup_path_is_inconclusive(self):
         fx = make_fixture()
