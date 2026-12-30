@@ -22,11 +22,28 @@ expect_fail "selected rejects empty stream" "empty test event stream" --mode sel
 expect_fail "selected rejects zero matched tests" "no selected tests passed" --mode selected "$tmp/no-tests"
 
 {
+	emit_event '"TestCodexGitWritableExceptHooksAndConfig"' '"run"' '""'
 	emit_event '"TestCodexGitWritableExceptHooksAndConfig"' '"pass"' '""'
+	emit_event '"TestCodexGitWritableExceptHooksAndConfig/sub"' '"run"' '""'
 	emit_event '"TestCodexGitWritableExceptHooksAndConfig/sub"' '"pass"' '""'
+	printf '{"Package":"github.com/ivanhxlabs/evalspan/e2e","Action":"pass"}\n'
 } >"$tmp/selected-pass"
 expect_pass "selected passes when matching e2e tests pass" --mode selected "$tmp/selected-pass"
 grep -Fq 'selected tests: 1 passed, 0 skipped' "$tmp/out"
+
+{
+	emit_event '"TestCodexGitWritableExceptHooksAndConfig"' '"run"' '""'
+	emit_event '"TestCodexGitWritableExceptHooksAndConfig"' '"pass"' '""'
+} >"$tmp/selected-truncated"
+expect_fail "selected rejects stream missing package pass" "did not finish cleanly" --mode selected "$tmp/selected-truncated"
+
+{
+	emit_event '"TestCodexGitWritableExceptHooksAndConfig"' '"run"' '""'
+	emit_event '"TestCodexGitWritableExceptHooksAndConfig"' '"pass"' '""'
+	emit_event '"TestCodexFileOnlyCheckProbesSiblingImage"' '"run"' '""'
+	printf '{"Package":"github.com/ivanhxlabs/evalspan/e2e","Action":"pass"}\n'
+} >"$tmp/selected-unfinished"
+expect_fail "selected rejects started test without terminal event" "unfinished tests" --mode selected "$tmp/selected-unfinished"
 
 {
 	emit_event '"TestCodexGitWritableExceptHooksAndConfig"' '"output"' '"    codex_helpers_test.go:34: Codex CLI isn'\''t installed; tools/ci/harnesses.sh installs the pinned version\n"'

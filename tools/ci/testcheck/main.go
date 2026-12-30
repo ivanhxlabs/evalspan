@@ -258,6 +258,7 @@ func verify(mode, focusPath, allowAbsentArg, eventsPath string) error {
 		return fmt.Errorf("--focus is not valid in %s mode", mode)
 	}
 
+	started := map[testKey]bool{}
 	terminal := map[testKey]string{}
 	pkgTerminal := map[string]string{}
 	outputs := map[testKey][]string{}
@@ -288,6 +289,11 @@ func verify(mode, focusPath, allowAbsentArg, eventsPath string) error {
 
 		key := testKey{pkg: ev.Package, test: ev.Test}
 		switch ev.Action {
+		case "run":
+			if ev.Package == "" {
+				return fmt.Errorf("invalid test event: missing Package for %s %s", ev.Action, ev.Test)
+			}
+			started[key] = true
 		case "output":
 			if ev.OutputType != "frame" {
 				outputs[key] = append(outputs[key], ev.Output)
@@ -322,23 +328,35 @@ func verify(mode, focusPath, allowAbsentArg, eventsPath string) error {
 		return local.finish(required, terminal)
 	}
 	if policy.selected {
-		return finishSelected(terminal)
+		return finishSelected(started, terminal, pkgTerminal)
 	}
 	return finishHosted(policy, required, terminal, results)
 }
 
-func finishSelected(terminal map[testKey]string) error {
-	var passed []string
-	for key, action := range terminal {
-		if key.pkg == e2ePackage && action == "pass" && !strings.Contains(key.test, "/") {
-			passed = append(passed, key.test)
+func finishSelected(started map[testKey]bool, terminal map[testKey]string, pkgTerminal map[string]string) error {
+	if pkgTerminal[e2ePackage] != "pass" {
+		return fmt.Errorf("package %s did not finish cleanly (status: %q)", e2ePackage, pkgTerminal[e2ePackage])
+	}
+	var unfinished []string
+	for key := range started {
+		if terminal[key] != "pass" {
+			unfinished = append(unfinished, formatTestRef(key.pkg, key.test))
 		}
 	}
-	if len(passed) == 0 {
+	if len(unfinished) > 0 {
+		slices.Sort(unfinished)
+		return fmt.Errorf("unfinished tests in stream: %s", strings.Join(unfinished, ", "))
+	}
+	passed := 0
+	for key, action := range terminal {
+		if key.pkg == e2ePackage && action == "pass" && !strings.Contains(key.test, "/") {
+			passed++
+		}
+	}
+	if passed == 0 {
 		return errors.New("no selected tests passed")
 	}
-	slices.Sort(passed)
-	fmt.Printf("selected tests: %d passed, 0 skipped\n", len(passed))
+	fmt.Printf("selected tests: %d passed, 0 skipped\n", passed)
 	return nil
 }
 
