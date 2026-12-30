@@ -63,10 +63,66 @@ ci_focus_pattern() {
 	printf '%s\n' "$ci_pattern"
 }
 
+ci_run_sharded_short() {
+	ci_shard=$1
+	unset EVALSPAN_TEST_FAST_RACE_EXIT
+
+	ci_init_tmp
+	ci_list_events="$ci_tmp_dir/list-events.json"
+	ci_expected="$ci_tmp_dir/expected.tsv"
+	ci_events="$ci_tmp_dir/events.json"
+	ci_pkg_events="$ci_tmp_dir/pkg-events.json"
+	ci_pkgs="$ci_tmp_dir/pkgs.txt"
+
+	echo "go test -count=1 -json -list '^Test' ./..."
+	if ! go test -count=1 -json -list '^Test' ./... >"$ci_list_events"; then
+		go run ./tools/ci/testcheck --dump-output "$ci_list_events" >&2
+		return 1
+	fi
+
+	if ! go run ./tools/ci/testcheck --partition --shard "$ci_shard" "$ci_list_events" >"$ci_expected"; then
+		return 1
+	fi
+
+	: >"$ci_events"
+	awk -F '\t' '!seen[$1]++ { print $1 }' <"$ci_expected" >"$ci_pkgs"
+	while IFS= read -r ci_pkg; do
+		[ -n "$ci_pkg" ] || continue
+		ci_pkg_pattern=$(awk -F '\t' -v target="$ci_pkg" '
+			$1 == target {
+				printf "%s%s", separator, $2
+				separator = "|"
+			}
+		' <"$ci_expected") || return "$?"
+		if [ -z "$ci_pkg_pattern" ]; then
+			echo "empty shard selection for package $ci_pkg" >&2
+			return 1
+		fi
+		echo "go test -count=1 -json -short (shard $ci_shard) $ci_pkg"
+		if ! go test -count=1 -json -short -run "^($ci_pkg_pattern)$" "$ci_pkg" >"$ci_pkg_events"; then
+			go run ./tools/ci/testcheck --dump-output "$ci_pkg_events" >&2
+			return 1
+		fi
+		cat "$ci_pkg_events" >>"$ci_events"
+	done <"$ci_pkgs"
+
+	go run ./tools/ci/testcheck --mode short --shard "$ci_shard" --expected-list "$ci_expected" "$ci_events"
+}
+
 ci_run_go_test() {
 	ci_mode=$1
 	ci_focus=${2:-}
 	ci_allow_absent=${3:-}
+	ci_shard=${4:-}
+
+	if [ -n "$ci_shard" ]; then
+		if [ "$ci_mode" != short ]; then
+			echo "sharding is only supported in short mode, not $ci_mode" >&2
+			return 1
+		fi
+		ci_run_sharded_short "$ci_shard"
+		return "$?"
+	fi
 
 	set -- -count=1 -json
 	case "$ci_mode" in

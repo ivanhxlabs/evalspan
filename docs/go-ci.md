@@ -8,7 +8,7 @@ The [Go workflow](../.github/workflows/go.yml) keeps its path filters. Lint (inc
 | --- | --- | --- | --- |
 | PR before | Ubuntu x86-64, macOS ARM64 | Ubuntu x86-64 | All four |
 | `main` before, former weekly and manual | All four | Ubuntu x86-64, macOS ARM64 | All four |
-| PR and `main` now | Ubuntu x86-64 `-short` | Ubuntu x86-64 focused | Deferred |
+| PR and `main` now | Ubuntu x86-64 `-short` (3 shards) | Ubuntu x86-64 focused | Deferred |
 | Nightly (06:41 UTC) and manual `full` | All four | Ubuntu x86-64, macOS ARM64 | All four |
 
 All four means Ubuntu 24.04 x86-64 and ARM64, macOS 15 ARM64 and Intel; builds target Linux and Darwin on both architectures. Nightly tests the latest `main`, not each merge. Use **Actions → Go → Run workflow → full** for a particular ref. Scheduled failures leave the original jobs red and list unsuccessful jobs by platform in the summary. Subscribe to Actions notifications for the repository.

@@ -49,6 +49,195 @@ done
 expect_fail "dump-output rejects mode flag" "--dump-output cannot be combined" --dump-output --mode short "$tmp/empty-file"
 expect_fail "dump-output rejects focus flag" "--dump-output cannot be combined" --dump-output --focus "$tmp/focus" "$tmp/empty-file"
 expect_fail "dump-output rejects allow-absent flag" "--dump-output cannot be combined" --dump-output --allow-absent pi "$tmp/empty-file"
+expect_fail "dump-output rejects partition flag" "--dump-output cannot be combined" --dump-output --partition "$tmp/empty-file"
+expect_fail "dump-output rejects shard flag" "--dump-output cannot be combined" --dump-output --shard 1/3 "$tmp/empty-file"
+expect_fail "dump-output rejects expected-list flag" "--dump-output cannot be combined" --dump-output --expected-list "$tmp/focus" "$tmp/empty-file"
+
+expect_fail "partition requires shard" "--partition requires --shard" --partition "$tmp/empty-file"
+expect_fail "partition rejects mode" "--partition cannot be combined" --partition --shard 1/3 --mode short "$tmp/empty-file"
+expect_fail "partition rejects expected-list" "--partition cannot be combined" --partition --shard 1/3 --expected-list "$tmp/focus" "$tmp/empty-file"
+for bad_shard in '0/3' '4/3' '1/1' '1/0' '-1/3' '01/3' '1/3/4' 'abc'; do
+	expect_fail "partition rejects invalid shard $bad_shard" "invalid --shard" --partition --shard "$bad_shard" "$tmp/empty-file"
+done
+expect_fail "short rejects shard without expected-list" "--shard requires --expected-list" --mode short --shard 1/3 "$tmp/empty-file"
+for mode in focused full race; do
+	args=(--mode "$mode")
+	if [ "$mode" = focused ]; then
+		args+=(--focus "$tmp/focus")
+	fi
+	expect_fail "$mode rejects expected-list" "--expected-list is only valid in short mode" "${args[@]}" --expected-list "$tmp/focus" "$tmp/empty-file"
+done
+
+{
+	printf '{"Action":"start","Package":"github.com/ivanhxlabs/evalspan/cmd/evalspan"}\n'
+	printf '{"Action":"output","Package":"github.com/ivanhxlabs/evalspan/cmd/evalspan","Output":"?   \\tgithub.com/ivanhxlabs/evalspan/cmd/evalspan\\t[no test files]\\n"}\n'
+	printf '{"Action":"skip","Package":"github.com/ivanhxlabs/evalspan/cmd/evalspan","Elapsed":0}\n'
+	printf '{"Action":"start","Package":"github.com/ivanhxlabs/evalspan/tools/ci/diffmap"}\n'
+	printf '{"Action":"output","Package":"github.com/ivanhxlabs/evalspan/tools/ci/diffmap","Output":"TestSharedName\\n"}\n'
+	printf '{"Action":"output","Package":"github.com/ivanhxlabs/evalspan/tools/ci/diffmap","Output":"TestDiffMap\\n"}\n'
+	printf '{"Action":"output","Package":"github.com/ivanhxlabs/evalspan/tools/ci/diffmap","Output":"ok  \\tgithub.com/ivanhxlabs/evalspan/tools/ci/diffmap\\t0.05s\\n"}\n'
+	printf '{"Action":"pass","Package":"github.com/ivanhxlabs/evalspan/tools/ci/diffmap","Elapsed":0.05}\n'
+	printf '{"Action":"start","Package":"github.com/ivanhxlabs/evalspan/e2e"}\n'
+	printf '{"Action":"output","Package":"github.com/ivanhxlabs/evalspan/e2e","Output":"TestSharedName\\n"}\n'
+	printf '{"Action":"output","Package":"github.com/ivanhxlabs/evalspan/e2e","Output":"%s\\n"}\n' "$claude_test"
+	printf '{"Action":"output","Package":"github.com/ivanhxlabs/evalspan/e2e","Output":"%s\\n"}\n' "$setup_test"
+	printf '{"Action":"output","Package":"github.com/ivanhxlabs/evalspan/e2e","Output":"%s\\n"}\n' "$home_test"
+	printf '{"Action":"output","Package":"github.com/ivanhxlabs/evalspan/e2e","Output":"TestZeta\\n"}\n'
+	printf '{"Action":"output","Package":"github.com/ivanhxlabs/evalspan/e2e","Output":"ok  \\tgithub.com/ivanhxlabs/evalspan/e2e\\t0.20s\\n"}\n'
+	printf '{"Action":"pass","Package":"github.com/ivanhxlabs/evalspan/e2e","Elapsed":0.20}\n'
+} >"$tmp/list-events"
+
+{
+	printf 'github.com/ivanhxlabs/evalspan/e2e\t%s\n' "$claude_test"
+	printf 'github.com/ivanhxlabs/evalspan/e2e\t%s\n' "$setup_test"
+	printf 'github.com/ivanhxlabs/evalspan/e2e\t%s\n' "$home_test"
+	printf 'github.com/ivanhxlabs/evalspan/e2e\tTestSharedName\n'
+	printf 'github.com/ivanhxlabs/evalspan/e2e\tTestZeta\n'
+	printf 'github.com/ivanhxlabs/evalspan/tools/ci/diffmap\tTestDiffMap\n'
+	printf 'github.com/ivanhxlabs/evalspan/tools/ci/diffmap\tTestSharedName\n'
+} | LC_ALL=C sort >"$tmp/list-full-sorted"
+
+for total in 2 3; do
+	: >"$tmp/union-$total"
+	for idx in $(seq 1 "$total"); do
+		expect_pass "partition $idx/$total" --partition --shard "$idx/$total" "$tmp/list-events"
+		if [ ! -s "$tmp/out" ]; then
+			echo "expected non-empty shard $idx/$total" >&2
+			exit 1
+		fi
+		cat "$tmp/out" >>"$tmp/union-$total"
+	done
+	LC_ALL=C sort "$tmp/union-$total" >"$tmp/union-$total.sorted"
+	LC_ALL=C sort -u "$tmp/union-$total" >"$tmp/union-$total.uniq"
+	if ! cmp -s "$tmp/union-$total.sorted" "$tmp/union-$total.uniq"; then
+		echo "duplicate tests across shards for N=$total" >&2
+		exit 1
+	fi
+	if ! cmp -s "$tmp/union-$total.sorted" "$tmp/list-full-sorted"; then
+		echo "union of shards for N=$total does not equal full inventory" >&2
+		exit 1
+	fi
+done
+
+expect_fail "partition rejects empty list stream" "empty test event stream" --partition --shard 1/2 "$tmp/empty-file"
+{
+	printf '{"Action":"start","Package":"github.com/ivanhxlabs/evalspan/e2e"}\n'
+	printf '{"Action":"output","Package":"github.com/ivanhxlabs/evalspan/e2e","Output":"TestOnlyOne\\n"}\n'
+} >"$tmp/list-truncated"
+expect_fail "partition rejects unfinished package" "unfinished package" --partition --shard 1/2 "$tmp/list-truncated"
+{
+	printf '{"Action":"start","Package":"github.com/ivanhxlabs/evalspan/e2e"}\n'
+	printf '{"Action":"output","Package":"github.com/ivanhxlabs/evalspan/e2e","Output":"TestOnlyOne\\n"}\n'
+	printf '{"Action":"pass","Package":"github.com/ivanhxlabs/evalspan/e2e","Elapsed":0.01}\n'
+} >"$tmp/list-small"
+expect_fail "partition rejects empty shard" "has no assigned tests" --partition --shard 2/2 "$tmp/list-small"
+{
+	printf '{"Action":"start","Package":"github.com/ivanhxlabs/evalspan/e2e"}\n'
+	printf '{"Action":"output","Package":"github.com/ivanhxlabs/evalspan/e2e","Output":"unexpected noise line\\n"}\n'
+	printf '{"Action":"pass","Package":"github.com/ivanhxlabs/evalspan/e2e","Elapsed":0.01}\n'
+} >"$tmp/list-noise"
+expect_fail "partition rejects unexpected output line" "unexpected list output" --partition --shard 1/2 "$tmp/list-noise"
+{
+	printf '{"ImportPath":"github.com/ivanhxlabs/evalspan/e2e","Action":"build-fail"}\n'
+} >"$tmp/list-build-fail"
+expect_fail "partition rejects build-fail" "failed" --partition --shard 1/2 "$tmp/list-build-fail"
+
+{
+	printf 'github.com/ivanhxlabs/evalspan/e2e\t%s\n' "$claude_test"
+	printf 'github.com/ivanhxlabs/evalspan/tools/ci/diffmap\tTestDiffMap\n'
+} >"$tmp/shard1-expected"
+diffmap_pkg_pass='{"Package":"github.com/ivanhxlabs/evalspan/tools/ci/diffmap","Action":"pass","Elapsed":0.02}'
+{
+	emit_e2e "\"$claude_test\"" '"pass"' '""'
+	emit_e2e "\"$claude_test/sub\"" '"pass"' '""'
+	printf '%s\n' "$e2e_pkg_pass"
+	emit_event '"github.com/ivanhxlabs/evalspan/tools/ci/diffmap"' '"TestDiffMap"' '"pass"' '""'
+	printf '%s\n' "$diffmap_pkg_pass"
+} >"$tmp/shard1-events"
+expect_pass "sharded short passes with exact expected list" --mode short --shard 1/3 --expected-list "$tmp/shard1-expected" "$tmp/shard1-events"
+grep -Fxq "CI_TEST [\"github.com/ivanhxlabs/evalspan/e2e\",\"$claude_test\",\"pass\",1]" "$tmp/out"
+grep -Fxq 'CI_TEST ["github.com/ivanhxlabs/evalspan/tools/ci/diffmap","TestDiffMap","pass",1]' "$tmp/out"
+grep -Fxq 'CI_COUNT 3' "$tmp/out"
+
+{
+	emit_e2e "\"$claude_test\"" '"pass"' '""'
+	printf '%s\n' "$e2e_pkg_pass"
+	printf '%s\n' "$diffmap_pkg_pass"
+} >"$tmp/shard1-missing"
+expect_fail "sharded short fails when assigned test dropped" "missing expected tests" --mode short --shard 1/3 --expected-list "$tmp/shard1-expected" "$tmp/shard1-missing"
+
+{
+	emit_e2e "\"$claude_test\"" '"pass"' '""'
+	emit_e2e '"TestUnassigned"' '"pass"' '""'
+	printf '%s\n' "$e2e_pkg_pass"
+	emit_event '"github.com/ivanhxlabs/evalspan/tools/ci/diffmap"' '"TestDiffMap"' '"pass"' '""'
+	printf '%s\n' "$diffmap_pkg_pass"
+} >"$tmp/shard1-extra"
+expect_fail "sharded short fails on unassigned test" "unexpected test" --mode short --shard 1/3 --expected-list "$tmp/shard1-expected" "$tmp/shard1-extra"
+
+{
+	cat "$tmp/shard1-events"
+	emit_e2e '"TestLate"' '"pass"' '""'
+} >"$tmp/shard1-late"
+expect_fail "sharded short fails on event after package pass" "test event after package completion" --mode short --shard 1/3 --expected-list "$tmp/shard1-expected" "$tmp/shard1-late"
+
+{
+	emit_e2e "\"$claude_test\"" '"pass"' '""'
+	emit_e2e "\"$claude_test\"" '"pass"' '""'
+	printf '%s\n' "$e2e_pkg_pass"
+	emit_event '"github.com/ivanhxlabs/evalspan/tools/ci/diffmap"' '"TestDiffMap"' '"pass"' '""'
+	printf '%s\n' "$diffmap_pkg_pass"
+} >"$tmp/shard1-dup"
+expect_fail "sharded short fails on duplicate test" "duplicate terminal event" --mode short --shard 1/3 --expected-list "$tmp/shard1-expected" "$tmp/shard1-dup"
+
+{
+	emit_e2e "\"$claude_test\"" '"pass"' '""'
+	emit_event '"github.com/ivanhxlabs/evalspan/tools/ci/diffmap"' '"TestDiffMap"' '"pass"' '""'
+	printf '%s\n' "$diffmap_pkg_pass"
+} >"$tmp/shard1-missing-pkg-pass"
+expect_fail "sharded short fails when package terminal pass missing" "did not finish cleanly" --mode short --shard 1/3 --expected-list "$tmp/shard1-expected" "$tmp/shard1-missing-pkg-pass"
+
+{
+	printf 'github.com/ivanhxlabs/evalspan/e2e\t%s\n' "$setup_test"
+	printf 'github.com/ivanhxlabs/evalspan/e2e\t%s\n' "$home_test"
+} >"$tmp/shard2-expected"
+{
+	emit_e2e "\"$setup_test\"" '"output"' "$setup_reason"
+	emit_e2e "\"$setup_test\"" '"skip"' '""'
+	emit_e2e "\"$home_test\"" '"output"' "$home_reason"
+	emit_e2e "\"$home_test\"" '"skip"' '""'
+	printf '%s\n' "$e2e_pkg_pass"
+} >"$tmp/shard2-ok"
+expect_pass "sharded short preserves setup and home skip rules" --mode short --shard 2/3 --expected-list "$tmp/shard2-expected" "$tmp/shard2-ok"
+
+{
+	emit_e2e "\"$setup_test\"" '"pass"' '""'
+	emit_e2e "\"$home_test\"" '"pass"' '""'
+	printf '%s\n' "$e2e_pkg_pass"
+} >"$tmp/shard2-setup-pass"
+expect_fail "sharded short requires setup skip in owning shard" "expected setup skip" --mode short --shard 2/3 --expected-list "$tmp/shard2-expected" "$tmp/shard2-setup-pass"
+
+{
+	emit_e2e "\"$setup_test\"" '"output"' '"    workspace_test.go:337: wrong\n"'
+	emit_e2e "\"$setup_test\"" '"skip"' '""'
+	emit_e2e "\"$home_test\"" '"pass"' '""'
+	printf '%s\n' "$e2e_pkg_pass"
+} >"$tmp/shard2-setup-bad-reason"
+expect_fail "sharded short rejects wrong setup skip reason" "unexpected skip" --mode short --shard 2/3 --expected-list "$tmp/shard2-expected" "$tmp/shard2-setup-bad-reason"
+
+printf 'github.com/ivanhxlabs/evalspan/e2e\tTestZeta\n' >"$tmp/shard3-expected"
+{
+	emit_e2e '"TestZeta"' '"pass"' '""'
+	printf '%s\n' "$e2e_pkg_pass"
+} >"$tmp/shard3-ok"
+expect_pass "sharded short passes shard without sentinel tests" --mode short --shard 3/3 --expected-list "$tmp/shard3-expected" "$tmp/shard3-ok"
+{
+	emit_e2e '"TestZeta"' '"skip"' '""'
+	printf '%s\n' "$e2e_pkg_pass"
+} >"$tmp/shard3-skip"
+expect_fail "sharded short rejects unexpected skip in non-sentinel shard" "unexpected skip" --mode short --shard 3/3 --expected-list "$tmp/shard3-expected" "$tmp/shard3-skip"
+printf 'github.com/ivanhxlabs/evalspan/e2e\tTestZeta\ngithub.com/ivanhxlabs/evalspan/e2e\tTestZeta\n' >"$tmp/dup-expected"
+expect_fail "sharded short rejects duplicate expected-list entry" "duplicate expected test" --mode short --shard 3/3 --expected-list "$tmp/dup-expected" "$tmp/shard3-ok"
 
 printf '%s\n' "$e2e_pkg_pass" >"$tmp/events"
 expect_fail "focused missing required test" "missing race tests" --mode focused --focus "$tmp/focus" "$tmp/events"
@@ -327,10 +516,35 @@ version)
 	;;
 test)
 	echo "go test CGO=${CGO_ENABLED:-} FAST_RACE=${EVALSPAN_TEST_FAST_RACE_EXIT:-} $*" >>"$FAKE_LOG"
+	if [ "${FAKE_FAIL_LIST:-0}" = 1 ] && [ "$1" = -count=1 ] && [ "$2" = -json ] && [ "$3" = -list ]; then
+		printf '{"ImportPath":"github.com/ivanhxlabs/evalspan/e2e","Action":"build-output","Output":"list compile boom\\n"}\n'
+		printf '{"ImportPath":"github.com/ivanhxlabs/evalspan/e2e","Action":"build-fail"}\n'
+		exit 1
+	fi
+	if [ -n "${FAKE_LIST_EVENTS:-}" ] && [ "$1" = -count=1 ] && [ "$2" = -json ] && [ "$3" = -list ]; then
+		cat "$FAKE_LIST_EVENTS"
+		exit 0
+	fi
 	if [ "${FAKE_FAIL_TEST:-0}" = 1 ]; then
 		printf '{"Package":"github.com/ivanhxlabs/evalspan/e2e","Test":"TestAlpha","Action":"output","Output":"hosted boom\\n"}\n'
 		printf '{"Package":"github.com/ivanhxlabs/evalspan/e2e","Test":"TestAlpha","Action":"fail"}\n'
 		exit 1
+	fi
+	if [ -n "${FAKE_SHARD_DIR:-}" ]; then
+		pkg=""
+		for arg in "$@"; do
+			pkg=$arg
+		done
+		case "$pkg" in
+		github.com/ivanhxlabs/evalspan/e2e)
+			cat "$FAKE_SHARD_DIR/e2e.json"
+			exit 0
+			;;
+		github.com/ivanhxlabs/evalspan/tools/ci/diffmap)
+			cat "$FAKE_SHARD_DIR/diffmap.json"
+			exit 0
+			;;
+		esac
 	fi
 	if [ -n "${FAKE_EVENTS:-}" ]; then
 		cat "$FAKE_EVENTS"
@@ -470,6 +684,129 @@ if ! run_fake_hosted EVALSPAN_TEST_FAST_RACE_EXIT=1 FAKE_NO_RACE=1 FAKE_EVENTS="
 fi
 grep -Fq 'go test CGO=0 FAST_RACE= -count=1 -json -short ./...' "$fake_log"
 grep -Fxq 'CI_COUNT 2' "$tmp/hosted.out"
+
+mkdir -p "$tmp/shard-run-1" "$tmp/shard-run-2" "$tmp/shard-run-3"
+{
+	emit_e2e "\"$claude_test\"" '"pass"' '""'
+	emit_e2e '"TestSharedName"' '"pass"' '""'
+	printf '%s\n' "$e2e_pkg_pass"
+} >"$tmp/shard-run-1/e2e.json"
+{
+	emit_event '"github.com/ivanhxlabs/evalspan/tools/ci/diffmap"' '"TestSharedName"' '"pass"' '""'
+	printf '%s\n' "$diffmap_pkg_pass"
+} >"$tmp/shard-run-1/diffmap.json"
+{
+	emit_e2e "\"$setup_test\"" '"output"' "$setup_reason"
+	emit_e2e "\"$setup_test\"" '"skip"' '""'
+	emit_e2e '"TestZeta"' '"pass"' '""'
+	printf '%s\n' "$e2e_pkg_pass"
+} >"$tmp/shard-run-2/e2e.json"
+{
+	emit_e2e "\"$home_test\"" '"output"' "$home_reason"
+	emit_e2e "\"$home_test\"" '"skip"' '""'
+	printf '%s\n' "$e2e_pkg_pass"
+} >"$tmp/shard-run-3/e2e.json"
+{
+	emit_event '"github.com/ivanhxlabs/evalspan/tools/ci/diffmap"' '"TestDiffMap"' '"pass"' '""'
+	printf '%s\n' "$diffmap_pkg_pass"
+} >"$tmp/shard-run-3/diffmap.json"
+
+setup_fake_hosted short-shard1-env
+if ! run_fake_hosted SHARD=1/3 FAKE_NO_RACE=1 FAKE_LIST_EVENTS="$tmp/list-events" FAKE_SHARD_DIR="$tmp/shard-run-1" "$fake_repo/tools/ci/test.sh" short; then
+	printf 'expected sharded short 1/3 pass, got:\nstdout:\n%s\nstderr:\n%s\n' "$(cat "$tmp/hosted.out")" "$(cat "$tmp/hosted.err")" >&2
+	exit 1
+fi
+grep -Fq "go test CGO=0 FAST_RACE= -count=1 -json -list ^Test ./..." "$fake_log"
+grep -Fq "go test CGO=0 FAST_RACE= -count=1 -json -short -run ^($claude_test|TestSharedName)$ github.com/ivanhxlabs/evalspan/e2e" "$fake_log"
+grep -Fq 'go test CGO=0 FAST_RACE= -count=1 -json -short -run ^(TestSharedName)$ github.com/ivanhxlabs/evalspan/tools/ci/diffmap' "$fake_log"
+grep -Fxq 'CI_COUNT 3' "$tmp/hosted.out"
+assert_hosted_tmp_cleaned "sharded short 1/3"
+
+setup_fake_hosted short-shard2-flag
+if ! run_fake_hosted FAKE_NO_RACE=1 FAKE_LIST_EVENTS="$tmp/list-events" FAKE_SHARD_DIR="$tmp/shard-run-2" "$fake_repo/tools/ci/test.sh" --shard 2/3 short; then
+	printf 'expected sharded short 2/3 pass, got:\nstdout:\n%s\nstderr:\n%s\n' "$(cat "$tmp/hosted.out")" "$(cat "$tmp/hosted.err")" >&2
+	exit 1
+fi
+grep -Fq "go test CGO=0 FAST_RACE= -count=1 -json -short -run ^($setup_test|TestZeta)$ github.com/ivanhxlabs/evalspan/e2e" "$fake_log"
+if grep -Fq 'tools/ci/diffmap' "$fake_log"; then
+	echo 'shard 2/3 should not run package with zero assigned tests' >&2
+	exit 1
+fi
+grep -Fxq 'CI_COUNT 2' "$tmp/hosted.out"
+
+setup_fake_hosted short-shard3-flag
+if ! run_fake_hosted FAKE_NO_RACE=1 FAKE_LIST_EVENTS="$tmp/list-events" FAKE_SHARD_DIR="$tmp/shard-run-3" "$fake_repo/tools/ci/test.sh" short --shard=3/3; then
+	printf 'expected sharded short 3/3 pass, got:\nstdout:\n%s\nstderr:\n%s\n' "$(cat "$tmp/hosted.out")" "$(cat "$tmp/hosted.err")" >&2
+	exit 1
+fi
+grep -Fq "go test CGO=0 FAST_RACE= -count=1 -json -short -run ^($home_test)$ github.com/ivanhxlabs/evalspan/e2e" "$fake_log"
+grep -Fq 'go test CGO=0 FAST_RACE= -count=1 -json -short -run ^(TestDiffMap)$ github.com/ivanhxlabs/evalspan/tools/ci/diffmap' "$fake_log"
+grep -Fxq 'CI_COUNT 2' "$tmp/hosted.out"
+
+setup_fake_hosted short-shard-missing-test
+mkdir -p "$tmp/shard-run-drop"
+{
+	emit_e2e "\"$claude_test\"" '"pass"' '""'
+	printf '%s\n' "$e2e_pkg_pass"
+} >"$tmp/shard-run-drop/e2e.json"
+cp "$tmp/shard-run-1/diffmap.json" "$tmp/shard-run-drop/diffmap.json"
+if run_fake_hosted SHARD=1/3 FAKE_NO_RACE=1 FAKE_LIST_EVENTS="$tmp/list-events" FAKE_SHARD_DIR="$tmp/shard-run-drop" "$fake_repo/tools/ci/test.sh" short; then
+	echo 'expected sharded short to fail when a test is dropped' >&2
+	exit 1
+fi
+grep -Fq 'missing expected tests' "$tmp/hosted.err"
+assert_hosted_tmp_cleaned "sharded short dropped test"
+
+setup_fake_hosted short-shard-list-fail
+if run_fake_hosted SHARD=1/3 FAKE_NO_RACE=1 FAKE_FAIL_LIST=1 "$fake_repo/tools/ci/test.sh" short; then
+	echo 'expected sharded short to fail when go test -list fails' >&2
+	exit 1
+fi
+grep -Fq 'list compile boom' "$tmp/hosted.err"
+assert_hosted_tmp_cleaned "sharded short list failure"
+
+setup_fake_hosted shard-on-full-rejected
+if run_fake_hosted SHARD=1/3 FAKE_NO_RACE=1 "$fake_repo/tools/ci/test.sh" full; then
+	echo 'expected test.sh full to reject SHARD' >&2
+	exit 1
+fi
+grep -Fq 'sharding is only supported in short mode' "$tmp/hosted.err"
+
+setup_fake_hosted shard-conflict-rejected
+if run_fake_hosted SHARD=1/3 FAKE_NO_RACE=1 "$fake_repo/tools/ci/test.sh" --shard 2/3 short; then
+	echo 'expected test.sh to reject conflicting SHARD and --shard' >&2
+	exit 1
+fi
+grep -Fq 'conflicting SHARD and --shard' "$tmp/hosted.err"
+
+(
+	cd "$repo_root"
+	EVALSPAN_BIN=/bin/sh EVALSPAN_SCRIPTED_ADAPTER=/bin/sh EVALSPAN_FAKE_MODEL=/bin/sh \
+		go test -count=1 -json -list '^Test' ./... >"$tmp/real-list-events"
+)
+{
+	: >"$tmp/real-full-2"
+	for idx in 1 2; do
+		expect_pass "real repo partition $idx/2" --partition --shard "$idx/2" "$tmp/real-list-events"
+		cat "$tmp/out" >>"$tmp/real-full-2"
+	done
+	LC_ALL=C sort "$tmp/real-full-2" >"$tmp/real-full-2.sorted"
+	LC_ALL=C sort -u "$tmp/real-full-2" >"$tmp/real-full-2.uniq"
+	cmp -s "$tmp/real-full-2.sorted" "$tmp/real-full-2.uniq"
+
+	: >"$tmp/real-full-3"
+	for idx in 1 2 3; do
+		expect_pass "real repo partition $idx/3" --partition --shard "$idx/3" "$tmp/real-list-events"
+		cat "$tmp/out" >>"$tmp/real-full-3"
+	done
+	LC_ALL=C sort "$tmp/real-full-3" >"$tmp/real-full-3.sorted"
+	LC_ALL=C sort -u "$tmp/real-full-3" >"$tmp/real-full-3.uniq"
+	cmp -s "$tmp/real-full-3.sorted" "$tmp/real-full-3.uniq"
+	cmp -s "$tmp/real-full-2.sorted" "$tmp/real-full-3.sorted"
+	grep -Fq "github.com/ivanhxlabs/evalspan/e2e	$claude_test" "$tmp/real-full-3.sorted"
+	grep -Fq "github.com/ivanhxlabs/evalspan/e2e	$setup_test" "$tmp/real-full-3.sorted"
+	grep -Fq 'github.com/ivanhxlabs/evalspan/tools/ci/diffmap	TestDiffMap' "$tmp/real-full-3.sorted"
+}
 
 setup_fake_hosted full-ok
 if ! run_fake_hosted EVALSPAN_TEST_FAST_RACE_EXIT=1 FAKE_NO_RACE=1 FAKE_EVENTS="$tmp/full-ok" "$fake_repo/tools/ci/test.sh" full; then

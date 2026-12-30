@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
@@ -81,7 +82,10 @@ var modes = map[string]modePolicy{
 	},
 }
 
-var skipLine = regexp.MustCompile(`^[^[:space:]:]+\.go:[0-9]+: (.+)$`)
+var (
+	skipLine        = regexp.MustCompile(`^[^[:space:]:]+\.go:[0-9]+: (.+)$`)
+	testNamePattern = regexp.MustCompile(`^Test[\p{L}\p{N}_]*$`)
+)
 
 type testEvent struct {
 	Time        string   `json:"Time"`
@@ -158,23 +162,38 @@ func main() {
 	allowAbsent := flag.String("allow-absent", "", "comma-separated absent local harnesses (claude,codex,pi)")
 	count := flag.Int("count", 1, "expected repetition count per test in selected mode")
 	dumpOutput := flag.Bool("dump-output", false, "print test Output fields from a go test -json file")
+	doPartition := flag.Bool("partition", false, "partition a go test -json -list '^Test' ./... stream into shard i/N")
+	shardSpec := flag.String("shard", "", "shard specification i/N (1 <= i <= N, N >= 2)")
+	expectedListPath := flag.String("expected-list", "", "path to <package>\\t<test> file listing tests assigned to a sharded short run")
 	flag.Parse()
 
 	if flag.NArg() != 1 {
-		fail(errors.New("usage: testcheck [--dump-output | --mode MODE [--focus FILE] [--allow-absent LIST] [--count N] [--selector PATTERN]] EVENTS"))
+		fail(errors.New("usage: testcheck [--dump-output | --partition --shard i/N | --mode MODE [--focus FILE] [--allow-absent LIST] [--count N] [--selector PATTERN] [--shard i/N] [--expected-list FILE]] EVENTS"))
 	}
 	eventsPath := flag.Arg(0)
 
 	if *dumpOutput {
-		if *mode != "" || *focusPath != "" || *allowAbsent != "" || *count != 1 || *selector != "" {
-			fail(errors.New("--dump-output cannot be combined with --mode, --focus, --allow-absent, --selector or --count"))
+		if *doPartition || *mode != "" || *focusPath != "" || *allowAbsent != "" || *count != 1 || *selector != "" || *shardSpec != "" || *expectedListPath != "" {
+			fail(errors.New("--dump-output cannot be combined with --partition, --mode, --focus, --allow-absent, --selector, --count, --shard or --expected-list"))
 		}
 		if err := dump(eventsPath); err != nil {
 			fail(err)
 		}
 		return
 	}
-	if err := verify(*mode, *focusPath, *allowAbsent, *count, *selector, eventsPath); err != nil {
+	if *doPartition {
+		if *mode != "" || *focusPath != "" || *allowAbsent != "" || *count != 1 || *selector != "" || *expectedListPath != "" {
+			fail(errors.New("--partition cannot be combined with --mode, --focus, --allow-absent, --selector, --count or --expected-list"))
+		}
+		if *shardSpec == "" {
+			fail(errors.New("--partition requires --shard i/N"))
+		}
+		if err := partition(*shardSpec, eventsPath); err != nil {
+			fail(err)
+		}
+		return
+	}
+	if err := verify(*mode, *focusPath, *allowAbsent, *count, *selector, *shardSpec, *expectedListPath, eventsPath); err != nil {
 		fail(err)
 	}
 }
@@ -225,7 +244,157 @@ func dump(eventsPath string) error {
 	})
 }
 
-func verify(mode, focusPath, allowAbsentArg string, count int, selector, eventsPath string) error {
+func parseShardSpec(raw string) (int, int, error) {
+	left, right, ok := strings.Cut(raw, "/")
+	if !ok {
+		return 0, 0, fmt.Errorf("invalid --shard %q: expected i/N", raw)
+	}
+	idx, err1 := strconv.Atoi(left)
+	total, err2 := strconv.Atoi(right)
+	if err1 != nil || err2 != nil || total < 2 || idx < 1 || idx > total || fmt.Sprintf("%d/%d", idx, total) != raw {
+		return 0, 0, fmt.Errorf("invalid --shard %q: expected canonical i/N with 1 <= i <= N and N >= 2", raw)
+	}
+	return idx, total, nil
+}
+
+func partition(shardSpec, listEventsPath string) error {
+	shardIdx, shardTotal, err := parseShardSpec(shardSpec)
+	if err != nil {
+		return err
+	}
+
+	pkgStarted := map[string]bool{}
+	pkgTerminal := map[string]string{}
+	pkgOutput := map[string]*strings.Builder{}
+	eventCount := 0
+
+	err = forEachEvent(listEventsPath, func(ev testEvent) error {
+		eventCount++
+		if strings.Contains(ev.Output, "WARNING: DATA RACE") {
+			return fmt.Errorf("detected WARNING: DATA RACE in %s", ev.Package)
+		}
+		if ev.Action == "fail" || ev.Action == "build-fail" {
+			return fmt.Errorf("test listing failed: %s %s", ev.Package, ev.ImportPath)
+		}
+		if ev.Test != "" {
+			return fmt.Errorf("unexpected test execution event in list stream: %s %s", ev.Package, ev.Test)
+		}
+		switch ev.Action {
+		case "start":
+			if ev.Package == "" {
+				return errors.New("invalid list event: missing Package for start")
+			}
+			if pkgStarted[ev.Package] {
+				return fmt.Errorf("duplicate start event for package %s", ev.Package)
+			}
+			pkgStarted[ev.Package] = true
+		case "output":
+			if ev.Package == "" {
+				return errors.New("invalid list event: missing Package for output")
+			}
+			if pkgTerminal[ev.Package] != "" {
+				return fmt.Errorf("output after package completion for %s", ev.Package)
+			}
+			buf := pkgOutput[ev.Package]
+			if buf == nil {
+				buf = &strings.Builder{}
+				pkgOutput[ev.Package] = buf
+			}
+			buf.WriteString(ev.Output)
+		case "pass", "skip":
+			if ev.Package == "" {
+				return fmt.Errorf("invalid list event: missing Package for %s", ev.Action)
+			}
+			if pkgTerminal[ev.Package] != "" {
+				return fmt.Errorf("duplicate terminal event for package %s", ev.Package)
+			}
+			pkgTerminal[ev.Package] = ev.Action
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if eventCount == 0 {
+		return errors.New("empty test event stream")
+	}
+
+	pkgs := make([]string, 0, len(pkgStarted))
+	for pkg := range pkgStarted {
+		if pkgTerminal[pkg] == "" {
+			return fmt.Errorf("unfinished package in list stream: %s", pkg)
+		}
+		pkgs = append(pkgs, pkg)
+	}
+	for pkg := range pkgOutput {
+		if pkgTerminal[pkg] == "" {
+			return fmt.Errorf("unfinished package in list stream: %s", pkg)
+		}
+		if !pkgStarted[pkg] {
+			pkgs = append(pkgs, pkg)
+		}
+	}
+	slices.Sort(pkgs)
+
+	seen := map[testKey]bool{}
+	var inventory []testKey
+	for _, pkg := range pkgs {
+		buf := pkgOutput[pkg]
+		if buf == nil {
+			continue
+		}
+		for _, rawLine := range strings.Split(buf.String(), "\n") {
+			line := strings.TrimSuffix(rawLine, "\r")
+			if line == "" {
+				continue
+			}
+			if strings.HasPrefix(line, "ok  \t") || strings.HasPrefix(line, "?   \t") || line == "testing: warning: no tests to run" {
+				continue
+			}
+			if !testNamePattern.MatchString(line) {
+				return fmt.Errorf("unexpected list output for %s: %q", pkg, line)
+			}
+			if pkgTerminal[pkg] != "pass" {
+				return fmt.Errorf("package %s listed test %s without pass status (%q)", pkg, line, pkgTerminal[pkg])
+			}
+			key := testKey{pkg: pkg, test: line}
+			if seen[key] {
+				return fmt.Errorf("duplicate test in list stream: %s", formatTestRef(pkg, line))
+			}
+			seen[key] = true
+			inventory = append(inventory, key)
+		}
+	}
+	if len(inventory) == 0 {
+		return errors.New("no tests found in list stream")
+	}
+
+	slices.SortFunc(inventory, func(a, b testKey) int {
+		if c := cmp.Compare(a.pkg, b.pkg); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.test, b.test)
+	})
+
+	selected := make([]testKey, 0, len(inventory)/shardTotal+1)
+	for idx, key := range inventory {
+		if idx%shardTotal == shardIdx-1 {
+			selected = append(selected, key)
+		}
+	}
+	if len(selected) == 0 {
+		return fmt.Errorf("shard %s has no assigned tests (inventory size %d)", shardSpec, len(inventory))
+	}
+
+	for _, key := range selected {
+		if _, err := fmt.Printf("%s\t%s\n", key.pkg, key.test); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func verify(mode, focusPath, allowAbsentArg string, count int, selector, shardSpec, expectedListPath, eventsPath string) error {
 	policy, ok := modes[mode]
 	if !ok {
 		return fmt.Errorf("unknown test mode: %q", mode)
@@ -235,6 +404,32 @@ func verify(mode, focusPath, allowAbsentArg string, count int, selector, eventsP
 	}
 	if count > 1 && !policy.selected {
 		return fmt.Errorf("--count > 1 is only valid in selected mode, not %s", mode)
+	}
+
+	if expectedListPath != "" && mode != "short" {
+		return fmt.Errorf("--expected-list is only valid in short mode, not %s", mode)
+	}
+	if shardSpec != "" {
+		if mode != "short" {
+			return fmt.Errorf("--shard is only valid in short mode, not %s", mode)
+		}
+		if expectedListPath == "" {
+			return errors.New("--shard requires --expected-list")
+		}
+		if _, _, err := parseShardSpec(shardSpec); err != nil {
+			return err
+		}
+	}
+
+	var expected []testKey
+	var expectedSet map[testKey]bool
+	var expectedPkgs map[string]bool
+	if expectedListPath != "" {
+		var err error
+		expected, expectedSet, expectedPkgs, err = readExpectedList(expectedListPath)
+		if err != nil {
+			return err
+		}
 	}
 
 	var local *localTracker
@@ -300,7 +495,7 @@ func verify(mode, focusPath, allowAbsentArg string, count int, selector, eventsP
 		}
 
 		key := testKey{pkg: ev.Package, test: ev.Test}
-		if policy.selected && pkgTerminal[ev.Package] != "" {
+		if (policy.selected || expectedSet != nil) && pkgTerminal[ev.Package] != "" {
 			return fmt.Errorf("test event after package completion: %s", ev.Test)
 		}
 		switch ev.Action {
@@ -353,6 +548,9 @@ func verify(mode, focusPath, allowAbsentArg string, count int, selector, eventsP
 	}
 	if policy.selected {
 		return finishSelected(started, terminalCount, pkgTerminal, count, selector, required)
+	}
+	if expectedSet != nil {
+		return finishSharded(policy, expected, expectedSet, expectedPkgs, started, terminal, pkgTerminal, results)
 	}
 	return finishHosted(policy, required, terminal, results)
 }
@@ -502,6 +700,86 @@ func finishHosted(policy modePolicy, required []string, terminal map[testKey]str
 		}
 	}
 
+	return emitHostedResults(results)
+}
+
+func finishSharded(policy modePolicy, expected []testKey, expectedSet map[testKey]bool, expectedPkgs map[string]bool, started map[testKey]int, terminal map[testKey]string, pkgTerminal map[string]string, results []testEvent) error {
+	var unfinished []string
+	for key, runs := range started {
+		if runs > 0 && terminal[key] == "" {
+			unfinished = append(unfinished, formatTestRef(key.pkg, key.test))
+		}
+	}
+	if len(unfinished) > 0 {
+		slices.Sort(unfinished)
+		return fmt.Errorf("unfinished tests in stream: %s", strings.Join(unfinished, ", "))
+	}
+
+	var unexpectedPkgs []string
+	for pkg := range pkgTerminal {
+		if !expectedPkgs[pkg] {
+			unexpectedPkgs = append(unexpectedPkgs, pkg)
+		}
+	}
+	if len(unexpectedPkgs) > 0 {
+		slices.Sort(unexpectedPkgs)
+		return fmt.Errorf("unexpected packages in shard: %s", strings.Join(unexpectedPkgs, ", "))
+	}
+
+	pkgs := make([]string, 0, len(expectedPkgs))
+	for pkg := range expectedPkgs {
+		pkgs = append(pkgs, pkg)
+	}
+	slices.Sort(pkgs)
+	for _, pkg := range pkgs {
+		if pkgTerminal[pkg] != "pass" {
+			return fmt.Errorf("package %s did not finish cleanly (status: %q)", pkg, pkgTerminal[pkg])
+		}
+	}
+
+	var unexpected []string
+	for key := range terminal {
+		parent, _, _ := strings.Cut(key.test, "/")
+		if !expectedSet[testKey{pkg: key.pkg, test: parent}] {
+			unexpected = append(unexpected, formatTestRef(key.pkg, key.test))
+		}
+	}
+	if len(unexpected) > 0 {
+		slices.Sort(unexpected)
+		return fmt.Errorf("unexpected test in shard: %s", strings.Join(unexpected, ", "))
+	}
+
+	var missing []string
+	for _, key := range expected {
+		status := terminal[key]
+		if status == "" {
+			missing = append(missing, formatTestRef(key.pkg, key.test))
+			continue
+		}
+		if key.pkg == e2ePackage && key.test == setupTimeoutTest {
+			if status != policy.requireSetup {
+				return errors.New("expected setup skip")
+			}
+			continue
+		}
+		if key.pkg == e2ePackage && key.test == homeOwnerTest {
+			if status != "pass" && status != "skip" {
+				return fmt.Errorf("unexpected status %q for %s", status, formatTestRef(key.pkg, key.test))
+			}
+			continue
+		}
+		if status != "pass" {
+			return fmt.Errorf("expected pass for %s, got %q", formatTestRef(key.pkg, key.test), status)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("missing expected tests: %s", strings.Join(missing, ", "))
+	}
+
+	return emitHostedResults(results)
+}
+
+func emitHostedResults(results []testEvent) error {
 	testCount := 0
 	for _, ev := range results {
 		if ev.Test != "" {
@@ -519,6 +797,37 @@ func finishHosted(policy modePolicy, required []string, terminal map[testKey]str
 	}
 	_, err := fmt.Printf("CI_COUNT %d\n", testCount)
 	return err
+}
+
+func readExpectedList(path string) ([]testKey, map[testKey]bool, map[string]bool, error) {
+	data, err := os.ReadFile(path) //nolint:gosec // G304: path is the shard expected-list file passed by tools/ci drivers.
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	seen := map[testKey]bool{}
+	pkgs := map[string]bool{}
+	var expected []testKey
+	for lineNo, rawLine := range strings.Split(string(data), "\n") {
+		line := strings.TrimSuffix(rawLine, "\r")
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		pkg, test, ok := strings.Cut(line, "\t")
+		if !ok || pkg == "" || strings.ContainsAny(pkg, " \t\r") || !testNamePattern.MatchString(test) {
+			return nil, nil, nil, fmt.Errorf("invalid expected test entry on line %d of %s: %q", lineNo+1, path, line)
+		}
+		key := testKey{pkg: pkg, test: test}
+		if seen[key] {
+			return nil, nil, nil, fmt.Errorf("duplicate expected test in %s: %s", path, formatTestRef(pkg, test))
+		}
+		seen[key] = true
+		pkgs[pkg] = true
+		expected = append(expected, key)
+	}
+	if len(expected) == 0 {
+		return nil, nil, nil, errors.New("empty expected test list")
+	}
+	return expected, seen, pkgs, nil
 }
 
 func formatElapsed(elapsed *float64) string {

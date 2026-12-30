@@ -1,11 +1,15 @@
 """Read one alternating PR or main experiment from GitHub Actions, in run order."""
 
 import json
+import re
 import subprocess
 import sys
 from collections import defaultdict
 from datetime import datetime
 from statistics import median
+
+UBUNTU_TEST = "Test on ubuntu-24.04"
+SHARD_RE = re.compile(r"^Test on ubuntu-24\.04 \(([1-9][0-9]*)/([1-9][0-9]*)\)$")
 
 
 def require(condition, message):
@@ -18,15 +22,28 @@ def view(run, *args):
     return subprocess.check_output(["gh", "run", "view", run, *args], text=True)
 
 
+def parse_time(value):
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
 def seconds(start, end):
-    def parse(value):
-        return datetime.fromisoformat(value.replace("Z", "+00:00"))
-    return (parse(end) - parse(start)).total_seconds()
+    return (parse_time(end) - parse_time(start)).total_seconds()
 
 
-def expected_jobs(profile):
+def shard_jobs(total):
+    require(isinstance(total, int) and total >= 2, f"invalid shard count {total}")
+    return {f"{UBUNTU_TEST} ({i}/{total})" for i in range(1, total + 1)}
+
+
+def expected_jobs(profile, shards=None):
     checks = {"Lint", "Dependency audit"}
-    tests = {"Test on ubuntu-24.04", "Race detector on ubuntu-24.04"}
+    tests = {"Race detector on ubuntu-24.04"}
+    if profile.startswith("after-"):
+        require(shards is not None and shards >= 2, f"sharded {profile} requires shard count >= 2")
+        tests.update(shard_jobs(shards))
+    else:
+        require(shards is None, f"unsharded {profile} cannot specify shards")
+        tests.add(UBUNTU_TEST)
     if profile.startswith("before-"):
         checks.add("Cross-build")
         tests.add("Test on macos-15")
@@ -35,15 +52,38 @@ def expected_jobs(profile):
     return checks | tests, tests
 
 
+def detect_ubuntu_shards(run, job_names):
+    parsed = []
+    for name in job_names:
+        match = SHARD_RE.match(name)
+        if match:
+            parsed.append((int(match.group(1)), int(match.group(2))))
+    require(len(parsed) >= 2 and UBUNTU_TEST not in job_names, f"{run}: expected sharded {UBUNTU_TEST} jobs")
+    totals = {total for _, total in parsed}
+    require(len(totals) == 1, f"{run}: inconsistent shard totals {sorted(totals)}")
+    total = next(iter(totals))
+    require(total >= 2 and {idx for idx, _ in parsed} == set(range(1, total + 1)) and len(parsed) == total,
+            f"{run}: incomplete shard set for {UBUNTU_TEST}")
+    return total, sorted(shard_jobs(total))
+
+
 CACHE = "Cache the pinned harnesses"
 INSTALL = "Install the pinned harnesses"
 VERIFY = "Verify the cached pinned harnesses"
 
 
 def measure(run, info, profile):
-    jobs = {j["name"]: j for j in info["jobs"] if j["conclusion"] == "success"}
-    expected_jobs_set, test_jobs = expected_jobs(profile)
+    success_jobs = [j for j in info["jobs"] if j["conclusion"] == "success"]
+    jobs = {j["name"]: j for j in success_jobs}
+    require(len(jobs) == len(success_jobs), f"{run}: duplicate job name")
+    if profile.startswith("after-"):
+        total_shards, ubuntu_shards = detect_ubuntu_shards(run, jobs.keys())
+        expected_jobs_set, test_jobs = expected_jobs(profile, shards=total_shards)
+    else:
+        ubuntu_shards = []
+        expected_jobs_set, test_jobs = expected_jobs(profile)
     require(jobs.keys() == expected_jobs_set, f"{run}: unexpected job set {list(jobs)}")
+    ubuntu_shard_set = set(ubuntu_shards)
     values = {"Workflow": seconds(info["createdAt"], info["updatedAt"])}
     harnesses = {}
     for name, job in jobs.items():
@@ -61,6 +101,11 @@ def measure(run, info, profile):
             cache, install, verify = (values[key] for key in setup)
             require(cache is not None and (install is None) != (verify is None), f"{run}: ambiguous harness setup for {name}")
             harnesses[name] = "hit" if install is None else "miss"
+    if ubuntu_shards:
+        start = min(parse_time(jobs[name]["startedAt"]) for name in ubuntu_shards)
+        end = max(parse_time(jobs[name]["completedAt"]) for name in ubuntu_shards)
+        require(end >= start, f"{run}: invalid shard timestamps")
+        values[UBUNTU_TEST] = (end - start).total_seconds()
     caches = {name: "unknown" for name in jobs}
     observed = defaultdict(int)
     expected = {}
@@ -77,18 +122,26 @@ def measure(run, info, profile):
         if not step.startswith("Test the "):
             continue
         if " CI_COUNT " in text:
+            require(job in test_jobs and job not in expected, f"{run}: ambiguous CI_COUNT for {job}")
             expected[job] = int(text.split(" CI_COUNT ", 1)[1])
         if " CI_TEST " in text:
+            require(job in test_jobs, f"{run}: unexpected CI_TEST job {job}")
             package, test, action, elapsed = json.loads(text.split(" CI_TEST ", 1)[1])
-            key = f"{job} / {package.removeprefix('github.com/ivanhxlabs/evalspan/')} / {test}"
-            require(key not in values and action in ("pass", "skip"), f"{run}: ambiguous {key}")
+            metric_job = UBUNTU_TEST if job in ubuntu_shard_set else job
+            key = f"{metric_job} / {package.removeprefix('github.com/ivanhxlabs/evalspan/')} / {test}"
+            require(key not in values and action in ("pass", "skip"), f"{run}: duplicate or invalid {key}")
             values[key] = elapsed if action == "pass" else None
             observed[job] += 1
-    require(observed == expected and observed.keys() == test_jobs,
+    require(observed == expected and observed.keys() == test_jobs and all(count > 0 for count in observed.values()),
             f"{run}: incomplete test logs")
     notes = [f"{j}: Go {c}" + (f", harnesses {harnesses[j]}" if j in harnesses else "")
              for j, c in sorted(caches.items())]
     return values, "; ".join(notes)
+
+
+def ubuntu_test_keys(sample):
+    prefix = f"{UBUNTU_TEST} / "
+    return {key for key in sample if key.startswith(prefix) and key.count(" / ") == 2}
 
 
 def cell(values):
@@ -137,6 +190,10 @@ def report(ids):
     before_seconds, after_seconds = before["Workflow"], after["Workflow"]
     require(min(len(before_seconds), len(after_seconds)) >= 5, "need five green runs per side")
     require(min(before_seconds + after_seconds) > 0, "invalid workflow duration")
+    before_tests = ubuntu_test_keys(before)
+    after_tests = ubuntu_test_keys(after)
+    require(before_tests and before_tests == after_tests,
+            f"sharded ubuntu tests differ from unsharded baseline (missing: {sorted(before_tests - after_tests)}, extra: {sorted(after_tests - before_tests)})")
     target_seconds = median(before_seconds) / 100
     ratio = median(before_seconds) / median(after_seconds)
     gap = max(0, median(after_seconds) - target_seconds)

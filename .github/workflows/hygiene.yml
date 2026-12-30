@@ -25,12 +25,25 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        id: setup-go
         with:
           go-version-file: go.mod
+          cache: false
+      - name: Cache gitleaks
+        id: gitleaks-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/tools/gitleaks
+          key: gitleaks-${{ runner.os }}-${{ runner.arch }}-go-${{ steps.setup-go.outputs.go-version }}-v8.30.1
+      - name: Install gitleaks
+        if: steps.gitleaks-cache.outputs.cache-hit != 'true'
+        env:
+          GOBIN: ${{ runner.temp }}/tools/gitleaks
+        run: go install github.com/zricethezav/gitleaks/v8@v8.30.1
       - name: Scan Git history for secrets
-        run: go run github.com/zricethezav/gitleaks/v8@v8.30.1 git --no-banner --redact --config .gitleaks.toml --log-opts=HEAD .
+        run: '"$RUNNER_TEMP/tools/gitleaks/gitleaks" git --no-banner --redact --config .gitleaks.toml --log-opts=HEAD .'
       - name: Scan working tree for secrets
-        run: go run github.com/zricethezav/gitleaks/v8@v8.30.1 dir --no-banner --redact --config .gitleaks.toml .
+        run: '"$RUNNER_TEMP/tools/gitleaks/gitleaks" dir --no-banner --redact --config .gitleaks.toml .'
 
   shellcheck:
     name: shellcheck
