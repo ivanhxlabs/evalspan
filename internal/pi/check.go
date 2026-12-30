@@ -22,7 +22,7 @@ func failed(format string, args ...any) error {
 
 func shellProbe(home *os.Root, fakes []trial.StagedFake, marker string) (string, error) {
 	var script strings.Builder
-	fmt.Fprintf(&script, "builtin printf '%%s\\n' %s\n", marker)
+	fmt.Fprintf(&script, "builtin printf '\\n%%s\\n' %s\n", marker)
 	for i, fk := range fakes {
 		target, err := fk.PrepareReadOnly(home)
 		if err != nil {

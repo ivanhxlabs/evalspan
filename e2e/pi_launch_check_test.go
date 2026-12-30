@@ -95,7 +95,7 @@ func TestPiLaunchCheckRequiresShellMarker(t *testing.T) {
 	w := newPiWorld(t, "--reply", "Port Amsel")
 	w.writeSuite("geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "setup":"setup.sh",`, 1))
 	for _, broken := range []bool{true, false} {
-		prefix := "echo banner;"
+		prefix := "printf banner;"
 		if broken {
 			prefix += " exit 0;"
 		}
