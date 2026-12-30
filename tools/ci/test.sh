@@ -7,6 +7,18 @@ repo_root=$(cd "$script_dir/../.." && pwd -P)
 . "$script_dir/test-lib.sh"
 
 shard=${SHARD:-}
+set_shard() {
+	if [ -z "$1" ]; then
+		echo 'empty value for --shard' >&2
+		exit 1
+	fi
+	if [ -n "$shard" ] && [ "$shard" != "$1" ]; then
+		echo 'conflicting SHARD and --shard values' >&2
+		exit 1
+	fi
+	shard=$1
+}
+
 mode=""
 focus=""
 while [ "$#" -gt 0 ]; do
@@ -16,20 +28,11 @@ while [ "$#" -gt 0 ]; do
 			echo 'missing value for --shard' >&2
 			exit 1
 		fi
-		if [ -n "$shard" ] && [ "$shard" != "$2" ]; then
-			echo 'conflicting SHARD and --shard values' >&2
-			exit 1
-		fi
-		shard=$2
+		set_shard "$2"
 		shift 2
 		;;
 	--shard=*)
-		shard_arg=${1#--shard=}
-		if [ -n "$shard" ] && [ "$shard" != "$shard_arg" ]; then
-			echo 'conflicting SHARD and --shard values' >&2
-			exit 1
-		fi
-		shard=$shard_arg
+		set_shard "${1#--shard=}"
 		shift
 		;;
 	-*)

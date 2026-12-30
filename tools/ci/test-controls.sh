@@ -805,6 +805,18 @@ if run_fake_hosted SHARD=1/3 FAKE_NO_RACE=1 "$fake_repo/tools/ci/test.sh" --shar
 fi
 grep -Fq 'conflicting SHARD and --shard' "$tmp/hosted.err"
 
+setup_fake_hosted shard-empty-flag-rejected
+if run_fake_hosted FAKE_NO_RACE=1 "$fake_repo/tools/ci/test.sh" --shard "" short; then
+	echo 'expected test.sh to reject empty --shard flag' >&2
+	exit 1
+fi
+grep -Fq 'empty value for --shard' "$tmp/hosted.err"
+if run_fake_hosted FAKE_NO_RACE=1 "$fake_repo/tools/ci/test.sh" --shard= short; then
+	echo 'expected test.sh to reject empty --shard= flag' >&2
+	exit 1
+fi
+grep -Fq 'empty value for --shard' "$tmp/hosted.err"
+
 (
 	cd "$repo_root"
 	EVALSPAN_BIN=/bin/sh EVALSPAN_SCRIPTED_ADAPTER=/bin/sh EVALSPAN_FAKE_MODEL=/bin/sh \
