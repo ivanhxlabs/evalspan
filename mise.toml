@@ -5,6 +5,9 @@ node = "24.24.0"
 shellcheck = "0.11.0"
 "npm:markdownlint-cli2" = "0.24.2"
 
+[settings]
+task.run_auto_install = false
+
 [tasks.setup]
 description = "Enable EvalSpan's Git hooks in this clone"
 run = '''

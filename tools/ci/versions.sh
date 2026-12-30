@@ -40,8 +40,9 @@ read_mise_tool() {
 				print "duplicate mise.toml [tools] entry for " want > "/dev/stderr"
 				err = 1
 			}
-			if (val ~ /^"[^"]*"$/) {
-				found = substr(val, 2, length(val) - 2)
+			if (val ~ /^"[^"]*"[[:space:]]*(#.*)?$/) {
+				split(val, parts, /"/)
+				found = parts[2]
 			} else {
 				print "invalid mise.toml [tools] value for " want ": " val > "/dev/stderr"
 				err = 1
@@ -87,20 +88,12 @@ read_ci_node_major() {
 		if (in_step && indent <= step_item_indent) {
 			close_step()
 		}
-		if ($0 ~ /^[[:space:]]*-[[:space:]]*uses:[[:space:]]*actions\/setup-node@/) {
+		if ($0 ~ /^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*["\047]?actions\/setup-node@/) {
 			close_step()
 			in_step = 1
 			steps++
-			step_item_indent = indent
 			step_key_indent = index($0, "uses:") - 1
-			next
-		}
-		if ($0 ~ /^[[:space:]]*uses:[[:space:]]*actions\/setup-node@/) {
-			close_step()
-			in_step = 1
-			steps++
-			step_key_indent = indent
-			step_item_indent = indent - 1
+			step_item_indent = step_key_indent == indent ? indent - 1 : indent
 			next
 		}
 		if (!in_step) next
@@ -116,8 +109,11 @@ read_ci_node_major() {
 			val = $0
 			sub(/^[[:space:]]*node-version:[[:space:]]*/, "", val)
 			sub(/[[:space:]]+$/, "", val)
-			if (val ~ /^"[^"]*"$/ || val ~ /^'\''[^'\'']*'\''$/) {
-				val = substr(val, 2, length(val) - 2)
+			if (val ~ /^("[^"]*"|\047[^\047]*\047)([[:space:]]+#.*)?$/) {
+				split(val, parts, substr(val, 1, 1))
+				val = parts[2]
+			} else if (val ~ /^[0-9]+[[:space:]]+#/) {
+				sub(/[[:space:]]+#.*$/, "", val)
 			}
 			if (step_has_version) {
 				print ".github/workflows/go.yml setup-node step has duplicate node-version" > "/dev/stderr"
