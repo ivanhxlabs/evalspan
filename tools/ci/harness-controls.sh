@@ -129,6 +129,10 @@ rm -f "$vdir/tools/ci/pi/package-lock.json"
 expect_fail "missing lockfile fails" "package-lock.json" run_versions "$vdir"
 
 setup_versions_fixture "$vdir"
+sed -i.bak 's/^node = ".*"/node = "24.0.0"/' "$vdir/mise.toml"
+expect_pass "different node 24.x patch passes major parity" run_versions "$vdir"
+
+setup_versions_fixture "$vdir"
 sed -i.bak 's/^node = ".*"/node = "22.14.0"/' "$vdir/mise.toml"
 expect_fail "node major mismatch fails" "node" run_versions "$vdir"
 
@@ -146,6 +150,45 @@ setup_versions_fixture "$vdir"
 awk '{ print } /^node = / { print "node = \"24.24.0\"" }' "$vdir/mise.toml" >"$vdir/mise.toml.tmp"
 mv "$vdir/mise.toml.tmp" "$vdir/mise.toml"
 expect_fail "duplicate node pin fails" "duplicate" run_versions "$vdir"
+
+setup_versions_fixture "$vdir"
+awk '{ print } /^"npm:markdownlint-cli2" = / { print ""; print "[other] # trailing comment"; print "node = \"22.0.0\"" }' "$vdir/mise.toml" >"$vdir/mise.toml.tmp"
+mv "$vdir/mise.toml.tmp" "$vdir/mise.toml"
+expect_pass "section header with trailing comment ends [tools]" run_versions "$vdir"
+
+setup_versions_fixture "$vdir"
+awk '{
+	if ($0 ~ /uses: actions\/setup-node@/ && !done) {
+		print "      - name: Set up Node"
+		sub(/- uses:/, "  uses:")
+		done = 1
+	}
+	print
+}' "$vdir/.github/workflows/go.yml" >"$vdir/.github/workflows/go.yml.tmp"
+mv "$vdir/.github/workflows/go.yml.tmp" "$vdir/.github/workflows/go.yml"
+expect_pass "named setup-node step with node-version passes" run_versions "$vdir"
+
+setup_versions_fixture "$vdir"
+awk '{
+	if ($0 ~ /uses: actions\/setup-node@/ && !done) {
+		print "      - name: Set up Node"
+		sub(/- uses:/, "  uses:")
+		done = 1
+		skip_nv = 1
+		print
+		next
+	}
+	if (skip_nv && $0 ~ /node-version:/) {
+		skip_nv = 0
+		print "      - name: Unrelated step"
+		print "        with:"
+		print "          node-version: \"24\""
+		next
+	}
+	print
+}' "$vdir/.github/workflows/go.yml" >"$vdir/.github/workflows/go.yml.tmp"
+mv "$vdir/.github/workflows/go.yml.tmp" "$vdir/.github/workflows/go.yml"
+expect_fail "unrelated node-version cannot mask setup-node missing node-version" "node-version" run_versions "$vdir"
 
 setup_versions_fixture "$vdir"
 awk '{ if ($0 ~ /node-version: "24"/) { c++; if (c == 2) sub(/"24"/, "\"22\"") } print }' "$vdir/.github/workflows/go.yml" >"$vdir/.github/workflows/go.yml.tmp"
