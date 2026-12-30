@@ -434,9 +434,9 @@ func (r Regex) decideCreatedPaths(ev Evidence) Decision {
 	}
 	text := strings.Join(ev.Workspace.Created, "\n")
 	d := r.decideText(text, ev)
-	d.Seen = "files created during the trial: " + excerpt(text)
-	if text == "" {
-		d.Seen += "none"
+	d.Seen = fmt.Sprintf("files created during the trial (%d)", len(ev.Workspace.Created))
+	if text != "" {
+		d.Seen += ": " + excerpt(text)
 	}
 	return d
 }

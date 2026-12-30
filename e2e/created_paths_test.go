@@ -13,9 +13,12 @@ func TestRegexCreatedPaths(t *testing.T) {
 		{"name":"only paths","type":"regex","target":"files","pattern":"Port Amsel|prepared|notes|alias","match":"not_contains"}`
 	for _, tc := range []struct {
 		name, inputs, outcome string
+		extra                 bool
+		matches, exit         int
 	}{
-		{"created", `"files":["fixtures/notes.txt"],`, "passed"},
-		{"edited", `"files":["fixtures/notes.txt","a.txt"],`, "failed"},
+		{"created", `"files":["fixtures/notes.txt"],`, "passed", false, 2, 0},
+		{"edited", `"files":["fixtures/notes.txt","a.txt"],`, "failed", false, 1, 1},
+		{"excess", `"files":["fixtures/notes.txt"],`, "failed", true, 3, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -24,19 +27,62 @@ func TestRegexCreatedPaths(t *testing.T) {
 			s.writeFile("evals/setup.sh", "touch prepared.txt\n", 0o600)
 			s.writeSuite("evals/geo.json", suiteWith(tc.inputs+`"setup":"setup.sh",`, checks))
 			s.writePlan("plan.json", planFor("evals/geo.json", "replay"))
-			replay.recordWorkspace(answerEvents("Port Amsel"), map[string]string{
+			writes := map[string]string{
 				"out/z.txt": "Port Amsel", "a.txt": "new", "fixtures/notes.txt": "changed", "link:alias": "a.txt",
-			})
-			r, _ := runConfirmed(t, s, plan)
+			}
+			if tc.extra {
+				writes["extra.txt"] = "new"
+			}
+			replay.recordWorkspace(answerEvents("Port Amsel"), writes)
+			r, res := runConfirmed(t, s, plan)
+			if res.exit != tc.exit {
+				t.Fatalf("run: exit %d, want %d\n%s%s", res.exit, tc.exit, res.stdout, res.stderr)
+			}
 			for _, result := range []runResult{r, s.showResult(r.Batch)} {
 				f := result.onlyTrial(t).Findings
 				if len(f) != 3 || f[0].Reads != "files" || f[0].Outcome != tc.outcome || f[1].Outcome != tc.outcome || f[2].Outcome != "passed" {
-					t.Errorf("unexpected findings: %+v", f)
+					t.Fatalf("unexpected findings: %+v", f)
+				}
+				if f[1].Matches == nil || *f[1].Matches != tc.matches {
+					t.Errorf("count: %+v, want %d matches", f[1], tc.matches)
 				}
 			}
 		})
 	}
 	previewError(t, planFor("evals/geo.json", "replay"), suiteWith("", strings.Replace(check, `"target"`, `"actor":"caller","target"`, 1)), "case_invalid", "actor")
+}
+
+func TestRegexCreatedPathsEmptyList(t *testing.T) {
+	t.Parallel()
+	const check = `{"name":"empty","type":"regex","target":"files","pattern":"^$"}`
+	for _, tc := range []struct {
+		name    string
+		writes  map[string]string
+		outcome string
+		seen    string
+		exit    int
+	}{
+		{"empty", nil, "passed", "files created during the trial (0)", 0},
+		{"named none", map[string]string{"none": ""}, "failed", "files created during the trial (1): none", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s, replay, plan := workspaceSetup(t)
+			replay.recordWorkspace(answerEvents("Port Amsel"), tc.writes)
+			s.writeSuite("evals/geo.json", suiteWith("", check))
+			s.writePlan("plan.json", planFor("evals/geo.json", "replay"))
+			r, res := runConfirmed(t, s, plan)
+			if res.exit != tc.exit {
+				t.Fatalf("run: exit %d, want %d\n%s%s", res.exit, tc.exit, res.stdout, res.stderr)
+			}
+			for _, result := range []runResult{r, s.showResult(r.Batch)} {
+				f := result.onlyTrial(t).Findings[0]
+				if f.Outcome != tc.outcome || f.Seen != tc.seen {
+					t.Errorf("got %s, %q; want %s, %q", f.Outcome, f.Seen, tc.outcome, tc.seen)
+				}
+			}
+		})
+	}
 }
 
 func TestRegexCreatedPathsAbsenceNeedsAList(t *testing.T) {
@@ -47,13 +93,14 @@ func TestRegexCreatedPathsAbsenceNeedsAList(t *testing.T) {
 		writes  map[string]string
 		outcome string
 		created string
+		exit    int
 	}{
-		{"empty", nil, "passed", `[]`},
-		{"present", map[string]string{"draft": ""}, "failed", `["draft"]`},
-		{"unavailable", map[string]string{"unreadable:locked": ""}, "grader error", `null`},
-		{"line break in name", map[string]string{"note\ndraft": ""}, "grader error", `["note\ndraft"]`},
-		{"carriage return in name", map[string]string{"note\rdraft": ""}, "grader error", `["note\rdraft"]`},
-		{"line break in folder", map[string]string{"dir\nname/file.txt": ""}, "grader error", `["dir\nname/file.txt"]`},
+		{"empty", nil, "passed", `[]`, 0},
+		{"present", map[string]string{"draft": ""}, "failed", `["draft"]`, 1},
+		{"unavailable", map[string]string{"unreadable:locked": ""}, "grader error", `null`, 3},
+		{"line break in name", map[string]string{"note\ndraft": ""}, "grader error", `["note\ndraft"]`, 3},
+		{"carriage return in name", map[string]string{"note\rdraft": ""}, "grader error", `["note\rdraft"]`, 3},
+		{"line break in folder", map[string]string{"dir\nname/file.txt": ""}, "grader error", `["dir\nname/file.txt"]`, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -62,8 +109,8 @@ func TestRegexCreatedPathsAbsenceNeedsAList(t *testing.T) {
 			s.writeSuite("evals/geo.json", suiteWith("", checks))
 			s.writePlan("plan.json", planFor("evals/geo.json", "replay"))
 			r, res := runConfirmed(t, s, plan)
-			if res.exit == 2 || res.exit >= 5 {
-				t.Fatalf("run: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
+			if res.exit != tc.exit {
+				t.Fatalf("run: exit %d, want %d\n%s%s", res.exit, tc.exit, res.stdout, res.stderr)
 			}
 			for _, result := range []runResult{r, s.showResult(r.Batch)} {
 				tr := result.onlyTrial(t)

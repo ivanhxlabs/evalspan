@@ -13,9 +13,10 @@ func TestRegexCreatedPathsRejectsNonUTF8Filenames(t *testing.T) {
 		mode    string
 		outcome string
 		created string
+		exit    int
 	}{
-		{"non-utf8", "bad", "grader error", `null`},
-		{"utf8", "good", "passed", `["ok.txt"]`},
+		{"non-utf8", "bad", "grader error", `null`, 3},
+		{"utf8", "good", "passed", `["ok.txt"]`, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -41,8 +42,8 @@ printf '%s\n' "$req" | exec "$1" --fixture "$2" run
 			s.writeSuite("evals/geo.json", suiteWith("", checks))
 			plan := s.writePlan("plan.json", planFor("evals/geo.json", "replay"))
 			r, res := runConfirmed(t, s, plan)
-			if res.exit == 2 || res.exit >= 5 {
-				t.Fatalf("run: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
+			if res.exit != tc.exit {
+				t.Fatalf("run: exit %d, want %d\n%s%s", res.exit, tc.exit, res.stdout, res.stderr)
 			}
 			for _, result := range []runResult{r, s.showResult(r.Batch)} {
 				tr := result.onlyTrial(t)
