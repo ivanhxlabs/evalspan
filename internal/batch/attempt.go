@@ -333,7 +333,8 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	t.Answer = summary.Answer
 	if summary.Settings != nil {
 		t.Effort = summary.Settings.Effort
-		if l.Target.Adapter == claudecode.Name && summary.Settings.Details != nil {
+		switch {
+		case l.Target.Adapter == claudecode.Name && summary.Settings.Details != nil:
 			var details struct {
 				EffortSource *string   `json:"effortSource"`
 				DeniedReads  *[]string `json:"deniedReads"`
@@ -346,7 +347,17 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 				}
 				t.DeniedReads = details.DeniedReads
 			}
-		} else if len(summary.Settings.Details) > 0 {
+		case l.Target.Adapter == codexcli.Name && summary.Settings.Details != nil:
+			var details struct {
+				ModelSource *string   `json:"modelSource"`
+				DeniedReads *[]string `json:"deniedReads"`
+			}
+			if err := strictjson.Decode(summary.Settings.Details, &details); err != nil {
+				readErr = errors.Join(readErr, fmt.Errorf("invalid Codex CLI settings details: %w", err))
+			} else {
+				t.DeniedReads = details.DeniedReads
+			}
+		case len(summary.Settings.Details) > 0:
 			if _, err := parseSettingsDetails(summary.Settings.Details); err != nil {
 				readErr = errors.Join(readErr, fmt.Errorf("invalid settings details: %w", err))
 			}

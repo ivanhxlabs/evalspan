@@ -126,7 +126,7 @@ func (w *codexWorld) spyOnCodex() string {
   fi
   env | sort | sed 's/^/env: /'
 } >> '` + spyLog + `'
-if [ "$1" = exec ] && [ -f '` + spyLog + `.hold' ]; then
+if [ "$1" = exec ] && [ -z "${OPENAI_API_KEY:-}" ] && [ -f '` + spyLog + `.hold' ]; then
   touch '` + spyLog + `.ready' || exit 1
   while [ -e '` + spyLog + `.hold' ]; do sleep 0.02; done
   touch '` + spyLog + `.started' || exit 1
@@ -176,7 +176,7 @@ func readCodexSpy(t *testing.T, path string) (all, trials []codexLaunch) {
 			}
 		}
 		all = append(all, l)
-		if strings.HasPrefix(l.args, "exec ") {
+		if strings.HasPrefix(l.args, "exec ") && l.env["OPENAI_API_KEY"] == "" {
 			trials = append(trials, l)
 		}
 	}

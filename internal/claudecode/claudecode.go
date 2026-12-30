@@ -29,6 +29,7 @@ var Spec = harness.Spec{
 	Shell:      &harness.Shell{Grant: "Bash, Read, Grep, Glob, Edit and Write in Claude Code's sandbox", Warning: "Claude Code's sandbox covers shell commands only; its file tools are limited by permission rules instead. Both stop accidents, not attacks."},
 	SkillGrant: "Bash, Read, Grep, Glob, Edit, Write and Skill in Claude Code's sandbox",
 	Warning:    "Claude Code tells the model which paths it can't read; whether that changes its behavior wasn't measured.",
+	DeniedNote: "Claude Code's sandbox covers shell commands only; its file tools are held to the trial's own folders by permission rules.",
 }
 
 func signInLinks() []string {

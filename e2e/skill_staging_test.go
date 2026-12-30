@@ -2014,6 +2014,7 @@ case "$1" in
 --version) echo "codex-cli 0.177.4"; exit 0 ;;
 login) echo "Logged in using ChatGPT" >&2; exit 0 ;;
 esac
+`+offlineCodexCheckHandler+`
 echo launched >> '`+launches+`'
 echo '{"type":"thread.started","thread_id":"t1"}'
 echo '{"type":"item.completed","item":{"id":"i1","type":"agent_message","text":"The capital of Veloria is Port Amsel."}}'
@@ -2098,7 +2099,7 @@ echo '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}'
 		for adapterName, wantVer := range map[string]string{
 			"claude-code": "0.1.4",
 			"pi":          "0.1.1",
-			"codex-cli":   "0.1.1",
+			"codex-cli":   "0.1.2",
 		} {
 			res := s.run("adapter-exec", adapterName, "describe")
 			if res.exit != 0 {

@@ -129,10 +129,7 @@ func (s *Service) responses(host string, r *http.Request, body []byte) (int, str
 	var req struct {
 		Model *string           `json:"model"`
 		Input []json.RawMessage `json:"input"`
-		Tools []struct {
-			Type string `json:"type"`
-			Name string `json:"name"`
-		} `json:"tools"`
+		Tools []json.RawMessage `json:"tools"`
 	}
 	decodeErr := json.Unmarshal(body, &req)
 	entry := map[string]any{"kind": "model", "host": host, "authorized": authorized, "refreshed": refreshed}
@@ -151,45 +148,49 @@ func (s *Service) responses(host string, r *http.Request, body []byte) (int, str
 		return jsonReply(http.StatusUnauthorized, map[string]any{"error": map[string]any{"code": "invalid_token", "message": "invalid or expired token"}})
 	}
 	reply := s.cfg.Reply
-	var item map[string]any
-	if command := s.cfg.Command; command != "" && !hasToolOutput(req.Input) && offers(req.Tools, "exec_command") {
-		args, _ := json.Marshal(map[string]string{"cmd": command})
-		item = map[string]any{"type": "function_call", "id": "fc_fake", "call_id": "call_fake", "status": "completed", "name": "exec_command", "arguments": string(args)}
-	} else {
-		item = map[string]any{"type": "message", "id": "msg_fake", "role": "assistant", "status": "completed",
-			"content": []any{map[string]any{"type": "output_text", "text": reply.Text, "annotations": []any{}}}}
+	offered, err := extractOfferedTools(req.Tools, req.Input)
+	if err != nil {
+		return jsonReply(http.StatusBadRequest, map[string]any{"error": map[string]any{"message": "invalid tool declaration"}})
+	}
+	outputs, err := collectResponsesOutputs(req.Input)
+	if err != nil {
+		return jsonReply(http.StatusBadRequest, map[string]any{"error": map[string]any{"message": "invalid tool output"}})
+	}
+	codeMode := IsCodeMode(offered)
+	var items []map[string]any
+	if command := s.cfg.Command; command != "" && len(outputs) == 0 && (offersTool(offered, "exec_command") || codeMode) {
+		items = []map[string]any{responsesToolItem(ResponsesCall{ID: "call_fake", Tool: "exec_command", Args: map[string]string{"cmd": command}}, codeMode)}
+	} else if len(s.cfg.Turns) > 0 && len(offered) > 0 {
+		nextTurn, _ := nextUnansweredTurn(s.cfg.Turns, func(tc ToolRequest) string { return tc.ID }, outputs)
+		if len(nextTurn) > 0 {
+			if !s.record(map[string]any{"kind": "tools", "issued": nextTurn}) {
+				return jsonReply(http.StatusInternalServerError, unrecorded)
+			}
+			for _, tc := range nextTurn {
+				var args any = tc.Input
+				if tc.Name == "apply_patch" && len(tc.Input) == 1 {
+					if patch, ok := tc.Input["patch"].(string); ok {
+						args = patch
+					}
+				}
+				items = append(items, responsesToolItem(ResponsesCall{ID: tc.ID, Tool: tc.Name, Args: args}, codeMode))
+			}
+		}
+	}
+	if len(items) == 0 {
+		items = []map[string]any{{
+			"type": "message", "id": "msg_fake", "role": "assistant", "status": "completed",
+			"content": []any{map[string]any{"type": "output_text", "text": reply.Text, "annotations": []any{}}},
+		}}
 	}
 	usage := map[string]any{"input_tokens": reply.InputTokens, "output_tokens": reply.OutputTokens, "total_tokens": reply.InputTokens + reply.OutputTokens,
 		"input_tokens_details": map[string]any{"cached_tokens": 0}, "output_tokens_details": map[string]any{"reasoning_tokens": 0}}
-	events := []map[string]any{
-		{"type": "response.created", "response": map[string]any{"id": "resp_fake", "status": "in_progress"}},
-		{"type": "response.output_item.done", "output_index": 0, "item": item},
-		{"type": "response.completed", "response": map[string]any{"id": "resp_fake", "status": "completed", "output": []any{item}, "usage": usage}},
-	}
-	for i, e := range events {
-		e["sequence_number"] = i
-	}
-	return eventStream(events)
+	return eventStream(responsesEvents("resp_fake", items, usage))
 }
 
-func offers(tools []struct {
-	Type string `json:"type"`
-	Name string `json:"name"`
-}, name string) bool {
+func offersTool(tools []OfferedTool, name string) bool {
 	for _, t := range tools {
 		if t.Name == name {
-			return true
-		}
-	}
-	return false
-}
-
-func hasToolOutput(input []json.RawMessage) bool {
-	for _, raw := range input {
-		var item struct {
-			Type string `json:"type"`
-		}
-		if json.Unmarshal(raw, &item) == nil && strings.HasSuffix(item.Type, "_output") {
 			return true
 		}
 	}
