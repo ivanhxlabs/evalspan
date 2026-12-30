@@ -2,6 +2,8 @@
 
 A maintainer names Pi and a full `provider/model` in the plan. EvalSpan checks Pi's sign-in without a prompt, warns that Pi has no sandbox, then runs the case after confirmation. No Claude Code installation or account is needed.
 
+For the shell marker, missing protections, explicit Bash grant and declared fakes, use [Pi's launch check](pi-launch-check.md). `pi-check.log` records those offline checks separately from the trials in `pi-spy.log`. A replay replaces only the trial.
+
 ## Sub-features
 
 - `pi-only`: built-in listing and a complete run without Claude Code.
