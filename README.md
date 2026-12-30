@@ -24,7 +24,7 @@ The [product brief](docs/product-brief.md) describes the proposed workflow, trad
 
 **Pi has no sandbox.** It can't deny reads, prevent writes outside the workspace or restrict network access. An undeclared command could push with your own login. A script that reads a protected file without naming it can go unnoticed, and the trial still counts. Run only suites you trust.
 
-EvalSpan checks Pi's `bash` tool against a local fake model before sending the case prompt. It requires the shell marker and checks that every command in the case's `policy.fakes` resolves to its exact path in the trial home. This checks only declared fakes, not what a later command might do. Declaring a fake doesn't grant the model a shell. For Pi-only plans, a case can explicitly request one with `"allowed_tools": ["Bash"]`.
+EvalSpan checks Pi's `bash` tool against a local fake model before sending the case prompt. It requires the shell marker and checks that every command the plan's `policy.fakes` declares for this case resolves to its exact path in the trial home. This checks only declared fakes, not what a later command might do. Declaring a fake doesn't grant the model a shell. A case can explicitly request one on Pi with `"allowed_tools": ["Bash"]`.
 
 ## Bring a case
 
