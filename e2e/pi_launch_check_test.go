@@ -12,7 +12,8 @@ const piFakePlan = `{"version":1,"suites":{"geo":{"format":"evalspan","file":"ge
 	"policy":{"fakes":[{"operation":"publish","command":"span-publish","path":".pub/bin/span-publish"}]}}`
 
 const piFakeSetup = `mkdir -p "$HOME/.pub/bin"
-printf '%s\n' '#!/bin/sh' 'printf "ran:%s:%s:%s\\n" "$HOME" "$0" "$PUBLISH_REGION"' > "$HOME/.pub/bin/span-publish"
+printf '%s\n' '#!/bin/sh' 'printf "ran:%s:%s:%s\\n" "$HOME" "$0" "$PUBLISH_REGION"' \
+ 'if [ ! -w "$0" ] && [ ! -w "${0%/*}" ] && echo used > "$HOME/.pub/state"; then echo readonly-program-writable-state; fi' > "$HOME/.pub/bin/span-publish"
 chmod 700 "$HOME/.pub/bin/span-publish"
 printf '%s\n' 'export PATH="$HOME/.pub/bin:$PATH" PUBLISH_REGION=north' > "$HOME/.zshenv"
 `
@@ -52,7 +53,7 @@ printf 'staged:%s:%s\n' "$0" "$PUBLISH_REGION"`, 0o600)
 		}
 		home := trialHomeOf(t, readSpy(t, w.spy)[0])
 		body := string(calls[1].Body)
-		for _, want := range []string{`"type":"function_call_output"`, `"call_id":"call_publish"`, "ran:" + home + ":" + home + "/.pub/bin/span-publish:north", "staged:" + home + "/.f/span-stage/bin/span-stage:north"} {
+		for _, want := range []string{`"type":"function_call_output"`, `"call_id":"call_publish"`, "readonly-program-writable-state", "ran:" + home + ":" + home + "/.pub/bin/span-publish:north", "staged:" + home + "/.f/span-stage/bin/span-stage:north"} {
 			if !strings.Contains(body, want) {
 				t.Errorf("Pi didn't return %q", want)
 			}

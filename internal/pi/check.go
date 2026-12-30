@@ -24,7 +24,7 @@ func shellProbe(home *os.Root, fakes []trial.StagedFake, marker string) (string,
 	var script strings.Builder
 	fmt.Fprintf(&script, "builtin printf '%%s\\n' %s\n", marker)
 	for i, fk := range fakes {
-		target, err := fk.Inspect(home)
+		target, err := fk.PrepareReadOnly(home)
 		if err != nil {
 			return "", failed("declared fake for %q: %v", fk.Command, err)
 		}
