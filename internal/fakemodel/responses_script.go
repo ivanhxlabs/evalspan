@@ -71,7 +71,7 @@ func extractOfferedTools(tools []json.RawMessage, input []json.RawMessage) ([]Of
 	groups := [][]json.RawMessage{tools}
 	for _, raw := range input {
 		var item struct {
-			Type    string          `json:"type"`
+			Type    json.RawMessage `json:"type"`
 			Role    string          `json:"role"`
 			Content json.RawMessage `json:"content"`
 			Tools   json.RawMessage `json:"tools"`
@@ -79,13 +79,19 @@ func extractOfferedTools(tools []json.RawMessage, input []json.RawMessage) ([]Of
 		if err := json.Unmarshal(raw, &item); err != nil {
 			return nil, fmt.Errorf("invalid input item: %w", err)
 		}
-		if item.Type == "" {
-			if (item.Role == "user" || item.Role == "developer" || item.Role == "system") && len(item.Content) > 0 && string(item.Content) != "null" && item.Tools == nil {
+		if len(item.Type) == 0 {
+			content := strings.TrimSpace(string(item.Content))
+			if (item.Role == "user" || item.Role == "developer" || item.Role == "system") &&
+				len(content) > 0 && (content[0] == '"' || content[0] == '[') && item.Tools == nil {
 				continue
 			}
 			return nil, errors.New("missing input item type")
 		}
-		if item.Type == "additional_tools" {
+		var itemType string
+		if err := strictjson.Decode(item.Type, &itemType); err != nil || itemType == "" {
+			return nil, errors.New("missing input item type")
+		}
+		if itemType == "additional_tools" {
 			var group []json.RawMessage
 			if len(item.Tools) == 0 || string(item.Tools) == "null" || json.Unmarshal(item.Tools, &group) != nil {
 				return nil, errors.New("invalid additional_tools declaration")
@@ -250,20 +256,25 @@ func responsesToolItem(call ResponsesCall, codeMode bool) map[string]any {
 	}
 }
 
-func responsesEvents(id string, items []map[string]any, usage map[string]any) []map[string]any {
+func responsesEvents(id, model string, items []map[string]any, usage map[string]any) []map[string]any {
+	created := map[string]any{"id": id, "status": "in_progress"}
+	completed := map[string]any{"id": id, "status": "completed", "usage": usage}
+	if model != "" {
+		created["model"] = model
+		completed["model"] = model
+	}
 	events := []map[string]any{
-		{"type": "response.created", "response": map[string]any{"id": id, "status": "in_progress"}},
+		{"type": "response.created", "response": created},
 	}
 	output := make([]any, 0, len(items))
 	for i, item := range items {
 		events = append(events, map[string]any{"type": "response.output_item.done", "output_index": i, "item": item})
 		output = append(output, item)
 	}
+	completed["output"] = output
 	events = append(events, map[string]any{
-		"type": "response.completed",
-		"response": map[string]any{
-			"id": id, "status": "completed", "output": output, "usage": usage,
-		},
+		"type":     "response.completed",
+		"response": completed,
 	})
 	for i, e := range events {
 		e["sequence_number"] = i
@@ -362,7 +373,7 @@ func (s *ResponsesScript) serve(w http.ResponseWriter, r *http.Request) {
 		"input_tokens_details":  map[string]any{"cached_tokens": 0},
 		"output_tokens_details": map[string]any{"reasoning_tokens": 0},
 	}
-	_, contentType, out := eventStream(responsesEvents(fmt.Sprintf("resp_check_%d", turnIndex), items, usage))
+	_, contentType, out := eventStream(responsesEvents(fmt.Sprintf("resp_check_%d", turnIndex), *req.Model, items, usage))
 	w.Header().Set("Content-Type", contentType)
 	if _, err := w.Write(out); err != nil {
 		s.err = fmt.Errorf("couldn't issue probe calls: %w", err)

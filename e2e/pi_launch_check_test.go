@@ -117,6 +117,41 @@ printf '%s\n' '{"shellCommandPrefix":"` + prefix + `"}' > "$HOME/.pi/agent/setti
 	}
 }
 
+func TestPiLaunchCheckFailsOnNonZeroProbeExit(t *testing.T) {
+	t.Parallel()
+	w := newPiWorld(t, "--reply", "Port Amsel")
+	failFlag := filepath.Join(w.dir, "fail-probe")
+	probeRan := filepath.Join(w.dir, "probe-ran")
+	orig, err := os.ReadFile(filepath.Join(w.dir, "bin/pi"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	patched := strings.Replace(string(orig), piCheckDispatch, `if [ "${4:-}" = --provider ] && [ "${5:-}" = launch-check ]; then
+ status=0
+ installed-pi "$@" || status=$?
+ echo ran > '`+probeRan+`'
+ if [ -f '`+failFlag+`' ]; then exit 42; fi
+ exit "$status"
+fi
+`, 1)
+	if patched == string(orig) {
+		t.Fatal("failed to patch pi check dispatch")
+	}
+	w.writeFile("bin/pi", patched, 0o700)
+	w.writeFile("fail-probe", "1", 0o600)
+	w.checkSetup(w.plan, "true", "exit status 42")
+	if _, err := os.Stat(probeRan); err != nil {
+		t.Fatalf("expected launch-check probe to run before failing: %v", err)
+	}
+	if err := os.Remove(failFlag); err != nil {
+		t.Fatal(err)
+	}
+	_, calls := w.checkSetup(w.plan, "true", "")
+	if len(calls) != 1 {
+		t.Fatalf("control: expected 1 model call, got %d", len(calls))
+	}
+}
+
 func TestPiBashGrantDoesNotLaunchUnsupportedTarget(t *testing.T) {
 	t.Parallel()
 	w := newPiWorld(t, "--reply", "Port Amsel")
@@ -134,8 +169,25 @@ func TestPiBashGrantDoesNotLaunchUnsupportedTarget(t *testing.T) {
 	}
 	for _, ev := range r.Evaluations {
 		tr := ev.Trials[0]
-		if ev.Target == "local" && tr.Status != "completed" || ev.Target == "other" && (tr.Status != "setup error" || !strings.Contains(tr.Problem, "allowed_tools")) {
+		if ev.Target == "local" && tr.Status != "completed" || ev.Target == "other" && (tr.Status != "setup error" || !strings.Contains(tr.Problem, "allowed_tools") || strings.Contains(tr.Problem, "; ")) {
 			t.Errorf("unexpected trial for %s: %s %s", ev.Target, tr.Status, tr.Problem)
+		}
+	}
+	w.writeFile("setup.sh", piFakeSetup, 0o600)
+	w.writeSuite("geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "allowed_tools":["Bash"], "setup":"setup.sh",`, 1))
+	bothBlocked := w.writePlan("both-fakes.json", strings.Replace(piFakePlan, `"targets":{`, `"targets":{"other":{"adapter":"replay","model":"replay-model-1"},`, 1))
+	res2 := w.runAnswering("y\n", "--json", "1", "run", bothBlocked)
+	if res2.exit != 3 || replay.runs() != 0 || len(w.service.modelCalls()) != 2 {
+		t.Fatalf("expected only Pi to run with bash and fakes: exit %d: %.500s", res2.exit, res2.stdout)
+	}
+	r2 := decodeResult(t, res2.stdout)
+	for _, ev := range r2.Evaluations {
+		tr := ev.Trials[0]
+		if ev.Target == "local" && tr.Status != "completed" {
+			t.Errorf("expected Pi to complete: %+v", tr)
+		}
+		if ev.Target == "other" && (tr.Status != "setup error" || !strings.Contains(tr.Problem, "allowed_tools") || !strings.Contains(tr.Problem, "declared fakes")) {
+			t.Errorf("expected both blocker reasons for other: %s %q", tr.Status, tr.Problem)
 		}
 	}
 }

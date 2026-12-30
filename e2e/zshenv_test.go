@@ -168,6 +168,19 @@ func assertZshenvBackgroundKilled(t *testing.T, label string, took time.Duration
 	}
 }
 
+const offlinePiCheckHandler = `if [ "${4:-}" = --provider ] && [ "${5:-}" = launch-check ]; then
+ base_url=$(PATH=/usr/bin:/bin sed -n 's/.*"baseUrl":"\([^"]*\)".*/\1/p' "$HOME/.pi/agent/models.json")
+ [ -n "$base_url" ] || exit 1
+ tools='[{"type":"function","name":"bash"}]'
+ resp=$(PATH=/usr/bin:/bin curl -sS --noproxy '*' -H 'Content-Type: application/json' -d "{\"model\":\"shell\",\"input\":[],\"tools\":$tools}" "$base_url/responses") || exit 1
+ name=$(printf '%s\n' "$resp" | PATH=/usr/bin:/bin sed -n 's/.*\$HOME\/\(\.check-[A-Za-z0-9]*\).*/\1/p' | PATH=/usr/bin:/bin head -n 1)
+ [ -f "$HOME/$name" ] || exit 1
+ out=$(/bin/bash -c "builtin source \"\$HOME/$name\"" | PATH=/usr/bin:/bin awk '{printf "%s\\n", $0}')
+ PATH=/usr/bin:/bin curl -fsS --noproxy '*' -o /dev/null -H 'Content-Type: application/json' -d "{\"model\":\"shell\",\"input\":[{\"type\":\"function_call_output\",\"call_id\":\"call_shell\",\"output\":\"$out\"}],\"tools\":$tools}" "$base_url/responses" || exit 1
+ exit 0
+fi
+`
+
 func offlinePi(t *testing.T, auth, listModels, prompt string) (*sandbox, string, string) {
 	t.Helper()
 	requireZsh(t)
@@ -175,12 +188,11 @@ func offlinePi(t *testing.T, auth, listModels, prompt string) (*sandbox, string,
 	bin := filepath.Join(s.dir, "bin")
 	s.env["TMPDIR"] = neutralTemp(t)
 	s.env["PATH"] = bin + ":/usr/bin:/bin"
-	installPi(t, bin)
 	s.writeHome(".pi/agent/auth.json", `{"openai":{"type":"oauth","access":"a","refresh":"r","expires":4102444800000}}`)
 	s.writeFile("bin/pi", `#!/bin/sh
 set -eu
 log=${0%/*}
-`+piCheckDispatch+fdProbeLines+`case "$1" in
+`+offlinePiCheckHandler+fdProbeLines+`case "$1" in
 --version) echo 1.10.0 ;;
 auth) printf 'auth env=%s dir=%s fd3=%s fd1=%s fd2=%s\n' "${EVAL_FROM_ZSHENV:-}" "${PI_CODING_AGENT_DIR:-}" "$fd3" "$fd1" "$fd2" >> "$log/calls"
     `+auth+` ;;

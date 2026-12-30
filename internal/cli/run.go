@@ -765,12 +765,15 @@ func runCommand(c commandContext) int {
 	}
 	defer pr.close()
 	type pairing struct{ target, ref string }
-	blocked := make(map[pairing]string)
+	blocked := make(map[pairing][]string)
 	for _, b := range pr.preview.Blockers {
 		if (b.Field != "fakes" && b.Field != "allowed_tools") || b.Target == "" || pr.preview.Launches.Total == 0 {
 			return c.fail(blockedError(pr.preview.Blockers))
 		}
-		blocked[pairing{b.Target, b.Case}] = b.Reason
+		key := pairing{b.Target, b.Case}
+		if !slices.Contains(blocked[key], b.Reason) {
+			blocked[key] = append(blocked[key], b.Reason)
+		}
 	}
 	text := formatPreview(pr.preview)
 	question := fmt.Sprintf("Launch %d trials now?", pr.preview.Launches.Total)
@@ -819,7 +822,7 @@ func runCommand(c commandContext) int {
 					Compat:        pr.compatChecks[t.Name],
 					Case:          cs,
 					Fakes:         pr.plan.FakesFor(cs.Ref()),
-					BlockedReason: blocked[pairing{t.Name, cs.Ref()}],
+					BlockedReason: strings.Join(blocked[pairing{t.Name, cs.Ref()}], "; "),
 					Trial:         i + 1,
 				}
 				trial, err := owner.Run(ctx, launch)

@@ -706,6 +706,9 @@ func TestCodexLaunchCheckRejectsInvalidResponsesHistory(t *testing.T) {
 		{name: "valid shell and malformed file tool", injected: `{"model":"gpt-veloria-1","input":[],"tools":[{"type":"function","name":"exec_command"},{"type":"function","name":42}]}`, fails: true},
 		{name: "malformed additional tools", injected: `{"model":"gpt-veloria-1","input":[{"type":"additional_tools","tools":{}}],"tools":[]}`, fails: true},
 		{name: "malformed namespace", injected: `{"model":"gpt-veloria-1","input":[],"tools":[{"type":"namespace","name":"functions","tools":[{}]}]}`, fails: true},
+		{name: "empty input item type", injected: `{"model":"gpt-veloria-1","input":[{"type":"","role":"user","content":"hi"}],"tools":[{"type":"function","name":"exec_command"}]}`, fails: true},
+		{name: "null input item type", injected: `{"model":"gpt-veloria-1","input":[{"type":null,"role":"user","content":"hi"}],"tools":[{"type":"function","name":"exec_command"}]}`, fails: true},
+		{name: "object content without type", injected: `{"model":"gpt-veloria-1","input":[{"role":"user","content":{}}],"tools":[{"type":"function","name":"exec_command"}]}`, fails: true},
 		{name: "malformed json", injected: `{`, fails: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

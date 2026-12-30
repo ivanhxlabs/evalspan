@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -133,5 +134,66 @@ func TestTheFakeServiceAnswersOnlyForTheProvidersHosts(t *testing.T) {
 	}
 	if got := throughFakeService(t, f, "api.anthropic.com", "example.com"); got == http.StatusOK {
 		t.Error("a request for another host inside the provider's tunnel was answered")
+	}
+}
+
+func TestFakeServiceResponsesReportsReplyModelWithToolCalls(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	turns := filepath.Join(dir, "turns.json")
+	if err := os.WriteFile(turns, []byte(`[[{"id":"call_1","name":"bash","input":{"command":"echo hi"}}]]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	postResponses := func(f *fakeService, body string) (int, string) {
+		t.Helper()
+		pem, err := os.ReadFile(f.ca)
+		if err != nil {
+			t.Fatal(err)
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pem) {
+			t.Fatal("invalid fake CA")
+		}
+		proxy, err := url.Parse(f.proxy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		transport := &http.Transport{Proxy: http.ProxyURL(proxy), TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}
+		defer transport.CloseIdleConnections()
+		client := &http.Client{Transport: transport}
+		req, err := http.NewRequest(http.MethodPost, "https://api.openai.com/v1/responses", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+f.accessToken)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode, string(data)
+	}
+	validBody := `{"model":"gpt-6.2-sol","input":[{"role":"developer","content":"sys"}],"tools":[{"type":"function","name":"bash"}]}`
+	overridden := startFakeService(t, t.TempDir(), "--reply", "Port Amsel", "--reply-model", "gpt-wrong-9.9", "--tool-calls", turns)
+	if status, body := postResponses(overridden, validBody); status != http.StatusOK || !strings.Contains(body, `"model":"gpt-wrong-9.9"`) || strings.Contains(body, `"model":"gpt-6.2-sol"`) {
+		t.Fatalf("overridden model: status %d, body %.300s", status, body)
+	}
+	for _, invalid := range []string{
+		`{"model":"gpt-6.2-sol","input":[{"type":"","role":"user","content":"hi"}],"tools":[{"type":"function","name":"bash"}]}`,
+		`{"model":"gpt-6.2-sol","input":[{"type":null,"role":"user","content":"hi"}],"tools":[{"type":"function","name":"bash"}]}`,
+		`{"model":"gpt-6.2-sol","input":[{"role":"user","content":{}}],"tools":[{"type":"function","name":"bash"}]}`,
+	} {
+		if status, body := postResponses(overridden, invalid); status != http.StatusBadRequest {
+			t.Errorf("invalid input %s: status %d, body %.200s; want 400", invalid, status, body)
+		}
+	}
+	requested := startFakeService(t, t.TempDir(), "--reply", "Port Amsel", "--tool-calls", turns)
+	if status, body := postResponses(requested, validBody); status != http.StatusOK || !strings.Contains(body, `"model":"gpt-6.2-sol"`) || strings.Contains(body, `"model":"gpt-wrong-9.9"`) {
+		t.Fatalf("control requested model: status %d, body %.300s", status, body)
 	}
 }

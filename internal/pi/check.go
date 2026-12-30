@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"slices"
 	"strings"
 
@@ -90,14 +89,18 @@ func launchCheck(ctx context.Context, run harness.CheckRun) (err error) {
 	req.Model, req.Prompt = "launch-check/shell", "Run the launch check."
 	args, stdin := toolArgs(req, true)
 	_, launchErr := run.Launch(ctx, nil, args, stdin)
-	if launchErr != nil {
-		if _, ok := errors.AsType[*exec.ExitError](launchErr); !ok {
-			return launchErr
-		}
+	if _, ok := errors.AsType[*harness.Problem](launchErr); ok {
+		return launchErr
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
 	}
 	_, results, err := model.Results()
 	if err != nil {
 		return failed("invalid shell result: %v", err)
+	}
+	if launchErr != nil {
+		return failed("the check's Pi launch failed: %v", launchErr)
 	}
 	var lines []string
 	for line := range strings.Lines(results["call_shell"]) {

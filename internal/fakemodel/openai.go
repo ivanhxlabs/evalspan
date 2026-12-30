@@ -187,9 +187,13 @@ func (s *Service) responses(host string, r *http.Request, body []byte) (int, str
 			"content": []any{map[string]any{"type": "output_text", "text": reply.Text, "annotations": []any{}}},
 		}}
 	}
+	model := reply.Model
+	if model == "" {
+		model = *req.Model
+	}
 	usage := map[string]any{"input_tokens": reply.InputTokens, "output_tokens": reply.OutputTokens, "total_tokens": reply.InputTokens + reply.OutputTokens,
 		"input_tokens_details": map[string]any{"cached_tokens": 0}, "output_tokens_details": map[string]any{"reasoning_tokens": 0}}
-	return eventStream(responsesEvents("resp_fake", items, usage))
+	return eventStream(responsesEvents("resp_fake", model, items, usage))
 }
 
 func offersTool(tools []OfferedTool, name string) bool {
