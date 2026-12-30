@@ -175,11 +175,12 @@ func offlinePi(t *testing.T, auth, listModels, prompt string) (*sandbox, string,
 	bin := filepath.Join(s.dir, "bin")
 	s.env["TMPDIR"] = neutralTemp(t)
 	s.env["PATH"] = bin + ":/usr/bin:/bin"
+	installPi(t, bin)
 	s.writeHome(".pi/agent/auth.json", `{"openai":{"type":"oauth","access":"a","refresh":"r","expires":4102444800000}}`)
 	s.writeFile("bin/pi", `#!/bin/sh
 set -eu
 log=${0%/*}
-`+fdProbeLines+`case "$1" in
+`+piCheckDispatch+fdProbeLines+`case "$1" in
 --version) echo 1.10.0 ;;
 auth) printf 'auth env=%s dir=%s fd3=%s fd1=%s fd2=%s\n' "${EVAL_FROM_ZSHENV:-}" "${PI_CODING_AGENT_DIR:-}" "$fd3" "$fd1" "$fd2" >> "$log/calls"
     `+auth+` ;;

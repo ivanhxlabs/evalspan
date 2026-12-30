@@ -508,6 +508,7 @@ func runAdapter(ctx context.Context, spec harness.Spec, env Env, wire harness.Ru
 		HarnessOutput: rawWriter,
 		StopGrace:     adapterStopGrace,
 		Save:          saveExtra,
+		Tools:         *wire.Tools,
 		Extra:         extraTools,
 		RefuseTools:   refuseTools,
 		AgentsFile:    agentsFile,

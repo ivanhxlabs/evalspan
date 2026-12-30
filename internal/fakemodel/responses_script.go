@@ -71,13 +71,18 @@ func extractOfferedTools(tools []json.RawMessage, input []json.RawMessage) ([]Of
 	groups := [][]json.RawMessage{tools}
 	for _, raw := range input {
 		var item struct {
-			Type  string          `json:"type"`
-			Tools json.RawMessage `json:"tools"`
+			Type    string          `json:"type"`
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+			Tools   json.RawMessage `json:"tools"`
 		}
 		if err := json.Unmarshal(raw, &item); err != nil {
 			return nil, fmt.Errorf("invalid input item: %w", err)
 		}
 		if item.Type == "" {
+			if (item.Role == "user" || item.Role == "developer" || item.Role == "system") && len(item.Content) > 0 && string(item.Content) != "null" && item.Tools == nil {
+				continue
+			}
 			return nil, errors.New("missing input item type")
 		}
 		if item.Type == "additional_tools" {

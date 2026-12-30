@@ -125,6 +125,10 @@ func (s *Service) responses(host string, r *http.Request, body []byte) (int, str
 	s.mu.Lock()
 	authorized := r.Header.Get("Authorization") == "Bearer "+openAIAccessToken(s.openAIGeneration, farFuture)
 	refreshed := s.openAIGeneration > 1
+	if host == "api.openai.com" {
+		authorized = r.Header.Get("Authorization") == "Bearer "+accessToken(s.generation)
+		refreshed = s.generation > 1
+	}
 	s.mu.Unlock()
 	var req struct {
 		Model *string           `json:"model"`

@@ -246,6 +246,8 @@ func (s *Service) handle(host string, r *http.Request, body []byte) (int, string
 	case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/oauth/token"):
 		mediaType, _, _ := strings.Cut(r.Header.Get("Content-Type"), ";")
 		return s.refresh(host, body, strings.EqualFold(strings.TrimSpace(mediaType), "application/x-www-form-urlencoded"))
+	case host == "api.openai.com" && r.Method == http.MethodPost && r.URL.Path == "/v1/responses" && len(s.cfg.Turns) > 0:
+		return s.responses(host, r, body)
 	case r.Method == http.MethodPost && (r.URL.Path == "/v1/messages" || host == "api.openai.com" && r.URL.Path == "/v1/responses"):
 		return s.messages(host, r, body)
 	default:

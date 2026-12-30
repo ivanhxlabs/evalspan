@@ -33,9 +33,11 @@ type Spec struct {
 	Links, Inherit, Environment         []string
 	PrivateTempVar                      string
 	Warning                             string
+	DeniesReads                         bool
 	DeniedNote                          string
 	Shell                               *Shell
 	SkillGrant                          string
+	BashGrant                           string
 	ValidateModel                       func(string) error
 	CheckModel                          func(model string, probe func(...string) ([]byte, error)) error
 	StatusArgs                          func(string) []string
@@ -97,6 +99,7 @@ type Request struct {
 	StopGrace           time.Duration
 	Save                func(name string, src io.Reader) error
 	Extra               []string
+	Tools               []string
 	RefuseTools         []string
 	AgentsFile          string
 	Denied              []string

@@ -272,9 +272,22 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 		})
 	}
 	described := map[string]adapter.Description{}
+	var bashCases []string
+	if !slices.ContainsFunc(p.Targets, func(t plan.Target) bool {
+		spec, ok := builtin.Lookup(t.Adapter)
+		return !ok || spec.BashGrant == ""
+	}) {
+		for i := range p.Cases {
+			cs := &p.Cases[i]
+			if cs.AllowedTools != nil && slices.Equal(*cs.AllowedTools, []string{"Bash"}) {
+				cs.Blockers = slices.DeleteFunc(cs.Blockers, func(b plan.CaseBlocker) bool { return b.Field == "allowed_tools" })
+				bashCases = append(bashCases, cs.Ref())
+			}
+		}
+	}
 	var deniedPaths []string
 	for _, t := range p.Targets {
-		if spec, ok := builtin.Lookup(t.Adapter); ok && spec.LaunchCheck != nil {
+		if spec, ok := builtin.Lookup(t.Adapter); ok && spec.DeniesReads {
 			if deniedPaths, err = denied.Paths(p, c.env.Getenv); err != nil {
 				if homeErr, ok := errors.AsType[*denied.HomeError](err); ok {
 					return nil, invalid("denied_path_is_home", "%v", homeErr)
@@ -363,12 +376,16 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 			if err != nil {
 				return nil, harnessError(t, spec, err)
 			}
-			prep.builtIn[t.Name] = prepareBuiltIn(installed, t, signIn, deniedPaths)
+			var targetDenied []string
+			if spec.DeniesReads {
+				targetDenied = deniedPaths
+			}
+			prep.builtIn[t.Name] = prepareBuiltIn(installed, t, signIn, targetDenied)
 			prep.capabilities[t.Name] = slices.Clone(*desc.Capabilities)
 			if saved, ok := compat.Find(checks, t.Adapter); ok {
 				prep.compatChecks[t.Name] = saved
 			}
-			target.Denies = spec.LaunchCheck != nil
+			target.Denies = spec.DeniesReads
 			target.deniedNote = spec.DeniedNote
 			if target.Denies && spec.AlsoDenied != nil {
 				for _, d := range spec.AlsoDenied() {
@@ -384,6 +401,9 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 				target.ToolsGranted = spec.SkillGrant
 			} else if spec.Shell != nil {
 				target.ToolsGranted = spec.Shell.Grant
+			}
+			if len(bashCases) > 0 {
+				target.ToolsGranted = strings.TrimSpace(target.ToolsGranted + " " + spec.BashGrant + " for " + strings.Join(bashCases, ", "))
 			}
 			if len(agentGrants) > 0 {
 				target.ToolsGranted = strings.TrimSpace(target.ToolsGranted + " (agent tools blocked; requested for " + strings.Join(agentGrants, "; ") + ")")
