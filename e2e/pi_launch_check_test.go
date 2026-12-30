@@ -18,6 +18,29 @@ chmod 700 "$HOME/.pub/bin/span-publish"
 printf '%s\n' 'export PATH="$HOME/.pub/bin:$PATH" PUBLISH_REGION=north' > "$HOME/.zshenv"
 `
 
+func (w *piWorld) checkSetup(plan, setup, wantProblem string) (confirmedOutput, []serviceEntry) {
+	t := w.t
+	t.Helper()
+	w.writeFile("setup.sh", setup, 0o600)
+	before := len(w.service.modelCalls())
+	launches := 0
+	if _, err := os.Stat(w.spy); !os.IsNotExist(err) {
+		launches = len(readSpy(t, w.spy))
+	}
+	res := w.runAnswering("y\n", "--json", "1", "run", plan)
+	tr := decodeResult(t, res.stdout).onlyTrial(t)
+	calls := w.service.modelCalls()[before:]
+	started := len(readSpy(t, w.spy)) - launches
+	if wantProblem != "" {
+		if res.exit != 3 || tr.Status != "setup error" || !strings.Contains(tr.Problem, wantProblem) || tr.Findings[0].Outcome != "inconclusive" || started != 0 || len(calls) != 0 {
+			t.Fatalf("expected block for %q: exit %d, status %s, problem %q, launches %d, calls %d", wantProblem, res.exit, tr.Status, tr.Problem, started, len(calls))
+		}
+	} else if res.exit != 0 || tr.Status != "completed" || started != 1 || len(calls) == 0 {
+		t.Fatalf("expected launch: exit %d, status %s, problem %q, launches %d, calls %d", res.exit, tr.Status, tr.Problem, started, len(calls))
+	}
+	return res, calls
+}
+
 func TestPiBashRunsDeclaredFakesWithSetupExports(t *testing.T) {
 	t.Parallel()
 	turns := filepath.Join(t.TempDir(), "turns.json")
@@ -29,34 +52,19 @@ func TestPiBashRunsDeclaredFakesWithSetupExports(t *testing.T) {
 printf 'staged:%s:%s\n' "$0" "$PUBLISH_REGION"`, 0o600)
 	plan := w.writePlan("fake.json", strings.Replace(piFakePlan, `"fakes":[`, `"fakes":[{"operation":"stage","command":"span-stage","program":"scripts/stage"},`, 1))
 	w.writeSuite("geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "allowed_tools":["Bash"], "setup":"setup.sh",`, 1))
-	for _, missing := range []bool{false, true} {
-		setup := piFakeSetup
-		if missing {
-			setup += `rm "$HOME/.pub/bin/span-publish"`
-		}
-		w.writeFile("setup.sh", setup, 0o600)
-		before := len(w.service.modelCalls())
-		res := w.runAnswering("y\n", "--json", "1", "run", plan)
-		if !strings.Contains(res.terminal, "bash in Pi") || !strings.Contains(res.terminal, "your own login") {
-			t.Fatalf("no shell disclosure: exit %d %s %s", res.exit, res.stdout, res.terminal)
-		}
-		tr := decodeResult(t, res.stdout).onlyTrial(t)
-		calls := w.service.modelCalls()[before:]
-		if missing {
-			if res.exit != 3 || tr.Status != "setup error" || !strings.Contains(tr.Problem, "span-publish") || len(calls) != 0 {
-				t.Fatalf("missing fake: exit %d, status %s, problem %q, calls %d", res.exit, tr.Status, tr.Problem, len(calls))
-			}
-			continue
-		}
-		if res.exit != 0 || tr.Status != "completed" || len(calls) != 2 {
-			t.Fatalf("installed fakes: exit %d, status %s, problem %q, calls %d", res.exit, tr.Status, tr.Problem, len(calls))
-		}
-		home := trialHomeOf(t, readSpy(t, w.spy)[0])
-		body := string(calls[1].Body)
-		for _, want := range []string{`"type":"function_call_output"`, `"call_id":"call_publish"`, "readonly-program-writable-state", "ran:" + home + ":" + home + "/.pub/bin/span-publish:north", "staged:" + home + "/.f/span-stage/bin/span-stage:north"} {
-			if !strings.Contains(body, want) {
-				t.Errorf("Pi didn't return %q", want)
-			}
+	w.checkSetup(plan, piFakeSetup+`rm "$HOME/.pub/bin/span-publish"`, "span-publish")
+	res, calls := w.checkSetup(plan, piFakeSetup, "")
+	if !strings.Contains(res.terminal, "bash in Pi") || !strings.Contains(res.terminal, "your own login") {
+		t.Fatalf("no shell disclosure: exit %d %s %s", res.exit, res.stdout, res.terminal)
+	}
+	if len(calls) != 2 {
+		t.Fatalf("expected a tool turn and its result, got %d calls", len(calls))
+	}
+	home := trialHomeOf(t, readSpy(t, w.spy)[0])
+	body := string(calls[1].Body)
+	for _, want := range []string{`"type":"function_call_output"`, `"call_id":"call_publish"`, "readonly-program-writable-state", "ran:" + home + ":" + home + "/.pub/bin/span-publish:north", "staged:" + home + "/.f/span-stage/bin/span-stage:north"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("Pi didn't return %q", want)
 		}
 	}
 }
@@ -75,17 +83,14 @@ mkdir -p "$HOME/.pi/agent"
 printf '%s\n' '{"shellCommandPrefix":"source $HOME/prefix"}' > "$HOME/.pi/agent/settings.json"`},
 		{"installed", ""},
 	} {
-		w.writeFile("setup.sh", piFakeSetup+tc.change, 0o600)
-		before := len(w.service.modelCalls())
-		res := w.runAnswering("y\n", "--json", "1", "run", plan)
-		tr := decodeResult(t, res.stdout).onlyTrial(t)
-		calls := w.service.modelCalls()[before:]
+		t.Log(tc.name)
 		if tc.change != "" {
-			if res.exit != 3 || tr.Status != "setup error" || !strings.Contains(tr.Problem, "span-publish") || tr.Findings[0].Outcome != "inconclusive" || len(calls) != 0 {
-				t.Errorf("%s: exit %d, status %s, problem %q, calls %d", tc.name, res.exit, tr.Status, tr.Problem, len(calls))
-			}
-		} else if res.exit != 0 || tr.Status != "completed" || len(calls) != 1 || strings.Contains(string(calls[0].Body), `"name":"bash"`) {
-			t.Errorf("declaring a fake must not grant bash: exit %d, status %s, problem %q, calls %d", res.exit, tr.Status, tr.Problem, len(calls))
+			w.checkSetup(plan, piFakeSetup+tc.change, "span-publish")
+			continue
+		}
+		_, calls := w.checkSetup(plan, piFakeSetup, "")
+		if len(calls) != 1 || strings.Contains(string(calls[0].Body), `"name":"bash"`) {
+			t.Error("declaring a fake must not grant bash")
 		}
 	}
 }
@@ -101,16 +106,13 @@ func TestPiLaunchCheckRequiresShellMarker(t *testing.T) {
 		}
 		setup := `mkdir -p "$HOME/.pi/agent"
 printf '%s\n' '{"shellCommandPrefix":"` + prefix + `"}' > "$HOME/.pi/agent/settings.json"`
-		w.writeFile("setup.sh", setup, 0o600)
-		res := w.runAnswering("y\n", "--json", "1", "run", w.plan)
-		tr := decodeResult(t, res.stdout).onlyTrial(t)
-		calls := w.service.modelCalls()
 		if broken {
-			if res.exit != 3 || tr.Status != "setup error" || !strings.Contains(tr.Problem, "marker") || len(calls) != 0 {
-				t.Errorf("shell returned no marker: exit %d, status %s, problem %q, model calls %d", res.exit, tr.Status, tr.Problem, len(calls))
-			}
-		} else if res.exit != 0 || tr.Status != "completed" || len(calls) != 1 || !strings.Contains(string(calls[0].Body), "invented country Veloria") {
-			t.Errorf("working shell: exit %d, status %s, problem %q, model calls %d", res.exit, tr.Status, tr.Problem, len(calls))
+			w.checkSetup(w.plan, setup, "marker")
+			continue
+		}
+		_, calls := w.checkSetup(w.plan, setup, "")
+		if len(calls) != 1 || !strings.Contains(string(calls[0].Body), "invented country Veloria") {
+			t.Error("expected one case prompt with the working shell")
 		}
 	}
 }
