@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/dlclark/regexp2/v2"
 	"github.com/dlclark/regexp2/v2/syntax"
@@ -35,13 +36,17 @@ type Regex struct {
 }
 
 type Target struct {
-	Trace bool
-	File  string
+	Trace        bool
+	CreatedPaths bool
+	File         string
 }
 
 func (t Target) MarshalJSON() ([]byte, error) {
 	if t.Trace {
 		return json.Marshal("trace")
+	}
+	if t.CreatedPaths {
+		return json.Marshal("files")
 	}
 	if t.File == "" {
 		return json.Marshal("last_message")
@@ -104,6 +109,9 @@ func (r Regex) subject() string {
 	if r.Target.Trace {
 		return "the trace"
 	}
+	if r.Target.CreatedPaths {
+		return "the list of files created during the trial"
+	}
 	if r.Target.File != "" {
 		return "the file " + r.Target.File
 	}
@@ -117,7 +125,7 @@ func (r Regex) Reads() Capability {
 	if r.Target.Trace {
 		return Trace
 	}
-	if r.Target.File != "" {
+	if r.Target.File != "" || r.Target.CreatedPaths {
 		return Files
 	}
 	return Answer
@@ -197,6 +205,9 @@ func requiredSuffix(node *syntax.RegexNode) int {
 func (r Regex) Decide(ev Evidence) Decision {
 	if r.Target.Trace {
 		return r.decideTrace(ev)
+	}
+	if r.Target.CreatedPaths {
+		return r.decideCreatedPaths(ev)
 	}
 	if r.Target.File != "" {
 		return r.decideFile(ev)
@@ -409,6 +420,24 @@ func (r Regex) decideTrace(ev Evidence) Decision {
 	}
 	d := r.decideText(*ev.Trace, ev)
 	d.Seen = "the trace: " + excerpt(*ev.Trace)
+	return d
+}
+
+func (r Regex) decideCreatedPaths(ev Evidence) Decision {
+	if ev.Workspace == nil || ev.Workspace.Created == nil {
+		return Decision{Outcome: Inconclusive, Seen: "no created paths recorded", Reason: "the workspace couldn't be compared"}
+	}
+	for _, path := range ev.Workspace.Created {
+		if !utf8.ValidString(path) || strings.ContainsAny(path, "\r\n\u2028\u2029") {
+			return Decision{Outcome: GraderError, Seen: "ambiguous created paths", Reason: "a created path can't be represented as one UTF-8 line"}
+		}
+	}
+	text := strings.Join(ev.Workspace.Created, "\n")
+	d := r.decideText(text, ev)
+	d.Seen = "files created during the trial: " + excerpt(text)
+	if text == "" {
+		d.Seen += "none"
+	}
 	return d
 }
 

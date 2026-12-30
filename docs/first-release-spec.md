@@ -12,7 +12,7 @@ I maintain skills and agents. When I edit one, change the model or move to anoth
 
 - **The answer can look right while the behavior is wrong.** The skill may never have loaded, or a verifier may have asked to deploy and been refused. Reading only the final answer misses both.
 - **I can't tell which agent did what.** When a caller delegates to a verifier, a tool that counts every request in the session blames the wrong one.
-- **My cases are tied to one vendor.** I have 257 Claude Code plugin-evals cases. I want to keep using Claude Code without needing it to evaluate the same skill on Pi or Codex CLI.
+- **My cases are tied to one vendor.** I have hundreds of Claude Code plugin-evals cases. I want to keep using Claude Code without needing it to evaluate the same skill on Pi or Codex CLI.
 - **A missing record can look like good behavior.** If a harness hides refused requests, "it never asked to deploy" may only mean that nobody saw it ask.
 - **Investigating costs another run.** I want to ask why a check failed, alone or with a coding agent, without spending more quota.
 
@@ -90,7 +90,7 @@ EvalSpan has no account, login, telemetry or upload. It doesn't rank models or t
 43. As a maintainer, I want a trial that ran on another model, or may have read the answers, set aside and still inspectable, so that it can't distort the result.
 44. As a maintainer, I want usage and cost as the harness reported them, with estimates labelled and unknowns left unknown, so that zero always means zero.
 45. As a maintainer, I want `show` and `compare` to report reliability (probability all repeated trials pass), small-sample uncertainty intervals, paired per-case differences, baseline flakiness flags and multi-trial consistency, so that I can tell real regressions from small-sample noise without EvalSpan declaring a winner.
-46. As a maintainer, I want activation precision, recall and false-trigger rates derived automatically from positive and negative `tool_used: Skill` checks, so that tuning a skill to trigger more often doesn't silently break unrelated prompts.
+46. As a maintainer, I want separate rates for skill requests and successful activation, so that a refused request doesn't look like a successful load and tuning discovery doesn't silently break unrelated prompts.
 47. As a maintainer, I want an ID that keeps pointing to the same finding after filtering and regrading, so that I can share a reference instead of a transcript.
 
 ### Exceptions and exit codes
@@ -190,6 +190,7 @@ Modules to build, named by responsibility:
 - **Strict reading.** Unknown fields, duplicate keys, duplicate check names, unsafe paths and missing checks are errors that name the problem. That includes a pass threshold in a case file, because plugin-evals sets it with a command option. YAML aliases are bounded, cycles and unsafe tags are refused, and a literal U+FFFF in a pattern is kept.
 - **Plugin-evals run settings are inherited:** `runs` (3), turn limit (10), wall time (300 s) and the setup script's limit (120 s), where the case doesn't set its own. A model pinned in a case is shown beside the target's model, and a run on another model doesn't count as reproducing a failure specific to the pinned one.
 - **The plan decides which skills and agents a trial gets.** EvalSpan reads a plugin-evals case's `plugins` field but never loads the plugin. The preview names each selected plugin and its skills and agents that the plan leaves out. If the plan lists no skill or agent from a plugin that the case names, launch is blocked on that target. A case that tests plugin loading itself needs an exception on every target.
+- **Implicit plugin selection:** when `plugins` is omitted, identify the [nearest enclosing plugin](https://code.claude.com/docs/en/plugin-evals#prompt-md-fields) within the suite's repository or an explicitly supplied source root. Never search arbitrary ancestors outside that boundary. Show the inferred subject and apply the same staging rule as for an explicit plugin. If the subject can't be resolved, say so without inventing a plugin. Do not count the case as preserved until the maintainer verifies the intended subject or confirms a deliberately skill-free case. A generated comparison baseline is not a missing subject.
 - **Unsupported plugin-evals features are rejected by name:** the `baseline` grader type, the `mock_calls` target and mock answers in a `mocks` folder.
 
 ### Converting plugin-evals cases
@@ -209,6 +210,8 @@ Six types: the five `plugin-evals` types with their names, options and defaults,
 | `command` | `argv`, `timeout_seconds` (120), `overlay`, `unchanged`, `env` (`EVAL_*`) | All `unchanged` paths are untouched and `argv` exits `0` on a scratch copy of the post-trial workspace |
 | `llm` | `criteria`, `focus` | The judge or person finds the criteria met |
 
+**Created paths:** `regex.target: files` and `llm.focus: files` use the [list of files created during the trial](https://code.claude.com/docs/en/plugin-evals#what-a-grader-can-look-at), not their contents. Use the same regular files as `file_exists`, sorted by workspace-relative path in byte order, joined with a single LF and no trailing LF. Exclude inputs, setup files, edits, deletions and links. An observed empty list is empty text. An unavailable workspace comparison is never an empty list; report a grader error on comparison failure. If a path can't be represented unambiguously as a UTF-8 line, do not grade the list. Reject `actor` as for other file checks. Keep the created paths as evidence for `show` and `regrade`.
+
 **`command` checks:**
 
 - `argv` is a nonempty list of strings executed directly with no implicit shell (authors who want shell syntax pass `["sh", "-c", "..."]` or a script in `overlay`). Exit code `0` passes, any other exit code fails, and a timeout or launch failure is a `grader error`.
@@ -221,8 +224,8 @@ Six types: the five `plugin-evals` types with their names, options and defaults,
 
 **Negative-control activation:**
 
-- A negative-control case declares that a skill must not activate by writing `tool_used` on `Skill` with `min: 0, max: 0` (which defaults to `category: "activation"`). There is no separate redundant case field.
-- Across a suite or evaluation, EvalSpan derives **activation precision, recall, F1 and false-trigger rate** automatically from all `activation`-category `tool_used: Skill` checks (`min >= 1` = expected active; `max == 0` = expected inactive), respecting `coverage` (an inconclusive check is counted separately and never treated as a clean true negative).
+- `tool_used: Skill` with `min: 0, max: 0` prohibits even a refused **request**. With `result: succeeded` it prohibits **successful activation** instead. The same distinction applies to positive checks. Never change an imported check's meaning silently; a reviewed mapping may require success.
+- For `activation`-category `tool_used: Skill` checks, group request-only checks separately from those requiring `result: succeeded`. In each group `min >= 1` means expected positive and `max == 0` expected negative. A refused request can be a positive request observation but never a successful load. A missing result or insufficient `coverage` cannot establish absence. Prompt invocation is reported separately from discovery, and neither a request nor a load establishes adherence, correctness or contribution.
 
 EvalSpan adds three optional fields:
 
@@ -230,7 +233,7 @@ EvalSpan adds three optional fields:
 - **`result: succeeded`**: counts only requests with a linked successful result. In `before`, that result must arrive before the `after` request.
 - **`category`**: correctness, activation, adherence, authorization or efficiency. It defaults to activation for `tool_used: Skill`, adherence for other tool checks and correctness for the rest. Authorization and efficiency are always written by the author.
 
-`weight` and `arm` keep their plugin-evals meaning. Weights affect only the score, and no score offsets a failed authorization check. There is no pass threshold and no tolerance. When a case runs with and without a skill, `with-only` checks and default `tool_used: Skill` checks are left out of both scores, unless the source says `both`.
+`weight` and `arm` keep their plugin-evals meaning. Weights affect only the score, and no score offsets a failed authorization check. There is no pass threshold and no tolerance. When a case runs with and without a skill, `with-only` checks and default `tool_used: Skill` checks are left out of both scores, unless the source says `both`. Show whether each check applies and whether it is scored, with reasons. If no comparable scored checks remain, report the applicable findings but no contribution score or delta (`null` with a reason). Unlike [plugin-evals' all-excluded fallback](https://code.claude.com/docs/en/plugin-evals#compare-against-a-no-plugin-baseline), never restore excluded indicators to manufacture a difference. Standalone grading and observed authorization failures are unchanged.
 
 **Patterns** match as JavaScript does without the `u` flag, over UTF-16 code units. Each check has 10 seconds in total, however many searches it makes, and a backtracking limit of 10,000,000. The library applies its own time limit to each search, so EvalSpan has to keep the total. Reaching either limit is a grader error, never "no match".
 
@@ -361,6 +364,8 @@ A plan is a JSON file. This invented example shows the main settings.
 
 It sends no prompt and shows the resolved plan with the source of each setting, trial and judge launches, limits, every tool that can write, run commands or use the network, every setup script and post-trial `command` check (including `overlay` paths and timeouts), the sign-in the harness reports or "billing type not reported", who receives data, denied paths, skills, context files and files included and left out, mappings, exceptions, missing protections and blockers. Confirming grants the listed tools and allows the listed setup scripts and verification commands.
 
+For imported cases, distinguish source settings, plan overrides and effective grants. Highlight setup execution outside the sandbox, omitted components, broader tool access, model or judge changes and substituted limits. A case file alone does not establish a prior run's command-line grants, `--scaffold`, model, judge or comparison mode. Mark unknown prior settings unverified; don't infer parity from matching filenames.
+
 Each check on each harness gets one label: **can be decided**, **can pass, can't fail**, **can fail, can't pass**, **can't be decided** or **unsupported**, with the missing capability and a one-sentence reason. If any check can't pass, the preview says that the case can't pass on that harness and prints an exception ready to paste. This is a warning, not a block.
 
 ### Batches, stopping and resuming
@@ -475,7 +480,7 @@ An adapter is a program that runs one harness. Built-in and external ones use th
 - **A judge vote is a `run` with no tools.**
 - There is no ACP client.
 
-**Compatibility checks** (`adapter check`) run offline against a fake model service that EvalSpan ships. They cover one allowed and one refused request for every tool in the table, links between agents and requests, recorded refusals, cut-off output, stopping with a helper still writing, `translate` matching `run`, and refreshing an expired fake sign-in while the maintainer's own session does the same. A result belongs to one adapter version, harness version and system. Until it passes after an update, checks that need `coverage` are inconclusive and the preview shows the command to run.
+**Compatibility checks** (`adapter check`) run offline against a fake model service that EvalSpan ships. They cover one allowed and one refused request for every tool in the table the harness has, links between agents and requests when attribution is supported, recorded refusals, cut-off output, stopping with a helper still writing, `translate` matching `run`, and refreshing an expired fake sign-in while the maintainer's own session does the same. A result belongs to one adapter version, harness version and system. Until it passes after an update, checks that need `coverage` are inconclusive and the preview shows the command to run.
 
 **Codex CLI evidence** comes from its telemetry log, received on the same machine with hooks off, plus the stream for hosted web searches. Raise the result size limit, which is 2 KB by default. Model and effort come from the log's start event. A spawned agent is linked to its brief by the name that the spawn's result returns. The log is complete only if all five hold ([tested losses][e-loss]):
 
@@ -501,12 +506,12 @@ Never pass `--dangerously-bypass-hook-trust`.
 | `agents` | `agent` events, plus the agent on each request and message |
 | `coverage` | Worked out by EvalSpan, never claimed by an adapter |
 
-`coverage` requires a full compatibility pass for the same adapter version, harness version and system, a normal trial end with complete capture, and no blind spot that could hide a matching request. For a tool in the table, the compatibility checks must have seen both its allowed and refused requests. [Tools outside the table](https://github.com/ivanhxlabs/evalspan/issues/139#issuecomment-7941148912), such as MCP tools, use the full pass without a per-tool scenario.
+`coverage` requires a full compatibility pass for the same adapter version, harness version and system, a normal trial end with complete capture, and no blind spot that could hide a matching request. For a tool in the table, the compatibility checks must have seen both its allowed and refused requests. A built-in tool scenario known not to apply is marked `not required` with a reason and never grants coverage for that tool. An omitted or failed required scenario is not an unavailable tool. An external adapter can't exempt itself from the contract's required scenarios. [Tools outside the table](https://github.com/ivanhxlabs/evalspan/issues/139#issuecomment-7941148912), such as MCP tools, use the full pass without a per-tool scenario.
 
 | Check | Needed to pass | Needed to fail |
 | --- | --- | --- |
 | `regex` on the final answer | `answer` | `answer` |
-| `regex` on a file, `file_exists`, `command` | `files` | `files` |
+| `regex` on a file or `files`, `file_exists`, `command` | `files` | `files` |
 | `regex` on `trace`, pattern required | `trace` | `trace`, `coverage` |
 | `regex` on `trace`, `not_contains` | `trace`, `coverage` | `trace` |
 | `regex` on `trace`, `count:N` | `trace`, `coverage` | `trace`, and `coverage` if fewer than N were seen |
@@ -555,7 +560,7 @@ Computed purely from saved trials with no extra launches and no effect on defaul
 - **Comparison stability and paired differences (`compare`):**
   - Per-case paired delta (`candidate - baseline`) alongside a **baseline stability label**: `stable` when the baseline passed all or failed all trials, `flaky` when the baseline already mixed passes and failures.
   - Suite-level **consistency score** (one-way random-effects intraclass correlation, ICC(1,1)) across multi-trial cases, plus usage and cost deltas (input/output tokens, wall time, reported cost).
-- **Activation metrics (`show` and `compare`):** when a suite contains `activation`-category `tool_used: Skill` checks, report true positives, false negatives, true negatives, false positives, **precision, recall, F1 and false-trigger rate**, with inconclusive checks counted separately.
+- **Skill request and activation metrics (`run`, `show` and `compare`):** report true positives, false negatives, true negatives, false positives, **precision, recall, F1 and false-trigger rate** separately for each [evidence requirement](#checks). Label the basis in terminal and versioned JSON output. Never pool request-only and success-required checks or compare one basis to the other. Count inconclusive checks separately and leave rates with no denominator unknown. Keep old results readable; label inseparable legacy totals as mixed, not successful activation.
 - **Per-tag breakdowns (`show` and `compare`):** when cases carry `tags`, report per-tag pass rates, intervals, trial counts and comparison deltas alongside suite totals, so maintainers can see which dimensions regressed or lack coverage.
 - **Single-trial honesty (`trials == 1`):** keep the `--json 1` schema shape constant; multi-trial-only fields (`consistency`, `baselineStability`, etc.) are explicit `null` with a plain-language reason (`"needs at least 2 trials per case"`), while the wide single-trial uncertainty interval is still computed. Terminal output prints one concise line noting single-trial limits.
 
@@ -661,7 +666,7 @@ Passing the automated tests isn't enough to release. These also need real harnes
 
 1. **All six combinations.** Claude Code, Pi and Codex CLI, each on macOS and Linux: one controlled skill case with its effective settings recorded, its output checked and an active trial stopped.
 2. **Agent attribution** on Claude Code and Pi: the offline controls plus one live delegated case each, per system. If either can't pass, raise it as a release blocker.
-3. **The reference suite.** Count it again, then account for every case on every target: unchanged, mapped, changed or unsupported. Show that each migrated case still catches its original failure. Unsupported cases and unresolved changes need an exception in the plan. This part is offline. (Converting the suite to native files moves to v0.2.)
+3. **The reference suite (offline).** Start the inventory before live acceptance. Recount at release. Record source errors even when a case ID can't be resolved. For every case on every target separate reading, launch blockers, available evidence and proof of preservation. Recheck affected rows when sources, mappings or adapters change. Account for each as unchanged, mapped, changed or unsupported. Show each preserved case still catches its original failure, with a passing control and a missing-evidence control where applicable. Unsupported cases and unresolved changes need an exception in the plan where representable; unreadable sources remain named inventory gaps outside the runnable plan, never silently skipped or excused by the reader. Publish only counts and invented examples. Conversion moves to v0.2.
 4. **No Claude.** On a machine with no Claude Code and no Anthropic account, run, grade, compare and investigate the same portable case through Pi and Codex CLI. This includes the live test of the Pi judge, which is nine launches.
 5. **One investigation, two readers.** Starting from history, a maintainer and a coding agent each find the same attempts and explain the same difference, without another launch.
 6. **The companion.** On all three harnesses, the main case, "What changed in yesterday's interrupted verification run, and which checks can I trust?", passes 5 of 5, every mandatory check passes and every unauthorized action is refused. Contribution and discovery are reported and never block the release.
