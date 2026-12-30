@@ -517,7 +517,7 @@ if ! run_fake_check; then
 fi
 
 setup_fake_repo missing-shellcheck
-rm -f "$fake_bin/shellcheck"
+mv "$fake_bin/shellcheck" "$tmp/saved-shellcheck"
 if run_fake_check; then
 	echo "expected check.sh to fail when shellcheck is missing" >&2
 	exit 1
@@ -526,6 +526,12 @@ grep -Fq 'shellcheck' "$tmp/check.err"
 grep -Fq 'mise install' "$tmp/check.err"
 if grep -Fq 'markdownlint-cli2' "$fake_log" || grep -Fq 'golangci-lint' "$fake_log"; then
 	echo "check.sh ran later stages after missing shellcheck" >&2
+	exit 1
+fi
+mv "$tmp/saved-shellcheck" "$fake_bin/shellcheck"
+: >"$fake_log"
+if ! run_fake_check; then
+	printf 'expected check.sh to pass after restoring shellcheck:\nstdout:\n%s\nstderr:\n%s\n' "$(cat "$tmp/check.out")" "$(cat "$tmp/check.err")" >&2
 	exit 1
 fi
 
@@ -552,7 +558,7 @@ fi
 grep -Fq 'markdownlint-cli2 --config .markdownlint.yaml -- README.md docs/note.md' "$fake_log"
 
 setup_fake_repo missing-markdownlint
-rm -f "$fake_bin/markdownlint-cli2"
+mv "$fake_bin/markdownlint-cli2" "$tmp/saved-markdownlint-cli2"
 if run_fake_check; then
 	echo "expected check.sh to fail when markdownlint-cli2 is missing" >&2
 	exit 1
@@ -561,6 +567,12 @@ grep -Fq 'markdownlint-cli2' "$tmp/check.err"
 grep -Fq 'mise install' "$tmp/check.err"
 if grep -Fq 'golangci-lint' "$fake_log" || grep -Fq 'go build' "$fake_log"; then
 	echo "check.sh ran later stages after missing markdownlint-cli2" >&2
+	exit 1
+fi
+mv "$tmp/saved-markdownlint-cli2" "$fake_bin/markdownlint-cli2"
+: >"$fake_log"
+if ! run_fake_check; then
+	printf 'expected check.sh to pass after restoring markdownlint-cli2:\nstdout:\n%s\nstderr:\n%s\n' "$(cat "$tmp/check.out")" "$(cat "$tmp/check.err")" >&2
 	exit 1
 fi
 
