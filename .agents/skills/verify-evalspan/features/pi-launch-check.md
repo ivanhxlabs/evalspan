@@ -61,4 +61,6 @@ For each run, take deltas in `evidence/pi-spy.log` (trial `args: -p` blocks), `p
 
    Append `rm "$HOME/.pub/bin/span-publish"` to setup. Repeat as `missing`: exit 3, setup error naming `span-publish`, inconclusive finding, **no** trial `-p` or new model request. Replace that last line with `mkdir "$HOME/other"; cp "$HOME/.pub/bin/span-publish" "$HOME/other/"; echo 'export PATH="$HOME/other:$PATH"' >> "$HOME/.zshenv"` and repeat as `shadowed`: same block, even with an executable copy. A refusal of the whole plan isn't evidence of a missing-fake check.
 
+4. **Mixed plan.** Keep the Bash grant but use `plain.json` without fakes. Register `replay` as in the [skill](../SKILL.md#drive), add `"other":{"adapter":"replay","model":"replay-model-1"}` beside `local` in `targets`, restore `true` for setup and restart `verify.sh pi "$RUN" --reply 'Port Amsel'` without tool calls. Preview must name the `allowed_tools` blocker only on `other` and count one trial. Confirm: exit 3, Pi completed with bash offered in the fake request, `other` setup error and no replay `run` in its launch log. Select only `local`: exit 0.
+
 Run `verify.sh cleanup "$RUN"` after each revision.
