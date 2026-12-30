@@ -68,6 +68,18 @@ func TestDiffMapRequiresLinuxForPlatformSensitivePaths(t *testing.T) {
 			wantSubstrings: []string{"TestACaseRunsOnClaudeCode", "TestCodexGitWritableExceptHooksAndConfig", "TestCodexFileOnlyCheckProbesSiblingImage"},
 		},
 		{
+			name:           "linux runner provision and pre-push infra",
+			paths:          []string{"tools/ci/linux-provision-inner.sh", "tools/ci/check-before-push.sh", "tools/ci/testcheck/main.go", "tools/ci/test-lib.sh", "tools/ci/test.sh", "tools/ci/linux-controls.sh", "tools/ci/linux-lib.sh"},
+			wantReason:     "linux-runner-infra",
+			wantSubstrings: []string{"TestACaseRunsOnClaudeCode", "TestCodexGitWritableExceptHooksAndConfig", "TestCodexFileOnlyCheckProbesSiblingImage"},
+		},
+		{
+			name:           "shared cli signal handling and e2e harness infra",
+			paths:          []string{"internal/cli/run.go", "e2e/main_test.go", "e2e/temp_folder_test.go"},
+			wantReason:     "process-lifecycle-harness",
+			wantSubstrings: []string{"TestACaseRunsOnClaudeCode", "TestCodexGitWritableExceptHooksAndConfig"},
+		},
+		{
 			name:           "arbitrary linux-tagged file",
 			paths:          []string{"internal/check/custom_linux.go"},
 			wantReason:     "os-specific-code",

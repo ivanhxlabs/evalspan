@@ -14,7 +14,14 @@ import (
 	"strings"
 )
 
-const defaultLinuxControlSelector = "TestACaseRunsOnClaudeCode|TestCodexFileOnlyCheckProbesSiblingImage|TestCodexGitWritableExceptHooksAndConfig|TestPiRunsWithoutClaudeCode"
+var defaultLinuxControlTerms = []string{
+	"TestACaseRunsOnClaudeCode",
+	"TestCodexFileOnlyCheckProbesSiblingImage",
+	"TestCodexGitWritableExceptHooksAndConfig",
+	"TestPiRunsWithoutClaudeCode",
+}
+
+var defaultLinuxControlSelector = strings.Join(defaultLinuxControlTerms, "|")
 
 type diffResult struct {
 	ChangedPaths int      `json:"changedPaths"`
@@ -35,7 +42,7 @@ var pathRules = []pathRule{
 		reason: "codex-sandbox-launch",
 		match: func(p string) bool {
 			return strings.HasPrefix(p, "internal/codexcli/") ||
-				matchBaseGlob(p, "e2e/codex_*.go") ||
+				matchPathGlob(p, "e2e/codex_*.go") ||
 				p == "e2e/launch_check_continuation_regression_test.go"
 		},
 		terms: []string{"TestCodex"},
@@ -44,7 +51,7 @@ var pathRules = []pathRule{
 		reason: "claude-sandbox-launch",
 		match: func(p string) bool {
 			return strings.HasPrefix(p, "internal/claudecode/") ||
-				matchBaseGlob(p, "e2e/claude_*.go")
+				matchPathGlob(p, "e2e/claude_*.go")
 		},
 		terms: []string{
 			"TestACaseRunsOnClaudeCode",
@@ -61,7 +68,7 @@ var pathRules = []pathRule{
 		reason: "pi-launch-process",
 		match: func(p string) bool {
 			return strings.HasPrefix(p, "internal/pi/") ||
-				matchBaseGlob(p, "e2e/pi_*.go")
+				matchPathGlob(p, "e2e/pi_*.go")
 		},
 		terms: []string{
 			"TestCopiedPiSignInsRaceAndOneRefreshIsRejected",
@@ -87,7 +94,10 @@ var pathRules = []pathRule{
 	{
 		reason: "process-lifecycle-harness",
 		match: func(p string) bool {
-			return strings.HasPrefix(p, "internal/harness/")
+			return strings.HasPrefix(p, "internal/harness/") ||
+				p == "internal/cli/run.go" ||
+				p == "e2e/main_test.go" ||
+				p == "e2e/temp_folder_test.go"
 		},
 		terms: []string{
 			"TestACaseRunsOnClaudeCode",
@@ -120,9 +130,9 @@ var pathRules = []pathRule{
 		reason: "filesystem-isolation",
 		match: func(p string) bool {
 			return strings.HasPrefix(p, "internal/fileio/") ||
-				matchBaseGlob(p, "e2e/changed_files*.go") ||
-				matchBaseGlob(p, "e2e/created_paths*.go") ||
-				matchBaseGlob(p, "e2e/archive_alias*.go")
+				matchPathGlob(p, "e2e/changed_files*.go") ||
+				matchPathGlob(p, "e2e/created_paths*.go") ||
+				matchPathGlob(p, "e2e/archive_alias*.go")
 		},
 		terms: []string{
 			"TestArchiveCopies",
@@ -157,12 +167,7 @@ var pathRules = []pathRule{
 		match: func(p string) bool {
 			return p == "internal/batch/attempt.go" || p == "internal/batch/files.go"
 		},
-		terms: []string{
-			"TestACaseRunsOnClaudeCode",
-			"TestCodexFileOnlyCheckProbesSiblingImage",
-			"TestCodexGitWritableExceptHooksAndConfig",
-			"TestPiRunsWithoutClaudeCode",
-		},
+		terms: defaultLinuxControlTerms,
 	},
 	{
 		reason: "builtin-adapter-compat",
@@ -184,7 +189,7 @@ var pathRules = []pathRule{
 	{
 		reason: "fakes-isolation",
 		match: func(p string) bool {
-			return p == "e2e/fakes_test.go" || matchBaseGlob(p, "e2e/fake_*.go")
+			return p == "e2e/fakes_test.go" || matchPathGlob(p, "e2e/fake_*.go")
 		},
 		terms: []string{
 			"TestClaudeFakesRealSandbox",
@@ -195,7 +200,7 @@ var pathRules = []pathRule{
 	{
 		reason: "setup-process",
 		match: func(p string) bool {
-			return matchBaseGlob(p, "e2e/setup_*.go")
+			return matchPathGlob(p, "e2e/setup_*.go")
 		},
 		terms: []string{
 			"TestAFailedSetupIsASetupErrorNotAFailedCheck",
@@ -206,7 +211,7 @@ var pathRules = []pathRule{
 	{
 		reason: "workspace-isolation",
 		match: func(p string) bool {
-			return matchBaseGlob(p, "e2e/workspace*.go")
+			return matchPathGlob(p, "e2e/workspace*.go")
 		},
 		terms: []string{
 			"TestAReplacedTrialRootIsNotCleanedThroughALink",
@@ -218,7 +223,7 @@ var pathRules = []pathRule{
 	{
 		reason: "terminal-lifecycle",
 		match: func(p string) bool {
-			return matchBaseGlob(p, "e2e/terminal*.go")
+			return matchPathGlob(p, "e2e/terminal*.go")
 		},
 		terms: []string{"TestTerminal"},
 	},
@@ -235,7 +240,7 @@ var pathRules = []pathRule{
 	{
 		reason: "adapter-compat",
 		match: func(p string) bool {
-			return matchBaseGlob(p, "e2e/adapter_check*.go") || matchBaseGlob(p, "e2e/compat_*.go")
+			return matchPathGlob(p, "e2e/adapter_check*.go") || matchPathGlob(p, "e2e/compat_*.go")
 		},
 		terms: []string{"TestAdapterCheck", "TestCompat"},
 	},
@@ -273,14 +278,16 @@ var pathRules = []pathRule{
 				p == "tools/ci/lima-ubuntu-24.04.yaml" ||
 				p == "tools/ci/setup-linux.sh" ||
 				p == "tools/ci/test-linux.sh" ||
-				p == "tools/ci/linux-run-inner.sh"
+				p == "tools/ci/linux-run-inner.sh" ||
+				p == "tools/ci/linux-provision-inner.sh" ||
+				p == "tools/ci/linux-lib.sh" ||
+				p == "tools/ci/linux-controls.sh" ||
+				p == "tools/ci/check-before-push.sh" ||
+				strings.HasPrefix(p, "tools/ci/testcheck/") ||
+				p == "tools/ci/test-lib.sh" ||
+				p == "tools/ci/test.sh"
 		},
-		terms: []string{
-			"TestACaseRunsOnClaudeCode",
-			"TestCodexFileOnlyCheckProbesSiblingImage",
-			"TestCodexGitWritableExceptHooksAndConfig",
-			"TestPiRunsWithoutClaudeCode",
-		},
+		terms: defaultLinuxControlTerms,
 	},
 	{
 		reason: "os-specific-code",
@@ -290,16 +297,11 @@ var pathRules = []pathRule{
 				strings.HasSuffix(p, "_linux_test.go") ||
 				strings.HasSuffix(p, "_darwin_test.go")
 		},
-		terms: []string{
-			"TestACaseRunsOnClaudeCode",
-			"TestCodexFileOnlyCheckProbesSiblingImage",
-			"TestCodexGitWritableExceptHooksAndConfig",
-			"TestPiRunsWithoutClaudeCode",
-		},
+		terms: defaultLinuxControlTerms,
 	},
 }
 
-func matchBaseGlob(p, pattern string) bool {
+func matchPathGlob(p, pattern string) bool {
 	ok, err := path.Match(pattern, p)
 	return err == nil && ok
 }
