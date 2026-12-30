@@ -634,6 +634,9 @@ func (p *Prepared) LaunchCheck(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
 	err := p.h.LaunchCheck(ctx, CheckRun{Request: p.req, Zsh: p.h.Zsh, Launch: p.runCheck})
+	if problem, ok := errors.AsType[*Problem](err); ok && problem.Code == LiveGroupErrorCode {
+		return err
+	}
 	if err != nil && ctx.Err() == context.DeadlineExceeded {
 		return &Problem{Code: "launch_check_failed", Message: fmt.Sprintf("the launch check didn't finish within %s, so %s wasn't started", checkTimeout, p.h.Label)}
 	}

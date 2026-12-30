@@ -148,13 +148,19 @@ func (s *Service) responses(host string, r *http.Request, body []byte) (int, str
 		return jsonReply(http.StatusUnauthorized, map[string]any{"error": map[string]any{"code": "invalid_token", "message": "invalid or expired token"}})
 	}
 	reply := s.cfg.Reply
-	offered := extractOfferedTools(req.Tools, req.Input)
+	offered, err := extractOfferedTools(req.Tools, req.Input)
+	if err != nil {
+		return jsonReply(http.StatusBadRequest, map[string]any{"error": map[string]any{"message": "invalid tool declaration"}})
+	}
+	outputs, err := collectResponsesOutputs(req.Input)
+	if err != nil {
+		return jsonReply(http.StatusBadRequest, map[string]any{"error": map[string]any{"message": "invalid tool output"}})
+	}
 	codeMode := IsCodeMode(offered)
 	var items []map[string]any
-	if command := s.cfg.Command; command != "" && !hasToolOutput(req.Input) && (offersTool(offered, "exec_command") || codeMode) {
+	if command := s.cfg.Command; command != "" && len(outputs) == 0 && (offersTool(offered, "exec_command") || codeMode) {
 		items = []map[string]any{responsesToolItem(ResponsesCall{ID: "call_fake", Tool: "exec_command", Args: map[string]string{"cmd": command}}, codeMode)}
 	} else if len(s.cfg.Turns) > 0 && len(offered) > 0 {
-		outputs := collectResponsesOutputs(req.Input)
 		nextTurn, _ := nextUnansweredTurn(s.cfg.Turns, func(tc ToolRequest) string { return tc.ID }, outputs)
 		if len(nextTurn) > 0 {
 			if !s.record(map[string]any{"kind": "tools", "issued": nextTurn}) {
@@ -185,18 +191,6 @@ func (s *Service) responses(host string, r *http.Request, body []byte) (int, str
 func offersTool(tools []OfferedTool, name string) bool {
 	for _, t := range tools {
 		if t.Name == name {
-			return true
-		}
-	}
-	return false
-}
-
-func hasToolOutput(input []json.RawMessage) bool {
-	for _, raw := range input {
-		var item struct {
-			Type string `json:"type"`
-		}
-		if json.Unmarshal(raw, &item) == nil && strings.HasSuffix(item.Type, "_output") {
 			return true
 		}
 	}

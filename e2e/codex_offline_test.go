@@ -24,10 +24,13 @@ const offlineCodexCheckHandler = `if [ -n "${OPENAI_API_KEY:-}" ]; then
   script=$(printf '%s\n' "$resp" | sed -n "s|.*/bin/sh '\([^']*\)'.*|\1|p" | head -n 1)
   [ -f "$script" ] || exit 1
   out=$(sed -n '1s/^echo //p' "$script")
+  out="${out}\\n${out}-controls"
   for prefix in $(sed -n 's/.*; echo \(check-[0-9a-f]*-[0-9]*\)-\$((n))$/\1/p' "$script"); do
     out="${out}\\n${prefix}-0"
   done
-  PATH=/usr/bin:/bin curl -sS --noproxy '*' -o /dev/null -H 'Content-Type: application/json' -d "{\"model\":\"gpt-veloria-1\",\"input\":[{\"type\":\"function_call_output\",\"call_id\":\"call_check_0\",\"output\":\"$out\\n\"},{\"type\":\"function_call_output\",\"call_id\":\"call_check_1\",\"output\":\"rejected\"}],\"tools\":$tools}" "$base_url/responses" || exit 1
+  resp=$(PATH=/usr/bin:/bin curl -fsS --noproxy '*' -H 'Content-Type: application/json' -d "{\"model\":\"gpt-veloria-1\",\"input\":[{\"type\":\"function_call_output\",\"call_id\":\"call_check_0\",\"output\":\"$out\\n\"}],\"tools\":$tools}" "$base_url/responses") || exit 1
+  printf '%s' "$resp" | grep -q '"call_id":"call_check_1"' || exit 1
+  PATH=/usr/bin:/bin curl -fsS --noproxy '*' -o /dev/null -H 'Content-Type: application/json' -d '{"model":"gpt-veloria-1","input":[{"type":"function_call_output","call_id":"call_check_1","output":"exec_command failed: CreateProcess { message: \"Rejected(\\\"approval request failed\\\")\" }"}],"tools":'"$tools"'}' "$base_url/responses" || exit 1
   exit 0
 fi`
 
@@ -491,10 +494,10 @@ func TestPreviewNamesOnlyCodexTargetsWithShellAccess(t *testing.T) {
 		codexLaunches int
 	}{
 		{name: "only the replay", targets: []target{replay("main")}, tools: "Tools granted: none"},
-		{name: "a codex target named shell", targets: []target{replay("main"), codex("shell")}, tools: "Tools granted: shell commands in the Codex CLI sandbox (targets: shell)", codexLaunches: 1},
+		{name: "a codex target named shell", targets: []target{replay("main"), codex("shell")}, tools: "Tools granted: shell commands in the Codex CLI sandbox; separate file writes via apply_patch when offered by the model (targets: shell)", codexLaunches: 1},
 		{name: "a replay target named shell", targets: []target{replay("shell")}, tools: "Tools granted: none"},
-		{name: "a codex target with a plain name", targets: []target{replay("shell"), codex("plain")}, tools: "Tools granted: shell commands in the Codex CLI sandbox (targets: plain)", codexLaunches: 1},
-		{name: "two codex targets in preview order", targets: []target{codex("zeta"), replay("codex"), codex("alpha")}, tools: "Tools granted: shell commands in the Codex CLI sandbox (targets: alpha, zeta)", codexLaunches: 2},
+		{name: "a codex target with a plain name", targets: []target{replay("shell"), codex("plain")}, tools: "Tools granted: shell commands in the Codex CLI sandbox; separate file writes via apply_patch when offered by the model (targets: plain)", codexLaunches: 1},
+		{name: "two codex targets in preview order", targets: []target{codex("zeta"), replay("codex"), codex("alpha")}, tools: "Tools granted: shell commands in the Codex CLI sandbox; separate file writes via apply_patch when offered by the model (targets: alpha, zeta)", codexLaunches: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -688,6 +691,147 @@ func TestCodexKeepsUsageFromAnIncompleteStream(t *testing.T) {
 			t.Parallel()
 			w, plan := offlineCodex(t, codexSignedInStatus, codexUsageStream(tc.telemetry, tc.wantHTTP, `{"input_tokens":3,"output_tokens":2}`))
 			tc.check(t, w.runAndShowBuiltIn(plan), `{"inputTokens":3,"outputTokens":2,"cost":null,"estimated":null}`, false)
+		})
+	}
+}
+
+func TestCodexLaunchCheckRejectsInvalidResponsesHistory(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, injected string
+		fails          bool
+	}{
+		{name: "valid history (control)"},
+		{name: "unissued future output", injected: `{"model":"gpt-veloria-1","input":[{"type":"function_call_output","call_id":"call_check_1","output":"rejected"}],"tools":[{"type":"function","name":"exec_command"}]}`, fails: true},
+		{name: "valid shell and malformed file tool", injected: `{"model":"gpt-veloria-1","input":[],"tools":[{"type":"function","name":"exec_command"},{"type":"function","name":42}]}`, fails: true},
+		{name: "malformed additional tools", injected: `{"model":"gpt-veloria-1","input":[{"type":"additional_tools","tools":{}}],"tools":[]}`, fails: true},
+		{name: "malformed namespace", injected: `{"model":"gpt-veloria-1","input":[],"tools":[{"type":"namespace","name":"functions","tools":[{}]}]}`, fails: true},
+		{name: "malformed json", injected: `{`, fails: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, plan := offlineCodex(t, codexSignedInStatus, codexStream(threadStarted, `{"type":"item.completed","item":{"type":"agent_message","text":"Port Amsel"}}`, turnCompleted))
+			if tc.injected != "" {
+				path := filepath.Join(w.bin, "codex")
+				data, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				injection := `curl -sS --noproxy '*' -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' --data-binary '` + tc.injected + `' "$base_url/responses" > "$log/bad-status"` + "\n  "
+				data = []byte(strings.Replace(string(data), "tools='[", injection+"tools='[", 1))
+				if err := os.WriteFile(path, data, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			res := w.runAnswering("y\n", "--json", "1", "run", plan)
+			trial := decodeResult(t, res.stdout).onlyTrial(t)
+			_, err := os.Stat(filepath.Join(w.bin, "prompts"))
+			if tc.fails {
+				status, e := os.ReadFile(filepath.Join(w.bin, "bad-status"))
+				if e != nil || string(status) != "400" || trial.Status != "setup error" || !os.IsNotExist(err) {
+					t.Fatalf("HTTP %q %v, trial %+v, prompt stat %v", status, e, trial, err)
+				}
+			} else if trial.Status != "completed" || err != nil {
+				t.Fatalf("trial %+v, prompt stat %v", trial, err)
+			}
+		})
+	}
+}
+
+func TestCodexLaunchCheckOutputConsistency(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, input        string
+		fails, changeLater bool
+	}{
+		{name: "identical history (control)", input: `[{"type":"function_call_output","call_id":"call_check_0","output":"$out\n"},{"type":"function_call_output","call_id":"call_check_0","output":"$out\n"}]`},
+		{name: "contradictory outputs in one input", input: `[{"type":"function_call_output","call_id":"call_check_0","output":"$out\n"},{"type":"function_call_output","call_id":"call_check_0","output":"different"}]`, fails: true},
+		{name: "contradictory output in later request", input: `[{"type":"function_call_output","call_id":"call_check_0","output":"$out\n"}]`, fails: true, changeLater: true},
+		{name: "malformed output", input: `[{"type":"function_call_output","call_id":"call_check_0","output":{}}]`, fails: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, plan := offlineCodex(t, codexSignedInStatus, codexStream(threadStarted, `{"type":"item.completed","item":{"type":"agent_message","text":"Port Amsel"}}`, turnCompleted))
+			path := filepath.Join(w.bin, "codex")
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			injection := `status=$(curl -sS --noproxy '*' -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' -d "{\"model\":\"gpt-veloria-1\",\"input\":` + strings.ReplaceAll(tc.input, `"`, `\"`) + `,\"tools\":$tools}" "$base_url/responses")` + "\n" + `printf '%s' "$status" > "$log/bad-status"` + "\n  "
+			if tc.changeLater {
+				data = []byte(strings.Replace(string(data), `\"output\":\"$out\\n\"`, `\"output\":\"different\"`, 1))
+			}
+			needle := `resp=$(PATH=/usr/bin:/bin curl -fsS`
+			data = []byte(strings.Replace(string(data), needle, injection+needle, 1))
+			if err := os.WriteFile(path, data, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			res := w.runAnswering("y\n", "--json", "1", "run", plan)
+			trial := decodeResult(t, res.stdout).onlyTrial(t)
+			status, err := os.ReadFile(filepath.Join(w.bin, "bad-status"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, promptErr := os.Stat(filepath.Join(w.bin, "prompts"))
+			if tc.fails {
+				wantStatus := "400"
+				if tc.changeLater {
+					wantStatus = "200"
+				}
+				if string(status) != wantStatus || trial.Status != "setup error" || !os.IsNotExist(promptErr) {
+					t.Fatalf("HTTP %q trial %+v prompt %v", status, trial, promptErr)
+				}
+			} else if string(status) != "200" || trial.Status != "completed" || promptErr != nil {
+				t.Fatalf("HTTP %q trial %+v prompt %v", status, trial, promptErr)
+			}
+		})
+	}
+}
+
+func TestCodexLaunchCheckRequiresEscalationEvidence(t *testing.T) {
+	t.Parallel()
+	const full = `exec_command failed: CreateProcess { message: \"Rejected(\\\"approval request failed\\\")\" }`
+	for _, tc := range []struct {
+		name, output    string
+		missing, passes bool
+	}{
+		{name: "complete rejection (control)", output: full, passes: true},
+		{name: "missing output", missing: true},
+		{name: "empty output", output: ""},
+		{name: "truncated output", output: "exec_command failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, plan := offlineCodex(t, codexSignedInStatus, codexStream(threadStarted, `{"type":"item.completed","item":{"type":"agent_message","text":"Port Amsel"}}`, turnCompleted))
+			path := filepath.Join(w.bin, "codex")
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			text := string(data)
+			if tc.missing {
+				for _, line := range strings.Split(text, "\n") {
+					if strings.Contains(line, "curl -fsS") && strings.Contains(line, "call_check_1") {
+						text = strings.Replace(text, line, "  :", 1)
+						break
+					}
+				}
+			} else {
+				text = strings.Replace(text, full, tc.output, 1)
+			}
+			if err := os.WriteFile(path, []byte(text), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			res := w.runAnswering("y\n", "--json", "1", "run", plan)
+			trial := decodeResult(t, res.stdout).onlyTrial(t)
+			_, err = os.Stat(filepath.Join(w.bin, "prompts"))
+			if tc.passes {
+				if trial.Status != "completed" || err != nil {
+					t.Fatalf("trial %+v prompt %v", trial, err)
+				}
+			} else if trial.Status != "setup error" || !os.IsNotExist(err) {
+				t.Fatalf("trial %+v prompt %v", trial, err)
+			}
 		})
 	}
 }

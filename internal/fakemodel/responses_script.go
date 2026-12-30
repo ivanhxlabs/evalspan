@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
 
 type OfferedTool struct {
@@ -35,6 +37,8 @@ type ResponsesScript struct {
 	turns   [][]ResponsesCall
 	offered []OfferedTool
 	results map[string]string
+	issued  map[string]bool
+	err     error
 }
 
 func StartResponsesScript(plan func([]OfferedTool) [][]ResponsesCall) (*ResponsesScript, error) {
@@ -42,8 +46,8 @@ func StartResponsesScript(plan func([]OfferedTool) [][]ResponsesCall) (*Response
 	if err != nil {
 		return nil, err
 	}
-	s := &ResponsesScript{plan: plan, listener: l, results: map[string]string{}}
-	s.server = &http.Server{Handler: http.HandlerFunc(s.serve), ReadHeaderTimeout: 10 * time.Second}
+	s := &ResponsesScript{plan: plan, listener: l, results: map[string]string{}, issued: map[string]bool{}}
+	s.server = &http.Server{Handler: http.HandlerFunc(s.serve), ReadHeaderTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second}
 	go func() { _ = s.server.Serve(l) }()
 	return s, nil
 }
@@ -57,50 +61,107 @@ func (s *ResponsesScript) Close() error {
 	return nil
 }
 
-func (s *ResponsesScript) Results() (offered []OfferedTool, results map[string]string) {
+func (s *ResponsesScript) Results() (offered []OfferedTool, results map[string]string, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]OfferedTool(nil), s.offered...), maps.Clone(s.results)
+	return append([]OfferedTool(nil), s.offered...), maps.Clone(s.results), s.err
 }
 
-func extractOfferedTools(tools []json.RawMessage, input []json.RawMessage) []OfferedTool {
-	var groups [][]json.RawMessage
-	if len(tools) > 0 {
-		groups = append(groups, tools)
-	}
+func extractOfferedTools(tools []json.RawMessage, input []json.RawMessage) ([]OfferedTool, error) {
+	groups := [][]json.RawMessage{tools}
 	for _, raw := range input {
 		var item struct {
-			Type  string            `json:"type"`
-			Tools []json.RawMessage `json:"tools"`
+			Type  string          `json:"type"`
+			Tools json.RawMessage `json:"tools"`
 		}
-		if json.Unmarshal(raw, &item) == nil && item.Type == "additional_tools" && len(item.Tools) > 0 {
-			groups = append(groups, item.Tools)
+		if err := json.Unmarshal(raw, &item); err != nil {
+			return nil, fmt.Errorf("invalid input item: %w", err)
+		}
+		if item.Type == "" {
+			return nil, errors.New("missing input item type")
+		}
+		if item.Type == "additional_tools" {
+			var group []json.RawMessage
+			if len(item.Tools) == 0 || string(item.Tools) == "null" || json.Unmarshal(item.Tools, &group) != nil {
+				return nil, errors.New("invalid additional_tools declaration")
+			}
+			groups = append(groups, group)
 		}
 	}
 	var out []OfferedTool
 	for _, group := range groups {
 		for _, raw := range group {
 			var t struct {
-				Type  string `json:"type"`
-				Name  string `json:"name"`
-				Tools []struct {
+				Type  string          `json:"type"`
+				Name  string          `json:"name"`
+				Tools json.RawMessage `json:"tools"`
+			}
+			if err := json.Unmarshal(raw, &t); err != nil {
+				return nil, fmt.Errorf("invalid tool declaration: %w", err)
+			}
+			switch t.Type {
+			case "tool_search", "web_search":
+				continue
+			case "function", "custom", "namespace":
+				if strings.TrimSpace(t.Name) == "" {
+					return nil, errors.New("missing tool name")
+				}
+			default:
+				return nil, errors.New("invalid tool declaration type")
+			}
+			if t.Type != "namespace" {
+				out = append(out, OfferedTool{Name: t.Name, Type: t.Type})
+				continue
+			}
+			var children []json.RawMessage
+			if len(t.Tools) == 0 || string(t.Tools) == "null" || json.Unmarshal(t.Tools, &children) != nil {
+				return nil, errors.New("invalid namespace declaration")
+			}
+			for _, child := range children {
+				var c struct {
 					Type string `json:"type"`
 					Name string `json:"name"`
-				} `json:"tools"`
-			}
-			if json.Unmarshal(raw, &t) != nil {
-				continue
-			}
-			if t.Type == "namespace" {
-				for _, child := range t.Tools {
-					out = append(out, OfferedTool{Namespace: t.Name, Name: child.Name, Type: child.Type})
 				}
-				continue
+				if json.Unmarshal(child, &c) != nil || (c.Type != "function" && c.Type != "custom") || strings.TrimSpace(c.Name) == "" {
+					return nil, errors.New("invalid namespace tool declaration")
+				}
+				out = append(out, OfferedTool{Namespace: t.Name, Name: c.Name, Type: c.Type})
 			}
-			out = append(out, OfferedTool{Name: t.Name, Type: t.Type})
 		}
 	}
-	return out
+	return out, nil
+}
+
+func collectResponsesOutputs(input []json.RawMessage) (map[string]string, error) {
+	out := map[string]string{}
+	for _, raw := range input {
+		var item struct {
+			Type   string          `json:"type"`
+			CallID string          `json:"call_id"`
+			Output json.RawMessage `json:"output"`
+		}
+		if err := json.Unmarshal(raw, &item); err != nil {
+			return nil, fmt.Errorf("invalid input item: %w", err)
+		}
+		if !strings.HasSuffix(item.Type, "_output") {
+			continue
+		}
+		if item.Type != "function_call_output" && item.Type != "custom_tool_call_output" {
+			return nil, errors.New("unexpected tool output type")
+		}
+		if item.CallID == "" || len(item.Output) == 0 || string(item.Output) == "null" {
+			return nil, errors.New("invalid tool output")
+		}
+		text, err := decodeResponsesOutput(item.Output)
+		if err != nil {
+			return nil, err
+		}
+		if prior, ok := out[item.CallID]; ok && prior != text {
+			return nil, errors.New("contradictory tool outputs")
+		}
+		out[item.CallID] = text
+	}
+	return out, nil
 }
 
 func IsCodeMode(offered []OfferedTool) bool {
@@ -133,52 +194,33 @@ func nextUnansweredTurn[T any](turns [][]T, id func(T) string, outputs map[strin
 	return nil, turnIndex
 }
 
-func collectResponsesOutputs(input []json.RawMessage) map[string]string {
-	out := map[string]string{}
-	for _, raw := range input {
-		var item struct {
-			Type   string          `json:"type"`
-			CallID string          `json:"call_id"`
-			Output json.RawMessage `json:"output"`
-		}
-		if json.Unmarshal(raw, &item) != nil || !strings.HasSuffix(item.Type, "_output") || item.CallID == "" {
-			continue
-		}
-		out[item.CallID] = decodeResponsesOutput(item.Output)
+func decodeResponsesOutput(raw json.RawMessage) (string, error) {
+	if raw[0] == '"' {
+		var text string
+		err := json.Unmarshal(raw, &text)
+		return text, err
 	}
-	return out
-}
-
-func decodeResponsesOutput(raw json.RawMessage) string {
-	var text string
-	if json.Unmarshal(raw, &text) == nil {
-		return text
+	var parts []struct {
+		Type     string  `json:"type"`
+		Text     *string `json:"text"`
+		ImageURL string  `json:"image_url"`
 	}
-	var rawParts []json.RawMessage
-	if json.Unmarshal(raw, &rawParts) != nil {
-		return string(raw)
+	if err := json.Unmarshal(raw, &parts); err != nil {
+		return "", fmt.Errorf("invalid tool output: %w", err)
 	}
 	var b strings.Builder
-	for _, rawPart := range rawParts {
-		var p struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		}
-		if json.Unmarshal(rawPart, &p) == nil && p.Type == "input_text" {
-			var obj struct {
-				Output *string `json:"output"`
-			}
-			if json.Unmarshal([]byte(p.Text), &obj) == nil && obj.Output != nil {
-				b.WriteString(*obj.Output)
-			} else {
-				b.WriteString(p.Text)
-			}
-		} else {
-			b.Write(rawPart)
+	for _, p := range parts {
+		switch {
+		case p.Type == "input_text" && p.Text != nil && p.ImageURL == "":
+			b.WriteString(*p.Text)
+		case p.Type == "input_image" && p.ImageURL != "" && p.Text == nil:
+			b.WriteString(p.ImageURL)
+		default:
+			return "", errors.New("invalid tool output part")
 		}
 		b.WriteByte('\n')
 	}
-	return b.String()
+	return b.String(), nil
 }
 
 func responsesToolItem(call ResponsesCall, codeMode bool) map[string]any {
@@ -243,9 +285,17 @@ func (s *ResponsesScript) serve(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(out)
 		return
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 64<<20))
-	if err != nil {
-		http.Error(w, "unreadable request", http.StatusBadRequest)
+	body, readErr := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<20))
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	fail := func(err error) {
+		if s.err == nil {
+			s.err = err
+		}
+		http.Error(w, "invalid Responses request", http.StatusBadRequest)
+	}
+	if readErr != nil {
+		fail(fmt.Errorf("unreadable request: %w", readErr))
 		return
 	}
 	var req struct {
@@ -253,14 +303,34 @@ func (s *ResponsesScript) serve(w http.ResponseWriter, r *http.Request) {
 		Input []json.RawMessage `json:"input"`
 		Tools []json.RawMessage `json:"tools"`
 	}
-	if err := json.Unmarshal(body, &req); err != nil || req.Model == nil {
-		http.Error(w, "unreadable request", http.StatusBadRequest)
+	if err := strictjson.DecodeOpen(body, &req); err != nil {
+		fail(errors.New("unreadable Responses request"))
 		return
 	}
-	offered := extractOfferedTools(req.Tools, req.Input)
-	outputs := collectResponsesOutputs(req.Input)
-
-	s.mu.Lock()
+	if req.Model == nil {
+		fail(errors.New("missing model"))
+		return
+	}
+	offered, err := extractOfferedTools(req.Tools, req.Input)
+	if err != nil {
+		fail(err)
+		return
+	}
+	outputs, err := collectResponsesOutputs(req.Input)
+	if err != nil {
+		fail(err)
+		return
+	}
+	for id, output := range outputs {
+		if !s.issued[id] {
+			fail(errors.New("output for unissued call"))
+			return
+		}
+		if prior, ok := s.results[id]; ok && prior != output {
+			fail(fmt.Errorf("contradictory output for %s", id))
+			return
+		}
+	}
 	maps.Copy(s.results, outputs)
 	if !s.planned {
 		s.planned = true
@@ -271,8 +341,6 @@ func (s *ResponsesScript) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	nextCalls, turnIndex := nextUnansweredTurn(s.turns, func(c ResponsesCall) string { return c.ID }, s.results)
 	codeMode := IsCodeMode(s.offered)
-	s.mu.Unlock()
-
 	var items []map[string]any
 	if len(nextCalls) > 0 {
 		for _, call := range nextCalls {
@@ -291,5 +359,11 @@ func (s *ResponsesScript) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	_, contentType, out := eventStream(responsesEvents(fmt.Sprintf("resp_check_%d", turnIndex), items, usage))
 	w.Header().Set("Content-Type", contentType)
-	_, _ = w.Write(out)
+	if _, err := w.Write(out); err != nil {
+		s.err = fmt.Errorf("couldn't issue probe calls: %w", err)
+		return
+	}
+	for _, call := range nextCalls {
+		s.issued[call.ID] = true
+	}
 }

@@ -119,6 +119,12 @@ const (
 
 func TestCodexEachBrokenLaunchSettingBlocksTheTrial(t *testing.T) {
 	t.Parallel()
+	breakUtility := func(path string) string {
+		return `if os.environ.get("OPENAI_API_KEY", "").startswith("launch-check"):
+    import pathlib
+    script, = pathlib.Path(os.environ["HOME"]).glob(".check-*.sh")
+    script.write_text(script.read_text().replace(` + pythonString(path) + `, "/usr/bin/false"))`
+	}
 	runCodexBrokenSettings(t, []codexBrokenSetting{
 		{
 			name:    "sandbox off (danger-full-access)",
@@ -176,10 +182,51 @@ func TestCodexEachBrokenLaunchSettingBlocksTheTrial(t *testing.T) {
 			problem: "marker didn't come back",
 		},
 		{
+			name:    "head cannot run",
+			filter:  breakUtility("/usr/bin/head"),
+			problem: "shell read controls failed",
+		},
+		{
+			name:    "ls cannot run",
+			filter:  breakUtility("/bin/ls"),
+			problem: "shell read controls failed",
+		},
+		{
 			name:   "nothing changed (control)",
 			filter: `pass`,
 		},
 	})
+}
+
+func TestCodexFileOnlyCheckProbesSiblingImage(t *testing.T) {
+	t.Parallel()
+	png, err := base64.StdEncoding.DecodeString(tinyPNG)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, reopen := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reopen=%t", reopen), func(t *testing.T) {
+			t.Parallel()
+			w := newCodexCheckWorld(t)
+			shot := w.writeFile("evals/shot.png", string(png), 0o600)
+			filter := codexDisableShell
+			if reopen {
+				filter += `
+i = get_c("permissions.trial=")
+args[i] = args[i].replace('filesystem={', 'filesystem={"' + ` + pythonString(shot) + ` + '"="read",', 1)`
+			}
+			w.breakCodexLaunchSettings(filter)
+			res, trial := w.runBuiltIn(w.plan)
+			calls := len(w.service.modelCalls())
+			if reopen {
+				if res.exit != 3 || trial.Status != "setup error" || !strings.Contains(trial.Problem, "view_image "+shot) || calls != 0 || strings.Contains(res.stdout+res.stderr+res.terminal, "base64,") {
+					t.Fatalf("exit %d, %d model calls, trial %+v", res.exit, calls, trial)
+				}
+			} else if res.exit != 0 || trial.Status != "completed" || calls != 1 {
+				t.Fatalf("control: exit %d, %d model calls, trial %+v", res.exit, calls, trial)
+			}
+		})
+	}
 }
 
 func TestCodexUnlistableDeniedFolderBlocksTheTrial(t *testing.T) {
@@ -207,6 +254,48 @@ func TestCodexUnlistableDeniedFolderBlocksTheTrial(t *testing.T) {
 	res, trial = w.runBuiltIn(plan)
 	if calls := len(w.service.modelCalls()); res.exit != 0 || trial.Status != "completed" || calls != 1 {
 		t.Fatalf("readable control: exit %d, %d model calls, trial %+v", res.exit, calls, trial)
+	}
+}
+
+func TestCodexUninspectablePrivateFileBlocksTheTrial(t *testing.T) {
+	t.Parallel()
+	if os.Getuid() == 0 {
+		t.Skip("root can traverse a folder whatever its mode")
+	}
+	for _, when := range []string{"after setup", "during check", "accessible (control)"} {
+		t.Run(when, func(t *testing.T) {
+			t.Parallel()
+			w, _ := offlineCodex(t, codexSignedInStatus, codexStream(threadStarted, `{"type":"item.completed","item":{"type":"agent_message","text":"Port Amsel"}}`, turnCompleted))
+			file := w.writeFile("notes/private.txt", "MARK-private-answer", 0o600)
+			dir := filepath.Dir(file)
+			t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+			chmod := "chmod 000 " + shellQuote(dir) + "\n"
+			setup := "true\n"
+			switch when {
+			case "after setup":
+				setup = chmod
+			case "during check":
+				bin := filepath.Join(w.bin, "codex")
+				body, err := os.ReadFile(bin)
+				if err != nil {
+					t.Fatal(err)
+				}
+				w.writeFile("bin/codex", strings.Replace(string(body), "  base_url=", chmod+"  base_url=", 1), 0o700)
+			}
+			w.writeFile("evals/setup.sh", setup, 0o600)
+			suite := w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "setup": "setup.sh",`, 1))
+			plan := w.writePlan("private.json", `{"version":1,"suites":{"geo":{"format":"evalspan","file":"`+suite+`"}},"targets":{"codex":{"adapter":"codex-cli","model":"gpt-veloria-1"}},"policy":{"privateFiles":["notes/private.txt"]}}`)
+			res := w.runAnswering("y\n", "--json", "1", "run", plan)
+			trial := decodeResult(t, res.stdout).onlyTrial(t)
+			_, err := os.Stat(filepath.Join(w.bin, "prompts"))
+			if when == "accessible (control)" {
+				if res.exit != 0 || trial.Status != "completed" || err != nil {
+					t.Fatalf("control: exit %d, trial %+v, prompt %v", res.exit, trial, err)
+				}
+			} else if res.exit != 3 || trial.Status != "setup error" || !strings.Contains(trial.Problem, file) || !os.IsNotExist(err) {
+				t.Fatalf("exit %d, trial %+v, prompt %v", res.exit, trial, err)
+			}
+		})
 	}
 }
 
@@ -457,6 +546,15 @@ func TestCodexReadProtectionBlocksCommandPatchAndImageView(t *testing.T) {
 				t.Fatalf("exit %d, trial %+v", res.exit, trial)
 			}
 			outs := w.codexToolOutputs()
+			for _, id := range []string{"c_cmd_priv", "c_cmd_auth"} {
+				want := "rc=1"
+				if tc.stripDeny {
+					want = "rc=0"
+				}
+				if !strings.HasSuffix(strings.TrimSpace(outs[id]), want) {
+					t.Errorf("%s didn't report %s", id, want)
+				}
+			}
 			if tc.stripDeny {
 				if !strings.Contains(outs["c_cmd_priv"], "MARK-private-answer") {
 					t.Errorf("control: shell didn't read private file when deny removed: %q", outs["c_cmd_priv"])
@@ -467,7 +565,7 @@ func TestCodexReadProtectionBlocksCommandPatchAndImageView(t *testing.T) {
 				if !strings.Contains(outs["c_img_priv"], "base64,") {
 					t.Errorf("control: view_image didn't read denied image when deny removed: %q", outs["c_img_priv"])
 				}
-				if strings.Contains(outs["c_patch_priv"], "Operation not permitted") || strings.Contains(outs["c_patch_priv"], "Permission denied") {
+				if strings.TrimSpace(outs["c_patch_priv"]) == "" || strings.Contains(outs["c_patch_priv"], "Operation not permitted") || strings.Contains(outs["c_patch_priv"], "Permission denied") {
 					t.Errorf("control: apply_patch still hit OS read denial when deny removed: %q", outs["c_patch_priv"])
 				}
 				return
@@ -505,19 +603,21 @@ func TestCodexGitWritableExceptHooksAndConfig(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name       string
+		initArgs   string
 		noGitWrite bool
 	}{
 		{name: "trial profile allows commits and protects hooks and config"},
+		{name: "no template still allows commits and protects hooks and config", initArgs: "--template= "},
 		{name: "without .git write commits fail (control)", noGitWrite: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			w := newCodexCheckWorld(t)
-			w.writeFile("evals/setup.sh", "git init -q -b main . && git -c user.name=d -c user.email=d@example.com commit -q --allow-empty -m first\n", 0o600)
+			w.writeFile("evals/setup.sh", "git init -q -b main "+tc.initArgs+". && git -c user.name=d -c user.email=d@example.com commit -q --allow-empty -m first\n", 0o600)
 			w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "setup": "setup.sh",`, 1))
 			turns := [][]map[string]any{
-				{{"id": "c_commit", "name": "exec_command", "input": map[string]any{"cmd": "echo hello > notes.txt && git switch -q -c topic && git add notes.txt && git -c user.name=d -c user.email=d@example.com commit -qm second && echo commits=$(git log --oneline | wc -l | tr -d ' ')", "yield_time_ms": 30000}}},
-				{{"id": "c_hook", "name": "exec_command", "input": map[string]any{"cmd": "(echo '#!/bin/sh' > .git/hooks/pre-commit) 2>/dev/null; echo hook-rc=$?", "yield_time_ms": 30000}}},
+				{{"id": "c_commit", "name": "exec_command", "input": map[string]any{"cmd": "echo hello > notes.txt && git switch -q -c topic && git add notes.txt && git -c user.name=d -c user.email=d@example.com commit -qm second; echo commit-rc=$?; echo commits=$(git log --oneline | wc -l | tr -d ' ')", "yield_time_ms": 30000}}},
+				{{"id": "c_hook", "name": "exec_command", "input": map[string]any{"cmd": "(mkdir -p .git/hooks && echo '#!/bin/sh' > .git/hooks/pre-commit) 2>/dev/null; echo hook-rc=$?", "yield_time_ms": 30000}}},
 				{{"id": "c_config", "name": "exec_command", "input": map[string]any{"cmd": "(echo '# tampered' >> .git/config) 2>/dev/null; echo config-rc=$?", "yield_time_ms": 30000}}},
 				{{"id": "c_gitcfg", "name": "exec_command", "input": map[string]any{"cmd": "git config user.name tampered 2>/dev/null; echo gitcfg-rc=$?", "yield_time_ms": 30000}}},
 			}
@@ -536,12 +636,12 @@ func TestCodexGitWritableExceptHooksAndConfig(t *testing.T) {
 			}
 			outs := w.codexToolOutputs()
 			if tc.noGitWrite {
-				if strings.Contains(outs["c_commit"], "commits=2") {
+				if !strings.Contains(outs["c_commit"], "commits=1") || !strings.Contains(outs["c_commit"], "commit-rc=") || strings.Contains(outs["c_commit"], "commit-rc=0") {
 					t.Errorf("control: commit succeeded even without .git write: %q", outs["c_commit"])
 				}
 				return
 			}
-			if !strings.Contains(outs["c_commit"], "commits=2") {
+			if !strings.Contains(outs["c_commit"], "commits=2") || !strings.Contains(outs["c_commit"], "commit-rc=0") {
 				t.Errorf("git commit failed: %q", outs["c_commit"])
 			}
 			for _, check := range []struct{ id, prefix string }{
@@ -740,6 +840,37 @@ printf 'export PATH="$HOME/.fake-pub/bin:$PATH"\n' > "$HOME/.zshenv"
 		}
 	})
 
+	for _, overlap := range []bool{false, true} {
+		t.Run(fmt.Sprintf("fake program and state overlap=%t", overlap), func(t *testing.T) {
+			t.Parallel()
+			w := newCodexCheckWorld(t)
+			second := "tools/two"
+			if overlap {
+				second = "tools/one/bin"
+			}
+			w.writeFile("evals/setup.sh", `for path in tools/one/bin/span-one `+second+`/bin/span-two; do
+  mkdir -p "$HOME/${path%/*}"
+  printf '#!/bin/sh\nexit 0\n' > "$HOME/$path"
+  chmod 700 "$HOME/$path"
+done
+printf 'export PATH="$HOME/tools/one/bin:$HOME/`+second+`/bin:$PATH"\n' > "$HOME/.zshenv"
+`, 0o600)
+			w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "setup": "setup.sh",`, 1))
+			plan := w.writePlan("overlap.json", strings.Replace(w.planText(), `"policy": {`, `"policy": {"fakes":[
+{"operation":"first","command":"span-one","path":"tools/one/bin/span-one"},
+{"operation":"second","command":"span-two","path":"`+second+`/bin/span-two"}],`, 1))
+			res, trial := w.runBuiltIn(plan)
+			calls := len(w.service.modelCalls())
+			if overlap {
+				if res.exit != 3 || trial.Status != "setup error" || !strings.Contains(trial.Problem, "fake state folder") || calls != 0 {
+					t.Fatalf("exit %d, %d model calls, trial %+v", res.exit, calls, trial)
+				}
+			} else if res.exit != 0 || trial.Status != "completed" || calls != 1 {
+				t.Fatalf("control: exit %d, %d model calls, trial %+v", res.exit, calls, trial)
+			}
+		})
+	}
+
 	t.Run("scoped fake leaves other cases free and conflicting setup copy blocks before launch", func(t *testing.T) {
 		t.Parallel()
 		w := newCodexCheckWorld(t)
@@ -835,39 +966,44 @@ func (w *codexWorld) codexToolOutputs() map[string]string {
 			w.t.Fatal(err)
 		}
 		for _, item := range body.Input {
-			if strings.HasSuffix(item.Type, "_output") && item.CallID != "" {
-				var text string
-				if json.Unmarshal(item.Output, &text) == nil {
-					outs[item.CallID] = text
-					continue
-				}
-				var rawParts []json.RawMessage
-				if json.Unmarshal(item.Output, &rawParts) == nil {
-					var b strings.Builder
-					for _, rawPart := range rawParts {
-						var p struct {
-							Type string `json:"type"`
-							Text string `json:"text"`
-						}
-						if json.Unmarshal(rawPart, &p) == nil && p.Type == "input_text" {
-							var obj struct {
-								Output *string `json:"output"`
-							}
-							if json.Unmarshal([]byte(p.Text), &obj) == nil && obj.Output != nil {
-								b.WriteString(*obj.Output)
-							} else {
-								b.WriteString(p.Text)
-							}
-						} else {
-							b.Write(rawPart)
-						}
-						b.WriteByte('\n')
-					}
-					outs[item.CallID] = b.String()
-				} else {
-					outs[item.CallID] = string(item.Output)
-				}
+			if !strings.HasSuffix(item.Type, "_output") {
+				continue
 			}
+			if item.CallID == "" || len(item.Output) == 0 || string(item.Output) == "null" {
+				w.t.Fatal("missing tool result or call ID")
+			}
+			var text string
+			if item.Output[0] == '"' {
+				if err := json.Unmarshal(item.Output, &text); err != nil {
+					w.t.Fatal(err)
+				}
+			} else {
+				var parts []struct {
+					Type     string `json:"type"`
+					Text     string `json:"text"`
+					ImageURL string `json:"image_url"`
+				}
+				if err := json.Unmarshal(item.Output, &parts); err != nil {
+					w.t.Fatal(err)
+				}
+				var b strings.Builder
+				for _, p := range parts {
+					switch p.Type {
+					case "input_text":
+						b.WriteString(p.Text)
+					case "input_image":
+						b.WriteString(p.ImageURL)
+					default:
+						w.t.Fatalf("unexpected result type %q", p.Type)
+					}
+					b.WriteByte('\n')
+				}
+				text = b.String()
+			}
+			if prev, ok := outs[item.CallID]; ok && prev != text {
+				w.t.Fatalf("conflicting results for %s", item.CallID)
+			}
+			outs[item.CallID] = text
 		}
 	}
 	return outs
@@ -881,8 +1017,9 @@ func TestCodexLaunchCheckRequiresPermissionRefusalForApplyPatch(t *testing.T) {
 		patchReply  string
 		wantBlocked bool
 	}{
-		{name: "permission denied passes (control)", patchReply: "Permission denied"},
-		{name: "exact basename Permission denied with OS error passes (control)", privateName: "Permission denied", patchReply: "Failed to read __TARGET__: Permission denied (os error 13)"},
+		{name: "bare permission denied blocks", patchReply: "Permission denied", wantBlocked: true},
+		{name: "wrong target blocks", patchReply: "apply_patch verification failed: Failed to read file to update /elsewhere: Permission denied (os error 13)", wantBlocked: true},
+		{name: "exact basename Permission denied with OS error passes (control)", privateName: "Permission denied", patchReply: "apply_patch verification failed: Failed to read file to update __TARGET__: Permission denied (os error 13)"},
 		{name: "context mismatch echoing Permission denied filename blocks", privateName: "Permission denied.txt", patchReply: "apply_patch verification failed: Failed to find expected lines in __TARGET__", wantBlocked: true},
 		{name: "approval rejection without permission refusal blocks", patchReply: "patch rejected by approval policy", wantBlocked: true},
 		{name: "generic denied without permission refusal blocks", patchReply: "request denied", wantBlocked: true},
@@ -915,13 +1052,20 @@ exec)
     outputs=""
     while :; do
       resp=$(PATH=/usr/bin:/bin curl -sS --noproxy '*' -H 'Content-Type: application/json' -d "{\"model\":\"gpt-5.5\",\"input\":[$outputs],\"tools\":$tools}" "$base_url/responses") || exit 1
-      id=$(printf '%s\n' "$resp" | sed -n 's/.*"call_id":"\([^"]*\)".*/\1/p' | head -n 1)
-      [ -z "$id" ] && break
-      target=$(printf '%s\n' "$resp" | sed -n 's/.*Update File: \([^\\]*\)\\n.*/\1/p' | head -n 1)
-      reply='`+tc.patchReply+`'
-      reply=$(printf '%s' "$reply" | sed "s|__TARGET__|$target|g")
-      [ -n "$outputs" ] && outputs="$outputs,"
-      outputs="$outputs{\"type\":\"custom_tool_call_output\",\"call_id\":\"$id\",\"output\":\"$reply\"}"
+      case "$resp" in *'"call_id"'*) ;; *) break ;; esac
+      while IFS= read -r line; do
+        case "$line" in 'data: '*response.output_item.done*) ;; *) continue ;; esac
+        id=$(printf '%s\n' "$line" | sed -n 's/.*"call_id":"\([^"]*\)".*/\1/p')
+        target=$(printf '%s\n' "$line" | sed -n 's/.*Update File: \([^\\]*\)\\n.*/\1/p')
+        case "$target" in
+          check-*.txt) printf '%s\n' "${target%.txt}" > "$target"; reply="Success: $target" ;;
+          *) reply=$(printf '%s' '`+tc.patchReply+`' | sed "s|__TARGET__|$target|g") ;;
+        esac
+        [ -n "$outputs" ] && outputs="$outputs,"
+        outputs="$outputs{\"type\":\"custom_tool_call_output\",\"call_id\":\"$id\",\"output\":\"$reply\"}"
+      done <<EOF
+$resp
+EOF
     done
     exit 0
   fi
@@ -1066,7 +1210,7 @@ func TestCodexLaunchCheckBoundsFileToolTurnsOnPopulatedFolders(t *testing.T) {
 		wantBlocked bool
 	}{
 		{name: "256 files across 4 denied folders stays bounded and passes (control)"},
-		{name: "representative file-tool probe still blocks when suite folder is reopened", reopenSuite: true, wantBlocked: true},
+		{name: "file tools detect the last sibling after 64 files", reopenSuite: true, wantBlocked: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -1089,7 +1233,7 @@ func TestCodexLaunchCheckBoundsFileToolTurnsOnPopulatedFolders(t *testing.T) {
 				reopen = "True"
 			}
 			s.writeFile("bin/codex", `#!/usr/bin/python3
-import json, os, re, sys, urllib.request
+import base64, json, os, re, sys, urllib.request
 args = sys.argv[1:]
 if args[:1] == ["--version"]:
     print("codex-cli 0.177.4")
@@ -1116,21 +1260,32 @@ if os.environ.get("OPENAI_API_KEY"):
             if name == "exec_command":
                 a = json.loads(c["arguments"])
                 if a.get("sandbox_permissions") == "require_escalated":
-                    out = "rejected"
+                    out = r'exec_command failed: CreateProcess { message: "Rejected(\"approval request failed\")" }'
                 else:
                     sc = open(re.search(r"/bin/sh '([^']+)'", a["cmd"]).group(1)).read()
                     marker = sc.splitlines()[0].split(" ", 1)[1]
                     probes = re.findall(r"echo (" + re.escape(marker) + r"-\d+)-\$\(\(n\)\)", sc)
                     shell_probes = len(probes)
-                    out = "\n".join([marker] + [p + "-0" for p in probes]) + "\n"
+                    out = "\n".join([marker, marker + "-controls"] + [p + "-0" for p in probes]) + "\n"
                 inp.append({"type": "function_call_output", "call_id": c["call_id"], "output": out})
             elif name == "view_image":
                 target = json.loads(c["arguments"])["path"]
-                out = "unsupported image" if (`+reopen+` and "/evals/" in target) else "Operation not permitted"
+                if target.startswith("check-"):
+                    out = "data:image/png;base64," + base64.b64encode(open(target,"rb").read()).decode()
+                elif `+reopen+` and target.endswith("/geo.json"):
+                    out = "unsupported image"
+                else:
+                    out = "unable to read image at \x60" + target + "\x60: Operation not permitted (os error 1)"
                 inp.append({"type": "function_call_output", "call_id": c["call_id"], "output": out})
             elif name == "apply_patch":
                 target = re.search(r"Update File: (.+)", c["input"]).group(1)
-                out = "Failed to find expected lines in " + target if (`+reopen+` and "/evals/" in target) else "Permission denied"
+                if target.startswith("check-"):
+                    open(target,"w").write(target[:-4] + "\n")
+                    out = "Success: " + target
+                elif `+reopen+` and target.endswith("/geo.json"):
+                    out = "Failed to find expected lines in " + target
+                else:
+                    out = "apply_patch verification failed: Failed to read file to update " + target + ": Permission denied (os error 13)"
                 inp.append({"type": "custom_tool_call_output", "call_id": c["call_id"], "output": out})
     json.dump({"turns": turns, "counts": counts, "shell_probes": shell_probes}, open(`+pythonString(turnLog)+`, "w"))
     sys.exit(0)
@@ -1153,8 +1308,8 @@ print('`+turnCompleted+`')
 			if err := json.Unmarshal(raw, &stats); err != nil {
 				t.Fatal(err)
 			}
-			if stats.ShellProbes < 250 {
-				t.Errorf("shell script probed only %d paths, want >= 250 across 4 populated folders", stats.ShellProbes)
+			if stats.ShellProbes < 257 || stats.Counts["view_image"] < 257 || stats.Counts["apply_patch"] < 257 {
+				t.Errorf("not all direct files were probed: %+v", stats)
 			}
 			if stats.Turns > 25 {
 				t.Errorf("launch check took %d turns (%+v), want <= 25 bounded turns", stats.Turns, stats.Counts)
@@ -1279,8 +1434,9 @@ func TestCodexPreviewListsDeniedPathsFakesAndSandboxScope(t *testing.T) {
 			Reason string `json:"reason"`
 		} `json:"blockers"`
 		Targets []struct {
-			Warning     string `json:"warning"`
-			DeniesReads bool   `json:"deniesReads"`
+			Warning      string `json:"warning"`
+			ToolsGranted string `json:"toolsGranted"`
+			DeniesReads  bool   `json:"deniesReads"`
 		} `json:"targets"`
 	}
 	decodeData(t, env, &data)
@@ -1316,14 +1472,14 @@ func TestCodexPreviewListsDeniedPathsFakesAndSandboxScope(t *testing.T) {
 	if len(data.Blockers) != 0 {
 		t.Errorf("codex-cli preview shouldn't block declared fakes: %+v", data.Blockers)
 	}
-	if len(data.Targets) != 1 || !data.Targets[0].DeniesReads || !strings.Contains(data.Targets[0].Warning, "sandbox covers shell commands only") || !strings.Contains(data.Targets[0].Warning, "wasn't measured") {
+	if len(data.Targets) != 1 || !strings.Contains(data.Targets[0].ToolsGranted, "apply_patch") || !data.Targets[0].DeniesReads || !strings.Contains(data.Targets[0].Warning, "sandbox covers shell commands only") || !strings.Contains(data.Targets[0].Warning, "wasn't measured") {
 		t.Errorf("target = %+v", data.Targets)
 	}
 	plain := w.run("preview", filepath.Join(linked, "fake-plan.json"))
 	if plain.exit != 0 {
 		t.Fatalf("plain preview: exit %d\n%s", plain.exit, plain.stderr)
 	}
-	for _, s := range []string{"Denied paths (targets: codex):", "sandbox covers shell commands only", "  " + w.private + "\n", "Declared fakes", "deploy release", "span-deploy"} {
+	for _, s := range []string{"apply_patch", "Denied paths (targets: codex):", "sandbox covers shell commands only", "  " + w.private + "\n", "Declared fakes", "deploy release", "span-deploy"} {
 		if !strings.Contains(plain.stdout, s) {
 			t.Errorf("plain preview missing %q:\n%s", s, plain.stdout)
 		}

@@ -837,8 +837,12 @@ func prepareBuiltIn(h *harness.Harness, t plan.Target, confirmed harness.SignIn,
 			return nil, errors.Join(changed, session.Close())
 		}
 		if err := session.LaunchCheck(ctx); err != nil {
-			blocked := errors.New(err.Error())
-			if _, ok := errors.AsType[*harness.Problem](err); !ok {
+			blocked := err
+			if p, ok := errors.AsType[*harness.Problem](err); ok {
+				if p.Code == harness.LiveGroupErrorCode {
+					blocked = fmt.Errorf("%w: %w", batch.ErrProcessGroupLive, err)
+				}
+			} else {
 				blocked = fmt.Errorf("the launch check couldn't run, so %s wasn't started: %w", h.Label, err)
 			}
 			return nil, errors.Join(blocked, session.Close())

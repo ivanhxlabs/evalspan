@@ -1,6 +1,7 @@
 package codexcli
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -96,12 +97,18 @@ func hasGitRepoLayout(req harness.Request) bool {
 	if err != nil || !gitInfo.IsDir() {
 		return false
 	}
-	hooksInfo, err := root.Lstat(".git/hooks")
-	if err != nil || !hooksInfo.IsDir() {
-		return false
+	for _, file := range []string{".git/config", ".git/HEAD"} {
+		if info, err := root.Lstat(file); err != nil || !info.Mode().IsRegular() {
+			return false
+		}
 	}
-	configInfo, err := root.Lstat(".git/config")
-	return err == nil && configInfo.Mode().IsRegular()
+	for _, dir := range []string{".git/objects", ".git/refs"} {
+		if info, err := root.Lstat(dir); err != nil || !info.IsDir() {
+			return false
+		}
+	}
+	hooks, err := root.Lstat(".git/hooks")
+	return errors.Is(err, os.ErrNotExist) || (err == nil && hooks.IsDir())
 }
 
 func tomlString(s string) string {
