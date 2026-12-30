@@ -7,7 +7,7 @@ import (
 
 func TestRegexCreatedPaths(t *testing.T) {
 	t.Parallel()
-	const check = `{"name":"paths","type":"regex","target":"files","pattern":"^a.txt\\nout/z.txt$"}`
+	const check = `{"name":"paths","type":"regex","target":"files","pattern":"^a\\.txt\\nout/z\\.txt$"}`
 	const checks = check + `,
 		{"name":"count","type":"regex","target":"files","pattern":"\\.txt$","flags":"m","match":"count:2"},
 		{"name":"only paths","type":"regex","target":"files","pattern":"Port Amsel|prepared|notes|alias","match":"not_contains"}`
@@ -46,16 +46,33 @@ func TestRegexCreatedPathsAbsenceNeedsAList(t *testing.T) {
 		name    string
 		writes  map[string]string
 		outcome string
+		created string
 	}{
-		{"empty", nil, "passed"},
-		{"present", map[string]string{"draft": ""}, "failed"},
-		{"unavailable", map[string]string{"unreadable:locked": ""}, "grader error"},
-		{"line break in name", map[string]string{"note\ndraft": ""}, "grader error"},
+		{"empty", nil, "passed", `[]`},
+		{"present", map[string]string{"draft": ""}, "failed", `["draft"]`},
+		{"unavailable", map[string]string{"unreadable:locked": ""}, "grader error", `null`},
+		{"line break in name", map[string]string{"note\ndraft": ""}, "grader error", `["note\ndraft"]`},
+		{"carriage return in name", map[string]string{"note\rdraft": ""}, "grader error", `["note\rdraft"]`},
+		{"line break in folder", map[string]string{"dir\nname/file.txt": ""}, "grader error", `["dir\nname/file.txt"]`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if f := runWithWrites(t, "", checks, tc.writes).Findings[0]; f.Outcome != tc.outcome {
-				t.Fatalf("got %+v, want %s", f, tc.outcome)
+			s, replay, plan := workspaceSetup(t)
+			replay.recordWorkspace(answerEvents("Port Amsel"), tc.writes)
+			s.writeSuite("evals/geo.json", suiteWith("", checks))
+			s.writePlan("plan.json", planFor("evals/geo.json", "replay"))
+			r, res := runConfirmed(t, s, plan)
+			if res.exit == 2 || res.exit >= 5 {
+				t.Fatalf("run: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
+			}
+			for _, result := range []runResult{r, s.showResult(r.Batch)} {
+				tr := result.onlyTrial(t)
+				if string(tr.Created) != tc.created {
+					t.Fatalf("created = %s, want %s", tr.Created, tc.created)
+				}
+				if f := tr.Findings[0]; f.Outcome != tc.outcome {
+					t.Fatalf("got %+v, want %s", f, tc.outcome)
+				}
 			}
 		})
 	}

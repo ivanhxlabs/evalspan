@@ -425,7 +425,7 @@ func (r Regex) decideTrace(ev Evidence) Decision {
 
 func (r Regex) decideCreatedPaths(ev Evidence) Decision {
 	if ev.Workspace == nil || ev.Workspace.Created == nil {
-		return Decision{Outcome: Inconclusive, Seen: "no created paths recorded", Reason: "the workspace couldn't be compared"}
+		return Decision{Outcome: GraderError, Seen: "no created paths recorded", Reason: "the workspace couldn't be compared"}
 	}
 	for _, path := range ev.Workspace.Created {
 		if !utf8.ValidString(path) || strings.ContainsAny(path, "\r\n\u2028\u2029") {
