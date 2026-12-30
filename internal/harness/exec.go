@@ -294,7 +294,7 @@ func DecodeRunRequest(spec Spec, data []byte) (RunWireRequest, error) {
 			return RunWireRequest{}, errors.New("run request contains a blank tool name")
 		}
 	}
-	if len(*req.Tools) != 0 {
+	if !spec.SupportsTools(*req.Tools) {
 		return RunWireRequest{}, fmt.Errorf("tool selection isn't supported by %s", spec.Label)
 	}
 	for _, p := range []struct {

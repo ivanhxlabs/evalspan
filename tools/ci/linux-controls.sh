@@ -362,6 +362,24 @@ func TestCodexGitWritableExceptHooksAndConfig(t *testing.T) {
 
 func TestCodexFileOnlyCheckProbesSiblingImage(t *testing.T) {}
 
+func TestRunnerDirectoryMode(t *testing.T) {
+	dir := t.TempDir() + "/output"
+	if err := os.Mkdir(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := os.FileMode(0o755)
+	if os.Getenv("PRIVATE_MASK") == "1" {
+		want = 0o700
+	}
+	if got := info.Mode().Perm(); got != want {
+		t.Fatalf("output directory mode %04o, want %04o", got, want)
+	}
+}
+
 func TestSkippedControl(t *testing.T) {
 	t.Skip("simulated skip")
 }
@@ -402,6 +420,15 @@ grep -Fq 'positive integer' "$tmp/err"
 run_fixture() {
 	PATH="$linux_bin" "$fake_repo/tools/ci/linux-run-inner.sh" --repo "$fake_repo" --state-dir "$state_dir" "$@" >"$tmp/out" 2>"$tmp/err"
 }
+for mask in 0002 0077; do
+	(
+		umask "$mask"
+		PRIVATE_MASK=0
+		if [ "$mask" = 0077 ]; then PRIVATE_MASK=1; fi
+		export PRIVATE_MASK
+		run_fixture --selector '^TestRunnerDirectoryMode$' || { cat "$tmp/out" "$tmp/err" >&2; exit 1; }
+	)
+done
 for release in 'ID=ubuntu VERSION_ID=22.04' 'ID=debian VERSION_ID=24.04' 'ID=ubuntu'; do
 	printf '%s\n' "$release" | tr ' ' '\n' >"$tmp/os-release"
 	if run_fixture --require-ubuntu; then

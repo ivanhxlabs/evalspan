@@ -398,8 +398,13 @@ install_pi_spy() {
   cat >"$run/harness-bin/pi" <<SPY
 #!/bin/sh
 set -eu
-/usr/bin/python3 -I '$GUARD' '$run' spy
 log='$run/evidence'
+if [ "\${4:-}" = --provider ] && [ "\${5:-}" = launch-check ]; then
+  /usr/bin/python3 -I '$GUARD' '$run' pi-check-spy
+  printf 'home: %s args: %s\\n' "\$HOME" "\$*" >> "\$log/pi-check.log"
+  exec '$real' "\$@"
+fi
+/usr/bin/python3 -I '$GUARD' '$run' spy
 {
   echo '--- launch'
   echo "args: \$*"

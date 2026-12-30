@@ -494,6 +494,13 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	})
 }
 
+func (l Launch) tools() []string {
+	if l.Case.AllowedTools != nil {
+		return slices.Clone(*l.Case.AllowedTools)
+	}
+	return []string{}
+}
+
 func (o *Owner) startEvidence(attempt *home.Folder, l Launch, folders *trial.Folders, skills []trial.StagedSkill, agents []trial.StagedAgent, n int) (*os.File, []byte, error) {
 	output, err := attempt.CreateFile("harness-output")
 	if err != nil {
@@ -501,7 +508,7 @@ func (o *Owner) startEvidence(attempt *home.Folder, l Launch, folders *trial.Fol
 	}
 	req, err := json.Marshal(request{
 		Contract: adapter.ContractVersion, Batch: o.ID, Case: l.Case.Ref(), Trial: l.Trial, Attempt: n,
-		Prompt: l.Case.Prompt, Model: l.Target.Model, Effort: l.Target.Effort, Tools: []string{}, Skills: skills, Agents: agents, Workspace: folders.Workspace,
+		Prompt: l.Case.Prompt, Model: l.Target.Model, Effort: l.Target.Effort, Tools: l.tools(), Skills: skills, Agents: agents, Workspace: folders.Workspace,
 		Home: folders.Home, HarnessOutput: attempt.Path("harness-output"),
 	})
 	if err == nil {
@@ -636,7 +643,7 @@ func (o *Owner) runBuiltInSubprocess(ctx context.Context, attempt *home.Folder, 
 	attemptNum := n
 	prompt := l.Case.Prompt
 	model := l.Target.Model
-	tools := []string{}
+	tools := l.tools()
 	workspace := folders.Workspace
 	trialHome := folders.Home
 	harnessOut := attempt.Path("harness-output")

@@ -272,9 +272,23 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 		})
 	}
 	described := map[string]adapter.Description{}
+	grants := make(map[string][]string)
+	for _, t := range p.Targets {
+		spec, ok := builtin.Lookup(t.Adapter)
+		if !ok || spec.CaseGrant == nil {
+			continue
+		}
+		for i := range p.Cases {
+			cs := &p.Cases[i]
+			if cs.AllowedTools != nil && len(*cs.AllowedTools) > 0 && spec.SupportsTools(*cs.AllowedTools) {
+				cs.Blockers = slices.DeleteFunc(cs.Blockers, func(b plan.CaseBlocker) bool { return b.Field == "allowed_tools" })
+				grants[t.Name] = append(grants[t.Name], cs.Ref())
+			}
+		}
+	}
 	var deniedPaths []string
 	for _, t := range p.Targets {
-		if spec, ok := builtin.Lookup(t.Adapter); ok && spec.LaunchCheck != nil {
+		if spec, ok := builtin.Lookup(t.Adapter); ok && spec.DeniesReads {
 			if deniedPaths, err = denied.Paths(p, c.env.Getenv); err != nil {
 				if homeErr, ok := errors.AsType[*denied.HomeError](err); ok {
 					return nil, invalid("denied_path_is_home", "%v", homeErr)
@@ -363,12 +377,16 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 			if err != nil {
 				return nil, harnessError(t, spec, err)
 			}
-			prep.builtIn[t.Name] = prepareBuiltIn(installed, t, signIn, deniedPaths)
+			var targetDenied []string
+			if spec.DeniesReads {
+				targetDenied = deniedPaths
+			}
+			prep.builtIn[t.Name] = prepareBuiltIn(installed, t, signIn, targetDenied)
 			prep.capabilities[t.Name] = slices.Clone(*desc.Capabilities)
 			if saved, ok := compat.Find(checks, t.Adapter); ok {
 				prep.compatChecks[t.Name] = saved
 			}
-			target.Denies = spec.LaunchCheck != nil
+			target.Denies = spec.DeniesReads
 			target.deniedNote = spec.DeniedNote
 			if target.Denies && spec.AlsoDenied != nil {
 				for _, d := range spec.AlsoDenied() {
@@ -384,6 +402,14 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 				target.ToolsGranted = spec.SkillGrant
 			} else if spec.Shell != nil {
 				target.ToolsGranted = spec.Shell.Grant
+			}
+			if cases := grants[t.Name]; len(cases) > 0 {
+				grant := spec.CaseGrant.Description + " for " + strings.Join(cases, ", ")
+				if target.ToolsGranted != "" {
+					target.ToolsGranted += "; " + grant
+				} else {
+					target.ToolsGranted = grant
+				}
 			}
 			if len(agentGrants) > 0 {
 				target.ToolsGranted = strings.TrimSpace(target.ToolsGranted + " (agent tools blocked; requested for " + strings.Join(agentGrants, "; ") + ")")
@@ -522,7 +548,7 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 	}
 	preview.Pairings = make([]previewPairing, 0, len(p.Cases)*len(p.Targets))
 	for _, t := range p.Targets {
-		_, isBuiltInTarget := prep.builtIn[t.Name]
+		spec, builtIn := builtin.Lookup(t.Adapter)
 		for i, cs := range preview.Cases {
 			rawCase := p.Cases[i]
 			pair := previewPairing{
@@ -564,10 +590,9 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 				}
 			}
 			if cs.MaxTurns != nil && t.TurnLimit == "" {
-				spec, builtIn := builtin.Lookup(t.Adapter)
 				if !builtIn || !spec.EnforcesTurnLimit {
 					reason := fmt.Sprintf(`case field "max_turns" isn't enforced by built-in adapter %q yet`, t.Adapter)
-					if !isBuiltInTarget {
+					if !builtIn {
 						reason = fmt.Sprintf(`case field "max_turns" isn't sent to external adapter %q in contract 1; set "turnLimit": "use-time-limit" on the target to accept the time limit instead`, t.Adapter)
 					}
 					preview.Blockers = append(preview.Blockers, previewBlocker{
@@ -578,8 +603,15 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 					})
 				}
 			}
+			if cs.AllowedTools != nil && !spec.SupportsTools(*cs.AllowedTools) && !slices.ContainsFunc(cs.Blockers, func(b plan.CaseBlocker) bool { return b.Field == "allowed_tools" }) {
+				preview.Launches.Trials -= pair.Trials
+				pair.Trials = 0
+				preview.Blockers = append(preview.Blockers, previewBlocker{
+					Case: cs.Case, Target: t.Name, Field: "allowed_tools",
+					Reason: fmt.Sprintf("target %q can't apply allowed_tools for %s yet", t.Name, cs.Case),
+				})
+			}
 			if caseFakes := p.FakesFor(cs.Case); len(caseFakes) > 0 {
-				spec, builtIn := builtin.Lookup(t.Adapter)
 				if !builtIn || spec.LaunchCheck == nil {
 					preview.Launches.Trials -= pair.Trials
 					pair.Trials = 0
@@ -738,12 +770,15 @@ func runCommand(c commandContext) int {
 	}
 	defer pr.close()
 	type pairing struct{ target, ref string }
-	blocked := make(map[pairing]string)
+	blocked := make(map[pairing][]string)
 	for _, b := range pr.preview.Blockers {
-		if b.Field != "fakes" || pr.preview.Launches.Total == 0 {
+		if (b.Field != "fakes" && b.Field != "allowed_tools") || b.Target == "" || pr.preview.Launches.Total == 0 {
 			return c.fail(blockedError(pr.preview.Blockers))
 		}
-		blocked[pairing{b.Target, b.Case}] = b.Reason
+		key := pairing{b.Target, b.Case}
+		if !slices.Contains(blocked[key], b.Reason) {
+			blocked[key] = append(blocked[key], b.Reason)
+		}
 	}
 	text := formatPreview(pr.preview)
 	question := fmt.Sprintf("Launch %d trials now?", pr.preview.Launches.Total)
@@ -792,7 +827,7 @@ func runCommand(c commandContext) int {
 					Compat:        pr.compatChecks[t.Name],
 					Case:          cs,
 					Fakes:         pr.plan.FakesFor(cs.Ref()),
-					BlockedReason: blocked[pairing{t.Name, cs.Ref()}],
+					BlockedReason: strings.Join(blocked[pairing{t.Name, cs.Ref()}], "; "),
 					Trial:         i + 1,
 				}
 				trial, err := owner.Run(ctx, launch)

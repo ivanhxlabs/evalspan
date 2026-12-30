@@ -52,7 +52,15 @@ type FakeTarget struct {
 	CheckID     string
 }
 
-func (f StagedFake) Inspect(home *os.Root) (_ FakeTarget, err error) {
+func (f StagedFake) Inspect(home *os.Root) (FakeTarget, error) {
+	return f.inspect(home, false)
+}
+
+func (f StagedFake) PrepareReadOnly(home *os.Root) (FakeTarget, error) {
+	return f.inspect(home, true)
+}
+
+func (f StagedFake) inspect(home *os.Root, readOnly bool) (_ FakeTarget, err error) {
 	if err := f.ValidatePaths(home.Name()); err != nil {
 		return FakeTarget{}, err
 	}
@@ -79,7 +87,9 @@ func (f StagedFake) Inspect(home *os.Root) (_ FakeTarget, err error) {
 		if filepath.Join(home.Name(), dir) == f.StateDir && info.Mode().Perm()&0o300 != 0o300 {
 			return FakeTarget{}, errors.New("fake state folder isn't writable")
 		}
-		record(info)
+		if dir != rel {
+			record(info)
+		}
 		programInfo = info
 	}
 	root, err := home.OpenRoot(rel)
@@ -116,6 +126,22 @@ func (f StagedFake) Inspect(home *os.Root) (_ FakeTarget, err error) {
 	if err := unix.Access(f.Expected, unix.X_OK); err != nil {
 		return FakeTarget{}, fmt.Errorf("program isn't executable: %w", err)
 	}
+	if readOnly && (info.Mode()|opened.Mode()).Perm()&0o222 != 0 {
+		dir, err := root.Open(".")
+		if err != nil {
+			return FakeTarget{}, err
+		}
+		if err := errors.Join(file.Chmod(info.Mode().Perm()&^0o222), dir.Chmod(opened.Mode().Perm()&^0o222), dir.Close()); err != nil {
+			return FakeTarget{}, err
+		}
+		if opened, err = root.Stat("."); err != nil {
+			return FakeTarget{}, err
+		}
+		if info, err = file.Stat(); err != nil {
+			return FakeTarget{}, err
+		}
+	}
+	record(opened)
 	record(info)
 	h := sha256.New()
 	n, err := io.Copy(h, io.LimitReader(file, fileio.MaxWorkspaceFileSize+1))

@@ -13,17 +13,18 @@ import (
 )
 
 const Name = "pi"
-const AdapterVersion = "0.1.1"
+const AdapterVersion = "0.1.2"
 
 var Spec = harness.Spec{
 	Name: Name, AdapterVersion: AdapterVersion, Label: "Pi", Binary: "pi",
 	Efforts: efforts, ShortModelNames: []string{},
 	Links:         []string{".pi/agent/auth.json"},
 	Environment:   []string{"PI_OFFLINE=1", "PI_SKIP_VERSION_CHECK=1", "NODE_USE_ENV_PROXY=1"},
-	Warning:       "Pi has no sandbox and can't deny reads. Undeclared commands can use your sign-in, and a script that reads a protected file without naming it can go unnoticed. Pi may repeat the requested model instead of identifying the model that answered. Prompts with leading whitespace appear in Pi's command line.",
+	Warning:       "Pi has no sandbox and can't deny reads. It can't prevent writes outside the workspace or network access. An undeclared command could push with your own login. Only a missing shell marker or an unverified declared fake blocks the launch check. A script that reads a protected file without naming it can go unnoticed and the trial still counts. Pi may repeat the requested model instead of identifying the model that answered. Prompts with leading whitespace appear in Pi's command line.",
+	CaseGrant:     &harness.ToolGrant{Tools: []string{"Bash"}, Description: "bash in Pi (no sandbox)"},
 	SkillGrant:    "read in Pi (no sandbox; required by Pi to offer staged skills)",
 	ValidateModel: validateModel, CheckModel: checkModel, StatusArgs: statusArgs, ParseStatus: parseStatus,
-	Args: args, NewStream: newTranslator,
+	Args: args, NewStream: newTranslator, LaunchCheck: launchCheck,
 }
 
 var efforts = []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"}
@@ -68,11 +69,22 @@ func checkModel(model string, probe func(...string) ([]byte, error)) error {
 }
 
 func args(req harness.Request) ([]string, string) {
+	return toolArgs(req, slices.Contains(req.Tools, "Bash"))
+}
+
+func toolArgs(req harness.Request, shell bool) ([]string, string) {
 	provider, model, _ := strings.Cut(req.Model, "/")
 	args := []string{"-p", "--mode", "json", "--provider", provider, "--model", model}
+	var tools []string
+	if shell {
+		tools = append(tools, "bash")
+	}
 	if len(req.Skills) > 0 {
+		tools = append(tools, "read")
+	}
+	if len(tools) > 0 {
 		args = append(args, isolatedBase...)
-		args = append(args, "--tools", "read")
+		args = append(args, "--tools", strings.Join(tools, ","))
 		for _, s := range req.Skills {
 			args = append(args, "--skill", s.Dir)
 		}

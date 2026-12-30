@@ -43,7 +43,7 @@ type nativeCase struct {
 	Setup           *string            `json:"setup"`
 	SkillName       *string            `json:"skill_name"`
 	AppendSystem    json.RawMessage    `json:"append_system_prompt" built:"no"`
-	AllowedTools    json.RawMessage    `json:"allowed_tools" built:"no"`
+	AllowedTools    *[]string          `json:"allowed_tools"`
 	DisallowedTools json.RawMessage    `json:"disallowed_tools" built:"no"`
 	Env             *map[string]string `json:"env"`
 	AddDirs         json.RawMessage    `json:"add_dirs" built:"no"`
@@ -270,6 +270,13 @@ func readSuite(alias, where, dir string, data []byte) ([]Case, error) {
 			return fail(`%s needs at least one entry in "checks"`, at)
 		}
 		c := Case{Suite: alias, ID: *nc.ID, Prompt: *nc.Prompt, Runs: runs, RunsSet: runsSet, Inputs: []Input{}}
+		if nc.AllowedTools != nil {
+			if err := checkNonBlankList(nc.AllowedTools, "allowed_tools"); err != nil {
+				return fail("%s: %v", at, err)
+			}
+			c.AllowedTools = nc.AllowedTools
+			c.Blockers = collectCaseBlockers(c)
+		}
 		if nc.Name != nil {
 			c.Name = *nc.Name
 		}

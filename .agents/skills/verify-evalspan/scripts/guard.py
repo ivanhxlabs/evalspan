@@ -55,7 +55,7 @@ elif action == 'tmp':
     if open(marker).read() != run + '\n':
         fail('temporary directory does not belong to this run; refusing cleanup')
     print(tmp)
-elif action in ('ready', 'spy', 'compat-spy', 'codex-spy'):
+elif action in ('ready', 'spy', 'compat-spy', 'codex-spy', 'pi-check-spy'):
     process()
     ready = base + '/ready'
     owned_file(ready)
@@ -110,7 +110,7 @@ elif action in ('ready', 'spy', 'compat-spy', 'codex-spy'):
                 fail('conflicting Codex proxy: ' + name)
             if key == 'NO_PROXY' and value and any(h.strip() not in ('127.0.0.1', 'localhost') for h in value.split(',')):
                 fail('unsafe Codex NO_PROXY: ' + value)
-    elif action in ('spy', 'compat-spy'):
+    elif action in ('spy', 'compat-spy', 'pi-check-spy'):
         proxy_url = data['proxy']
         if action == 'compat-spy':
             proxy_url = os.getenv('HTTPS_PROXY', '')
@@ -135,7 +135,7 @@ elif action in ('ready', 'spy', 'compat-spy', 'codex-spy'):
         allowed = ('ANTHROPIC_BASE_URL', 'ANTHROPIC_API_KEY', 'NO_PROXY') if check and action == 'spy' else ()
         for name, value in os.environ.items():
             key = name.upper()
-            if key in allowed:
+            if key in allowed or (action == 'pi-check-spy' and key == 'NO_PROXY' and loopback(value)):
                 continue
             if value and key in ('NO_PROXY', 'OPENAI_BASE_URL', 'OPENAI_API_KEY', 'NODE_OPTIONS', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_API_KEY', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'):
                 fail('unsafe harness routing variable: ' + name)

@@ -22,7 +22,12 @@ type piWorld struct {
 const piPlan = `{"version":1,"suites":{"geo":{"format":"evalspan","file":"geo.json"}},
 	"targets":{"local":{"adapter":"pi","model":"openai/gpt-6.2-sol","effort":"low"}}}`
 
-func newPiWorld(t *testing.T, args ...string) *piWorld {
+const piCheckDispatch = `if [ "${4:-}" = --provider ] && [ "${5:-}" = launch-check ]; then
+ exec installed-pi "$@"
+fi
+`
+
+func installPi(t *testing.T, bin string) {
 	t.Helper()
 	pi := os.Getenv("EVALSPAN_PI_BIN")
 	if pi == "" {
@@ -35,9 +40,6 @@ func newPiWorld(t *testing.T, args ...string) *piWorld {
 		}
 		t.Skip("Pi tests require Pi and Node")
 	}
-	s := newSandbox(t)
-	w := &piWorld{sandbox: s, service: startFakeService(t, s.dir, args...)}
-	bin := filepath.Join(w.dir, "bin")
 	if err := os.Mkdir(bin, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -46,6 +48,14 @@ func newPiWorld(t *testing.T, args ...string) *piWorld {
 			t.Fatal(err)
 		}
 	}
+}
+
+func newPiWorld(t *testing.T, args ...string) *piWorld {
+	t.Helper()
+	s := newSandbox(t)
+	bin := filepath.Join(s.dir, "bin")
+	installPi(t, bin)
+	w := &piWorld{sandbox: s, service: startFakeService(t, s.dir, args...)}
 	w.env["PATH"] = bin + ":/usr/bin:/bin"
 	w.spy = filepath.Join(w.dir, "spy.log")
 	w.writeFile("bin/pi", `#!/bin/sh
@@ -53,7 +63,7 @@ set -eu
 [ "$HTTPS_PROXY" = '`+w.service.proxy+`' ] && [ "$NODE_EXTRA_CA_CERTS" = '`+w.service.ca+`' ] || exit 91
 export NODE_USE_ENV_PROXY=1 PI_OFFLINE=1
 log='`+w.spy+`'
-{
+`+piCheckDispatch+`{
  echo '--- launch'
  echo "args: $*"
  echo "cwd: $(pwd -P)"
@@ -246,7 +256,7 @@ func TestPiSimultaneousRefresh(t *testing.T) {
 func (w *piWorld) replay(lines ...string) {
 	w.t.Helper()
 	stream := w.writeFile("stream.jsonl", strings.Join(lines, "\n")+"\n", 0o600)
-	w.writeFile("bin/pi", "#!/bin/sh\nif [ \"$1\" = -p ]; then cat >/dev/null; cat '"+stream+"'; exit 0; fi\nexec installed-pi \"$@\"\n", 0o700)
+	w.writeFile("bin/pi", "#!/bin/sh\n"+piCheckDispatch+"if [ \"$1\" = -p ]; then cat >/dev/null; cat '"+stream+"'; exit 0; fi\nexec installed-pi \"$@\"\n", 0o700)
 }
 
 func piReply(model, response, stop, text string) string {

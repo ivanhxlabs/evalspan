@@ -1550,7 +1550,7 @@ func TestRunBuiltInPreservesConflictDiagnosticsAndShimHome(t *testing.T) {
 				}
 				w.writeFile("bin/pi", `#!/bin/sh
 set -eu
-case "$1" in
+`+piCheckDispatch+`case "$1" in
 --version)
 	test -f "$HOME/.shim-marker" || { echo "missing marker" >&2; exit 1; }
 	echo '1.10.0'
