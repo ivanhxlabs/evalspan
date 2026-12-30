@@ -71,6 +71,7 @@ Darwin)
 			go.sum \
 			mise.toml \
 			tools/ci/linux-lib.sh \
+			tools/ci/mise-lib.sh \
 			tools/ci/harnesses.sh \
 			tools/ci/harness-versions.env |
 			limactl shell "$instance" -- bash --noprofile --norc -euo pipefail -c '
@@ -84,8 +85,8 @@ Darwin)
 				export GOMODCACHE="$state_dir/gomodcache"
 				export GOCACHE="$state_dir/gocache"
 				. "$tmp/tools/ci/linux-lib.sh"
-				linux_print_os_coverage_note
-				linux_verify_prereqs "$tmp" "$tmp" "$state_dir" 1
+				linux_check_os 1
+				linux_verify_prereqs "$tmp" "$state_dir"
 				echo "Verified Lima instance $inst (linux/$arch)"
 			' _ "${EVALSPAN_LINUX_STATE_DIR:-}" "$instance" "$go_arch"
 		exit 0
@@ -103,6 +104,7 @@ Darwin)
 		go.sum \
 		mise.toml \
 		tools/ci/linux-lib.sh \
+		tools/ci/mise-lib.sh \
 		tools/ci/linux-sandbox.sh \
 		tools/ci/harnesses.sh \
 		tools/ci/harness-versions.env \
@@ -131,10 +133,10 @@ Linux)
 	if [ "$go_arch" = arm64 ]; then
 		echo "setup-linux: note: native Linux host provides linux/arm64 coverage (CI PR runner is linux/amd64)"
 	fi
-	linux_print_os_coverage_note
+	linux_check_os 0
 
 	if [ "$verify_only" -eq 1 ]; then
-		linux_verify_prereqs "$repo_root" "$repo_root" "$state_dir" 1
+		linux_verify_prereqs "$repo_root" "$state_dir"
 		echo "Verified native Linux sandbox prerequisites in $state_dir (linux/$go_arch)"
 		exit 0
 	fi
@@ -144,19 +146,9 @@ Linux)
 		exit 1
 	fi
 
-	linux_verify_prereqs "$repo_root" "$repo_root" "$state_dir" 0
+	linux_verify_prereqs "$repo_root" "$state_dir" 0
 
-	mkdir -p "$state_dir"
-	if [ -d "$state_dir/harnesses" ] && "$repo_root/tools/ci/harnesses.sh" --verify "$state_dir/harnesses"; then
-		true
-	else
-		rm -rf "$state_dir/harnesses.new"
-		"$repo_root/tools/ci/harnesses.sh" "$state_dir/harnesses.new"
-		linux_swap_dir "$state_dir/harnesses.new" "$state_dir/harnesses"
-	fi
-
-	(cd "$repo_root" && go mod download)
-	linux_verify_prereqs "$repo_root" "$repo_root" "$state_dir" 1
+	linux_provision_harnesses "$repo_root" "$state_dir"
 	echo "Verified native Linux sandbox prerequisites in $state_dir (linux/$go_arch)"
 	;;
 

@@ -11,6 +11,7 @@ rev_arg=""
 selector=""
 count=1
 race_mode=0
+require_ubuntu=0
 instance=${EVALSPAN_LIMA_INSTANCE:-evalspan-ubuntu-2404}
 
 while [ "$#" -gt 0 ]; do
@@ -31,6 +32,10 @@ while [ "$#" -gt 0 ]; do
 		count=${2:?missing value for --count}
 		shift 2
 		;;
+	--require-ubuntu)
+		require_ubuntu=1
+		shift
+		;;
 	--race)
 		race_mode=1
 		shift
@@ -40,7 +45,7 @@ while [ "$#" -gt 0 ]; do
 		shift 2
 		;;
 	-h|--help)
-		echo "usage: tools/ci/test-linux.sh [--rev REF] [--selector PATTERN | -run PATTERN] [--count N] [--race] [--instance NAME] [SELECTOR]"
+		echo "usage: tools/ci/test-linux.sh [--rev REF] [--selector PATTERN | -run PATTERN] [--count N] [--race] [--require-ubuntu] [--instance NAME] [SELECTOR]"
 		exit 0
 		;;
 	--)
@@ -92,7 +97,8 @@ if [ -n "$rev_arg" ]; then
 	use_archive=1
 else
 	rev=$(git rev-parse HEAD)
-	if [ -n "$(git status --porcelain)" ]; then
+	changes=$(git status --porcelain -uall)
+	if [ -n "$changes" ]; then
 		rev="${rev}+dirty"
 	else
 		use_archive=1
@@ -105,16 +111,18 @@ make_bundle() {
 	if [ "$use_archive" -eq 1 ]; then
 		git archive --format=tar "$rev" | tar -C "$stage/repo" -xf -
 	else
+		git ls-files -z --cached --others --exclude-standard >"$stage/paths"
 		while IFS= read -r -d '' f; do
 			if [ -e "$f" ] || [ -L "$f" ]; then
 				printf '%s\0' "$f"
 			fi
-		done < <(git ls-files -z --cached --others --exclude-standard) |
+		done <"$stage/paths" |
 			tar -C "$repo_root" --null -T - -cf - |
 			tar -C "$stage/repo" -xf -
 	fi
-	cp "$repo_root/go.mod" "$stage/runner/"
-	cp "$repo_root/tools/ci/linux-lib.sh" \
+	cp "$repo_root/go.mod" "$repo_root/mise.toml" "$stage/runner/"
+	cp "$repo_root/tools/ci/mise-lib.sh" \
+		"$repo_root/tools/ci/linux-lib.sh" \
 		"$repo_root/tools/ci/linux-run-inner.sh" \
 		"$repo_root/tools/ci/test-lib.sh" \
 		"$repo_root/tools/ci/harnesses.sh" \
@@ -132,6 +140,9 @@ if [ "$race_mode" -eq 1 ]; then
 fi
 
 host_os=$(uname -s)
+if [ "$host_os" = Darwin ] || [ "$require_ubuntu" -eq 1 ]; then
+	inner_args+=(--require-ubuntu)
+fi
 
 case "$host_os" in
 Darwin)

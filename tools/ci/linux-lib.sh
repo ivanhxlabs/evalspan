@@ -1,5 +1,8 @@
 # shellcheck shell=bash
 
+# shellcheck source=mise-lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/mise-lib.sh"
+
 linux_go_arch() {
 	case "$1" in
 	arm64|aarch64) echo arm64 ;;
@@ -38,55 +41,10 @@ linux_read_go_version() {
 }
 
 linux_read_mise_node_version() {
-	awk '
-	BEGIN { in_tools = 0; saw_tools = 0; count = 0; err = 0 }
-	{
-		line = $0
-		sub(/^[[:space:]]+/, "", line)
-		sub(/[[:space:]]+$/, "", line)
-		if (line == "") next
-		if (line ~ /^\[[^]]+\]([[:space:]]*#.*)?$/) {
-			header = line
-			sub(/[[:space:]]*#.*$/, "", header)
-			if (header == "[tools]") {
-				saw_tools++
-				if (saw_tools > 1) {
-					print "duplicate [tools] section in mise.toml" > "/dev/stderr"
-					err = 1
-				}
-				in_tools = 1
-			} else {
-				in_tools = 0
-			}
-			next
-		}
-		if (!in_tools) next
-		eq = index(line, "=")
-		if (eq == 0) next
-		key = substr(line, 1, eq - 1)
-		sub(/[[:space:]]+$/, "", key)
-		val = substr(line, eq + 1)
-		sub(/^[[:space:]]+/, "", val)
-		if (key == "node") {
-			count++
-			if (count > 1) {
-				print "duplicate mise.toml [tools] entry for node" > "/dev/stderr"
-				err = 1
-			}
-			if (val ~ /^"[0-9]+\.[0-9]+\.[0-9]+"([[:space:]]*#.*)?$/) {
-				split(val, parts, /"/)
-				found = parts[2]
-			} else {
-				print "invalid mise.toml [tools] value for node: " val > "/dev/stderr"
-				err = 1
-			}
-		}
-	}
-	END {
-		if (err || count != 1) exit 1
-		print found
-	}
-	' "$1/mise.toml"
+	local version
+	version=$(read_mise_tool node "$1/mise.toml") || return "$?"
+	require_exact_semver node "$version" || return "$?"
+	printf '%s\n' "$version"
 }
 
 linux_swap_dir() {
@@ -113,29 +71,46 @@ linux_require_limactl() {
 
 linux_lima_status() {
 	local instance=$1
-	limactl list --format '{{.Name}} {{.Status}}' 2>/dev/null | awk -v name="$instance" '$1 == name { print $2; exit }' || true
+	local listing
+	listing=$(limactl list --format '{{.Name}} {{.Status}}') || return "$?"
+	awk -v name="$instance" '$1 == name { print $2 }' <<<"$listing"
 }
 
 linux_default_state_dir() {
 	printf '%s\n' "${EVALSPAN_LINUX_STATE_DIR:-"${XDG_DATA_HOME:-$HOME/.local/share}/evalspan-linux"}"
 }
 
-linux_print_os_coverage_note() {
-	if [ -r /etc/os-release ]; then
-		local os_id os_ver
-		os_id=$(awk -F= '$1 == "ID" { gsub(/^"|"$/, "", $2); print $2; exit }' /etc/os-release)
-		os_ver=$(awk -F= '$1 == "VERSION_ID" { gsub(/^"|"$/, "", $2); print $2; exit }' /etc/os-release)
-		if [ "$os_id" != ubuntu ] || [ "$os_ver" != 24.04 ]; then
-			echo "linux-runner: distro-note=detected ${os_id:-unknown} ${os_ver:-unknown} (CI runs Ubuntu 24.04; AppArmor/bwrap behavior may differ)"
+linux_check_os() {
+	local required=$1 release
+	release=$(awk -F= '
+		$1 == "ID" || $1 == "VERSION_ID" { gsub(/^"|"$/, "", $2); field[$1] = $2 }
+		END { print field["ID"], field["VERSION_ID"] }
+	' /etc/os-release)
+	if [ "$release" != 'ubuntu 24.04' ]; then
+		if [ "$required" -eq 1 ]; then
+			echo "Ubuntu 24.04 required; detected '$release' in /etc/os-release" >&2
+			return 1
 		fi
+		echo "linux-runner: distro-note=detected $release (not Ubuntu 24.04 gate coverage)"
 	fi
 }
 
+linux_provision_harnesses() {
+	local repo=$1 state=$2
+	mkdir -p "$state"
+	if [ ! -d "$state/harnesses" ] || ! "$repo/tools/ci/harnesses.sh" --verify "$state/harnesses"; then
+		rm -rf "$state/harnesses.new"
+		"$repo/tools/ci/harnesses.sh" "$state/harnesses.new"
+		linux_swap_dir "$state/harnesses.new" "$state/harnesses"
+	fi
+	(cd "$repo" && go mod download)
+	linux_verify_prereqs "$repo" "$state"
+}
+
 linux_verify_prereqs() {
-	local repo_dir=$1
-	local runner_dir=$2
-	local state_dir=$3
-	local require_harnesses=${4:-1}
+	local runner_dir=$1
+	local state_dir=$2
+	local require_harnesses=${3:-1}
 
 	if [ "$(uname -s)" != Linux ]; then
 		echo "Linux prerequisites must be verified on Linux (got $(uname -s))" >&2
@@ -143,37 +118,40 @@ linux_verify_prereqs() {
 	fi
 
 	if [ ! -x /bin/zsh ] && [ ! -x /usr/bin/zsh ]; then
-		echo "missing required tool: zsh (run 'tools/ci/linux-sandbox.sh' or 'mise run setup-linux' while online)" >&2
+		echo "missing required tool: zsh (native: run tools/ci/linux-sandbox.sh; Lima: run 'mise run setup-linux')" >&2
 		return 1
 	fi
 
-	local req
+	local req install
 	for req in bwrap socat go node git python3; do
 		if ! command -v "$req" >/dev/null 2>&1; then
-			echo "missing required tool: $req (run 'mise run setup-linux' while online)" >&2
+			case "$req" in
+			bwrap|socat) install=tools/ci/linux-sandbox.sh ;;
+			go|node) install="mise install $req" ;;
+			git|python3) install="sudo apt-get install $req" ;;
+			esac
+			echo "missing required tool: $req (native Ubuntu: run '$install'; Lima: run 'mise run setup-linux' while online)" >&2
 			return 1
 		fi
 	done
 
 	local go_mod_ver go_got_ver
-	go_mod_ver=$(linux_read_go_version "$repo_dir")
+	go_mod_ver=$(linux_read_go_version "$runner_dir")
 	go_got_ver=$(go env GOVERSION)
 	if [ -z "$go_mod_ver" ] || [ "$go_got_ver" != "go${go_mod_ver}" ]; then
-		echo "Go version mismatch: got '$go_got_ver', want 'go${go_mod_ver}' (run 'mise run setup-linux' while online)" >&2
+		echo "Go version mismatch: got '$go_got_ver', want 'go${go_mod_ver}' (install the pinned Go with 'mise install go' or reprovision Lima)" >&2
 		return 1
 	fi
 
-	if [ -f "$repo_dir/mise.toml" ]; then
-		local node_ver node_major_want node_got node_major_got
-		node_ver=$(linux_read_mise_node_version "$repo_dir")
-		node_major_want=${node_ver%%.*}
-		node_got=$(node --version)
-		node_major_got=${node_got#v}
-		node_major_got=${node_major_got%%.*}
-		if [ "$node_major_got" != "$node_major_want" ]; then
-			echo "unexpected Node major version: got '$node_got', want 'v${node_major_want}.x' (run 'mise run setup-linux' while online)" >&2
-			return 1
-		fi
+	local node_ver node_major_want node_got node_major_got
+	node_ver=$(linux_read_mise_node_version "$runner_dir")
+	node_major_want=${node_ver%%.*}
+	node_got=$(node --version)
+	node_major_got=${node_got#v}
+	node_major_got=${node_major_got%%.*}
+	if [ "$node_major_got" != "$node_major_want" ]; then
+		echo "unexpected Node major version: got '$node_got', want 'v${node_major_want}.x' (install the pinned Node with 'mise install node' or reprovision Lima)" >&2
+		return 1
 	fi
 
 	if [ "$require_harnesses" -eq 1 ]; then

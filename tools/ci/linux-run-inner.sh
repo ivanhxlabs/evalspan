@@ -13,6 +13,7 @@ rev="unknown"
 selector=""
 count=1
 race_mode=0
+require_ubuntu=0
 
 while [ "$#" -gt 0 ]; do
 	case "$1" in
@@ -39,6 +40,10 @@ while [ "$#" -gt 0 ]; do
 	--count)
 		count=${2:?missing value for --count}
 		shift 2
+		;;
+	--require-ubuntu)
+		require_ubuntu=1
+		shift
 		;;
 	--race)
 		race_mode=1
@@ -86,7 +91,7 @@ export GOPROXY=off GONOPROXY=none GOSUMDB=off
 host_os=$(uname -s)
 host_arch=$(uname -m)
 kernel=$(uname -r)
-go_arch=$(linux_go_arch "$host_arch" 2>/dev/null || echo "$host_arch")
+go_arch=$(linux_go_arch "$host_arch")
 
 os_pretty=$host_os
 if [ -r /etc/os-release ]; then
@@ -96,23 +101,18 @@ if [ -r /etc/os-release ]; then
 	fi
 fi
 
-ver_or_missing() {
-	local cmd=$1
+print_version() {
+	local label=$1 version
 	shift
-	if command -v "$cmd" >/dev/null 2>&1; then
-		"$cmd" "$@" 2>&1 | head -n 1 || echo "<error>"
-	else
-		echo "<missing>"
+	version=$("$@" 2>&1) || { printf '%s: %s\n' "$label" "$version" >&2; return 1; }
+	if [ "$label" = socat ]; then
+		version=$(awk '/^socat version [0-9]/ {print; exit}' <<<"$version")
 	fi
-}
-
-bin_ver_or_missing() {
-	local bin=$1
-	if [ -x "$bin" ]; then
-		"$bin" --version 2>&1 | head -n 1 || echo "<error>"
-	else
-		echo "<missing>"
+	if [ -z "$version" ]; then
+		echo "missing version output for $label" >&2
+		return 1
 	fi
+	echo "linux-runner: $label=${version%%$'\n'*}"
 }
 
 harnesses_dir="$state_dir/harnesses"
@@ -125,17 +125,16 @@ elif [ "$go_arch" = amd64 ]; then
 else
 	echo "linux-runner: coverage=linux/$go_arch (differs from CI PR runner linux/amd64)"
 fi
-linux_print_os_coverage_note
-echo "linux-runner: go=$(ver_or_missing go version)"
-echo "linux-runner: node=$(ver_or_missing node --version)"
-echo "linux-runner: zsh=$(ver_or_missing zsh --version)"
-echo "linux-runner: bwrap=$(ver_or_missing bwrap --version)"
-echo "linux-runner: socat=$(ver_or_missing socat -V | head -n 1)"
-echo "linux-runner: claude=$(bin_ver_or_missing "$harnesses_dir/bin/claude")"
-echo "linux-runner: pi=$(bin_ver_or_missing "$harnesses_dir/bin/pi")"
-echo "linux-runner: codex=$(bin_ver_or_missing "$harnesses_dir/bin/codex")"
-
-linux_verify_prereqs "$repo_dir" "$runner_dir" "$state_dir" 1
+linux_check_os "$require_ubuntu"
+linux_verify_prereqs "$runner_dir" "$state_dir"
+print_version go go version
+print_version node node --version
+print_version zsh zsh --version
+print_version bwrap bwrap --version
+print_version socat socat -V
+for harness in claude pi codex; do
+	print_version "$harness" "$harnesses_dir/bin/$harness" --version
+done
 
 # shellcheck source=test-lib.sh
 . "$runner_dir/tools/ci/test-lib.sh"
@@ -194,11 +193,17 @@ run_selected() {
 		"$testcheck_bin" --dump-output "$events" >&2
 		return 1
 	fi
-	"$testcheck_bin" --mode selected --count "$run_count" "$events"
+	set -- --mode selected --count "$run_count" --selector "$pattern"
+	if [ "$label" = default-control ]; then
+		set -- "$@" --focus "$ci_tmp_dir/required-tests"
+	fi
+	"$testcheck_bin" "$@" "$events"
 }
 
 if [ -z "$selector" ]; then
-	run_selected default-control '^(TestACaseRunsOnClaudeCode|TestCodexFileOnlyCheckProbesSiblingImage|TestCodexGitWritableExceptHooksAndConfig)$' "$count"
+	printf '%s\n' TestACaseRunsOnClaudeCode TestCodexFileOnlyCheckProbesSiblingImage TestCodexGitWritableExceptHooksAndConfig >"$ci_tmp_dir/required-tests"
+	pattern=$(ci_focus_pattern "$ci_tmp_dir/required-tests")
+	run_selected default-control "^($pattern)$" "$count"
 else
 	run_selected harness-control '^TestACaseRunsOnClaudeCode$' 1
 	if [ "$selector" != '^TestACaseRunsOnClaudeCode$' ] && [ "$selector" != 'TestACaseRunsOnClaudeCode' ]; then

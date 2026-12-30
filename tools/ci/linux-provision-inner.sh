@@ -46,6 +46,7 @@ if [ "$(uname -s)" != Linux ]; then
 	exit 1
 fi
 
+linux_check_os 1
 host_arch=$(uname -m)
 go_arch=$(linux_go_arch "$host_arch")
 node_arch=$(linux_node_arch "$host_arch")
@@ -101,14 +102,5 @@ export GOCACHE="$state_dir/gocache"
 export GOTOOLCHAIN=local
 mkdir -p "$GOMODCACHE" "$GOCACHE"
 
-if [ -d "$state_dir/harnesses" ] && "$repo_dir/tools/ci/harnesses.sh" --verify "$state_dir/harnesses"; then
-	true
-else
-	rm -rf "$state_dir/harnesses.new"
-	"$repo_dir/tools/ci/harnesses.sh" "$state_dir/harnesses.new"
-	linux_swap_dir "$state_dir/harnesses.new" "$state_dir/harnesses"
-fi
-
-(cd "$repo_dir" && go mod download)
-linux_verify_prereqs "$repo_dir" "$repo_dir" "$state_dir" 1
+linux_provision_harnesses "$repo_dir" "$state_dir"
 echo "Provisioned Ubuntu Linux sandbox runner in $state_dir (linux/$go_arch)"

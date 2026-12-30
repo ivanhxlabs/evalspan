@@ -45,7 +45,7 @@ var pathRules = []pathRule{
 				matchPathGlob(p, "e2e/codex_*.go") ||
 				p == "e2e/launch_check_continuation_regression_test.go"
 		},
-		terms: []string{"TestCodex"},
+		terms: []string{"Test.*Codex"},
 	},
 	{
 		reason: "claude-sandbox-launch",
@@ -57,6 +57,7 @@ var pathRules = []pathRule{
 			"TestACaseRunsOnClaudeCode",
 			"TestASimultaneousRefreshLeavesBothSignedIn",
 			"TestATrialStillDoesItsWorkInsideTheSandbox",
+			"TestBrokenLaunchSettingsThatOnlyMacOSCanProduceBlockTheTrial",
 			"TestClaude",
 			"TestEachBrokenLaunchSettingBlocksTheTrial",
 			"TestInterruptedTrial",
@@ -127,6 +128,19 @@ var pathRules = []pathRule{
 		},
 	},
 	{
+		reason: "input-protection",
+		match: func(p string) bool {
+			return p == "internal/plan/input.go" || p == "e2e/input_fingerprints_test.go"
+		},
+		terms: []string{
+			"Test.*Input",
+			"TestIncompletePrivateInventoryBlocksPreview",
+			"TestSameSizeSameMtimePostPreviewEditFailsLaunchAsSetupError",
+			"TestSetupExecutesVerifiedSnapshot",
+			"TestCodexGitWritableExceptHooksAndConfig",
+		},
+	},
+	{
 		reason: "filesystem-isolation",
 		match: func(p string) bool {
 			return strings.HasPrefix(p, "internal/fileio/") ||
@@ -189,12 +203,12 @@ var pathRules = []pathRule{
 	{
 		reason: "fakes-isolation",
 		match: func(p string) bool {
-			return p == "e2e/fakes_test.go" || matchPathGlob(p, "e2e/fake_*.go")
+			return p == "internal/plan/fake.go" || p == "e2e/fakes_test.go" || matchPathGlob(p, "e2e/fake_*.go")
 		},
 		terms: []string{
 			"TestClaudeFakesRealSandbox",
 			"TestCodexDeclaredFakesRunSaveStateAndResistTampering",
-			"TestFake",
+			"Test.*Fake",
 		},
 	},
 	{
@@ -245,6 +259,18 @@ var pathRules = []pathRule{
 		terms: []string{"TestAdapterCheck", "TestCompat"},
 	},
 	{
+		reason: "adapter-describe",
+		match: func(p string) bool {
+			return p == "internal/adapter/describe.go" || p == "e2e/adapter_test.go"
+		},
+		terms: []string{
+			"Test.*Describe",
+			"TestAdapterNeverReceivesEvalSpanHome",
+			"TestListDoesNotLaunchAnAdapterRemovedWhileDescribingAnother",
+			"TestACaseRunsOnClaudeCode",
+		},
+	},
+	{
 		reason: "adapter-exec",
 		match: func(p string) bool {
 			return p == "e2e/adapter_exec_test.go"
@@ -254,11 +280,11 @@ var pathRules = []pathRule{
 	{
 		reason: "skill-staging",
 		match: func(p string) bool {
-			return p == "e2e/skill_staging_test.go"
+			return p == "internal/plan/skill.go" || p == "e2e/skill_staging_test.go"
 		},
 		terms: []string{
-			"TestClaudeCodeOffersStagedSkillOnlyAndReportsPromptInvocation",
-			"TestCodexCLIOffersStagedSkillOnlyAndReportsPromptInvocation",
+			"Test.*Skill",
+			"TestPluginEvalsPluginsPreviewBlockingAndNeverLoaded",
 		},
 	},
 	{
@@ -281,6 +307,8 @@ var pathRules = []pathRule{
 				p == "tools/ci/linux-run-inner.sh" ||
 				p == "tools/ci/linux-provision-inner.sh" ||
 				p == "tools/ci/linux-lib.sh" ||
+				p == "tools/ci/mise-lib.sh" ||
+				strings.HasPrefix(p, "tools/ci/diffmap/") ||
 				p == "tools/ci/linux-controls.sh" ||
 				p == "tools/ci/check-before-push.sh" ||
 				strings.HasPrefix(p, "tools/ci/testcheck/") ||
