@@ -93,22 +93,45 @@ func hasGitRepoLayout(req harness.Request) bool {
 	default:
 		return false
 	}
-	gitInfo, err := root.Lstat(".git")
-	if err != nil || !gitInfo.IsDir() {
+	valid, err := hasGitMetadata(root)
+	if err != nil || !valid {
 		return false
 	}
-	for _, file := range []string{".git/config", ".git/HEAD"} {
-		if info, err := root.Lstat(file); err != nil || !info.Mode().IsRegular() {
-			return false
-		}
-	}
-	for _, dir := range []string{".git/objects", ".git/refs"} {
-		if info, err := root.Lstat(dir); err != nil || !info.IsDir() {
-			return false
-		}
-	}
 	hooks, err := root.Lstat(".git/hooks")
-	return errors.Is(err, os.ErrNotExist) || (err == nil && hooks.IsDir())
+	return err == nil && hooks.IsDir()
+}
+
+func hasGitMetadata(root *os.Root) (bool, error) {
+	for _, entry := range []struct {
+		path string
+		kind os.FileMode
+	}{
+		{".git", os.ModeDir}, {".git/objects", os.ModeDir}, {".git/refs", os.ModeDir},
+		{".git/config", 0}, {".git/HEAD", 0},
+	} {
+		info, err := root.Lstat(entry.path)
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if info.Mode().Type() != entry.kind {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
+func prepareGitHooks(work *os.Root) error {
+	valid, err := hasGitMetadata(work)
+	if err != nil || !valid {
+		return err
+	}
+	if _, err := work.Lstat(".git/hooks"); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return work.Mkdir(".git/hooks", 0o700)
 }
 
 func tomlString(s string) string {

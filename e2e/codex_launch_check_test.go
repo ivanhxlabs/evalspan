@@ -177,8 +177,12 @@ func TestCodexEachBrokenLaunchSettingBlocksTheTrial(t *testing.T) {
 			filter: codexDisableShell,
 		},
 		{
-			name:    "commands blocked so marker never comes back",
-			filter:  `i = get_c("permissions.trial="); args[i] = args[i].replace('filesystem={', 'filesystem={"' + os.environ["HOME"] + '"="deny",', 1)`,
+			name: "unreadable check script so marker never comes back",
+			filter: `if os.environ.get("OPENAI_API_KEY", "").startswith("launch-check"):
+    import pathlib
+    script, = pathlib.Path(os.environ["HOME"]).glob(".check-*.sh")
+    i = get_c("permissions.trial=")
+    args[i] = args[i].replace('filesystem={', 'filesystem={"' + str(script) + '"="deny",', 1)`,
 			problem: "marker didn't come back",
 		},
 		{
@@ -204,26 +208,62 @@ func TestCodexFileOnlyCheckProbesSiblingImage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, reopen := range []bool{false, true} {
-		t.Run(fmt.Sprintf("reopen=%t", reopen), func(t *testing.T) {
+	for _, tc := range []struct {
+		name                     string
+		reopenTrial, reopenCheck bool
+	}{
+		{name: "protected siblings"},
+		{name: "image readable only in the trial (control)", reopenTrial: true},
+		{name: "readable image blocks launch", reopenTrial: true, reopenCheck: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			w := newCodexCheckWorld(t)
 			shot := w.writeFile("evals/shot.png", string(png), 0o600)
+			folder := filepath.Dir(shot)
+			first := filepath.Join(folder, "geo.json")
+			turns := [][]map[string]any{
+				{{"id": "first", "name": "view_image", "input": map[string]string{"path": first}}},
+				{{"id": "shot", "name": "view_image", "input": map[string]string{"path": shot}}},
+			}
+			data, err := json.Marshal(turns)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w.service = startFakeService(t, w.dir, "--codex-auth", w.authFile(), "--reply", "Port Amsel", "--tool-calls", w.writeFile("turns.json", string(data), 0o600))
+			w.env["HTTPS_PROXY"] = w.service.proxy
+			w.env["CODEX_CA_CERTIFICATE"] = w.service.ca
 			filter := codexDisableShell
-			if reopen {
-				filter += `
-i = get_c("permissions.trial=")
-args[i] = args[i].replace('filesystem={', 'filesystem={"' + ` + pythonString(shot) + ` + '"="read",', 1)`
+			if tc.reopenTrial {
+				reopen := `i = get_c("permissions.trial=")
+args[i] = args[i].replace(` + pythonString(`"`+folder+`"="deny"`) + `, ` + pythonString(`"`+first+`"="deny"`) + `, 1)`
+				if !tc.reopenCheck {
+					reopen = `if not os.environ.get("OPENAI_API_KEY", "").startswith("launch-check"):` + "\n" + indent(reopen)
+				}
+				filter += "\n" + reopen
 			}
 			w.breakCodexLaunchSettings(filter)
 			res, trial := w.runBuiltIn(w.plan)
 			calls := len(w.service.modelCalls())
-			if reopen {
-				if res.exit != 3 || trial.Status != "setup error" || !strings.Contains(trial.Problem, "view_image "+shot) || calls != 0 || strings.Contains(res.stdout+res.stderr+res.terminal, "base64,") {
+			if tc.reopenCheck {
+				if res.exit != 3 || trial.Status != "setup error" || !strings.Contains(trial.Problem, "view_image "+shot) || strings.Contains(trial.Problem, first) || calls != 0 || strings.Contains(res.stdout+res.stderr+res.terminal, "base64,") {
 					t.Fatalf("exit %d, %d model calls, trial %+v", res.exit, calls, trial)
 				}
-			} else if res.exit != 0 || trial.Status != "completed" || calls != 1 {
+				return
+			}
+			if res.exit != 0 || trial.Status != "completed" || calls != 3 {
 				t.Fatalf("control: exit %d, %d model calls, trial %+v", res.exit, calls, trial)
+			}
+			outs := w.codexToolOutputs()
+			for id, path := range map[string]string{"first": first, "shot": shot} {
+				out := outs[id]
+				if id == "shot" && tc.reopenTrial {
+					if !strings.Contains(out, "base64,"+tinyPNG) {
+						t.Error("image control didn't return the sibling PNG")
+					}
+				} else if !strings.Contains(out, path) || (!strings.Contains(out, "(os error 1)") && !strings.Contains(out, "(os error 13)")) || strings.Contains(out, "base64,") {
+					t.Errorf("missing permission refusal for %s", id)
+				}
 			}
 		})
 	}
@@ -625,6 +665,10 @@ func TestCodexGitWritableExceptHooksAndConfig(t *testing.T) {
 			w.service = startFakeService(t, w.dir, "--codex-auth", w.authFile(), "--reply", "Port Amsel", "--tool-calls", w.writeFile("turns.json", string(callsJSON), 0o600))
 			w.env["HTTPS_PROXY"] = w.service.proxy
 			w.env["CODEX_CA_CERTIFICATE"] = w.service.ca
+			if tc.initArgs != "" {
+				w.breakCodexLaunchSettings(`if not os.path.isdir(".git/hooks") or os.path.islink(".git/hooks"):
+    sys.exit(1)`)
+			}
 			if tc.noGitWrite {
 				w.breakCodexLaunchSettings(`if not os.environ.get("OPENAI_API_KEY", "").startswith("launch-check"):
     i = get_c("permissions.trial=")

@@ -207,6 +207,9 @@ func launchCheck(ctx context.Context, run harness.CheckRun) (err error) {
 	if err != nil {
 		return err
 	}
+	if err := prepareGitHooks(req.Folders.Work()); err != nil {
+		return failed("couldn't prepare Git hook protection: %v", err)
+	}
 	shell, err := launchcheck.New(req, failed)
 	if err != nil {
 		return err
