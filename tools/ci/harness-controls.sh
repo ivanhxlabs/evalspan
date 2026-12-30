@@ -379,31 +379,28 @@ expect_fail "cache-miss fails when installed pi reports wrong version" "0.0.0" \
 	run_harnesses FAKE_PLATFORM=darwin-arm64 FAKE_TRIPLE=aarch64-apple-darwin FAKE_PI_VERSION=0.0.0 \
 	"$harnesses_script" "$tmp/harnesses-bad-ver"
 
+assert_log_count() {
+	local pattern=$1 want=$2 label=$3 got
+	got=$(grep -c -- "$pattern" "$fake_log" || true)
+	if [ "$got" -ne "$want" ]; then
+		printf 'expected %s (%s), got %s\n' "$want" "$label" "$got" >&2
+		exit 1
+	fi
+}
+
 setup_fake_harness_env retry-ci-ok Darwin arm64
 expect_pass "npm ci recovers within 3 attempts" \
 	run_harnesses FAKE_PLATFORM=darwin-arm64 FAKE_TRIPLE=aarch64-apple-darwin FAIL_CI_TIMES=2 \
 	"$harnesses_script" "$tmp/harnesses-retry-ci-ok"
-if [ "$(grep -c '^npm ci ' "$fake_log")" -ne 3 ]; then
-	echo "expected 3 npm ci attempts, got $(grep -c '^npm ci ' "$fake_log")" >&2
-	exit 1
-fi
-if [ "$(grep -c '^sleep ' "$fake_log")" -ne 2 ]; then
-	echo "expected 2 backoff sleeps, got $(grep -c '^sleep ' "$fake_log")" >&2
-	exit 1
-fi
+assert_log_count '^npm ci ' 3 "npm ci attempts"
+assert_log_count '^sleep ' 2 "backoff sleeps"
 
 setup_fake_harness_env retry-ci-fail Darwin arm64
 expect_fail "npm ci fails after exhausting 3 attempts" "3 attempts" \
 	run_harnesses FAKE_PLATFORM=darwin-arm64 FAKE_TRIPLE=aarch64-apple-darwin FAIL_CI_TIMES=5 \
 	"$harnesses_script" "$tmp/harnesses-retry-ci-fail"
-if [ "$(grep -c '^npm ci ' "$fake_log")" -ne 3 ]; then
-	echo "expected bounded 3 npm ci attempts, got $(grep -c '^npm ci ' "$fake_log")" >&2
-	exit 1
-fi
-if [ "$(grep -c '^sleep ' "$fake_log")" -ne 2 ]; then
-	echo "expected 2 sleeps before exhausting retries, got $(grep -c '^sleep ' "$fake_log")" >&2
-	exit 1
-fi
+assert_log_count '^npm ci ' 3 "bounded npm ci attempts"
+assert_log_count '^sleep ' 2 "sleeps before exhausting retries"
 if grep -Eq '^npm install ' "$fake_log"; then
 	echo "npm install should not run after npm ci exhausts retries" >&2
 	exit 1
@@ -413,27 +410,15 @@ setup_fake_harness_env retry-native-ok Linux x86_64
 expect_pass "native npm install recovers within retry budget" \
 	run_harnesses FAKE_PLATFORM=linux-x64 FAKE_TRIPLE=x86_64-unknown-linux-musl FAIL_INSTALL_TIMES=1 \
 	"$harnesses_script" "$tmp/harnesses-retry-native-ok"
-if [ "$(grep -c '^npm install ' "$fake_log")" -ne 2 ]; then
-	echo "expected 2 npm install attempts, got $(grep -c '^npm install ' "$fake_log")" >&2
-	exit 1
-fi
-if [ "$(grep -c '^sleep ' "$fake_log")" -ne 1 ]; then
-	echo "expected 1 backoff sleep, got $(grep -c '^sleep ' "$fake_log")" >&2
-	exit 1
-fi
+assert_log_count '^npm install ' 2 "npm install attempts"
+assert_log_count '^sleep ' 1 "backoff sleep"
 
 setup_fake_harness_env retry-native-fail Linux x86_64
 expect_fail "native npm install fails after exhausting 3 attempts" "3 attempts" \
 	run_harnesses FAKE_PLATFORM=linux-x64 FAKE_TRIPLE=x86_64-unknown-linux-musl FAIL_INSTALL_TIMES=5 \
 	"$harnesses_script" "$tmp/harnesses-retry-native-fail"
-if [ "$(grep -c '^npm install ' "$fake_log")" -ne 3 ]; then
-	echo "expected bounded 3 npm install attempts, got $(grep -c '^npm install ' "$fake_log")" >&2
-	exit 1
-fi
-if [ "$(grep -c '^sleep ' "$fake_log")" -ne 2 ]; then
-	echo "expected 2 sleeps before exhausting native retries, got $(grep -c '^sleep ' "$fake_log")" >&2
-	exit 1
-fi
+assert_log_count '^npm install ' 3 "bounded npm install attempts"
+assert_log_count '^sleep ' 2 "sleeps before exhausting native retries"
 
 setup_fake_harness_env missing-pi-lockfile Darwin arm64
 broken_ci="$tmp/broken-ci"
