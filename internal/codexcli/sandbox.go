@@ -3,6 +3,7 @@ package codexcli
 import (
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 
@@ -63,14 +64,44 @@ func profileConfig(req harness.Request) string {
 	for _, k := range slices.Sorted(maps.Keys(modes)) {
 		entries = append(entries, tomlString(k)+"="+tomlString(string(modes[k])))
 	}
-	workspaceRoots := `{` +
-		`"."="write",` +
-		`".git"="write",` +
-		`".git/hooks"="read",` +
-		`".git/config"="read"` +
-		`}`
+	workspaceRoots := `{"."="write"}`
+	if hasGitRepoLayout(req) {
+		workspaceRoots = `{` +
+			`"."="write",` +
+			`".git"="write",` +
+			`".git/hooks"="read",` +
+			`".git/config"="read"` +
+			`}`
+	}
 	entries = append(entries, `":workspace_roots"=`+workspaceRoots)
 	return `permissions.trial={extends=":workspace",network={enabled=false},filesystem={` + strings.Join(entries, ",") + `}}`
+}
+
+func hasGitRepoLayout(req harness.Request) bool {
+	var root *os.Root
+	switch {
+	case req.Folders != nil && req.Folders.Work() != nil:
+		root = req.Folders.Work()
+	case req.Workspace != "":
+		opened, err := os.OpenRoot(req.Workspace)
+		if err != nil {
+			return false
+		}
+		defer func() { _ = opened.Close() }()
+		root = opened
+	default:
+		return false
+	}
+	gitInfo, err := root.Lstat(".git")
+	if err != nil || !gitInfo.IsDir() {
+		return false
+	}
+	hooksInfo, err := root.Lstat(".git/hooks")
+	if err != nil || !hooksInfo.IsDir() {
+		return false
+	}
+	configInfo, err := root.Lstat(".git/config")
+	return err == nil && configInfo.Mode().IsRegular()
 }
 
 func tomlString(s string) string {

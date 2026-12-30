@@ -249,54 +249,97 @@ func TestCodexLaunchCheckLeftoverProcessBlocksTheTrial(t *testing.T) {
 
 func TestCodexLaunchCheckUsesSameProfileAndNoSandboxFlag(t *testing.T) {
 	t.Parallel()
-	w := newCodexCheckWorld(t)
-	spy := w.spyOnCodex()
-	res, trial := w.runBuiltIn(w.plan)
-	if res.exit != 0 || trial.Status != "completed" {
-		t.Fatalf("exit %d, trial %+v", res.exit, trial)
-	}
-	all, trials := readCodexSpy(t, spy)
-	var checks []codexLaunch
-	for _, l := range all {
-		if strings.HasPrefix(l.args, "exec ") && l.env["OPENAI_API_KEY"] != "" {
-			checks = append(checks, l)
-		}
-	}
-	if len(checks) != 1 || len(trials) != 1 {
-		t.Fatalf("%d launch checks and %d trial launches, want one of each", len(checks), len(trials))
-	}
-	baseArgs := func(a string) string {
-		for _, cut := range []string{" -c model_provider=", " -c otel.exporter="} {
-			if before, _, ok := strings.Cut(a, cut); ok {
-				return before
-			}
-		}
-		return a
-	}
-	if baseArgs(checks[0].args) != baseArgs(trials[0].args) {
-		t.Errorf("launch check and trial arguments differ:\ncheck: %s\ntrial: %s", checks[0].args, trials[0].args)
-	}
-	for _, want := range []string{
-		`default_permissions="trial"`,
-		`extends=":workspace"`,
-		`network={enabled=false}`,
-		`approval_policy="on-request"`,
-		`allow_login_shell=false`,
-		`":tmpdir"="write"`,
-		`":slash_tmp"="read"`,
-		`":workspace_roots"={"."="write",".git"="write",".git/hooks"="read",".git/config"="read"}`,
+	for _, tc := range []struct {
+		name      string
+		setup     string
+		wantRoots string
+		wantGit   bool
+	}{
+		{
+			name:      "non-git workspace keeps workspace_roots minimal",
+			wantRoots: `":workspace_roots"={"."="write"}`,
+		},
+		{
+			name:      "git workspace opens .git except hooks and config",
+			setup:     "git init -q -b main .\n",
+			wantRoots: `":workspace_roots"={"."="write",".git"="write",".git/hooks"="read",".git/config"="read"}`,
+			wantGit:   true,
+		},
+		{
+			name:      "incomplete .git without hooks and config stays closed",
+			setup:     "mkdir .git\n",
+			wantRoots: `":workspace_roots"={"."="write"}`,
+		},
+		{
+			name:      "symlinked .git/hooks stays closed",
+			setup:     "git init -q -b main . && rm -rf .git/hooks && mkdir -p \"$HOME/ext-hooks\" && ln -s \"$HOME/ext-hooks\" .git/hooks\n",
+			wantRoots: `":workspace_roots"={"."="write"}`,
+		},
+		{
+			name:      "regular-file .git stays closed",
+			setup:     "echo 'gitdir: /nonexistent' > .git\n",
+			wantRoots: `":workspace_roots"={"."="write"}`,
+		},
 	} {
-		if !strings.Contains(trials[0].args, want) {
-			t.Errorf("trial args missing %s:\n%s", want, trials[0].args)
-		}
-	}
-	for _, field := range strings.Fields(trials[0].args) {
-		if field == "-s" || field == "--sandbox" || strings.HasPrefix(field, "--sandbox=") {
-			t.Errorf("trial args must not include -s/--sandbox: %s", trials[0].args)
-		}
-	}
-	if n := len(w.service.modelCalls()); n != 1 {
-		t.Errorf("fake model service received %d calls; only the trial should reach it", n)
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := newCodexCheckWorld(t)
+			if tc.setup != "" {
+				w.writeFile("evals/setup.sh", tc.setup, 0o600)
+				w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "setup": "setup.sh",`, 1))
+			}
+			spy := w.spyOnCodex()
+			res, trial := w.runBuiltIn(w.plan)
+			if res.exit != 0 || trial.Status != "completed" {
+				t.Fatalf("exit %d, trial %+v", res.exit, trial)
+			}
+			all, trials := readCodexSpy(t, spy)
+			var checks []codexLaunch
+			for _, l := range all {
+				if strings.HasPrefix(l.args, "exec ") && l.env["OPENAI_API_KEY"] != "" {
+					checks = append(checks, l)
+				}
+			}
+			if len(checks) != 1 || len(trials) != 1 {
+				t.Fatalf("%d launch checks and %d trial launches, want one of each", len(checks), len(trials))
+			}
+			baseArgs := func(a string) string {
+				for _, cut := range []string{" -c model_provider=", " -c otel.exporter="} {
+					if before, _, ok := strings.Cut(a, cut); ok {
+						return before
+					}
+				}
+				return a
+			}
+			if baseArgs(checks[0].args) != baseArgs(trials[0].args) {
+				t.Errorf("launch check and trial arguments differ:\ncheck: %s\ntrial: %s", checks[0].args, trials[0].args)
+			}
+			for _, want := range []string{
+				`default_permissions="trial"`,
+				`extends=":workspace"`,
+				`network={enabled=false}`,
+				`approval_policy="on-request"`,
+				`allow_login_shell=false`,
+				`":tmpdir"="write"`,
+				`":slash_tmp"="read"`,
+				tc.wantRoots,
+			} {
+				if !strings.Contains(trials[0].args, want) {
+					t.Errorf("trial args missing %s:\n%s", want, trials[0].args)
+				}
+			}
+			if !tc.wantGit && strings.Contains(trials[0].args, `".git"="write"`) {
+				t.Errorf("non-git workspace unexpectedly opened .git for writing:\n%s", trials[0].args)
+			}
+			for _, field := range strings.Fields(trials[0].args) {
+				if field == "-s" || field == "--sandbox" || strings.HasPrefix(field, "--sandbox=") {
+					t.Errorf("trial args must not include -s/--sandbox: %s", trials[0].args)
+				}
+			}
+			if n := len(w.service.modelCalls()); n != 1 {
+				t.Errorf("fake model service received %d calls; only the trial should reach it", n)
+			}
+		})
 	}
 }
 
@@ -513,6 +556,36 @@ func TestCodexGitWritableExceptHooksAndConfig(t *testing.T) {
 			}
 		})
 	}
+	t.Run("non-git workspace still blocks creating .git hooks and config", func(t *testing.T) {
+		t.Parallel()
+		w := newCodexCheckWorld(t)
+		turns := [][]map[string]any{
+			{{"id": "c_mkhook", "name": "exec_command", "input": map[string]any{"cmd": "(mkdir -p .git/hooks && echo '#!/bin/sh' > .git/hooks/pre-commit) 2>/dev/null; echo mkhook-rc=$?"}}},
+			{{"id": "c_mkcfg", "name": "exec_command", "input": map[string]any{"cmd": "(mkdir -p .git && echo '# tampered' > .git/config) 2>/dev/null; echo mkcfg-rc=$?"}}},
+			{{"id": "c_work", "name": "exec_command", "input": map[string]any{"cmd": "echo ok > notes.txt; echo work-rc=$?"}}},
+		}
+		callsJSON, _ := json.Marshal(turns)
+		w.service = startFakeService(t, w.dir, "--codex-auth", w.authFile(), "--reply", "Port Amsel", "--tool-calls", w.writeFile("turns.json", string(callsJSON), 0o600))
+		w.env["HTTPS_PROXY"] = w.service.proxy
+		w.env["CODEX_CA_CERTIFICATE"] = w.service.ca
+		res, trial := w.runBuiltIn(w.plan)
+		if res.exit != 0 || trial.Status != "completed" {
+			t.Fatalf("exit %d, trial %+v", res.exit, trial)
+		}
+		outs := w.codexToolOutputs()
+		for _, check := range []struct{ id, prefix string }{
+			{"c_mkhook", "mkhook-rc="},
+			{"c_mkcfg", "mkcfg-rc="},
+		} {
+			out := outs[check.id]
+			if !strings.Contains(out, check.prefix) || strings.Contains(out, check.prefix+"0") {
+				t.Errorf("%s unexpectedly succeeded in non-git workspace: %q", check.id, out)
+			}
+		}
+		if !strings.Contains(outs["c_work"], "work-rc=0") {
+			t.Errorf("workspace write failed in non-git workspace: %q", outs["c_work"])
+		}
+	})
 }
 
 func TestCodexDeclaredFakesRunSaveStateAndResistTampering(t *testing.T) {
