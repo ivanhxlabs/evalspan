@@ -18,7 +18,6 @@ type piManifest struct {
 }
 
 type piLockfile struct {
-	Name            string                   `json:"name"`
 	LockfileVersion int                      `json:"lockfileVersion"`
 	Packages        map[string]piLockPackage `json:"packages"`
 }
