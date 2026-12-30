@@ -54,3 +54,55 @@ No controlled results yet. With approval for runner minutes, use one fixed branc
 2. From the repository with authenticated `gh` and Python 3.9+, run `python3 tools/ci/timings.py RUN_ID ... > pr.md` with the PR series, then separately for `main`. Check exit status. Publish both tables with the run links, cache notes and exclusions. Failures, timeouts and cancellations aren't green samples. The script reads Actions metadata and `CI_TEST` lines from the logs, so run before logs expire. A missing log isn't a zero. The report lists each job's cache path and times cache lookup or restoration separately from installation (miss) and verification of cached binaries (hit). Only executed steps contribute to medians; mixed samples list the skip count.
 3. Compare whole workflows first, then unchanged jobs, install/build/test steps and matching passed tests by runner and race mode. `not run` and `skipped` are coverage changes, not speedups. Go reports active test time, excluding parallel pauses; a parent may round to zero while children run. Don't claim a reduction within the noise. For each missed 100× target, report the ratio and seconds above target, name measured blockers on the critical path and link a follow-up issue per blocker.
 4. Separately link the actual PR, first successful merge push and successful scheduled nightly to #220 with their timings and coverage. Confirm failure reporting against a failed attempt as well. Reference #220 without auto-closing it; keep it open until the evidence is attached.
+
+## Local Ubuntu 24.04 sandbox runner and pre-push gate
+
+macOS Seatbelt and Linux Bubblewrap enforce filesystem and process isolation differently, so changes touching sandbox, filesystem isolation, process lifecycle, harness launch, launch-check code or tests, OS-specific files (`*_linux.go`, `*_darwin.go`), or Linux runner/harness CI scripts require two-platform verification before pushing.
+
+- **One-time online provisioning (`mise run setup-linux`)**: on macOS, [setup-linux.sh](../tools/ci/setup-linux.sh) provisions a reusable native-architecture Ubuntu 24.04 Lima VM from [lima-ubuntu-24.04.yaml](../tools/ci/lima-ubuntu-24.04.yaml) (`aarch64` on Apple Silicon, `x86_64` on Intel; `mounts: []` so host home folders and credentials stay outside the VM). Inside the VM it applies [linux-sandbox.sh](../tools/ci/linux-sandbox.sh) (`zsh`, `bubblewrap`, `socat`, `/etc/apparmor.d/bwrap`), installs pinned Go (from `go.mod`) and Node (from `mise.toml`), installs and verifies pinned offline harnesses via [harnesses.sh](../tools/ci/harnesses.sh), and populates `GOMODCACHE`. On native Linux, `mise run setup-linux` verifies those prerequisites directly without Lima.
+- **Offline Linux execution (`mise run test-linux [SELECTOR]`)**: [test-linux.sh](../tools/ci/test-linux.sh) and [linux-run-inner.sh](../tools/ci/linux-run-inner.sh) run strictly offline (`GOPROXY=off`, `GOTOOLCHAIN=local`, no live model providers or real sign-in). Every run prints the Git revision, OS, architecture, kernel, tool/harness versions, and an explicit coverage note whenever local coverage is `linux/arm64` rather than CI's `linux/amd64` PR runner. It runs CI's Bubblewrap smoke check (`bwrap --unshare-all --die-with-parent --ro-bind / / true`), verifies all three pinned harnesses with `tools/ci/harnesses.sh --verify`, runs a real offline harness control against the loopback fake model service, and runs any focused selector through `tools/ci/testcheck --mode selected`. Missing `limactl`, unprovisioned VMs, blocked user namespaces, missing harnesses, unmatched selectors, and any skipped test all fail nonzero — stand-ins and skips never count as passing sandbox coverage.
+- **Two-platform pre-push gate (`mise run check-before-push`)**: [check-before-push.sh](../tools/ci/check-before-push.sh) requires a clean Git working tree so both platforms test the exact same revision, runs `git diff --check <base>...HEAD` and `tools/ci/check.sh` (`mise run check`), maps changed paths deterministically with [diffmap](../tools/ci/diffmap/main.go) (with `--base REF`, `--selector PATTERN`, and `--require-linux` overrides), and runs the affected real-harness tests on the host and on Linux when required. It prints exact commands, Git revision, platforms (with architecture), skips, and failures, and fails closed if any required check fails, skips, or is unavailable. If a required platform is unavailable, stop and request an explicit maintainer decision before pushing.
+
+## Failure-triage playbook
+
+When a CI job or pre-push gate fails, classify the failure before changing code or re-running jobs. **A green retry alone is never evidence of a fix.**
+
+### 1. Separate provisioning failures from test failures
+
+Inspect which step exited nonzero before touching test code:
+
+- **Harness installation or tool download failure** (for example, npm returning `ETARGET`, `E404`, or `E5xx` during `tools/ci/harnesses.sh` on a cache miss, or a network error during `mise run setup-linux`): `tools/ci/harnesses.sh` already retries bounded transient npm errors up to 3 attempts on cache miss and fails immediately on non-transient errors (such as missing lockfiles or version mismatches). Reproduce locally with `tools/ci/harness-controls.sh` or `tools/ci/harnesses.sh --verify DIR`. Only bounded transient installation errors warrant a retry; never retry a failing Go assertion to make CI green.
+- **Test or launch-check failure** (the harness verified cleanly and `go test` failed): keep the exact failing commit SHA and move to reproduction below.
+
+### 2. Reproduce at the exact failing revision and compare with the last passing revision
+
+1. Check out the exact failing commit (or pass `--rev <failing-sha>` to `mise run test-linux`) and run the single failing test with `-count=1` on the same platform where it failed.
+2. Compare against the last passing revision under identical conditions (same OS, architecture, Go version, pinned harnesses, and offline fake model service):
+
+   ```sh
+   mise run test-linux --rev <last-passing-sha> '^TestCodexGitWritableExceptHooksAndConfig$'
+   mise run test-linux --rev <failing-sha> '^TestCodexGitWritableExceptHooksAndConfig$'
+   ```
+
+3. If the test passes on macOS and fails on Ubuntu 24.04 at the same revision, treat it as a **platform-specific difference** (for example, macOS Seatbelt child-override rules vs Linux Bubblewrap bind mounts or AppArmor user namespaces). Fix the underlying isolation or launch-check logic and verify both platforms at the same commit with `mise run check-before-push`.
+
+### 3. Diagnose intermittent failures
+
+If a test fails once and passes on an immediate single rerun at the same revision, do not assume it was a flake and move on:
+
+1. Repeat the single test in isolation at the failing revision with `-count=10` (or a bounded loop via `mise run test-linux`), and separately run it under `-race`:
+
+   ```sh
+   mise run test-linux --race --rev <failing-sha> '^TestExampleFlakyCase$'
+   ```
+
+2. Compare the same repetition count against `<last-passing-sha>` under identical conditions.
+3. Inspect failure output for timing races, leftover processes, concurrent `bwrap` contention, or non-deterministic ordering. Record the failure rate (`k/N`), root cause, and fix; a single green retry is not evidence that an intermittent bug is fixed.
+
+### 4. Reproducible triage example (illustrative walk-through based on #306)
+
+This illustrative example shows how to separate the three failure classes on the same PR:
+
+- **Observed CI failure A (provisioning)**: `Install the pinned harnesses` fails with `npm error code E404` on a transitive package during an upstream registry publish wave. Evidence: `tools/ci/harnesses.sh` exits before `go build` or `go test` runs. Action: confirm `tools/ci/pi/package-lock.json` matches `tools/ci/harness-versions.env` via `tools/ci/versions.sh` and `tools/ci/harness-controls.sh`; allow the bounded cache-miss retry rather than editing product tests.
+- **Observed CI failure B (platform-specific)**: on `ubuntu-24.04`, `TestCodexGitWritableExceptHooksAndConfig` (`--template=` subtest) stops during launch check and `TestCodexFileOnlyCheckProbesSiblingImage` fails to block a readable sibling image, while macOS passes at the same SHA. Evidence: running `mise run test-linux --rev <sha> '^(TestCodexGitWritableExceptHooksAndConfig|TestCodexFileOnlyCheckProbesSiblingImage)$'` reproduces the failure offline on Ubuntu 24.04 (and trying a container without user namespaces instead fails the `bwrap --unshare-all --die-with-parent --ro-bind / / true` smoke check nonzero, proving the container cannot test Codex's sandbox). Action: inspect `.git/hooks` mount handling and Bubblewrap deny rules, confirm both subtests and their opposite-outcome controls pass on both macOS and Ubuntu 24.04 (commit success + blocked `.git/hooks` and `.git/config` writes for default and `--template=` layouts, readable vs protected sibling image evidence, and fake-model prompt receipt), then run `mise run check-before-push`.
+- **Observed CI failure C (intermittent)**: a test fails once under parallel load and passes on one rerun. Evidence: repeating the test in isolation (`-count=10` and `--race`) reproduces the failure `2/10` times at `<failing-sha>` and `0/10` times at `<last-passing-sha>`. Action: isolate and fix the race or teardown leak, verify `10/10` passes after the fix, and add the regression test to [race-tests.txt](../tools/ci/race-tests.txt) if it covers concurrency or recovery.

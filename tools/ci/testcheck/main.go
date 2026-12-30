@@ -43,6 +43,7 @@ var requiredHarness = map[string]string{
 
 type modePolicy struct {
 	local        bool
+	selected     bool
 	needsFocus   bool
 	allowedSkips map[string]string
 	requireSetup string
@@ -52,6 +53,9 @@ var modes = map[string]modePolicy{
 	"local-focused": {
 		local:      true,
 		needsFocus: true,
+	},
+	"selected": {
+		selected: true,
 	},
 	"focused": {
 		needsFocus: true,
@@ -148,7 +152,7 @@ func (l *localTracker) finish(required []string, terminal map[testKey]string) er
 }
 
 func main() {
-	mode := flag.String("mode", "", "check mode: local-focused, focused, short, full or race")
+	mode := flag.String("mode", "", "check mode: local-focused, selected, focused, short, full or race")
 	focusPath := flag.String("focus", "", "path to file listing required race tests")
 	allowAbsent := flag.String("allow-absent", "", "comma-separated absent local harnesses (claude,codex,pi)")
 	dumpOutput := flag.Bool("dump-output", false, "print test Output fields from a go test -json file")
@@ -317,7 +321,25 @@ func verify(mode, focusPath, allowAbsentArg, eventsPath string) error {
 	if local != nil {
 		return local.finish(required, terminal)
 	}
+	if policy.selected {
+		return finishSelected(terminal)
+	}
 	return finishHosted(policy, required, terminal, results)
+}
+
+func finishSelected(terminal map[testKey]string) error {
+	var passed []string
+	for key, action := range terminal {
+		if key.pkg == e2ePackage && action == "pass" && !strings.Contains(key.test, "/") {
+			passed = append(passed, key.test)
+		}
+	}
+	if len(passed) == 0 {
+		return errors.New("no selected tests passed")
+	}
+	slices.Sort(passed)
+	fmt.Printf("selected tests: %d passed, 0 skipped\n", len(passed))
+	return nil
 }
 
 func checkSkip(policy modePolicy, local *localTracker, ev testEvent, output string) error {
