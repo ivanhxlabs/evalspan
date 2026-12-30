@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+unset CDPATH
 
 verify_only=0
 case "${1:-}" in
@@ -68,59 +69,59 @@ Linux-x86_64) platform=linux-x64 triple=x86_64-unknown-linux-musl ;;
 *) echo "no pinned harness build for $(uname -s) $(uname -m)" >&2; exit 1 ;;
 esac
 
-run_with_retries() {
-	label=$1
-	shift
+npm_with_retries() {
 	attempt=1
 	max_attempts=3
-	while [ "$attempt" -le "$max_attempts" ]; do
+	while :; do
 		rc=0
-		"$@" || rc=$?
+		npm "$@" 2>"$dir/npm.err" || rc=$?
+		cat "$dir/npm.err" >&2
+		if [ "$rc" -ne 0 ]; then
+			grep -Eq '^npm (error|ERR!) code (ETARGET|E404|E408|E429|E5[0-9]{2}|EAI_AGAIN|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ESOCKETTIMEDOUT|ENETUNREACH|ENOTFOUND)$' \
+				"$dir/npm.err" || return "$rc"
+		elif [ "$1" = install ] && [ ! -e "$dir/$codex" ]; then
+			echo "missing_codex_binary: $platform" >&2
+			rc=1
+		fi
+		rm "$dir/npm.err"
 		if [ "$rc" -eq 0 ]; then
 			return 0
 		fi
 		if [ "$attempt" -eq "$max_attempts" ]; then
-			echo "$label failed after $max_attempts attempts (exit $rc)" >&2
+			echo "npm $1 failed after $max_attempts attempts (exit $rc)" >&2
 			return "$rc"
 		fi
+		if [ "$1" = install ]; then
+			rm -rf "${dir:?}/native/node_modules"
+		fi
 		delay=$((attempt * 5))
-		echo "$label failed on attempt $attempt/$max_attempts (exit $rc); retrying in ${delay}s" >&2
+		echo "npm $1 failed on attempt $attempt/$max_attempts (exit $rc); retrying in ${delay}s" >&2
 		sleep "$delay"
 		attempt=$((attempt + 1))
 	done
 }
 
-install_pi() {
-	rm -rf "${dir:?}/pi" &&
-		mkdir -p "$dir/pi" &&
-		cp "$script_dir/pi/package.json" "$script_dir/pi/package-lock.json" "$dir/pi/" &&
-		npm ci --prefix "$dir/pi" --ignore-scripts --no-audit --no-fund
-}
+for input in package.json package-lock.json; do
+	if [ ! -f "$script_dir/pi/$input" ]; then
+		echo "missing_pi_input: $input in $script_dir/pi" >&2
+		exit 1
+	fi
+done
 
-install_native() {
-	rm -rf "${dir:?}/native" &&
-		mkdir -p "$dir/native" &&
-		npm install --prefix "$dir/native" --no-save --ignore-scripts --no-audit --no-fund \
-			"@anthropic-ai/claude-code-$platform@$CLAUDE_CODE_VERSION" \
-			"@openai/codex@$CODEX_VERSION"
-}
-
-if [ ! -f "$script_dir/pi/package.json" ] || [ ! -f "$script_dir/pi/package-lock.json" ]; then
-	echo "missing Pi manifest or lockfile in $script_dir/pi" >&2
-	exit 1
-fi
-
-mkdir -p "$dir"
+mkdir "$dir"
 dir=$(cd "$dir" && pwd -P)
-rm -rf "${dir:?}/bin" "${dir:?}/pi" "${dir:?}/native" "${dir:?}/npm"
-mkdir -p "$dir/bin"
+mkdir "$dir/bin" "$dir/pi" "$dir/native"
+cp "$script_dir/pi/package.json" "$script_dir/pi/package-lock.json" "$dir/pi/"
+codex="native/node_modules/@openai/codex-$platform/vendor/$triple/bin/codex"
 
-run_with_retries "Pi npm ci" install_pi
-run_with_retries "Native harness npm install" install_native
+npm_with_retries ci --prefix "$dir/pi" --ignore-scripts --no-audit --no-fund
+npm_with_retries install --prefix "$dir/native" --no-save --ignore-scripts --no-audit --no-fund \
+	"@anthropic-ai/claude-code-$platform@$CLAUDE_CODE_VERSION" \
+	"@openai/codex@$CODEX_VERSION"
 
-ln -sf "../native/node_modules/@anthropic-ai/claude-code-$platform/claude" "$dir/bin/claude"
-ln -sf "../pi/node_modules/.bin/pi" "$dir/bin/pi"
-ln -sf "../native/node_modules/@openai/codex-$platform/vendor/$triple/bin/codex" "$dir/bin/codex"
+ln -s "../native/node_modules/@anthropic-ai/claude-code-$platform/claude" "$dir/bin/claude"
+ln -s "../pi/node_modules/.bin/pi" "$dir/bin/pi"
+ln -s "../$codex" "$dir/bin/codex"
 
 verify_harnesses "$dir"
 echo "Installed Claude Code $CLAUDE_CODE_VERSION, Pi $PI_VERSION and Codex CLI $CODEX_VERSION into $dir/bin"

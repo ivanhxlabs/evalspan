@@ -1,11 +1,13 @@
 #!/bin/bash
 set -euo pipefail
+unset CDPATH
 
 repo_root=$(cd "$(dirname "$0")/../.." && pwd -P)
 versions_script="$repo_root/tools/ci/versions.sh"
 
-tmp=$(cd "$(mktemp -d)" && pwd -P)
-trap 'rm -rf "$tmp"' EXIT
+tmp=$(mktemp -d)
+tmp=$(cd -- "${tmp:?}" && pwd -P)
+trap 'rm -rf -- "${tmp:?}"' EXIT
 
 expect_pass() {
 	local label=$1
@@ -81,105 +83,45 @@ vdir="$tmp/versions"
 setup_versions_fixture "$vdir"
 expect_pass "matching PI_VERSION across env, manifest and lockfile" run_versions "$vdir"
 
+mkdir "$tmp/work" "$tmp/no-temp"
+touch "$tmp/work/keep"
+cp "$repo_root/tools/ci/harness-controls.sh" "$vdir/tools/ci/"
+printf '#!/bin/sh\nexit 73\n' >"$tmp/no-temp/mktemp"
+chmod +x "$tmp/no-temp/mktemp"
+(
+	cd "$tmp/work"
+	status=0
+	PATH="$tmp/no-temp:/usr/bin:/bin" "$vdir/tools/ci/harness-controls.sh" || status=$?
+	[ "$status" -eq 73 ]
+	[ -f "$tmp/work/keep" ]
+)
+
+printf 'export PI_VERSION=1.11.0\n' >>"$vdir/tools/ci/harness-versions.env"
+expect_fail "export cannot override the checked pin" "invalid_harness_pin" run_versions "$vdir"
+
 setup_versions_fixture "$vdir"
-cat >"$vdir/tools/ci/harness-versions.env" <<'EOF'
-CLAUDE_CODE_VERSION=2.1.352
-PI_VERSION=1.11.0
-CODEX_VERSION=0.177.4
-EOF
+sed -i.bak 's/^PI_VERSION=.*/PI_VERSION=1.11.0/' "$vdir/tools/ci/harness-versions.env"
 expect_fail "PI_VERSION env drift fails" "1.11.0" run_versions "$vdir"
 
 setup_versions_fixture "$vdir"
-cat >"$vdir/tools/ci/pi/package.json" <<'EOF'
-{
-  "name": "evalspan-ci-pi",
-  "private": true,
-  "dependencies": {
-    "@earendil-works/pi-coding-agent": "^1.10.0"
-  }
-}
-EOF
+sed -i.bak '/"@earendil-works\/pi-coding-agent":/s/: "/: "^/' "$vdir/tools/ci/pi/package.json"
 expect_fail "manifest caret range fails" "^1.10.0" run_versions "$vdir"
 
 setup_versions_fixture "$vdir"
-cat >"$vdir/tools/ci/pi/package.json" <<'EOF'
-{
-  "name": "evalspan-ci-pi",
-  "private": true,
-  "scripts": {"postinstall": "true"},
-  "dependencies": {
-    "@earendil-works/pi-coding-agent": "1.10.0"
-  }
-}
-EOF
+sed -i.bak 's/"private": true,/"private": true, "scripts": {},/' "$vdir/tools/ci/pi/package.json"
 expect_fail "manifest unknown field fails" "scripts" run_versions "$vdir"
 
 setup_versions_fixture "$vdir"
-cat >"$vdir/tools/ci/pi/package-lock.json" <<'EOF'
-{
-  "name": "evalspan-ci-pi",
-  "lockfileVersion": 3,
-  "requires": true,
-  "packages": {
-    "": {
-      "name": "evalspan-ci-pi",
-      "dependencies": {
-        "@earendil-works/pi-coding-agent": "1.9.0"
-      }
-    },
-    "node_modules/@earendil-works/pi-coding-agent": {
-      "version": "1.10.0",
-      "resolved": "https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/pi-coding-agent-1.10.0.tgz",
-      "integrity": "sha512-fakeintegrityhash=="
-    }
-  }
-}
-EOF
+lock="$vdir/tools/ci/pi/package-lock.json"
+sed -i.bak 's|"@earendil-works/pi-coding-agent": ".*"|"@earendil-works/pi-coding-agent": "1.9.0"|' "$lock"
 expect_fail "lockfile root dependency drift fails" "1.9.0" run_versions "$vdir"
 
 setup_versions_fixture "$vdir"
-cat >"$vdir/tools/ci/pi/package-lock.json" <<'EOF'
-{
-  "name": "evalspan-ci-pi",
-  "lockfileVersion": 3,
-  "requires": true,
-  "packages": {
-    "": {
-      "name": "evalspan-ci-pi",
-      "dependencies": {
-        "@earendil-works/pi-coding-agent": "1.10.0"
-      }
-    },
-    "node_modules/@earendil-works/pi-coding-agent": {
-      "version": "1.9.0",
-      "resolved": "https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/pi-coding-agent-1.9.0.tgz",
-      "integrity": "sha512-fakeintegrityhash=="
-    }
-  }
-}
-EOF
+sed -i.bak 's/"version": ".*"/"version": "1.9.0"/' "$lock"
 expect_fail "lockfile resolved package version drift fails" "1.9.0" run_versions "$vdir"
 
 setup_versions_fixture "$vdir"
-cat >"$vdir/tools/ci/pi/package-lock.json" <<'EOF'
-{
-  "name": "evalspan-ci-pi",
-  "lockfileVersion": 3,
-  "requires": true,
-  "packages": {
-    "": {
-      "name": "evalspan-ci-pi",
-      "dependencies": {
-        "@earendil-works/pi-coding-agent": "1.10.0"
-      }
-    },
-    "node_modules/@earendil-works/pi-coding-agent": {
-      "version": "1.10.0",
-      "resolved": "https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/pi-coding-agent-1.10.0.tgz"
-    }
-  }
-}
-EOF
+sed -i.bak '/"resolved":/s/,$//; /"integrity":/d' "$lock"
 expect_fail "lockfile missing integrity fails" "integrity" run_versions "$vdir"
 
 setup_versions_fixture "$vdir"
@@ -249,7 +191,7 @@ ci)
 		exit 1
 	fi
 	if [ "$n" -le "${FAIL_CI_TIMES:-0}" ]; then
-		echo "npm error code ETARGET" >&2
+		echo "npm error code ${CI_ERROR_CODE:-ETARGET}" >&2
 		exit 1
 	fi
 	mkdir -p "$prefix/node_modules/.bin"
@@ -271,6 +213,9 @@ install)
 printf '%s\n' "${FAKE_CLAUDE_VERSION:-$CLAUDE_CODE_VERSION (Claude Code)}"
 CEOF
 	chmod +x "$prefix/node_modules/@anthropic-ai/claude-code-$FAKE_PLATFORM/claude"
+	if [ "$n" -le "${OMIT_CODEX_TIMES:-0}" ]; then
+		exit 0
+	fi
 	mkdir -p "$prefix/node_modules/@openai/codex-$FAKE_PLATFORM/vendor/$FAKE_TRIPLE/bin"
 	cat >"$prefix/node_modules/@openai/codex-$FAKE_PLATFORM/vendor/$FAKE_TRIPLE/bin/codex" <<XEOF
 #!/bin/sh
@@ -300,6 +245,26 @@ run_harnesses() {
 		"$@"
 }
 
+assert_log_count() {
+	local pattern=$1 want=$2 label=$3 got status
+	got=$(grep -c -- "$pattern" "$fake_log") || {
+		status=$?
+		[ "$status" -eq 1 ] || return "$status"
+	}
+	if [ "$got" != "$want" ]; then
+		printf 'expected %s (%s), got %s\n' "$want" "$label" "$got" >&2
+		exit 1
+	fi
+}
+
+fake_log="$tmp/count-log"
+: >"$fake_log"
+assert_log_count '^npm ' 0 "empty log"
+rm "$fake_log"
+status=0
+(assert_log_count '^npm ' 0 "missing log") 2>"$tmp/err" || status=$?
+[ "$status" -eq 2 ]
+
 for target in \
 	"Darwin:arm64:darwin-arm64:aarch64-apple-darwin" \
 	"Darwin:x86_64:darwin-x64:x86_64-apple-darwin" \
@@ -313,15 +278,23 @@ do
 		run_harnesses FAKE_PLATFORM="$platform" FAKE_TRIPLE="$triple" "$harnesses_script" "$hdir"
 	grep -Fq "npm ci --prefix $hdir/pi --ignore-scripts --no-audit --no-fund" "$fake_log"
 	grep -Fq "npm install --prefix $hdir/native --no-save --ignore-scripts --no-audit --no-fund @anthropic-ai/claude-code-$platform@$CLAUDE_CODE_VERSION @openai/codex@$CODEX_VERSION" "$fake_log"
-	if grep -Fq "npm install" "$fake_log" && grep -F "npm install" "$fake_log" | grep -Fq "pi-coding-agent"; then
-		echo "pi-coding-agent must install via npm ci, not npm install" >&2
-		exit 1
-	fi
-	if grep -Fq "sleep " "$fake_log"; then
-		echo "unexpected sleep on clean install ($platform)" >&2
-		exit 1
-	fi
+	assert_log_count '^npm install .*pi-coding-agent' 0 "Pi outside npm ci"
+	assert_log_count '^sleep ' 0 "clean install ($platform)"
 done
+
+setup_fake_harness_env occupied Darwin arm64
+occupied="$tmp/occupied"
+mkdir -p "$occupied"/{bin,pi,native,npm}
+for subdir in bin pi native npm; do
+	touch "$occupied/$subdir/keep"
+done
+expect_fail "refuse an existing installation target" "$occupied" \
+	run_harnesses FORBID_NPM=1 "$harnesses_script" "$occupied"
+for subdir in bin pi native npm; do
+	[ -f "$occupied/$subdir/keep" ]
+done
+assert_log_count '^npm ' 0 "occupied target"
+assert_log_count '^sleep ' 0 "occupied target"
 
 setup_fake_harness_env verify Darwin arm64
 hdir="$tmp/harnesses-verify"
@@ -332,10 +305,7 @@ mv "$hdir" "$relocated"
 : >"$fake_log"
 expect_pass "cache-hit --verify passes without calling npm even when relocated" \
 	run_harnesses FORBID_NPM=1 "$harnesses_script" --verify "$relocated"
-if grep -Fq "npm " "$fake_log"; then
-	echo "--verify invoked npm on cache hit" >&2
-	exit 1
-fi
+assert_log_count '^npm ' 0 "cache-hit npm calls"
 
 for bin_name in claude pi codex; do
 	bad_dir="$tmp/verify-missing-$bin_name"
@@ -379,14 +349,27 @@ expect_fail "cache-miss fails when installed pi reports wrong version" "0.0.0" \
 	run_harnesses FAKE_PLATFORM=darwin-arm64 FAKE_TRIPLE=aarch64-apple-darwin FAKE_PI_VERSION=0.0.0 \
 	"$harnesses_script" "$tmp/harnesses-bad-ver"
 
-assert_log_count() {
-	local pattern=$1 want=$2 label=$3 got
-	got=$(grep -c -- "$pattern" "$fake_log" || true)
-	if [ "$got" -ne "$want" ]; then
-		printf 'expected %s (%s), got %s\n' "$want" "$label" "$got" >&2
-		exit 1
-	fi
-}
+assert_log_count '^sleep ' 0 "wrong installed version"
+
+setup_fake_harness_env copy-failure Darwin arm64
+cat >"$fake_bin/cp" <<'EOF'
+#!/bin/sh
+echo cp >>"$FAKE_LOG"
+exit 74
+EOF
+chmod +x "$fake_bin/cp"
+status=0
+run_harnesses "$harnesses_script" "$tmp/harnesses-copy-failure" || status=$?
+[ "$status" -eq 74 ]
+assert_log_count '^cp$' 1 "failed copy"
+assert_log_count '^npm ' 0 "npm after failed copy"
+assert_log_count '^sleep ' 0 "failed copy"
+
+setup_fake_harness_env npm-permission Darwin arm64
+expect_fail "local npm error fails immediately" EACCES \
+	run_harnesses FAIL_CI_TIMES=1 CI_ERROR_CODE=EACCES "$harnesses_script" "$tmp/harnesses-permission"
+assert_log_count '^npm ' 1 "npm permission failure"
+assert_log_count '^sleep ' 0 "npm permission failure"
 
 setup_fake_harness_env retry-ci-ok Darwin arm64
 expect_pass "npm ci recovers within 3 attempts" \
@@ -396,15 +379,12 @@ assert_log_count '^npm ci ' 3 "npm ci attempts"
 assert_log_count '^sleep ' 2 "backoff sleeps"
 
 setup_fake_harness_env retry-ci-fail Darwin arm64
-expect_fail "npm ci fails after exhausting 3 attempts" "3 attempts" \
+expect_fail "npm ci fails after exhausting 3 attempts" ETARGET \
 	run_harnesses FAKE_PLATFORM=darwin-arm64 FAKE_TRIPLE=aarch64-apple-darwin FAIL_CI_TIMES=5 \
 	"$harnesses_script" "$tmp/harnesses-retry-ci-fail"
 assert_log_count '^npm ci ' 3 "bounded npm ci attempts"
 assert_log_count '^sleep ' 2 "sleeps before exhausting retries"
-if grep -Eq '^npm install ' "$fake_log"; then
-	echo "npm install should not run after npm ci exhausts retries" >&2
-	exit 1
-fi
+assert_log_count '^npm install ' 0 "native installs after failed npm ci"
 
 setup_fake_harness_env retry-native-ok Linux x86_64
 expect_pass "native npm install recovers within retry budget" \
@@ -414,21 +394,37 @@ assert_log_count '^npm install ' 2 "npm install attempts"
 assert_log_count '^sleep ' 1 "backoff sleep"
 
 setup_fake_harness_env retry-native-fail Linux x86_64
-expect_fail "native npm install fails after exhausting 3 attempts" "3 attempts" \
+expect_fail "native npm install fails after exhausting 3 attempts" E404 \
 	run_harnesses FAKE_PLATFORM=linux-x64 FAKE_TRIPLE=x86_64-unknown-linux-musl FAIL_INSTALL_TIMES=5 \
 	"$harnesses_script" "$tmp/harnesses-retry-native-fail"
 assert_log_count '^npm install ' 3 "bounded npm install attempts"
 assert_log_count '^sleep ' 2 "sleeps before exhausting native retries"
 
-setup_fake_harness_env missing-pi-lockfile Darwin arm64
-broken_ci="$tmp/broken-ci"
-mkdir -p "$broken_ci"
-cp "$harnesses_script" "$repo_root/tools/ci/harness-versions.env" "$broken_ci/"
-chmod +x "$broken_ci/harnesses.sh"
-expect_fail "missing Pi lockfile fails immediately without retrying" "missing Pi manifest or lockfile" \
-	run_harnesses FAKE_PLATFORM=darwin-arm64 FAKE_TRIPLE=aarch64-apple-darwin \
-	"$broken_ci/harnesses.sh" "$tmp/harnesses-missing-lock"
-if grep -Eq '^(npm|sleep) ' "$fake_log"; then
-	echo "missing Pi manifest/lockfile should fail before calling npm or sleep" >&2
-	exit 1
-fi
+setup_fake_harness_env codex-recovered Linux x86_64
+expect_pass "npm success without Codex retries the native install" \
+	run_harnesses FAKE_PLATFORM=linux-x64 FAKE_TRIPLE=x86_64-unknown-linux-musl OMIT_CODEX_TIMES=1 \
+	"$harnesses_script" "$tmp/harnesses-codex-recovered"
+assert_log_count '^npm ci ' 1 "Pi not reinstalled"
+assert_log_count '^npm install ' 2 "missing Codex recovered"
+assert_log_count '^sleep ' 1 "missing Codex backoff"
+
+setup_fake_harness_env codex-absent Linux x86_64
+expect_fail "missing Codex exhausts the retry budget" missing_codex_binary \
+	run_harnesses FAKE_PLATFORM=linux-x64 FAKE_TRIPLE=x86_64-unknown-linux-musl OMIT_CODEX_TIMES=3 \
+	"$harnesses_script" "$tmp/harnesses-codex-absent"
+assert_log_count '^npm install ' 3 "missing Codex bounded attempts"
+assert_log_count '^sleep ' 2 "missing Codex bounded backoff"
+
+for missing in package.json package-lock.json; do
+	setup_fake_harness_env "missing-$missing" Darwin arm64
+	broken_ci="$tmp/broken-$missing"
+	mkdir -p "$broken_ci/pi"
+	cp "$harnesses_script" "$repo_root/tools/ci/harness-versions.env" "$broken_ci/"
+	cp "$repo_root/tools/ci/pi/"{package.json,package-lock.json} "$broken_ci/pi/"
+	rm "$broken_ci/pi/$missing"
+	expect_fail "missing $missing fails before installation" "missing_pi_input: $missing" \
+		run_harnesses "$broken_ci/harnesses.sh" "$broken_ci/target"
+	[ ! -e "$broken_ci/target" ]
+	assert_log_count '^npm ' 0 "npm without $missing"
+	assert_log_count '^sleep ' 0 "backoff without $missing"
+done

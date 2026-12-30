@@ -58,8 +58,10 @@ jobs:
         run: tools/ci/invariants-controls.sh
       - name: Install zsh for test driver controls
         run: sudo apt-get install -y --no-install-recommends zsh
-      - name: Check test selection and nightly reporting controls
-        run: tools/ci/test-controls.sh
+      - name: Check test selection, nightly reporting and timing controls
+        run: |
+          tools/ci/test-controls.sh
+          python3 -B tools/ci/timing-controls.py
       - name: Check local pre-handoff gate controls
         run: tools/ci/check-controls.sh
       - name: Check harness version parity and install controls

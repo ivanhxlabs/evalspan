@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 )
 
@@ -64,28 +65,25 @@ func readPiVersion(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	found := ""
-	for _, raw := range strings.Split(string(data), "\n") {
-		line := strings.TrimSpace(raw)
+	pin := regexp.MustCompile(`^(CLAUDE_CODE_VERSION|PI_VERSION|CODEX_VERSION)=([0-9]+\.[0-9]+\.[0-9]+)$`)
+	versions := make(map[string]string)
+	for i, line := range strings.Split(string(data), "\n") {
 		if line == "" {
 			continue
 		}
-		k, v, ok := strings.Cut(line, "=")
-		if !ok || k != "PI_VERSION" {
-			continue
+		match := pin.FindStringSubmatch(line)
+		if match == nil {
+			return "", fmt.Errorf("%s:%d: invalid_harness_pin: expected NAME=x.y.z", path, i+1)
 		}
-		if found != "" {
-			return "", fmt.Errorf("%s: duplicate PI_VERSION", path)
+		if versions[match[1]] != "" {
+			return "", fmt.Errorf("%s:%d: duplicate %s", path, i+1, match[1])
 		}
-		if v == "" || strings.ContainsAny(v, " \t\"'") {
-			return "", fmt.Errorf("%s: invalid PI_VERSION %q", path, v)
-		}
-		found = v
+		versions[match[1]] = match[2]
 	}
-	if found == "" {
+	if versions["PI_VERSION"] == "" {
 		return "", fmt.Errorf("%s: missing PI_VERSION", path)
 	}
-	return found, nil
+	return versions["PI_VERSION"], nil
 }
 
 func checkManifest(path, want string) error {
