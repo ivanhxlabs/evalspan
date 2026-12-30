@@ -4,9 +4,12 @@ unset CDPATH
 
 script_dir=$(cd "$(dirname "$0")" && pwd -P)
 repo_root=$(cd "$script_dir/../.." && pwd -P)
+# shellcheck source=linux-lib.sh
+. "$script_dir/linux-lib.sh"
 
 rev_arg=""
 selector=""
+count=1
 race_mode=0
 instance=${EVALSPAN_LIMA_INSTANCE:-evalspan-ubuntu-2404}
 
@@ -24,6 +27,10 @@ while [ "$#" -gt 0 ]; do
 		selector=${2:?missing value for $1}
 		shift 2
 		;;
+	--count)
+		count=${2:?missing value for --count}
+		shift 2
+		;;
 	--race)
 		race_mode=1
 		shift
@@ -33,7 +40,7 @@ while [ "$#" -gt 0 ]; do
 		shift 2
 		;;
 	-h|--help)
-		echo "usage: tools/ci/test-linux.sh [--rev REF] [--selector PATTERN | -run PATTERN] [--race] [--instance NAME] [SELECTOR]"
+		echo "usage: tools/ci/test-linux.sh [--rev REF] [--selector PATTERN | -run PATTERN] [--count N] [--race] [--instance NAME] [SELECTOR]"
 		exit 0
 		;;
 	--)
@@ -70,6 +77,13 @@ case "$selector" in
 	;;
 esac
 
+case "$count" in
+''|*[!0-9]*|0)
+	echo "--count must be a positive integer (got '$count')" >&2
+	exit 2
+	;;
+esac
+
 cd "$repo_root"
 
 use_archive=0
@@ -78,38 +92,52 @@ if [ -n "$rev_arg" ]; then
 	use_archive=1
 else
 	rev=$(git rev-parse HEAD)
-	if ! git diff --quiet || ! git diff --cached --quiet; then
+	if [ -n "$(git status --porcelain)" ]; then
 		rev="${rev}+dirty"
 	else
 		use_archive=1
 	fi
 fi
 
-stream_snapshot() {
+make_bundle() {
+	local stage=$1
+	mkdir -p "$stage/repo" "$stage/runner/tools/ci/testcheck"
 	if [ "$use_archive" -eq 1 ]; then
-		git archive --format=tar "$rev"
+		git archive --format=tar "$rev" | tar -C "$stage/repo" -xf -
 	else
 		while IFS= read -r -d '' f; do
 			if [ -e "$f" ] || [ -L "$f" ]; then
 				printf '%s\0' "$f"
 			fi
-		done < <(git ls-files -z) | tar -C "$repo_root" --null -T - -cf -
+		done < <(git ls-files -z --cached --others --exclude-standard) |
+			tar -C "$repo_root" --null -T - -cf - |
+			tar -C "$stage/repo" -xf -
 	fi
+	cp "$repo_root/go.mod" "$stage/runner/"
+	cp "$repo_root/tools/ci/linux-lib.sh" \
+		"$repo_root/tools/ci/linux-run-inner.sh" \
+		"$repo_root/tools/ci/test-lib.sh" \
+		"$repo_root/tools/ci/harnesses.sh" \
+		"$repo_root/tools/ci/harness-versions.env" \
+		"$stage/runner/tools/ci/"
+	cp "$repo_root/tools/ci/testcheck/main.go" "$stage/runner/tools/ci/testcheck/"
 }
+
+inner_args=(--rev "$rev" --count "$count")
+if [ -n "$selector" ]; then
+	inner_args+=(--selector "$selector")
+fi
+if [ "$race_mode" -eq 1 ]; then
+	inner_args+=(--race)
+fi
 
 host_os=$(uname -s)
 
 case "$host_os" in
 Darwin)
-	limactl_bin=$(command -v limactl 2>/dev/null || true)
-	if [ -z "$limactl_bin" ] || [ ! -x "$limactl_bin" ]; then
-		echo "missing required tool: limactl" >&2
-		echo "Install Lima on macOS and run 'mise run setup-linux' while online before running 'mise run test-linux'." >&2
-		echo "Missing Linux coverage never counts as a pass." >&2
-		exit 1
-	fi
+	linux_require_limactl
 
-	vm_status=$(limactl list --format '{{.Name}} {{.Status}}' 2>/dev/null | awk -v name="$instance" '$1 == name { print $2; exit }' || true)
+	vm_status=$(linux_lima_status "$instance")
 	if [ -z "$vm_status" ]; then
 		echo "Lima instance '$instance' is not provisioned; run 'mise run setup-linux' while online." >&2
 		exit 1
@@ -118,42 +146,42 @@ Darwin)
 		limactl start --tty=false "$instance"
 	fi
 
-	inner_args=(--rev "$rev")
-	if [ -n "$selector" ]; then
-		inner_args+=(--selector "$selector")
-	fi
-	if [ "$race_mode" -eq 1 ]; then
-		inner_args+=(--race)
-	fi
+	stage=$(mktemp -d)
+	trap 'rm -rf "$stage"' EXIT
+	make_bundle "$stage"
 
 	# shellcheck disable=SC2016
-	stream_snapshot | limactl shell "$instance" -- bash -euo pipefail -c '
-		state_dir=${1:-"$HOME/.local/share/evalspan-linux"}
+	tar -C "$stage" -cf - repo runner | limactl shell "$instance" -- bash -euo pipefail -c '
+		state_dir=${1:-"${XDG_DATA_HOME:-$HOME/.local/share}/evalspan-linux"}
 		shift
 		work=$(mktemp -d)
 		trap '\''rm -rf "$work"'\'' EXIT
 		tar -C "$work" -xf -
-		"$work/tools/ci/linux-run-inner.sh" --repo "$work" --state-dir "$state_dir" "$@"
+		"$work/runner/tools/ci/linux-run-inner.sh" \
+			--repo "$work/repo" \
+			--runner-dir "$work/runner" \
+			--state-dir "$state_dir" \
+			"$@"
 	' _ "${EVALSPAN_LINUX_STATE_DIR:-}" "${inner_args[@]}"
 	;;
 
 Linux)
-	state_dir=${EVALSPAN_LINUX_STATE_DIR:-"${XDG_DATA_HOME:-$HOME/.local/share}/evalspan-linux"}
-	inner_args=(--state-dir "$state_dir" --rev "$rev")
-	if [ -n "$selector" ]; then
-		inner_args+=(--selector "$selector")
-	fi
-	if [ "$race_mode" -eq 1 ]; then
-		inner_args+=(--race)
-	fi
-
+	state_dir=$(linux_default_state_dir)
 	if [ "$use_archive" -eq 1 ] && [ -n "$rev_arg" ]; then
-		work=$(mktemp -d)
-		trap 'rm -rf "$work"' EXIT
-		git archive --format=tar "$rev" | tar -C "$work" -xf -
-		"$work/tools/ci/linux-run-inner.sh" --repo "$work" "${inner_args[@]}"
+		stage=$(mktemp -d)
+		trap 'rm -rf "$stage"' EXIT
+		make_bundle "$stage"
+		"$stage/runner/tools/ci/linux-run-inner.sh" \
+			--repo "$stage/repo" \
+			--runner-dir "$stage/runner" \
+			--state-dir "$state_dir" \
+			"${inner_args[@]}"
 	else
-		"$repo_root/tools/ci/linux-run-inner.sh" --repo "$repo_root" "${inner_args[@]}"
+		"$repo_root/tools/ci/linux-run-inner.sh" \
+			--repo "$repo_root" \
+			--runner-dir "$repo_root" \
+			--state-dir "$state_dir" \
+			"${inner_args[@]}"
 	fi
 	;;
 

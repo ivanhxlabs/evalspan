@@ -2,6 +2,10 @@
 set -euo pipefail
 unset CDPATH
 
+script_dir=$(cd "$(dirname "$0")" && pwd -P)
+# shellcheck source=linux-lib.sh
+. "$script_dir/linux-lib.sh"
+
 repo_dir=""
 state_dir=""
 go_version=""
@@ -42,20 +46,9 @@ if [ "$(uname -s)" != Linux ]; then
 	exit 1
 fi
 
-case "$(uname -m)" in
-aarch64|arm64)
-	go_arch=arm64
-	node_arch=arm64
-	;;
-x86_64)
-	go_arch=amd64
-	node_arch=x64
-	;;
-*)
-	echo "unsupported Linux architecture: $(uname -m)" >&2
-	exit 1
-	;;
-esac
+host_arch=$(uname -m)
+go_arch=$(linux_go_arch "$host_arch")
+node_arch=$(linux_node_arch "$host_arch")
 
 mkdir -p "$state_dir"
 
@@ -63,53 +56,44 @@ sudo apt-get update -y
 sudo apt-get install -y --no-install-recommends ca-certificates curl git gcc libc6-dev python3 xz-utils
 "$repo_dir/tools/ci/linux-sandbox.sh"
 
-install_go() {
-	local want="go${go_version}"
-	if [ -x "$state_dir/go/bin/go" ] && [ "$("$state_dir/go/bin/go" env GOVERSION 2>/dev/null || true)" = "$want" ]; then
-		echo "Verified Go $go_version in $state_dir/go"
-		return 0
-	fi
+install_tarball() {
+	local label=$1
+	local url=$2
+	local tar_flags=$3
+	local extracted_subdir=$4
+	local dest=$5
 	local tmp
 	tmp=$(mktemp -d)
 	trap 'rm -rf "$tmp"' RETURN
-	local tarball="go${go_version}.linux-${go_arch}.tar.gz"
-	curl -fsSL "https://go.dev/dl/${tarball}" -o "$tmp/$tarball"
-	tar -C "$tmp" -xzf "$tmp/$tarball"
-	rm -rf "$state_dir/go.new" "$state_dir/go.old"
-	mv "$tmp/go" "$state_dir/go.new"
-	if [ -d "$state_dir/go" ]; then
-		mv "$state_dir/go" "$state_dir/go.old"
-	fi
-	mv "$state_dir/go.new" "$state_dir/go"
-	rm -rf "$state_dir/go.old"
-	echo "Installed Go $go_version into $state_dir/go"
+	curl -fsSL "$url" -o "$tmp/archive"
+	tar -C "$tmp" "$tar_flags" "$tmp/archive"
+	rm -rf "${dest}.new"
+	mv "$tmp/$extracted_subdir" "${dest}.new"
+	linux_swap_dir "${dest}.new" "$dest"
+	echo "Installed $label into $dest"
 }
 
-install_node() {
-	local want="v${node_version}"
-	if [ -x "$state_dir/node/bin/node" ] && [ "$("$state_dir/node/bin/node" --version 2>/dev/null || true)" = "$want" ]; then
-		echo "Verified Node $node_version in $state_dir/node"
-		return 0
-	fi
-	local tmp
-	tmp=$(mktemp -d)
-	trap 'rm -rf "$tmp"' RETURN
-	local base="node-v${node_version}-linux-${node_arch}"
-	local tarball="${base}.tar.xz"
-	curl -fsSL "https://nodejs.org/dist/v${node_version}/${tarball}" -o "$tmp/$tarball"
-	tar -C "$tmp" -xJf "$tmp/$tarball"
-	rm -rf "$state_dir/node.new" "$state_dir/node.old"
-	mv "$tmp/$base" "$state_dir/node.new"
-	if [ -d "$state_dir/node" ]; then
-		mv "$state_dir/node" "$state_dir/node.old"
-	fi
-	mv "$state_dir/node.new" "$state_dir/node"
-	rm -rf "$state_dir/node.old"
-	echo "Installed Node $node_version into $state_dir/node"
-}
+if [ -x "$state_dir/go/bin/go" ] && [ "$("$state_dir/go/bin/go" env GOVERSION 2>/dev/null || true)" = "go${go_version}" ]; then
+	echo "Verified Go $go_version in $state_dir/go"
+else
+	install_tarball \
+		"Go $go_version" \
+		"https://go.dev/dl/go${go_version}.linux-${go_arch}.tar.gz" \
+		-xzf \
+		go \
+		"$state_dir/go"
+fi
 
-install_go
-install_node
+if [ -x "$state_dir/node/bin/node" ] && [ "$("$state_dir/node/bin/node" --version 2>/dev/null || true)" = "v${node_version}" ]; then
+	echo "Verified Node $node_version in $state_dir/node"
+else
+	install_tarball \
+		"Node $node_version" \
+		"https://nodejs.org/dist/v${node_version}/node-v${node_version}-linux-${node_arch}.tar.xz" \
+		-xJf \
+		"node-v${node_version}-linux-${node_arch}" \
+		"$state_dir/node"
+fi
 
 export PATH="$state_dir/go/bin:$state_dir/node/bin:$PATH"
 export GOMODCACHE="$state_dir/gomodcache"
@@ -120,15 +104,11 @@ mkdir -p "$GOMODCACHE" "$GOCACHE"
 if [ -d "$state_dir/harnesses" ] && "$repo_dir/tools/ci/harnesses.sh" --verify "$state_dir/harnesses"; then
 	true
 else
-	rm -rf "$state_dir/harnesses.new" "$state_dir/harnesses.old"
+	rm -rf "$state_dir/harnesses.new"
 	"$repo_dir/tools/ci/harnesses.sh" "$state_dir/harnesses.new"
-	if [ -d "$state_dir/harnesses" ]; then
-		mv "$state_dir/harnesses" "$state_dir/harnesses.old"
-	fi
-	mv "$state_dir/harnesses.new" "$state_dir/harnesses"
-	rm -rf "$state_dir/harnesses.old"
+	linux_swap_dir "$state_dir/harnesses.new" "$state_dir/harnesses"
 fi
 
 (cd "$repo_dir" && go mod download)
-bwrap --unshare-all --die-with-parent --ro-bind / / true
+linux_verify_prereqs "$repo_dir" "$repo_dir" "$state_dir" 1
 echo "Provisioned Ubuntu Linux sandbox runner in $state_dir (linux/$go_arch)"

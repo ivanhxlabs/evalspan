@@ -4,6 +4,8 @@ unset CDPATH
 
 script_dir=$(cd "$(dirname "$0")" && pwd -P)
 repo_root=$(cd "$script_dir/../.." && pwd -P)
+# shellcheck source=linux-lib.sh
+. "$script_dir/linux-lib.sh"
 
 base_arg=""
 selector_arg=""
@@ -175,11 +177,7 @@ done <"$diffmap_out"
 
 host_os=$(uname -s)
 host_arch=$(uname -m)
-case "$host_arch" in
-arm64|aarch64) go_arch=arm64 ;;
-x86_64) go_arch=amd64 ;;
-*) go_arch=$host_arch ;;
-esac
+go_arch=$(linux_go_arch "$host_arch" 2>/dev/null || echo "$host_arch")
 case "$host_os" in
 Darwin) host_platform="darwin/$go_arch" ;;
 Linux) host_platform="linux/$go_arch" ;;

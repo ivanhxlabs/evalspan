@@ -155,24 +155,25 @@ func main() {
 	mode := flag.String("mode", "", "check mode: local-focused, selected, focused, short, full or race")
 	focusPath := flag.String("focus", "", "path to file listing required race tests")
 	allowAbsent := flag.String("allow-absent", "", "comma-separated absent local harnesses (claude,codex,pi)")
+	count := flag.Int("count", 1, "expected repetition count per test in selected mode")
 	dumpOutput := flag.Bool("dump-output", false, "print test Output fields from a go test -json file")
 	flag.Parse()
 
 	if flag.NArg() != 1 {
-		fail(errors.New("usage: testcheck [--dump-output | --mode MODE [--focus FILE] [--allow-absent LIST]] EVENTS"))
+		fail(errors.New("usage: testcheck [--dump-output | --mode MODE [--focus FILE] [--allow-absent LIST] [--count N]] EVENTS"))
 	}
 	eventsPath := flag.Arg(0)
 
 	if *dumpOutput {
-		if *mode != "" || *focusPath != "" || *allowAbsent != "" {
-			fail(errors.New("--dump-output cannot be combined with --mode, --focus or --allow-absent"))
+		if *mode != "" || *focusPath != "" || *allowAbsent != "" || *count != 1 {
+			fail(errors.New("--dump-output cannot be combined with --mode, --focus, --allow-absent or --count"))
 		}
 		if err := dump(eventsPath); err != nil {
 			fail(err)
 		}
 		return
 	}
-	if err := verify(*mode, *focusPath, *allowAbsent, eventsPath); err != nil {
+	if err := verify(*mode, *focusPath, *allowAbsent, *count, eventsPath); err != nil {
 		fail(err)
 	}
 }
@@ -223,10 +224,16 @@ func dump(eventsPath string) error {
 	})
 }
 
-func verify(mode, focusPath, allowAbsentArg, eventsPath string) error {
+func verify(mode, focusPath, allowAbsentArg string, count int, eventsPath string) error {
 	policy, ok := modes[mode]
 	if !ok {
 		return fmt.Errorf("unknown test mode: %q", mode)
+	}
+	if count < 1 {
+		return fmt.Errorf("--count must be >= 1, got %d", count)
+	}
+	if count > 1 && !policy.selected {
+		return fmt.Errorf("--count > 1 is only valid in selected mode, not %s", mode)
 	}
 
 	var local *localTracker
@@ -258,8 +265,9 @@ func verify(mode, focusPath, allowAbsentArg, eventsPath string) error {
 		return fmt.Errorf("--focus is not valid in %s mode", mode)
 	}
 
-	started := map[testKey]bool{}
+	started := map[testKey]int{}
 	terminal := map[testKey]string{}
+	terminalCount := map[testKey]int{}
 	pkgTerminal := map[string]string{}
 	outputs := map[testKey][]string{}
 	var results []testEvent
@@ -293,7 +301,7 @@ func verify(mode, focusPath, allowAbsentArg, eventsPath string) error {
 			if ev.Package == "" {
 				return fmt.Errorf("invalid test event: missing Package for %s %s", ev.Action, ev.Test)
 			}
-			started[key] = true
+			started[key]++
 		case "output":
 			if ev.OutputType != "frame" {
 				outputs[key] = append(outputs[key], ev.Output)
@@ -303,9 +311,12 @@ func verify(mode, focusPath, allowAbsentArg, eventsPath string) error {
 				return fmt.Errorf("invalid test event: missing Package for %s %s", ev.Action, ev.Test)
 			}
 			if prev := terminal[key]; prev != "" {
-				return fmt.Errorf("duplicate terminal event for %s: %s then %s", formatTestRef(ev.Package, ev.Test), prev, ev.Action)
+				if !policy.selected || count == 1 || prev != "pass" || ev.Action != "pass" || terminalCount[key] >= count {
+					return fmt.Errorf("duplicate terminal event for %s: %s then %s", formatTestRef(ev.Package, ev.Test), prev, ev.Action)
+				}
 			}
 			terminal[key] = ev.Action
+			terminalCount[key]++
 			if ev.Action == "skip" {
 				output := strings.TrimSpace(strings.Join(outputs[key], ""))
 				if err := checkSkip(policy, local, ev, output); err != nil {
@@ -328,18 +339,18 @@ func verify(mode, focusPath, allowAbsentArg, eventsPath string) error {
 		return local.finish(required, terminal)
 	}
 	if policy.selected {
-		return finishSelected(started, terminal, pkgTerminal)
+		return finishSelected(started, terminal, terminalCount, pkgTerminal, count)
 	}
 	return finishHosted(policy, required, terminal, results)
 }
 
-func finishSelected(started map[testKey]bool, terminal map[testKey]string, pkgTerminal map[string]string) error {
+func finishSelected(started map[testKey]int, terminal map[testKey]string, terminalCount map[testKey]int, pkgTerminal map[string]string, count int) error {
 	if pkgTerminal[e2ePackage] != "pass" {
 		return fmt.Errorf("package %s did not finish cleanly (status: %q)", e2ePackage, pkgTerminal[e2ePackage])
 	}
 	var unfinished []string
-	for key := range started {
-		if terminal[key] != "pass" {
+	for key, runs := range started {
+		if terminal[key] != "pass" || terminalCount[key] != runs {
 			unfinished = append(unfinished, formatTestRef(key.pkg, key.test))
 		}
 	}
@@ -350,6 +361,9 @@ func finishSelected(started map[testKey]bool, terminal map[testKey]string, pkgTe
 	passed := 0
 	for key, action := range terminal {
 		if key.pkg == e2ePackage && action == "pass" && !strings.Contains(key.test, "/") {
+			if terminalCount[key] != count {
+				return fmt.Errorf("expected %d passes for %s, got %d", count, key.test, terminalCount[key])
+			}
 			passed++
 		}
 	}

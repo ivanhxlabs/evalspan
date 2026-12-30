@@ -2,16 +2,26 @@
 set -euo pipefail
 unset CDPATH
 
+script_dir=$(cd "$(dirname "$0")" && pwd -P)
+# shellcheck source=linux-lib.sh
+. "$script_dir/linux-lib.sh"
+
 repo_dir=""
+runner_dir=""
 state_dir=""
 rev="unknown"
 selector=""
+count=1
 race_mode=0
 
 while [ "$#" -gt 0 ]; do
 	case "$1" in
 	--repo)
 		repo_dir=${2:?missing value for --repo}
+		shift 2
+		;;
+	--runner-dir)
+		runner_dir=${2:?missing value for --runner-dir}
 		shift 2
 		;;
 	--state-dir)
@@ -26,20 +36,35 @@ while [ "$#" -gt 0 ]; do
 		selector=${2:?missing value for --selector}
 		shift 2
 		;;
+	--count)
+		count=${2:?missing value for --count}
+		shift 2
+		;;
 	--race)
 		race_mode=1
 		shift
 		;;
 	*)
-		echo "usage: linux-run-inner.sh --repo DIR --state-dir DIR [--rev REV] [--selector PATTERN] [--race]" >&2
+		echo "usage: linux-run-inner.sh --repo DIR --state-dir DIR [--runner-dir DIR] [--rev REV] [--selector PATTERN] [--count N] [--race]" >&2
 		exit 2
 		;;
 	esac
 done
 
 if [ -z "$repo_dir" ] || [ -z "$state_dir" ]; then
-	echo "usage: linux-run-inner.sh --repo DIR --state-dir DIR [--rev REV] [--selector PATTERN] [--race]" >&2
+	echo "usage: linux-run-inner.sh --repo DIR --state-dir DIR [--runner-dir DIR] [--rev REV] [--selector PATTERN] [--count N] [--race]" >&2
 	exit 2
+fi
+
+case "$count" in
+''|*[!0-9]*|0)
+	echo "--count must be a positive integer (got '$count')" >&2
+	exit 2
+	;;
+esac
+
+if [ -z "$runner_dir" ]; then
+	runner_dir=$(cd "$script_dir/../.." && pwd -P)
 fi
 
 if [ -d "$state_dir/go/bin" ]; then
@@ -61,12 +86,7 @@ export GOPROXY=off GONOPROXY=none GOSUMDB=off
 host_os=$(uname -s)
 host_arch=$(uname -m)
 kernel=$(uname -r)
-
-case "$host_arch" in
-aarch64|arm64) go_arch=arm64 ;;
-x86_64) go_arch=amd64 ;;
-*) go_arch=$host_arch ;;
-esac
+go_arch=$(linux_go_arch "$host_arch" 2>/dev/null || echo "$host_arch")
 
 os_pretty=$host_os
 if [ -r /etc/os-release ]; then
@@ -105,6 +125,7 @@ elif [ "$go_arch" = amd64 ]; then
 else
 	echo "linux-runner: coverage=linux/$go_arch (differs from CI PR runner linux/amd64)"
 fi
+linux_print_os_coverage_note
 echo "linux-runner: go=$(ver_or_missing go version)"
 echo "linux-runner: node=$(ver_or_missing node --version)"
 echo "linux-runner: zsh=$(ver_or_missing zsh --version)"
@@ -114,47 +135,12 @@ echo "linux-runner: claude=$(bin_ver_or_missing "$harnesses_dir/bin/claude")"
 echo "linux-runner: pi=$(bin_ver_or_missing "$harnesses_dir/bin/pi")"
 echo "linux-runner: codex=$(bin_ver_or_missing "$harnesses_dir/bin/codex")"
 
-if [ "$host_os" != Linux ]; then
-	echo "linux-run-inner.sh must run on Linux (got $host_os)" >&2
-	exit 1
-fi
+linux_verify_prereqs "$repo_dir" "$runner_dir" "$state_dir" 1
 
-if [ ! -x /bin/zsh ] && [ ! -x /usr/bin/zsh ]; then
-	echo "missing required tool: zsh (run 'mise run setup-linux' while online)" >&2
-	exit 1
-fi
-
-for req in bwrap socat go node git python3; do
-	if ! command -v "$req" >/dev/null 2>&1; then
-		echo "missing required tool: $req (run 'mise run setup-linux' while online)" >&2
-		exit 1
-	fi
-done
-
-go_mod_ver=$(sed -n 's/^go //p' "$repo_dir/go.mod")
-go_got_ver=$(go env GOVERSION)
-if [ -z "$go_mod_ver" ] || [ "$go_got_ver" != "go${go_mod_ver}" ]; then
-	echo "Go version mismatch: got '$go_got_ver', want 'go${go_mod_ver}' (run 'mise run setup-linux' while online)" >&2
-	exit 1
-fi
-
-if ! "$repo_dir/tools/ci/harnesses.sh" --verify "$harnesses_dir"; then
-	echo "Required offline harnesses are missing or out of date in $harnesses_dir." >&2
-	echo "Run 'mise run setup-linux' while online; stand-ins and skipped tests never count as passing Linux sandbox coverage." >&2
-	exit 1
-fi
-
-echo "linux-runner: smoke check: bwrap --unshare-all --die-with-parent --ro-bind / / true"
-if ! bwrap --unshare-all --die-with-parent --ro-bind / / true; then
-	echo "Bubblewrap failed to create a user namespace on this Linux environment." >&2
-	echo "Apply Ubuntu 24.04 AppArmor userns setup via 'tools/ci/linux-sandbox.sh' or 'mise run setup-linux'." >&2
-	echo "Stand-ins and skipped tests never count as passing sandbox coverage." >&2
-	exit 1
-fi
+# shellcheck source=test-lib.sh
+. "$runner_dir/tools/ci/test-lib.sh"
 
 cd "$repo_dir"
-# shellcheck source=test-lib.sh
-. "$repo_dir/tools/ci/test-lib.sh"
 
 if ! go list -deps -test ./e2e >/dev/null; then
 	echo "Cannot load Go packages offline in Linux runner. Run 'mise run setup-linux' while online to refresh GOMODCACHE." >&2
@@ -163,6 +149,9 @@ fi
 
 ci_init_tmp
 mkdir -p "$ci_tmp_dir/bin"
+
+testcheck_bin="$ci_tmp_dir/bin/testcheck"
+(cd "$runner_dir" && CGO_ENABLED=0 go build -o "$testcheck_bin" ./tools/ci/testcheck)
 
 if [ "$race_mode" -eq 1 ]; then
 	echo "linux-runner: go build -race ./cmd/..."
@@ -194,24 +183,27 @@ fi
 run_selected() {
 	local label=$1
 	local pattern=$2
+	local run_count=$3
 	local events="$ci_tmp_dir/events-${label}.json"
-	set -- -count=1 -json -timeout=20m -run "$pattern"
+	set -- "-count=${run_count}" -json -timeout=20m -run "$pattern"
 	if [ "$race_mode" -eq 1 ]; then
 		set -- -race "$@"
 	fi
 	echo "linux-runner: $label: go test $* ./e2e"
 	if ! go test "$@" ./e2e >"$events"; then
-		go run ./tools/ci/testcheck --dump-output "$events" >&2
+		"$testcheck_bin" --dump-output "$events" >&2
 		return 1
 	fi
-	go run ./tools/ci/testcheck --mode selected "$events"
+	"$testcheck_bin" --mode selected --count "$run_count" "$events"
 }
 
 if [ -z "$selector" ]; then
-	run_selected default-control '^(TestACaseRunsOnClaudeCode|TestCodexFileOnlyCheckProbesSiblingImage|TestCodexGitWritableExceptHooksAndConfig)$'
+	run_selected default-control '^(TestACaseRunsOnClaudeCode|TestCodexFileOnlyCheckProbesSiblingImage|TestCodexGitWritableExceptHooksAndConfig)$' "$count"
 else
-	run_selected harness-control '^TestACaseRunsOnClaudeCode$'
+	run_selected harness-control '^TestACaseRunsOnClaudeCode$' 1
 	if [ "$selector" != '^TestACaseRunsOnClaudeCode$' ] && [ "$selector" != 'TestACaseRunsOnClaudeCode' ]; then
-		run_selected focused "$selector"
+		run_selected focused "$selector" "$count"
+	elif [ "$count" -gt 1 ]; then
+		run_selected focused "$selector" "$count"
 	fi
 fi

@@ -210,8 +210,11 @@ grep -Fq 'limactl start --name=test-vm --tty=false --arch=aarch64' "$lima_log"
 grep -Fq 'limactl shell test-vm -- bash -euo pipefail -c' "$lima_log"
 
 head_real=$(git -C "$repo_root" rev-parse HEAD)
-PATH="$setup_lima_bin" "$repo_root/tools/ci/test-linux.sh" --instance test-vm --rev "$head_real" --selector '^TestCodexGitWritableExceptHooksAndConfig$' >"$tmp/out" 2>"$tmp/err"
-grep -Fq -- "--rev $head_real --selector ^TestCodexGitWritableExceptHooksAndConfig$" "$lima_log"
+PATH="$setup_lima_bin" "$repo_root/tools/ci/test-linux.sh" --instance test-vm --rev "$head_real" --count 3 --selector '^TestCodexGitWritableExceptHooksAndConfig$' >"$tmp/out" 2>"$tmp/err"
+grep -Fq -- "--rev $head_real --count 3 --selector ^TestCodexGitWritableExceptHooksAndConfig$" "$lima_log"
+
+PATH="$setup_lima_bin" "$repo_root/tools/ci/setup-linux.sh" --verify-only --instance test-vm >"$tmp/out" 2>"$tmp/err"
+grep -Fq 'linux_verify_prereqs' "$lima_log"
 
 cat >"$setup_lima_bin/uname" <<'EOF'
 #!/bin/sh
@@ -236,6 +239,18 @@ if PATH="$setup_lima_bin" "$repo_root/tools/ci/test-linux.sh" --instance test-vm
 fi
 grep -Fq "Lima instance 'test-vm' is not provisioned" "$tmp/err"
 
+write_passing_bwrap() {
+	cat >"$1/bwrap" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = --version ]; then
+	echo "bubblewrap 0.9.0"
+	exit 0
+fi
+exit 0
+EOF
+	chmod +x "$1/bwrap"
+}
+
 linux_bin="$tmp/bin-linux"
 make_sys_bin "$linux_bin"
 cat >"$linux_bin/uname" <<'EOF'
@@ -247,15 +262,8 @@ case "${1:-}" in
 *) echo Linux ;;
 esac
 EOF
-cat >"$linux_bin/bwrap" <<'EOF'
-#!/bin/sh
-if [ "${1:-}" = --version ]; then
-	echo "bubblewrap 0.9.0"
-	exit 0
-fi
-exit 0
-EOF
-chmod +x "$linux_bin/uname" "$linux_bin/bwrap"
+write_passing_bwrap "$linux_bin"
+chmod +x "$linux_bin/uname"
 
 state_dir="$tmp/linux-state"
 make_fake_harnesses "$state_dir/harnesses"
@@ -292,8 +300,10 @@ func TestSkippedControl(t *testing.T) {
 	t.Skip("simulated skip")
 }
 EOF
+cp "$repo_root/mise.toml" "$fake_repo/"
 cp "$repo_root/tools/ci/harnesses.sh" "$fake_repo/tools/ci/"
 cp "$repo_root/tools/ci/harness-versions.env" "$fake_repo/tools/ci/"
+cp "$repo_root/tools/ci/linux-lib.sh" "$fake_repo/tools/ci/"
 cp "$repo_root/tools/ci/test-lib.sh" "$fake_repo/tools/ci/"
 cp "$repo_root/tools/ci/linux-run-inner.sh" "$fake_repo/tools/ci/"
 cp "$repo_root/tools/ci/test-linux.sh" "$fake_repo/tools/ci/"
@@ -305,12 +315,39 @@ PATH="$linux_bin" "$fake_repo/tools/ci/linux-run-inner.sh" \
 	--repo "$fake_repo" \
 	--state-dir "$state_dir" \
 	--rev deadbeef \
+	--count 2 \
 	--selector '^TestCodexGitWritableExceptHooksAndConfig$' >"$tmp/out" 2>"$tmp/err"
 grep -Fq 'linux-runner: revision=deadbeef' "$tmp/out"
 grep -Fq 'linux-runner: platform=linux/arm64' "$tmp/out"
 grep -Fq 'CI PR runner is linux/amd64' "$tmp/out"
 grep -Fq 'bwrap --unshare-all --die-with-parent --ro-bind / / true' "$tmp/out"
+grep -Fq -- '-count=2' "$tmp/out"
 grep -Fq 'selected tests: 1 passed, 0 skipped' "$tmp/out"
+
+if PATH="$linux_bin" "$fake_repo/tools/ci/linux-run-inner.sh" \
+	--repo "$fake_repo" \
+	--state-dir "$state_dir" \
+	--count 0 >"$tmp/out" 2>"$tmp/err"; then
+	echo "expected --count 0 to fail" >&2
+	exit 1
+fi
+grep -Fq 'positive integer' "$tmp/err"
+
+bad_node_bin="$tmp/bin-bad-node"
+cp -R "$linux_bin" "$bad_node_bin"
+cat >"$bad_node_bin/node" <<'EOF'
+#!/bin/sh
+echo "v20.11.0"
+EOF
+chmod +x "$bad_node_bin/node"
+if PATH="$bad_node_bin" "$fake_repo/tools/ci/linux-run-inner.sh" \
+	--repo "$fake_repo" \
+	--state-dir "$state_dir" \
+	--rev deadbeef >"$tmp/out" 2>"$tmp/err"; then
+	echo "expected wrong Node major version to fail in linux-run-inner" >&2
+	exit 1
+fi
+grep -Fq 'unexpected Node major version' "$tmp/err"
 
 if PATH="$linux_bin" "$fake_repo/tools/ci/linux-run-inner.sh" \
 	--repo "$fake_repo" \
@@ -353,15 +390,7 @@ fi
 grep -Fq 'Bubblewrap failed to create a user namespace' "$tmp/err"
 grep -Fq 'Stand-ins and skipped tests never count as passing sandbox coverage' "$tmp/err"
 
-cat >"$linux_bin/bwrap" <<'EOF'
-#!/bin/sh
-if [ "${1:-}" = --version ]; then
-	echo "bubblewrap 0.9.0"
-	exit 0
-fi
-exit 0
-EOF
-chmod +x "$linux_bin/bwrap"
+write_passing_bwrap "$linux_bin"
 
 bad_state="$tmp/bad-state"
 mkdir -p "$bad_state/harnesses/bin"
@@ -509,5 +538,55 @@ if PATH="$setup_no_lima_bin" "$fake_repo/tools/ci/check-before-push.sh" --base m
 	exit 1
 fi
 grep -Fq 'git diff --check main...HEAD failed' "$tmp/err"
+
+old_repo="$tmp/old-rev-repo"
+mkdir -p "$old_repo/cmd/evalspan" "$old_repo/cmd/scripted-adapter" "$old_repo/cmd/fake-model" "$old_repo/e2e"
+printf 'module github.com/ivanhxlabs/evalspan\n\ngo %s\n' "$go_ver" >"$old_repo/go.mod"
+printf 'package main\nfunc main() {}\n' >"$old_repo/cmd/evalspan/main.go"
+printf 'package main\nfunc main() {}\n' >"$old_repo/cmd/scripted-adapter/main.go"
+printf 'package main\nfunc main() {}\n' >"$old_repo/cmd/fake-model/main.go"
+cat >"$old_repo/e2e/sample_test.go" <<'EOF'
+package e2e
+
+import "testing"
+
+func TestACaseRunsOnClaudeCode(t *testing.T) {}
+
+func TestCodexGitWritableExceptHooksAndConfig(t *testing.T) {}
+EOF
+(
+	cd "$old_repo"
+	git init -q -b main
+	git config user.name test
+	git config user.email test@example.com
+	git add .
+	git commit -q -m "pre-318 commit without linux runner scripts"
+)
+old_rev=$(git -C "$old_repo" rev-parse HEAD)
+mkdir -p "$old_repo/tools/ci/testcheck"
+cp "$repo_root/mise.toml" "$old_repo/"
+cp "$repo_root/tools/ci/linux-lib.sh" \
+	"$repo_root/tools/ci/linux-run-inner.sh" \
+	"$repo_root/tools/ci/test-linux.sh" \
+	"$repo_root/tools/ci/test-lib.sh" \
+	"$repo_root/tools/ci/harnesses.sh" \
+	"$repo_root/tools/ci/harness-versions.env" \
+	"$old_repo/tools/ci/"
+cp "$repo_root/tools/ci/testcheck/main.go" "$old_repo/tools/ci/testcheck/"
+(
+	cd "$old_repo"
+	git add .
+	git commit -q -m "add runner on HEAD"
+)
+PATH="$linux_bin" EVALSPAN_LINUX_STATE_DIR="$state_dir" \
+	"$old_repo/tools/ci/test-linux.sh" --rev "$old_rev" --selector '^TestCodexGitWritableExceptHooksAndConfig$' >"$tmp/out" 2>"$tmp/err"
+grep -Fq "linux-runner: revision=$old_rev" "$tmp/out"
+grep -Fq 'selected tests: 1 passed, 0 skipped' "$tmp/out"
+
+printf 'package e2e\nimport "testing"\nfunc TestUntrackedDirtyFile(t *testing.T) {}\n' >"$old_repo/e2e/untracked_test.go"
+PATH="$linux_bin" EVALSPAN_LINUX_STATE_DIR="$state_dir" \
+	"$old_repo/tools/ci/test-linux.sh" --selector '^TestUntrackedDirtyFile$' >"$tmp/out" 2>"$tmp/err"
+grep -Fq '+dirty' "$tmp/out"
+grep -Fq 'selected tests: 1 passed, 0 skipped' "$tmp/out"
 
 echo "linux-controls: all opposite-outcome controls passed"
