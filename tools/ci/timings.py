@@ -9,7 +9,7 @@ from datetime import datetime
 from statistics import median
 
 UBUNTU_TEST = "Test on ubuntu-24.04"
-SHARD_RE = re.compile(r"^Test on ubuntu-24\.04 \(([1-9][0-9]*)/([1-9][0-9]*)\)$")
+SHARD_RE = re.compile(rf"^{re.escape(UBUNTU_TEST)} \(([1-9][0-9]*)/([1-9][0-9]*)\)$")
 
 
 def require(condition, message):
@@ -109,6 +109,7 @@ def measure(run, info, profile):
     caches = {name: "unknown" for name in jobs}
     observed = defaultdict(int)
     expected = {}
+    ubuntu_tests = set()
     for line in view(run, "--log").splitlines():
         fields = line.split("\t", 2)
         if len(fields) != 3:
@@ -127,21 +128,19 @@ def measure(run, info, profile):
         if " CI_TEST " in text:
             require(job in test_jobs, f"{run}: unexpected CI_TEST job {job}")
             package, test, action, elapsed = json.loads(text.split(" CI_TEST ", 1)[1])
+            short_pkg = package.removeprefix("github.com/ivanhxlabs/evalspan/")
             metric_job = UBUNTU_TEST if job in ubuntu_shard_set else job
-            key = f"{metric_job} / {package.removeprefix('github.com/ivanhxlabs/evalspan/')} / {test}"
+            key = f"{metric_job} / {short_pkg} / {test}"
             require(key not in values and action in ("pass", "skip"), f"{run}: duplicate or invalid {key}")
             values[key] = elapsed if action == "pass" else None
+            if metric_job == UBUNTU_TEST:
+                ubuntu_tests.add((short_pkg, test))
             observed[job] += 1
     require(observed == expected and observed.keys() == test_jobs and all(count > 0 for count in observed.values()),
             f"{run}: incomplete test logs")
     notes = [f"{j}: Go {c}" + (f", harnesses {harnesses[j]}" if j in harnesses else "")
              for j, c in sorted(caches.items())]
-    return values, "; ".join(notes)
-
-
-def ubuntu_test_keys(sample):
-    prefix = f"{UBUNTU_TEST} / "
-    return {key for key in sample if key.startswith(prefix) and key.count(" / ") == 2}
+    return values, "; ".join(notes), ubuntu_tests
 
 
 def cell(values):
@@ -158,6 +157,7 @@ def cell(values):
 def report(ids):
     fields = "workflowName,event,displayTitle,status,attempt,headSha,createdAt,updatedAt,conclusion,jobs,url"
     samples = {"before": defaultdict(list), "after": defaultdict(list)}
+    side_ubuntu_tests = {"before": None, "after": None}
     require(len(set(ids)) == len(ids), "duplicate run IDs")
     previous = revision = event = None
     print("| Run | Profile | SHA | Conclusion | Caches |\n|---|---|---|---|---|")
@@ -175,9 +175,11 @@ def report(ids):
         result = info["conclusion"]
         cache = "excluded"
         if result == "success":
-            values, cache = measure(run, info, profile)
+            values, cache, ubuntu_tests = measure(run, info, profile)
             group = samples[side]
             require(not group or group.keys() == values.keys(), f"{run}: inconsistent coverage")
+            require(side_ubuntu_tests[side] is None or side_ubuntu_tests[side] == ubuntu_tests, f"{run}: inconsistent ubuntu test set")
+            side_ubuntu_tests[side] = ubuntu_tests
             for key, value in values.items():
                 if key.partition(" / ")[2] not in (INSTALL, VERIFY):
                     require(not group[key] or (group[key][0] is None) == (value is None), f"{run}: inconsistent skip for {key}")
@@ -190,8 +192,8 @@ def report(ids):
     before_seconds, after_seconds = before["Workflow"], after["Workflow"]
     require(min(len(before_seconds), len(after_seconds)) >= 5, "need five green runs per side")
     require(min(before_seconds + after_seconds) > 0, "invalid workflow duration")
-    before_tests = ubuntu_test_keys(before)
-    after_tests = ubuntu_test_keys(after)
+    before_tests = side_ubuntu_tests["before"] or set()
+    after_tests = side_ubuntu_tests["after"] or set()
     require(before_tests and before_tests == after_tests,
             f"sharded ubuntu tests differ from unsharded baseline (missing: {sorted(before_tests - after_tests)}, extra: {sorted(after_tests - before_tests)})")
     target_seconds = median(before_seconds) / 100

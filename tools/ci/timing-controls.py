@@ -13,18 +13,19 @@ def timestamp(run, second):
 
 SHARD_TESTS = {
     3: {
-        "Test on ubuntu-24.04 (1/3)": [('e2e', 'TestOne', 'pass', 1)],
+        "Test on ubuntu-24.04 (1/3)": [('e2e', 'TestOne', 'pass', 1), ('e2e', 'TestOne/a / b', 'pass', 1)],
         "Test on ubuntu-24.04 (2/3)": [('e2e', 'TestSetup', 'skip', 0)],
         "Test on ubuntu-24.04 (3/3)": [('tools/ci/diffmap', 'TestDiffMap', 'pass', 2)],
     },
     2: {
-        "Test on ubuntu-24.04 (1/2)": [('e2e', 'TestOne', 'pass', 1), ('tools/ci/diffmap', 'TestDiffMap', 'pass', 2)],
+        "Test on ubuntu-24.04 (1/2)": [('e2e', 'TestOne', 'pass', 1), ('e2e', 'TestOne/a / b', 'pass', 1), ('tools/ci/diffmap', 'TestDiffMap', 'pass', 2)],
         "Test on ubuntu-24.04 (2/2)": [('e2e', 'TestSetup', 'skip', 0)],
     },
 }
 
 BEFORE_UBUNTU_TESTS = [
     ('e2e', 'TestOne', 'pass', 1),
+    ('e2e', 'TestOne/a / b', 'pass', 1),
     ('e2e', 'TestSetup', 'pass', 120),
     ('tools/ci/diffmap', 'TestDiffMap', 'pass', 2),
 ]
@@ -153,14 +154,16 @@ class TimingControls(unittest.TestCase):
     def test_missing_shard_is_inconclusive(self):
         fx = make_fixture(shards=3, drop_shard="Test on ubuntu-24.04 (3/3)")
         info = json.loads(fx("2", "--json"))
-        with patch.object(timings, "view", fx), self.assertRaises(SystemExit):
+        with patch.object(timings, "view", fx), self.assertRaises(SystemExit) as ctx:
             timings.measure("2", info, "after-pr")
+        self.assertIn("incomplete shard set", str(ctx.exception))
 
     def test_zero_test_shard_is_inconclusive(self):
         fx = make_fixture(shards=3, zero_shard="Test on ubuntu-24.04 (3/3)")
         info = json.loads(fx("2", "--json"))
-        with patch.object(timings, "view", fx), self.assertRaises(SystemExit):
+        with patch.object(timings, "view", fx), self.assertRaises(SystemExit) as ctx:
             timings.measure("2", info, "after-pr")
+        self.assertIn("incomplete test logs", str(ctx.exception))
 
     def test_missing_test_across_shards_vs_before_is_inconclusive(self):
         output = StringIO()
@@ -169,18 +172,27 @@ class TimingControls(unittest.TestCase):
                 timings.report([str(i) for i in range(1, 11)])
         self.assertIn("TestDiffMap", str(ctx.exception))
 
+    def test_missing_subtest_with_delimiter_in_name_is_inconclusive(self):
+        output = StringIO()
+        with patch.object(timings, "view", make_fixture(shards=3, omit_test="TestOne/a / b")), redirect_stdout(output):
+            with self.assertRaises(SystemExit) as ctx:
+                timings.report([str(i) for i in range(1, 11)])
+        self.assertIn("TestOne/a / b", str(ctx.exception))
+
     def test_before_rejects_sharded_jobs(self):
         fx = make_fixture(shards=3)
         info = json.loads(fx("2", "--json"))
-        with patch.object(timings, "view", fx), self.assertRaises(SystemExit):
+        with patch.object(timings, "view", fx), self.assertRaises(SystemExit) as ctx:
             timings.measure("2", info, "before-pr")
+        self.assertIn("unexpected job set", str(ctx.exception))
 
     def test_after_rejects_unsharded_ubuntu_job(self):
         fx = make_fixture(shards=3)
         info = json.loads(fx("1", "--json"))
         info["jobs"] = [j for j in info["jobs"] if j["name"] in ("Lint", "Dependency audit", "Test on ubuntu-24.04", "Race detector on ubuntu-24.04")]
-        with patch.object(timings, "view", fx), self.assertRaises(SystemExit):
+        with patch.object(timings, "view", fx), self.assertRaises(SystemExit) as ctx:
             timings.measure("1", info, "after-pr")
+        self.assertIn("expected sharded Test on ubuntu-24.04 jobs", str(ctx.exception))
 
 
 if __name__ == "__main__":
