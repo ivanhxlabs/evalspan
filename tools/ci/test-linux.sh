@@ -151,12 +151,12 @@ Darwin)
 	make_bundle "$stage"
 
 	# shellcheck disable=SC2016
-	tar -C "$stage" -cf - repo runner | limactl shell "$instance" -- bash -euo pipefail -c '
+	COPYFILE_DISABLE=1 tar -C "$stage" -cf - repo runner | limactl shell "$instance" -- bash --noprofile --norc -euo pipefail -c '
 		state_dir=${1:-"${XDG_DATA_HOME:-$HOME/.local/share}/evalspan-linux"}
 		shift
 		work=$(mktemp -d)
 		trap '\''rm -rf "$work"'\'' EXIT
-		tar -C "$work" -xf -
+		tar --warning=no-unknown-keyword -C "$work" -xf -
 		"$work/runner/tools/ci/linux-run-inner.sh" \
 			--repo "$work/repo" \
 			--runner-dir "$work/runner" \

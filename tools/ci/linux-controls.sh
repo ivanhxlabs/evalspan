@@ -207,7 +207,7 @@ PATH="$setup_lima_bin" "$repo_root/tools/ci/setup-linux.sh" --instance test-vm >
 grep -Fq 'target=linux/arm64' "$tmp/out"
 grep -Fq 'CI PR runner is linux/amd64' "$tmp/out"
 grep -Fq 'limactl start --name=test-vm --tty=false --arch=aarch64' "$lima_log"
-grep -Fq 'limactl shell test-vm -- bash -euo pipefail -c' "$lima_log"
+grep -Fq 'limactl shell test-vm -- bash --noprofile --norc -euo pipefail -c' "$lima_log"
 
 head_real=$(git -C "$repo_root" rev-parse HEAD)
 PATH="$setup_lima_bin" "$repo_root/tools/ci/test-linux.sh" --instance test-vm --rev "$head_real" --count 3 --selector '^TestCodexGitWritableExceptHooksAndConfig$' >"$tmp/out" 2>"$tmp/err"

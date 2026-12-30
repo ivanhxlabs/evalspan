@@ -66,20 +66,20 @@ Darwin)
 			exit 1
 		fi
 		# shellcheck disable=SC2016
-		tar -C "$repo_root" -cf - \
+		COPYFILE_DISABLE=1 tar -C "$repo_root" -cf - \
 			go.mod \
 			go.sum \
 			mise.toml \
 			tools/ci/linux-lib.sh \
 			tools/ci/harnesses.sh \
 			tools/ci/harness-versions.env |
-			limactl shell "$instance" -- bash -euo pipefail -c '
+			limactl shell "$instance" -- bash --noprofile --norc -euo pipefail -c '
 				state_dir=${1:-"${XDG_DATA_HOME:-$HOME/.local/share}/evalspan-linux"}
 				inst=$2
 				arch=$3
 				tmp=$(mktemp -d)
 				trap '\''rm -rf "$tmp"'\'' EXIT
-				tar -C "$tmp" -xf -
+				tar --warning=no-unknown-keyword -C "$tmp" -xf -
 				export PATH="$state_dir/go/bin:$state_dir/node/bin:$PATH"
 				export GOMODCACHE="$state_dir/gomodcache"
 				export GOCACHE="$state_dir/gocache"
@@ -98,7 +98,7 @@ Darwin)
 	fi
 
 	# shellcheck disable=SC2016
-	tar -C "$repo_root" -cf - \
+	COPYFILE_DISABLE=1 tar -C "$repo_root" -cf - \
 		go.mod \
 		go.sum \
 		mise.toml \
@@ -109,13 +109,13 @@ Darwin)
 		tools/ci/pi/package.json \
 		tools/ci/pi/package-lock.json \
 		tools/ci/linux-provision-inner.sh |
-		limactl shell "$instance" -- bash -euo pipefail -c '
+		limactl shell "$instance" -- bash --noprofile --norc -euo pipefail -c '
 			state_dir=${1:-"${XDG_DATA_HOME:-$HOME/.local/share}/evalspan-linux"}
 			go_ver=$2
 			node_ver=$3
 			tmp=$(mktemp -d)
 			trap '\''rm -rf "$tmp"'\'' EXIT
-			tar -C "$tmp" -xf -
+			tar --warning=no-unknown-keyword -C "$tmp" -xf -
 			"$tmp/tools/ci/linux-provision-inner.sh" \
 				--repo "$tmp" \
 				--state-dir "$state_dir" \
