@@ -128,6 +128,111 @@ setup_versions_fixture "$vdir"
 rm -f "$vdir/tools/ci/pi/package-lock.json"
 expect_fail "missing lockfile fails" "package-lock.json" run_versions "$vdir"
 
+setup_versions_fixture "$vdir"
+sed -i.bak 's/^node = ".*"/node = "24.0.0"/' "$vdir/mise.toml"
+expect_pass "different node 24.x patch passes major parity" run_versions "$vdir"
+
+setup_versions_fixture "$vdir"
+sed -i.bak 's/^node = ".*"/node = "22.14.0"/' "$vdir/mise.toml"
+expect_fail "node major mismatch fails" "node" run_versions "$vdir"
+
+check_tool_pin() {
+	local key=$1 bad label=${1//\"/}
+	shift
+	for bad in "$@"; do
+		setup_versions_fixture "$vdir"
+		sed -i.bak "s|^$key = .*|$key = \"$bad\"|" "$vdir/mise.toml"
+		expect_fail "non-exact $key pin ($bad)" "mise.toml $label ($bad)" run_versions "$vdir"
+	done
+	setup_versions_fixture "$vdir"
+	sed -i.bak "/^$key = /d" "$vdir/mise.toml"
+	expect_fail "missing $key pin" "mise.toml $label ()" run_versions "$vdir"
+	setup_versions_fixture "$vdir"
+	sed -i.bak "/^$key = /p" "$vdir/mise.toml"
+	expect_fail "duplicate $key pin" "duplicate mise.toml [tools] entry for $key" run_versions "$vdir"
+}
+
+check_tool_pin node '24' '24.x' latest '^24.0.0' 'v24.24.0'
+check_tool_pin shellcheck latest '0.11' 'v0.11.0' '^0.11.0' '0.11.0 # not a comment'
+check_tool_pin '"npm:markdownlint-cli2"' latest '0.24' 'v0.24.2' '^0.24.2'
+
+setup_versions_fixture "$vdir"
+sed -i.bak '/^node = /s/$/ # pinned/; /^shellcheck = /s/$/ # pinned/; /^"npm:markdownlint-cli2" = /s/$/ # pinned/' "$vdir/mise.toml"
+expect_pass "trailing comments on exact tool pins" run_versions "$vdir"
+
+setup_versions_fixture "$vdir"
+awk '{ print } /^"npm:markdownlint-cli2" = / { print ""; print "[other] # trailing comment"; print "node = \"22.0.0\"" }' "$vdir/mise.toml" >"$vdir/mise.toml.tmp"
+mv "$vdir/mise.toml.tmp" "$vdir/mise.toml"
+expect_pass "section header with trailing comment ends [tools]" run_versions "$vdir"
+
+setup_versions_fixture "$vdir"
+awk '{
+	if ($0 ~ /uses: actions\/setup-node@/ && !done) {
+		print "      - name: Set up Node"
+		sub(/- uses:/, "  uses:")
+		done = 1
+	}
+	print
+}' "$vdir/.github/workflows/go.yml" >"$vdir/.github/workflows/go.yml.tmp"
+mv "$vdir/.github/workflows/go.yml.tmp" "$vdir/.github/workflows/go.yml"
+expect_pass "named setup-node step with node-version passes" run_versions "$vdir"
+
+setup_versions_fixture "$vdir"
+awk '{
+	if ($0 ~ /uses: actions\/setup-node@/ && !done) {
+		print "      - name: Set up Node"
+		sub(/- uses:/, "  uses:")
+		done = 1
+		skip_nv = 1
+		print
+		next
+	}
+	if (skip_nv && $0 ~ /node-version:/) {
+		skip_nv = 0
+		print "      - name: Unrelated step"
+		print "        with:"
+		print "          node-version: \"24\""
+		next
+	}
+	print
+}' "$vdir/.github/workflows/go.yml" >"$vdir/.github/workflows/go.yml.tmp"
+mv "$vdir/.github/workflows/go.yml.tmp" "$vdir/.github/workflows/go.yml"
+expect_fail "unrelated node-version cannot mask setup-node missing node-version" "node-version" run_versions "$vdir"
+
+workflow="$vdir/.github/workflows/go.yml"
+for quote in '' '"' "'"; do
+	setup_versions_fixture "$vdir"
+	awk -v q="$quote" '
+	/uses: actions\/setup-node@/ && ++steps == 2 {
+		if (q == "\047") {
+			print "      - name: Set up Node"
+			sub(/- uses:/, "  uses:")
+		}
+		sub(/actions\/setup-node@[^[:space:]]+/, q "&" q)
+	}
+	{ print }
+	END { if (steps < 2) exit 1 }
+	' "$workflow" >"$workflow.tmp"
+	mv "$workflow.tmp" "$workflow"
+	expect_pass "matching second ${quote}setup-node${quote} job" run_versions "$vdir"
+	awk '/node-version: "24"/ && ++n == 2 { sub(/"24"/, "\"22\"") } { print }' "$workflow" >"$workflow.tmp"
+	mv "$workflow.tmp" "$workflow"
+	expect_fail "drifted second ${quote}setup-node${quote} job" "mismatched node-version" run_versions "$vdir"
+done
+
+setup_versions_fixture "$vdir"
+sed -i.bak '/node-version:/d' "$vdir/.github/workflows/go.yml"
+expect_fail "missing CI node-version fails" "node" run_versions "$vdir"
+
+for major in 24 "'24'" '"24"'; do
+	setup_versions_fixture "$vdir"
+	sed -i.bak "s/node-version: .*/node-version: $major # CI major/" "$workflow"
+	expect_pass "trailing comment on node-version: $major" run_versions "$vdir"
+done
+setup_versions_fixture "$vdir"
+sed -i.bak '/node-version:/s/"24"/"24 # not a comment"/' "$workflow"
+expect_fail "comment inside CI node version" "non-major node-version" run_versions "$vdir"
+
 harnesses_script="$repo_root/tools/ci/harnesses.sh"
 # shellcheck source=harness-versions.env
 . "$repo_root/tools/ci/harness-versions.env"

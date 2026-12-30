@@ -1,6 +1,12 @@
 [tools]
 go = "1.27.5"
 "go:github.com/golangci/golangci-lint/v2/cmd/golangci-lint" = "2.16.0"
+node = "24.24.0"
+shellcheck = "0.11.0"
+"npm:markdownlint-cli2" = "0.24.2"
+
+[settings]
+task.run_auto_install = false
 
 [tasks.setup]
 description = "Enable EvalSpan's Git hooks in this clone"
@@ -16,5 +22,5 @@ git config --local core.hooksPath .githooks
 '''
 
 [tasks.check]
-description = "Run lint, golangci-lint and offline focused race tests"
+description = "Run lint, hygiene, Markdown lint, golangci-lint and offline focused race tests"
 run = "tools/ci/check.sh"

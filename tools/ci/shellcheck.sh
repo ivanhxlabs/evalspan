@@ -1,6 +1,12 @@
 #!/bin/bash
 set -euo pipefail
 
+sc_bin=$(command -v shellcheck 2>/dev/null || true)
+if [ -z "$sc_bin" ] || [ ! -f "$sc_bin" ] || [ ! -x "$sc_bin" ]; then
+	echo "missing required tool: shellcheck (run 'mise install' while online)" >&2
+	exit 1
+fi
+
 scripts=()
 while IFS= read -r -d '' f; do
 	if [ ! -f "$f" ] || [ -L "$f" ]; then continue; fi

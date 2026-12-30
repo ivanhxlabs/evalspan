@@ -17,6 +17,12 @@ fi
 
 echo 'tools/ci/lint.sh'
 tools/ci/lint.sh
+echo 'tools/ci/private-paths.sh'
+tools/ci/private-paths.sh
+echo 'tools/ci/shellcheck.sh'
+tools/ci/shellcheck.sh
+echo 'tools/ci/markdownlint.sh'
+tools/ci/markdownlint.sh
 echo 'golangci-lint run ./...'
 golangci-lint run ./...
 
