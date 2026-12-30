@@ -374,8 +374,13 @@ if PATH="$linux_bin" "$fake_repo/tools/ci/linux-run-inner.sh" \
 fi
 grep -Fq 'Required offline harnesses are missing or out of date' "$tmp/err"
 
-cat >"$fake_repo/tools/ci/check.sh" <<'EOF'
+cat >"$fake_repo/tools/ci/check.sh" <<EOF
 #!/bin/sh
+if [ -f "$tmp/skip-in-check" ]; then
+	echo "focused race tests: 1 passed, 1 skipped (absent local harnesses: pi)"
+	echo "skipped: TestPiSimultaneousRefresh"
+	exit 0
+fi
 echo "focused race tests: 1 passed, 0 skipped"
 EOF
 chmod +x "$fake_repo/tools/ci/check.sh"
@@ -383,7 +388,7 @@ chmod +x "$fake_repo/tools/ci/check.sh"
 cat >"$fake_repo/tools/ci/test-linux.sh" <<EOF
 #!/bin/sh
 echo "linux-runner: coverage=linux/arm64 (local ARM64 coverage; CI PR runner is linux/amd64)"
-echo "linux-stub-args: \$*"
+echo "linux-fake-args: \$*"
 if [ -f "$tmp/fail-linux" ]; then
 	echo "missing required tool: limactl" >&2
 	exit 1
@@ -413,10 +418,14 @@ printf 'doc update\n' >>"$fake_repo/docs/guide.md"
 PATH="$setup_no_lima_bin" "$fake_repo/tools/ci/check-before-push.sh" --base main >"$tmp/out" 2>"$tmp/err"
 grep -Fq 'require_linux: no' "$tmp/out"
 grep -Fq 'result: PASS' "$tmp/out"
-if grep -Fq 'linux-stub-args:' "$tmp/out"; then
+if grep -Fq 'linux-fake-args:' "$tmp/out"; then
 	echo "did not expect docs-only diff to invoke test-linux" >&2
 	exit 1
 fi
+
+PATH="$linux_bin" "$fake_repo/tools/ci/check-before-push.sh" --base main >"$tmp/out" 2>"$tmp/err"
+grep -Fq 'require_linux: no' "$tmp/out"
+grep -Fq 'result: PASS' "$tmp/out"
 
 touch "$tmp/fail-linux"
 if PATH="$setup_no_lima_bin" "$fake_repo/tools/ci/check-before-push.sh" --base main --require-linux >"$tmp/out" 2>"$tmp/err"; then
@@ -437,9 +446,25 @@ head_rev=$(git -C "$fake_repo" rev-parse HEAD)
 PATH="$setup_no_lima_bin" "$fake_repo/tools/ci/check-before-push.sh" --base main >"$tmp/out" 2>"$tmp/err"
 grep -Fq "revision: $head_rev" "$tmp/out"
 grep -Fq 'require_linux: yes' "$tmp/out"
-grep -Fq "linux-stub-args: --rev $head_rev --selector TestCodex" "$tmp/out"
+grep -Fq "linux-fake-args: --rev $head_rev --selector TestCodex" "$tmp/out"
 grep -Fq 'selected tests: 2 passed, 0 skipped' "$tmp/out"
 grep -Fq 'result: PASS' "$tmp/out"
+
+touch "$tmp/skip-in-check"
+if PATH="$setup_no_lima_bin" "$fake_repo/tools/ci/check-before-push.sh" --base main >"$tmp/out" 2>"$tmp/err"; then
+	echo "expected platform-sensitive diff to fail closed when check.sh skips a race test" >&2
+	exit 1
+fi
+grep -Fq 'skipped required focused race tests' "$tmp/err"
+grep -Fq 'result: FAIL' "$tmp/err"
+rm -f "$tmp/skip-in-check"
+
+if PATH="$linux_bin" "$fake_repo/tools/ci/check-before-push.sh" --base main >"$tmp/out" 2>"$tmp/err"; then
+	echo "expected platform-sensitive diff on native Linux to fail closed when macOS is unavailable" >&2
+	exit 1
+fi
+grep -Fq 'macOS verification is required' "$tmp/err"
+grep -Fq 'result: FAIL' "$tmp/err"
 
 touch "$tmp/fail-linux"
 if PATH="$setup_no_lima_bin" "$fake_repo/tools/ci/check-before-push.sh" --base main >"$tmp/out" 2>"$tmp/err"; then

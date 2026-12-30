@@ -251,9 +251,15 @@ run_linux_runner() {
 	return 0
 }
 
+if [ "$require_linux" -eq 1 ] && [ "${#skips[@]}" -gt 0 ]; then
+	failures+=("tools/ci/check.sh skipped required focused race tests (${#skips[@]} skipped)")
+fi
+
 if [ "$host_os" = Linux ]; then
 	if [ "$require_linux" -eq 1 ]; then
 		run_linux_runner || true
+		platforms+=("darwin: unavailable (running on Linux host)")
+		failures+=("macOS verification is required for two-platform changes and is unavailable on a Linux host; run on macOS with Lima or stop and request an explicit maintainer decision before pushing")
 	elif [ -n "$selector" ]; then
 		run_local_selected || true
 	else
