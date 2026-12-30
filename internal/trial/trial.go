@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"unicode/utf8"
 
 	"github.com/ivanhxlabs/evalspan/internal/fileio"
 	"github.com/ivanhxlabs/evalspan/internal/plan"
@@ -130,10 +131,16 @@ func (f *Folders) list() ([]string, error) {
 	}
 	var files []string
 	err := fs.WalkDir(f.work.FS(), ".", func(p string, d fs.DirEntry, err error) error {
-		if err == nil && d.Type().IsRegular() {
+		if err != nil {
+			return err
+		}
+		if d.Type().IsRegular() {
+			if !utf8.ValidString(p) {
+				return fmt.Errorf("path %q isn't valid UTF-8", p)
+			}
 			files = append(files, p)
 		}
-		return err
+		return nil
 	})
 	slices.Sort(files)
 	return files, err

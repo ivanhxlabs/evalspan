@@ -491,15 +491,14 @@ func readCheck(rc rawCheck, at string, allowResult bool) (check.Check, error) {
 		case string(rc.Target) == "null":
 			return fail(`"target" must be a string or an object, not null`)
 		case nameErr == nil:
-			if name == "files" {
-				return notBuilt("target", "target %q isn't built in this EvalSpan yet", name)
-			}
 			switch name {
 			case "last_message":
+			case "files":
+				target.CreatedPaths = true
 			case "trace":
 				target.Trace = true
 			default:
-				return fail(`unknown target %q; use "last_message", "trace" or {"source": "file", "path": PATH}`, name)
+				return fail(`unknown target %q; use "last_message", "trace", "files" or {"source": "file", "path": PATH}`, name)
 			}
 		case objectErr == nil:
 			if object.Source == nil || *object.Source != "file" {
@@ -514,7 +513,7 @@ func readCheck(rc rawCheck, at string, allowResult bool) (check.Check, error) {
 		}
 	}
 	if actor != "" {
-		if target.File != "" {
+		if target.File != "" || target.CreatedPaths {
 			return fail(`"actor" isn't allowed on checks that read files`)
 		}
 		if target.Trace {

@@ -87,7 +87,7 @@ Earlier turns that a case continues from, kept in a form that names no harness o
 _Avoid_: Transcript, session
 
 **Reference suite**:
-The maintainer's existing 257 Claude Code plugin-evals cases, used to prove that cases keep their meaning.
+The maintainer's existing Claude Code plugin-evals cases, recounted at each assessment to check whether they keep their meaning across targets.
 
 ### Check types
 
@@ -316,8 +316,11 @@ The two sides of a comparison: the one compared against, and the one being looke
 The difference a skill makes, shown only by comparing with that skill verified absent.
 _Avoid_: Benefit, gain
 
+**Skill request**:
+An agent asking to load a skill, even if the harness refuses.
+
 **Activation**:
-A skill's instructions being loaded successfully.
+A skill's instructions being loaded successfully. A request alone doesn't establish activation.
 
 **Discovery**:
 An agent choosing to load a skill that the prompt didn't name.
