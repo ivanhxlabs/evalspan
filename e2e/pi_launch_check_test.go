@@ -115,6 +115,29 @@ printf '%s\n' '{"shellCommandPrefix":"` + prefix + `"}' > "$HOME/.pi/agent/setti
 	}
 }
 
+func TestPiBashGrantDoesNotLaunchUnsupportedTarget(t *testing.T) {
+	t.Parallel()
+	w := newPiWorld(t, "--reply", "Port Amsel")
+	replay := w.newReplayAdapter("replay", nil, "", 0)
+	w.register("replay", replay.scriptedAdapter)
+	plan := w.writePlan("both.json", strings.Replace(piPlan, `"targets":{`, `"targets":{"other":{"adapter":"replay","model":"replay-model-1"},`, 1))
+	w.writeSuite("geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "allowed_tools":["Bash"],`, 1))
+	res := w.runAnswering("y\n", "--json", "1", "run", plan)
+	if res.exit != 3 || replay.runs() != 0 || len(w.service.modelCalls()) != 1 || !strings.Contains(string(w.service.modelCalls()[0].Body), `"name":"bash"`) {
+		t.Fatalf("expected only Pi to run with bash: exit %d: %.500s", res.exit, res.stdout)
+	}
+	r := decodeResult(t, res.stdout)
+	if len(r.Evaluations) != 2 {
+		t.Fatalf("missing evaluation: %s", res.stdout)
+	}
+	for _, ev := range r.Evaluations {
+		tr := ev.Trials[0]
+		if ev.Target == "local" && tr.Status != "completed" || ev.Target == "other" && (tr.Status != "setup error" || !strings.Contains(tr.Problem, "allowed_tools")) {
+			t.Errorf("unexpected trial for %s: %s %s", ev.Target, tr.Status, tr.Problem)
+		}
+	}
+}
+
 func TestPiLaunchCheckDisclosesMissingProtections(t *testing.T) {
 	t.Parallel()
 	w := newPiWorld(t)

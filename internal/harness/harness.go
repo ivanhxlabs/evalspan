@@ -37,7 +37,7 @@ type Spec struct {
 	DeniedNote                          string
 	Shell                               *Shell
 	SkillGrant                          string
-	BashGrant                           string
+	CaseGrant                           *ToolGrant
 	ValidateModel                       func(string) error
 	CheckModel                          func(model string, probe func(...string) ([]byte, error)) error
 	StatusArgs                          func(string) []string
@@ -57,6 +57,15 @@ type Spec struct {
 	ReadExtras                          func(paths []string) (func(Stream) error, error)
 	LaunchCheck                         func(ctx context.Context, c CheckRun) error
 	AlsoDenied                          func() []string
+}
+
+type ToolGrant struct {
+	Tools       []string
+	Description string
+}
+
+func (s Spec) SupportsTools(tools []string) bool {
+	return len(tools) == 0 || s.CaseGrant != nil && slices.Equal(tools, s.CaseGrant.Tools)
 }
 
 type CheckRun struct {
