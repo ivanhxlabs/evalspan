@@ -97,22 +97,28 @@ done
 	printf 'github.com/ivanhxlabs/evalspan/tools/ci/diffmap\tTestSharedName\n'
 } | LC_ALL=C sort >"$tmp/list-full-sorted"
 
-for total in 2 3; do
-	: >"$tmp/union-$total"
+assert_exact_partition() {
+	local label=$1 list_file=$2 total=$3 out_sorted=$4
+	local union="$tmp/union-$label-$total"
+	: >"$union"
 	for idx in $(seq 1 "$total"); do
-		expect_pass "partition $idx/$total" --partition --shard "$idx/$total" "$tmp/list-events"
+		expect_pass "$label partition $idx/$total" --partition --shard "$idx/$total" "$list_file"
 		if [ ! -s "$tmp/out" ]; then
-			echo "expected non-empty shard $idx/$total" >&2
+			echo "expected non-empty shard $idx/$total ($label)" >&2
 			exit 1
 		fi
-		cat "$tmp/out" >>"$tmp/union-$total"
+		cat "$tmp/out" >>"$union"
 	done
-	LC_ALL=C sort "$tmp/union-$total" >"$tmp/union-$total.sorted"
-	LC_ALL=C sort -u "$tmp/union-$total" >"$tmp/union-$total.uniq"
-	if ! cmp -s "$tmp/union-$total.sorted" "$tmp/union-$total.uniq"; then
-		echo "duplicate tests across shards for N=$total" >&2
+	LC_ALL=C sort "$union" >"$out_sorted"
+	LC_ALL=C sort -u "$union" >"$union.uniq"
+	if ! cmp -s "$out_sorted" "$union.uniq"; then
+		echo "duplicate tests across shards for $label N=$total" >&2
 		exit 1
 	fi
+}
+
+for total in 2 3; do
+	assert_exact_partition synthetic "$tmp/list-events" "$total" "$tmp/union-$total.sorted"
 	if ! cmp -s "$tmp/union-$total.sorted" "$tmp/list-full-sorted"; then
 		echo "union of shards for N=$total does not equal full inventory" >&2
 		exit 1
@@ -189,6 +195,26 @@ expect_fail "sharded short fails on event after package pass" "test event after 
 	printf '%s\n' "$diffmap_pkg_pass"
 } >"$tmp/shard1-dup"
 expect_fail "sharded short fails on duplicate test" "duplicate terminal event" --mode short --shard 1/3 --expected-list "$tmp/shard1-expected" "$tmp/shard1-dup"
+
+{
+	emit_e2e "\"$claude_test\"" '"run"' '""'
+	emit_e2e "\"$claude_test\"" '"pass"' '""'
+	emit_e2e "\"$claude_test\"" '"run"' '""'
+	printf '%s\n' "$e2e_pkg_pass"
+	emit_event '"github.com/ivanhxlabs/evalspan/tools/ci/diffmap"' '"TestDiffMap"' '"pass"' '""'
+	printf '%s\n' "$diffmap_pkg_pass"
+} >"$tmp/shard1-run-pass-run"
+expect_fail "sharded short fails on run-pass-run unfinished second run" "unfinished tests in stream" --mode short --shard 1/3 --expected-list "$tmp/shard1-expected" "$tmp/shard1-run-pass-run"
+
+{
+	emit_e2e "\"$claude_test\"" '"run"' '""'
+	emit_e2e "\"$claude_test\"" '"run"' '""'
+	emit_e2e "\"$claude_test\"" '"pass"' '""'
+	printf '%s\n' "$e2e_pkg_pass"
+	emit_event '"github.com/ivanhxlabs/evalspan/tools/ci/diffmap"' '"TestDiffMap"' '"pass"' '""'
+	printf '%s\n' "$diffmap_pkg_pass"
+} >"$tmp/shard1-double-run"
+expect_fail "sharded short fails on overlapping run events" "test already running" --mode short --shard 1/3 --expected-list "$tmp/shard1-expected" "$tmp/shard1-double-run"
 
 {
 	emit_e2e "\"$claude_test\"" '"pass"' '""'
@@ -784,29 +810,12 @@ grep -Fq 'conflicting SHARD and --shard' "$tmp/hosted.err"
 	EVALSPAN_BIN=/bin/sh EVALSPAN_SCRIPTED_ADAPTER=/bin/sh EVALSPAN_FAKE_MODEL=/bin/sh \
 		go test -count=1 -json -list '^Test' ./... >"$tmp/real-list-events"
 )
-{
-	: >"$tmp/real-full-2"
-	for idx in 1 2; do
-		expect_pass "real repo partition $idx/2" --partition --shard "$idx/2" "$tmp/real-list-events"
-		cat "$tmp/out" >>"$tmp/real-full-2"
-	done
-	LC_ALL=C sort "$tmp/real-full-2" >"$tmp/real-full-2.sorted"
-	LC_ALL=C sort -u "$tmp/real-full-2" >"$tmp/real-full-2.uniq"
-	cmp -s "$tmp/real-full-2.sorted" "$tmp/real-full-2.uniq"
-
-	: >"$tmp/real-full-3"
-	for idx in 1 2 3; do
-		expect_pass "real repo partition $idx/3" --partition --shard "$idx/3" "$tmp/real-list-events"
-		cat "$tmp/out" >>"$tmp/real-full-3"
-	done
-	LC_ALL=C sort "$tmp/real-full-3" >"$tmp/real-full-3.sorted"
-	LC_ALL=C sort -u "$tmp/real-full-3" >"$tmp/real-full-3.uniq"
-	cmp -s "$tmp/real-full-3.sorted" "$tmp/real-full-3.uniq"
-	cmp -s "$tmp/real-full-2.sorted" "$tmp/real-full-3.sorted"
-	grep -Fq "github.com/ivanhxlabs/evalspan/e2e	$claude_test" "$tmp/real-full-3.sorted"
-	grep -Fq "github.com/ivanhxlabs/evalspan/e2e	$setup_test" "$tmp/real-full-3.sorted"
-	grep -Fq 'github.com/ivanhxlabs/evalspan/tools/ci/diffmap	TestDiffMap' "$tmp/real-full-3.sorted"
-}
+assert_exact_partition real-repo "$tmp/real-list-events" 2 "$tmp/real-full-2.sorted"
+assert_exact_partition real-repo "$tmp/real-list-events" 3 "$tmp/real-full-3.sorted"
+cmp -s "$tmp/real-full-2.sorted" "$tmp/real-full-3.sorted"
+grep -Fq "github.com/ivanhxlabs/evalspan/e2e	$claude_test" "$tmp/real-full-3.sorted"
+grep -Fq "github.com/ivanhxlabs/evalspan/e2e	$setup_test" "$tmp/real-full-3.sorted"
+grep -Fq 'github.com/ivanhxlabs/evalspan/tools/ci/diffmap	TestDiffMap' "$tmp/real-full-3.sorted"
 
 setup_fake_hosted full-ok
 if ! run_fake_hosted EVALSPAN_TEST_FAST_RACE_EXIT=1 FAKE_NO_RACE=1 FAKE_EVENTS="$tmp/full-ok" "$fake_repo/tools/ci/test.sh" full; then
