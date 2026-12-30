@@ -15,6 +15,48 @@ var Tools = []string{"Bash", "Read", "Grep", "Glob", "Edit", "Write"}
 
 var notAlphanumeric = regexp.MustCompile(`[^A-Za-z0-9]`)
 
+func effectiveTools(req harness.Request) (builtIn []string, specs []harness.ToolSpec, deny []string) {
+	unscopedDenied := map[string]bool{}
+	exactDenied := map[string]bool{}
+	for _, raw := range req.DisallowedTools {
+		ds := harness.ParseToolSpec(raw)
+		if !ds.Scoped {
+			unscopedDenied[ds.Name] = true
+		}
+		exactDenied[ds.Raw] = true
+		if !slices.Contains(deny, ds.Raw) {
+			deny = append(deny, ds.Raw)
+		}
+	}
+	var requested []string
+	if req.ToolsRestricted {
+		requested = slices.Concat(req.Tools, req.Extra)
+		if len(req.Tools) > 0 && len(req.Skills) > 0 && !slices.Contains(requested, "Skill") {
+			requested = append(requested, "Skill")
+		}
+	} else {
+		requested = slices.Concat(Tools, req.Extra)
+		if len(req.Skills) > 0 && !slices.Contains(requested, "Skill") {
+			requested = append(requested, "Skill")
+		}
+	}
+	seenRaw := map[string]bool{}
+	for _, raw := range requested {
+		ts := harness.ParseToolSpec(raw)
+		if unscopedDenied[ts.Name] || exactDenied[ts.Raw] {
+			continue
+		}
+		if !seenRaw[ts.Raw] {
+			seenRaw[ts.Raw] = true
+			specs = append(specs, ts)
+		}
+		if !slices.Contains(builtIn, ts.Name) {
+			builtIn = append(builtIn, ts.Name)
+		}
+	}
+	return builtIn, specs, deny
+}
+
 func sharedTemps() []string {
 	uid := strconv.Itoa(os.Getuid())
 	if runtime.GOOS == "darwin" {
@@ -48,35 +90,60 @@ func settings(req harness.Request) string {
 	}
 	projects := "/.claude/projects/" + notAlphanumeric.ReplaceAllString(workspace, "-")
 	refuse := func(tool string) bool { return slices.Contains(req.RefuseTools, tool) }
+	_, specs, denyRules := effectiveTools(req)
 	allow := []string{}
-	if !refuse("Bash") {
-		allow = append(allow, "Bash")
+	addAllow := func(rule string) {
+		if !slices.Contains(allow, rule) {
+			allow = append(allow, rule)
+		}
 	}
-	if len(req.Skills) > 0 && !refuse("Skill") {
-		allow = append(allow, "Skill")
-	}
-	if !refuse("Read") && !refuse("Grep") {
+	addReadRules := func() {
 		if root != "" {
-			allow = append(allow, "Read(/"+root+"/**)")
+			addAllow("Read(/" + root + "/**)")
 		} else {
-			allow = append(allow, "Read(/"+workspace+"/**)", "Read(/"+home+"/**)")
+			addAllow("Read(/" + workspace + "/**)")
+			addAllow("Read(/" + home + "/**)")
 			for _, s := range req.Skills {
 				if s.Dir != "" {
-					allow = append(allow, "Read(/"+s.Dir+"/**)")
+					addAllow("Read(/" + s.Dir + "/**)")
+				}
+			}
+			for _, d := range req.AddDirs {
+				if d.Path != "" {
+					addAllow("Read(/" + d.Path + "/**)")
 				}
 			}
 		}
 		if req.PrivateTemp != "" {
-			allow = append(allow, "Read(/"+req.PrivateTemp+"/**)")
+			addAllow("Read(/" + req.PrivateTemp + "/**)")
 		}
 	}
-	if !refuse("Edit") && !refuse("Write") && !refuse("NotebookEdit") {
-		allow = append(allow, "Edit(/"+workspace+"/**)")
+	for _, ts := range specs {
+		if refuse(ts.Name) {
+			continue
+		}
+		if ts.Scoped {
+			addAllow(ts.Raw)
+			continue
+		}
+		switch ts.Name {
+		case "Read", "Grep", "Glob":
+			if !refuse("Read") && !refuse("Grep") {
+				addReadRules()
+			}
+		case "Edit", "Write", "MultiEdit", "NotebookEdit":
+			if !refuse("Edit") && !refuse("Write") && !refuse("NotebookEdit") {
+				addAllow("Edit(/" + workspace + "/**)")
+			}
+		default:
+			addAllow(ts.Name)
+		}
 	}
 	var deny []string
 	for _, d := range []string{"tasks", "teams", "agent-memory"} {
 		deny = append(deny, "Read(/"+realHome+"/.claude/"+d+"/**)")
 	}
+	deny = append(deny, denyRules...)
 	allowRead := []string{realHome + projects}
 	if home != realHome {
 		allowRead = append(allowRead, home+projects)
@@ -89,7 +156,13 @@ func settings(req harness.Request) string {
 		"denyRead":  DeniedReads(req),
 		"allowRead": allowRead,
 	}
-	if allowWrite, denyWrite := fakeWriteRules(req); len(allowWrite) > 0 || len(denyWrite) > 0 {
+	allowWrite, denyWrite := fakeWriteRules(req)
+	for _, d := range req.AddDirs {
+		if d.Path != "" && !slices.Contains(denyWrite, d.Path) {
+			denyWrite = append(denyWrite, d.Path)
+		}
+	}
+	if len(allowWrite) > 0 || len(denyWrite) > 0 {
 		if len(allowWrite) > 0 {
 			fsSettings["allowWrite"] = allowWrite
 		}
@@ -100,8 +173,9 @@ func settings(req harness.Request) string {
 	s := map[string]any{
 		"sandbox": map[string]any{
 			"enabled": true, "failIfUnavailable": true, "allowUnsandboxedCommands": false,
-			"network":    map[string]any{"strictAllowlist": true},
-			"filesystem": fsSettings,
+			"autoAllowBashIfSandboxed": false,
+			"network":                  map[string]any{"strictAllowlist": true},
+			"filesystem":               fsSettings,
 		},
 		"permissions": permissions,
 	}

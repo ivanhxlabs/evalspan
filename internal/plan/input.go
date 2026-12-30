@@ -113,6 +113,17 @@ func readInput(dir, entry string) (Input, error) {
 	return in, nil
 }
 
+func readAddDir(dir, entry string) (Input, error) {
+	in, err := readInput(dir, entry)
+	if err != nil {
+		return Input{}, err
+	}
+	if !in.Dir {
+		return Input{}, fmt.Errorf("%q must be a folder, not a file", entry)
+	}
+	return in, nil
+}
+
 func (in *Input) fingerprint() error {
 	sum, err := in.walkAndHash(nil)
 	if err != nil {
@@ -262,13 +273,17 @@ type inputIndex map[uint64][]inputFile
 
 func indexInputs(cases []Case) inputIndex {
 	byInode := inputIndex{}
-	for _, c := range cases {
-		for _, in := range c.Inputs {
+	add := func(ref string, inputs []Input) {
+		for _, in := range inputs {
 			for _, info := range in.previewed {
 				ino := info.Sys().(*syscall.Stat_t).Ino
-				byInode[ino] = append(byInode[ino], inputFile{c.Ref(), in.Entry, info})
+				byInode[ino] = append(byInode[ino], inputFile{ref, in.Entry, info})
 			}
 		}
+	}
+	for _, c := range cases {
+		add(c.Ref(), c.Inputs)
+		add(c.Ref(), c.AddDirInputs)
 	}
 	return byInode
 }

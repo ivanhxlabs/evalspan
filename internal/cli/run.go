@@ -83,6 +83,8 @@ type previewPairing struct {
 	Model           string          `json:"model,omitempty"`
 	PinnedModel     string          `json:"pinnedModel,omitempty"`
 	PinnedModelNote string          `json:"pinnedModelNote,omitempty"`
+	TurnLimitNote   string          `json:"turnLimitNote,omitempty"`
+	ToolsGranted    string          `json:"toolsGranted,omitempty"`
 	Plugins         []previewPlugin `json:"plugins,omitempty"`
 }
 
@@ -272,20 +274,6 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 		})
 	}
 	described := map[string]adapter.Description{}
-	grants := make(map[string][]string)
-	for _, t := range p.Targets {
-		spec, ok := builtin.Lookup(t.Adapter)
-		if !ok || spec.CaseGrant == nil {
-			continue
-		}
-		for i := range p.Cases {
-			cs := &p.Cases[i]
-			if cs.AllowedTools != nil && len(*cs.AllowedTools) > 0 && spec.SupportsTools(*cs.AllowedTools) {
-				cs.Blockers = slices.DeleteFunc(cs.Blockers, func(b plan.CaseBlocker) bool { return b.Field == "allowed_tools" })
-				grants[t.Name] = append(grants[t.Name], cs.Ref())
-			}
-		}
-	}
 	var deniedPaths []string
 	for _, t := range p.Targets {
 		if spec, ok := builtin.Lookup(t.Adapter); ok && spec.DeniesReads {
@@ -398,19 +386,7 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 			hVersion := desc.Harness
 			target.Harness = &hVersion
 			target.Program = installed.Program
-			if len(t.Skills) > 0 && spec.SkillGrant != "" {
-				target.ToolsGranted = spec.SkillGrant
-			} else if spec.Shell != nil {
-				target.ToolsGranted = spec.Shell.Grant
-			}
-			if cases := grants[t.Name]; len(cases) > 0 {
-				grant := spec.CaseGrant.Description + " for " + strings.Join(cases, ", ")
-				if target.ToolsGranted != "" {
-					target.ToolsGranted += "; " + grant
-				} else {
-					target.ToolsGranted = grant
-				}
-			}
+			target.ToolsGranted = summarizeTargetTools(spec, t, p.Cases)
 			if len(agentGrants) > 0 {
 				target.ToolsGranted = strings.TrimSpace(target.ToolsGranted + " (agent tools blocked; requested for " + strings.Join(agentGrants, "; ") + ")")
 			}
@@ -501,6 +477,7 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 		}
 	}
 	for _, cs := range p.Cases {
+		timeoutSecs := p.TimeoutFor(cs)
 		previewed := previewCase{
 			Case:               cs.Ref(),
 			Name:               cs.Name,
@@ -511,7 +488,8 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 			Trials:             p.TrialsFor(cs),
 			TrialsSource:       p.TrialsSource(cs),
 			MaxTurns:           cs.MaxTurns,
-			TimeoutSeconds:     cs.TimeoutSeconds,
+			TimeoutSeconds:     &timeoutSecs,
+			TimeoutSource:      p.TimeoutSource(cs),
 			Plugins:            slices.Clone(cs.Plugins),
 			DisallowedTools:    slices.Clone(cs.DisallowedTools),
 			AppendSystemPrompt: cs.AppendSystemPrompt,
@@ -523,9 +501,6 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 		}
 		if cs.MaxTurns != nil {
 			previewed.MaxTurnsSource = p.MaxTurnsSource(cs)
-		}
-		if cs.TimeoutSeconds != nil {
-			previewed.TimeoutSource = p.TimeoutSource(cs)
 		}
 		if cs.AllowedTools != nil {
 			cloned := slices.Clone(*cs.AllowedTools)
@@ -563,6 +538,14 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 					pair.PinnedModelNote = batch.PinnedModelDifferentNote
 				}
 			}
+			if builtIn && spec.DescribeTools != nil {
+				g := spec.DescribeTools(previewToolRequest(t, rawCase))
+				if g != "" {
+					pair.ToolsGranted = g
+				} else if rawCase.AllowedTools != nil || len(rawCase.DisallowedTools) > 0 {
+					pair.ToolsGranted = "none"
+				}
+			}
 			for _, pl := range rawCase.PluginInfos {
 				incSkills, leftSkills, incAgents, leftAgents := pl.MatchTarget(t.Skills, t.Agents)
 				pair.Plugins = append(pair.Plugins, previewPlugin{
@@ -589,26 +572,49 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 					})
 				}
 			}
-			if cs.MaxTurns != nil && t.TurnLimit == "" {
-				if !builtIn || !spec.EnforcesTurnLimit {
-					reason := fmt.Sprintf(`case field "max_turns" isn't enforced by built-in adapter %q yet`, t.Adapter)
-					if !builtIn {
-						reason = fmt.Sprintf(`case field "max_turns" isn't sent to external adapter %q in contract 1; set "turnLimit": "use-time-limit" on the target to accept the time limit instead`, t.Adapter)
+			if cs.MaxTurns != nil {
+				switch t.TurnLimit {
+				case "":
+					if !builtIn || !spec.EnforcesTurnLimit {
+						reason := fmt.Sprintf(`case field "max_turns" (%d) isn't enforced by %s; set "turnLimit": "use-time-limit" on target %q to accept the time limit instead`, *cs.MaxTurns, spec.Label, t.Name)
+						if !builtIn {
+							reason = fmt.Sprintf(`case field "max_turns" isn't sent to external adapter %q in contract 1; set "turnLimit": "use-time-limit" on the target to accept the time limit instead`, t.Adapter)
+						}
+						preview.Blockers = append(preview.Blockers, previewBlocker{
+							Case:   cs.Case,
+							Target: t.Name,
+							Field:  "max_turns",
+							Reason: reason,
+						})
 					}
-					preview.Blockers = append(preview.Blockers, previewBlocker{
-						Case:   cs.Case,
-						Target: t.Name,
-						Field:  "max_turns",
-						Reason: reason,
-					})
+				case "use-time-limit":
+					pair.TurnLimitNote = batch.TurnLimitNoteFor(*cs.MaxTurns, t.Adapter, p.TimeoutFor(rawCase))
 				}
 			}
-			if cs.AllowedTools != nil && !spec.SupportsTools(*cs.AllowedTools) && !slices.ContainsFunc(cs.Blockers, func(b plan.CaseBlocker) bool { return b.Field == "allowed_tools" }) {
+			if cs.AllowedTools != nil && !builtIn {
 				preview.Launches.Trials -= pair.Trials
 				pair.Trials = 0
 				preview.Blockers = append(preview.Blockers, previewBlocker{
 					Case: cs.Case, Target: t.Name, Field: "allowed_tools",
 					Reason: fmt.Sprintf("target %q can't apply allowed_tools for %s yet", t.Name, cs.Case),
+				})
+			}
+			if len(cs.DisallowedTools) > 0 && !builtIn {
+				preview.Blockers = append(preview.Blockers, previewBlocker{
+					Case: cs.Case, Target: t.Name, Field: "disallowed_tools",
+					Reason: fmt.Sprintf(`case field "disallowed_tools" isn't sent to external adapter %q in contract 1`, t.Adapter),
+				})
+			}
+			if cs.AppendSystemPrompt != "" && !builtIn {
+				preview.Blockers = append(preview.Blockers, previewBlocker{
+					Case: cs.Case, Target: t.Name, Field: "append_system_prompt",
+					Reason: fmt.Sprintf(`case field "append_system_prompt" isn't sent to external adapter %q in contract 1`, t.Adapter),
+				})
+			}
+			if len(cs.AddDirs) > 0 && !builtIn {
+				preview.Blockers = append(preview.Blockers, previewBlocker{
+					Case: cs.Case, Target: t.Name, Field: "add_dirs",
+					Reason: fmt.Sprintf(`case field "add_dirs" isn't sent to external adapter %q in contract 1`, t.Adapter),
 				})
 			}
 			if caseFakes := p.FakesFor(cs.Case); len(caseFakes) > 0 {
@@ -633,12 +639,61 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 	return prep, nil
 }
 
-func checkBuiltInTarget(t plan.Target, spec harness.Spec) *Error {
-	if t.TurnLimit != "" {
-		if spec.EnforcesTurnLimit {
-			return invalid("plan_invalid", `target %q: "turnLimit" isn't allowed on %s because it enforces turn limits directly`, t.Name, spec.Label)
+func previewToolRequest(t plan.Target, cs plan.Case) harness.Request {
+	var tools []string
+	if cs.AllowedTools != nil {
+		tools = slices.Clone(*cs.AllowedTools)
+	}
+	skills := make([]trial.StagedSkill, 0, len(t.Skills))
+	for _, sk := range t.Skills {
+		skills = append(skills, trial.StagedSkill{Name: sk.Name, FrontmatterName: sk.FrontmatterName})
+	}
+	return harness.Request{
+		Tools:           tools,
+		ToolsRestricted: cs.AllowedTools != nil,
+		DisallowedTools: slices.Clone(cs.DisallowedTools),
+		Skills:          skills,
+	}
+}
+
+func summarizeTargetTools(spec harness.Spec, t plan.Target, cases []plan.Case) string {
+	if spec.DescribeTools == nil {
+		if len(t.Skills) > 0 && spec.SkillGrant != "" {
+			return spec.SkillGrant
 		}
-		return invalid("plan_invalid", `target %q: "turnLimit" isn't supported by built-in adapter %q yet`, t.Name, t.Adapter)
+		if spec.Shell != nil {
+			return spec.Shell.Grant
+		}
+		return ""
+	}
+	var order []string
+	byGrant := map[string][]string{}
+	for _, cs := range cases {
+		g := spec.DescribeTools(previewToolRequest(t, cs))
+		if _, seen := byGrant[g]; !seen {
+			order = append(order, g)
+		}
+		byGrant[g] = append(byGrant[g], cs.Ref())
+	}
+	if len(order) == 0 {
+		return ""
+	}
+	if len(order) == 1 {
+		return order[0]
+	}
+	parts := make([]string, 0, len(order))
+	for _, g := range order {
+		if g == "" {
+			continue
+		}
+		parts = append(parts, g+" for "+strings.Join(byGrant[g], ", "))
+	}
+	return strings.Join(parts, "; ")
+}
+
+func checkBuiltInTarget(t plan.Target, spec harness.Spec) *Error {
+	if t.TurnLimit != "" && spec.EnforcesTurnLimit {
+		return invalid("plan_invalid", `target %q: "turnLimit" isn't allowed on %s because it enforces turn limits directly`, t.Name, spec.Label)
 	}
 	if e := checkShortName(t, spec.ShortModelNames); e != nil {
 		return e
@@ -815,20 +870,21 @@ func runCommand(c commandContext) int {
 	var evals []batch.Evaluation
 	evalPlanned := make([][]batch.SuitePlan, 0, len(pr.plan.Targets))
 	for _, t := range pr.plan.Targets {
-		ev := batch.Evaluation{Target: t.Name, Adapter: t.Adapter, Model: t.Model, Trials: []batch.Trial{}}
+		ev := batch.Evaluation{Target: t.Name, Adapter: t.Adapter, Model: t.Model, TurnLimit: t.TurnLimit, Trials: []batch.Trial{}}
 		for _, cs := range pr.plan.Cases {
 			n := pr.plan.TrialsFor(cs)
 			for i := range n {
 				launch := batch.Launch{
-					Target:        t,
-					Registration:  pr.regs[t.Name],
-					BuiltIn:       pr.builtIn[t.Name],
-					Capabilities:  pr.capabilities[t.Name],
-					Compat:        pr.compatChecks[t.Name],
-					Case:          cs,
-					Fakes:         pr.plan.FakesFor(cs.Ref()),
-					BlockedReason: strings.Join(blocked[pairing{t.Name, cs.Ref()}], "; "),
-					Trial:         i + 1,
+					Target:             t,
+					Registration:       pr.regs[t.Name],
+					BuiltIn:            pr.builtIn[t.Name],
+					Capabilities:       pr.capabilities[t.Name],
+					Compat:             pr.compatChecks[t.Name],
+					Case:               cs,
+					PlanAttemptSeconds: pr.plan.AttemptSeconds,
+					Fakes:              pr.plan.FakesFor(cs.Ref()),
+					BlockedReason:      strings.Join(blocked[pairing{t.Name, cs.Ref()}], "; "),
+					Trial:              i + 1,
 				}
 				trial, err := owner.Run(ctx, launch)
 				if err != nil {
@@ -851,9 +907,26 @@ func runCommand(c commandContext) int {
 }
 
 func prepareBuiltIn(h *harness.Harness, t plan.Target, confirmed harness.SignIn, deniedPaths []string) batch.BuiltIn {
-	return func(ctx context.Context, cs plan.Case, folders *trial.Folders, skills []trial.StagedSkill, fakes []trial.StagedFake) (*batch.PreparedBuiltIn, error) {
-		req := harness.Request{Prompt: cs.Prompt, Model: t.Model, Effort: t.Effort, Env: cs.Env,
-			Folders: folders, Denied: deniedPaths, Skills: skills, Fakes: fakes}
+	return func(ctx context.Context, cs plan.Case, folders *trial.Folders, skills []trial.StagedSkill, addDirs []trial.StagedDir, fakes []trial.StagedFake) (*batch.PreparedBuiltIn, error) {
+		var tools []string
+		if cs.AllowedTools != nil {
+			tools = slices.Clone(*cs.AllowedTools)
+		}
+		req := harness.Request{
+			Prompt:             cs.Prompt,
+			AppendSystemPrompt: cs.AppendSystemPrompt,
+			Model:              t.Model,
+			Effort:             t.Effort,
+			Env:                cs.Env,
+			Tools:              tools,
+			ToolsRestricted:    cs.AllowedTools != nil,
+			DisallowedTools:    slices.Clone(cs.DisallowedTools),
+			Folders:            folders,
+			Denied:             deniedPaths,
+			Skills:             skills,
+			AddDirs:            addDirs,
+			Fakes:              fakes,
+		}
 		if h.EnforcesTurnLimit {
 			req.MaxTurns = cs.MaxTurns
 		}
@@ -946,7 +1019,7 @@ func formatPreview(p previewData) string {
 		}
 		if len(t.Sources) > 0 {
 			var parts []string
-			for _, field := range []string{"adapter", "model", "effort", "skills", "agents"} {
+			for _, field := range []string{"adapter", "model", "effort", "turnLimit", "skills", "agents"} {
 				if src, ok := t.Sources[field]; ok {
 					parts = append(parts, fmt.Sprintf("%s (%s)", field, src))
 				}
@@ -1092,6 +1165,12 @@ func formatPreview(p previewData) string {
 				}
 			} else {
 				fmt.Fprintf(&b, "  %s on %s: %d trial(s)\n", terminalText(pair.Case), terminalText(pair.Target), pair.Trials)
+			}
+			if pair.TurnLimitNote != "" {
+				fmt.Fprintf(&b, "    turn limit: %s\n", terminalText(pair.TurnLimitNote))
+			}
+			if pair.ToolsGranted != "" {
+				fmt.Fprintf(&b, "    tools granted: %s\n", terminalText(pair.ToolsGranted))
 			}
 			for _, pl := range pair.Plugins {
 				fmt.Fprintf(&b, "    plugin %s (%s, never loaded): included skills: %s; left-out skills: %s; included agents: %s; left-out agents: %s\n",
@@ -1250,6 +1329,9 @@ func formatResultWithTrials(r batch.Result, shownEvals []batch.Evaluation, showI
 	if len(r.Evaluations) > 1 {
 		for _, e := range r.Evaluations {
 			fmt.Fprintf(&b, "\nEvaluation %s (%s, %s)\n", terminalText(e.Target), terminalText(e.Adapter), terminalText(e.Model))
+			if e.TurnLimit != "" {
+				b.WriteString("  turnLimit: use-time-limit (wall time only; turn limits are not enforced)\n")
+			}
 			if s, ok := e.Summary(); ok {
 				writeSummaryBlock(&b, s, "  ")
 			}
@@ -1336,6 +1418,12 @@ func formatTrialDetails(b *strings.Builder, target, plannedModel string, t batch
 		}
 	}
 	fmt.Fprintf(b, "  trial: %s\n", t.Status)
+	if t.LimitReached != "" {
+		fmt.Fprintf(b, "  limit reached: %s\n", terminalText(t.LimitReached))
+	}
+	if t.TurnLimitNote != "" {
+		fmt.Fprintf(b, "  turn limit: %s\n", terminalText(t.TurnLimitNote))
+	}
 	if t.Problem != "" {
 		fmt.Fprintf(b, "  problem: %s\n", terminalText(t.Problem))
 	}

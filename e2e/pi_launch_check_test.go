@@ -295,13 +295,13 @@ func TestPiAllowedToolsEmptyBlockedAndCombinedWithStagedSkills(t *testing.T) {
 }`)
 
 	w.writeSuite("geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "allowed_tools":[],`, 1))
-	blocked := w.runAnswering("y\n", "--json", "1", "run", skillPlan)
-	expectError(t, parseEnvelope(t, blocked.commandOutput), blocked.commandOutput, 5, "case_blocked")
-	if len(w.service.modelCalls()) != 0 {
-		t.Fatalf("empty allowed_tools must not launch model calls, got %d", len(w.service.modelCalls()))
+	emptyRun := w.runAnswering("y\n", "--json", "1", "run", skillPlan)
+	if emptyRun.exit != 0 || decodeResult(t, emptyRun.stdout).onlyTrial(t).Status != "completed" {
+		t.Fatalf("empty allowed_tools on Pi: exit %d %s %s", emptyRun.exit, emptyRun.stdout, emptyRun.stderr)
 	}
-	if _, err := os.Stat(w.spy); err == nil && len(readSpy(t, w.spy)) != 0 {
-		t.Fatalf("empty allowed_tools must not launch Pi: %+v", readSpy(t, w.spy))
+	emptyCalls := w.service.modelCalls()
+	if len(emptyCalls) != 1 || strings.Contains(string(emptyCalls[0].Body), `"name":"bash"`) || strings.Contains(string(emptyCalls[0].Body), `"name":"read"`) {
+		t.Fatalf("empty allowed_tools offered tools: %s", emptyCalls[0].Body)
 	}
 
 	w.writeSuite("geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "allowed_tools":["Bash"],`, 1))
@@ -315,23 +315,23 @@ func TestPiAllowedToolsEmptyBlockedAndCombinedWithStagedSkills(t *testing.T) {
 		} `json:"targets"`
 	}
 	decodeData(t, env, &p)
-	wantGrant := "read in Pi (no sandbox; required by Pi to offer staged skills); bash in Pi (no sandbox) for geo:7"
+	wantGrant := "bash and read in Pi (no sandbox)"
 	if len(p.Targets) != 1 || p.Targets[0].ToolsGranted != wantGrant {
 		t.Fatalf("preview toolsGranted = %+v, want %q", p.Targets, wantGrant)
 	}
 	plain := w.run("preview", skillPlan)
 	if plain.exit != 0 || !strings.Contains(plain.stdout, wantGrant) {
-		t.Fatalf("plain preview missing joined grant %q:\n%s", wantGrant, plain.stdout)
+		t.Fatalf("plain preview missing grant %q:\n%s", wantGrant, plain.stdout)
 	}
 	ran := w.runAnswering("y\n", "--json", "1", "run", skillPlan)
 	if ran.exit != 0 || decodeResult(t, ran.stdout).onlyTrial(t).Status != "completed" {
 		t.Fatalf("pi with bash and skill: exit %d %s %s", ran.exit, ran.stdout, ran.stderr)
 	}
 	launches := readSpy(t, w.spy)
-	if len(launches) != 1 || !strings.Contains(launches[0].args, "--tools bash,read") || !strings.Contains(launches[0].args, "--skill ") {
+	if len(launches) != 2 || !strings.Contains(launches[1].args, "--tools bash,read") || !strings.Contains(launches[1].args, "--skill ") {
 		t.Fatalf("unexpected launch args with bash and skill: %+v", launches)
 	}
-	calls := w.service.modelCalls()
+	calls := w.service.modelCalls()[len(emptyCalls):]
 	if len(calls) != 1 {
 		t.Fatalf("expected 1 model call with bash and skill, got %d", len(calls))
 	}
@@ -361,14 +361,14 @@ func TestPiAllowedToolsEmptyBlockedAndCombinedWithStagedSkills(t *testing.T) {
 		t.Fatalf("control skill-only run: exit %d %s %s", ranCtrl.exit, ranCtrl.stdout, ranCtrl.stderr)
 	}
 	launchesCtrl := readSpy(t, w.spy)
-	if len(launchesCtrl) != 2 || !strings.Contains(launchesCtrl[1].args, "--tools read") || strings.Contains(launchesCtrl[1].args, "--tools bash") {
+	if len(launchesCtrl) != 3 || !strings.Contains(launchesCtrl[2].args, "--tools read") || strings.Contains(launchesCtrl[2].args, "--tools bash") {
 		t.Fatalf("control launch args should grant read only: %+v", launchesCtrl)
 	}
 	callsCtrl := w.service.modelCalls()
-	if len(callsCtrl) != 2 {
-		t.Fatalf("control expected 2 total model calls, got %d", len(callsCtrl))
+	if len(callsCtrl) != 3 {
+		t.Fatalf("control expected 3 total model calls, got %d", len(callsCtrl))
 	}
-	bodyCtrl := string(callsCtrl[1].Body)
+	bodyCtrl := string(callsCtrl[2].Body)
 	if !strings.Contains(bodyCtrl, `"name":"read"`) || !strings.Contains(bodyCtrl, "STAGED_ALPHA_SKILL_MARKER") || strings.Contains(bodyCtrl, `"name":"bash"`) {
 		t.Errorf("control model request should offer read and staged skill without bash")
 	}

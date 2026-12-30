@@ -20,19 +20,30 @@ import (
 )
 
 type savedPlan struct {
-	checks        map[string]map[string]savedCheck
-	pinnedModels  map[string]string
-	tags          map[string][]string
-	targets       []string
-	targetsByName map[string]savedTarget
-	casesByRef    map[string]savedCase
-	comparisons   []plan.Comparison
-	fakes         []plan.Fake
-	agentAliases  map[string]map[string][]string
-	suites        []SuitePlan
-	suitePlanned  map[string]int
-	totalTrials   int
-	emptySuite    string
+	checks         map[string]map[string]savedCheck
+	pinnedModels   map[string]string
+	tags           map[string][]string
+	targets        []string
+	targetsByName  map[string]savedTarget
+	casesByRef     map[string]savedCase
+	comparisons    []plan.Comparison
+	fakes          []plan.Fake
+	agentAliases   map[string]map[string][]string
+	suites         []SuitePlan
+	suitePlanned   map[string]int
+	totalTrials    int
+	emptySuite     string
+	attemptSeconds *int
+}
+
+func (p *savedPlan) timeoutSecondsFor(sc savedCase) int {
+	if sc.TimeoutSeconds != nil {
+		return *sc.TimeoutSeconds
+	}
+	if p != nil && p.attemptSeconds != nil {
+		return *p.attemptSeconds
+	}
+	return plan.DefaultAttemptSeconds
 }
 
 func (p *savedPlan) fakesFor(caseRef string) []plan.Fake {
@@ -49,14 +60,15 @@ func (p *savedPlan) fakesFor(caseRef string) []plan.Fake {
 }
 
 type savedPlanFile struct {
-	Path         string            `json:"path"`
-	Trials       *int              `json:"trials,omitempty" nullable:"no"`
-	Suites       []savedSuite      `json:"suites"`
-	Targets      []savedTarget     `json:"targets"`
-	Cases        []savedCase       `json:"cases"`
-	Comparisons  []plan.Comparison `json:"comparisons,omitempty" added:"162"`
-	PrivateFiles []string          `json:"privateFiles" added:"125"`
-	Fakes        []savedFake       `json:"fakes,omitempty" added:"126"`
+	Path           string            `json:"path"`
+	Trials         *int              `json:"trials,omitempty" nullable:"no"`
+	AttemptSeconds *int              `json:"attemptSeconds,omitempty" added:"134" nullable:"no"`
+	Suites         []savedSuite      `json:"suites"`
+	Targets        []savedTarget     `json:"targets"`
+	Cases          []savedCase       `json:"cases"`
+	Comparisons    []plan.Comparison `json:"comparisons,omitempty" added:"162"`
+	PrivateFiles   []string          `json:"privateFiles" added:"125"`
+	Fakes          []savedFake       `json:"fakes,omitempty" added:"126"`
 }
 
 type savedFake struct {
@@ -215,6 +227,9 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 	}
 	if saved.Trials != nil && *saved.Trials < 1 {
 		return nil, fmt.Errorf(`saved plan "trials" (%d) must be at least 1`, *saved.Trials)
+	}
+	if saved.AttemptSeconds != nil && (*saved.AttemptSeconds < 1 || *saved.AttemptSeconds > plan.MaxTimeoutSeconds) {
+		return nil, fmt.Errorf(`saved plan "attemptSeconds" (%d) must be between 1 and %d`, *saved.AttemptSeconds, plan.MaxTimeoutSeconds)
 	}
 	if len(saved.Suites) == 0 {
 		return nil, errors.New(`saved plan "suites" must not be empty`)
@@ -449,19 +464,20 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 		return nil, fmt.Errorf("saved plan: %w", err)
 	}
 	return &savedPlan{
-		checks:        cases,
-		pinnedModels:  pinnedModels,
-		tags:          tagsByCase,
-		targets:       targetNames,
-		targetsByName: targetsByName,
-		casesByRef:    casesByRef,
-		comparisons:   slices.Clone(saved.Comparisons),
-		fakes:         savedFakes,
-		agentAliases:  agentAliases,
-		suites:        suites,
-		suitePlanned:  suitePlanned,
-		totalTrials:   totalTrials,
-		emptySuite:    emptySuite,
+		checks:         cases,
+		pinnedModels:   pinnedModels,
+		tags:           tagsByCase,
+		targets:        targetNames,
+		targetsByName:  targetsByName,
+		casesByRef:     casesByRef,
+		comparisons:    slices.Clone(saved.Comparisons),
+		fakes:          savedFakes,
+		agentAliases:   agentAliases,
+		suites:         suites,
+		suitePlanned:   suitePlanned,
+		totalTrials:    totalTrials,
+		emptySuite:     emptySuite,
+		attemptSeconds: saved.AttemptSeconds,
 	}, nil
 }
 

@@ -316,6 +316,7 @@ type Evaluation struct {
 	Target              string                      `json:"target"`
 	Adapter             string                      `json:"adapter"`
 	Model               string                      `json:"model"`
+	TurnLimit           string                      `json:"turnLimit,omitempty" added:"134"`
 	Counts              *Counts                     `json:"counts" group:"summary" nullable:"no"`
 	Categories          *CategorySummaries          `json:"categories" group:"summary" nullable:"no"`
 	AuthorizationFailed *bool                       `json:"authorizationFailed" group:"summary" nullable:"no"`
@@ -344,6 +345,8 @@ type Trial struct {
 	ModelStatus     *ModelStatus   `json:"modelStatus" group:"summary"`
 	PinnedModel     *string        `json:"pinnedModel,omitempty" added:"132" nullable:"no"`
 	PinnedModelNote string         `json:"pinnedModelNote,omitempty" added:"132"`
+	TurnLimitNote   string         `json:"turnLimitNote,omitempty" added:"134"`
+	LimitReached    string         `json:"limitReached,omitempty" added:"134"`
 	Effort          *string        `json:"effort" added:"122"`
 	EffortSource    *string        `json:"effortSource" added:"122"`
 	DeniedReads     *[]string      `json:"deniedReads" added:"125"`
@@ -693,6 +696,9 @@ func (r *Result) validate(id string, loadPlan func() (*savedPlan, error)) error 
 		if e.ID != "" && e.ID != EvaluationID(id, e.Target) {
 			return fmt.Errorf("evaluation %q has tampered id %q", e.Target, e.ID)
 		}
+		if e.TurnLimit != "" && e.TurnLimit != "use-time-limit" {
+			return fmt.Errorf("evaluation %q has invalid turnLimit %q", e.Target, e.TurnLimit)
+		}
 		targets[e.Target] = true
 		recordedBySuite := map[string]int{}
 		trials := map[string]int{}
@@ -784,11 +790,42 @@ func (r *Result) validate(id string, loadPlan func() (*savedPlan, error)) error 
 			} else if t.PinnedModelNote != "" {
 				return fmt.Errorf("unexpected pinnedModelNote without pinnedModel at trial %d", recorded)
 			}
+			if t.LimitReached != "" {
+				if t.LimitReached != "time" && t.LimitReached != "turns" {
+					return fmt.Errorf("invalid limitReached %q at trial %d", t.LimitReached, recorded)
+				}
+				if t.Events["end"] != 1 || (t.Status != Incomplete && t.Status != SetAside) {
+					return fmt.Errorf("inconsistent limitReached %q at trial %d", t.LimitReached, recorded)
+				}
+			}
+			if t.TurnLimitNote != "" && e.TurnLimit != "use-time-limit" {
+				return fmt.Errorf("unexpected turnLimitNote without turnLimit on evaluation at trial %d", recorded)
+			}
 			sp, err := loadPlan()
 			if err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return err
 			}
 			if sp != nil {
+				if target, ok := sp.targetsByName[e.Target]; ok && e.TurnLimit != "" {
+					savedTL := ""
+					if target.TurnLimit != nil {
+						savedTL = *target.TurnLimit
+					}
+					if e.TurnLimit != savedTL {
+						return fmt.Errorf("evaluation %q turnLimit %q does not match saved plan %q", e.Target, e.TurnLimit, savedTL)
+					}
+				}
+				if t.TurnLimitNote != "" {
+					sc, ok := sp.casesByRef[t.Case]
+					if !ok || sc.MaxTurns == nil {
+						return fmt.Errorf("unexpected turnLimitNote for case %q without maxTurns at trial %d", t.Case, recorded)
+					}
+					secs := sp.timeoutSecondsFor(sc)
+					wantNote := TurnLimitNoteFor(*sc.MaxTurns, e.Adapter, secs)
+					if t.TurnLimitNote != wantNote {
+						return fmt.Errorf("turnLimitNote %q at trial %d does not match expected %q", t.TurnLimitNote, recorded, wantNote)
+					}
+				}
 				wantPinned, ok := sp.pinnedModels[t.Case]
 				if !ok {
 					return fmt.Errorf("case %q at trial %d is not in the saved plan", t.Case, recorded)

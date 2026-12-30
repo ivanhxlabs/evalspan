@@ -108,6 +108,7 @@ type Script struct {
 	server   *http.Server
 
 	mu      sync.Mutex
+	called  bool
 	offered []string
 	results map[string]ToolResult
 }
@@ -138,6 +139,12 @@ func (s *Script) Results() (offered []string, results map[string]ToolResult) {
 	return append([]string(nil), s.offered...), maps.Clone(s.results)
 }
 
+func (s *Script) Called() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.called
+}
+
 func (s *Script) serve(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(io.LimitReader(r.Body, 64<<20))
 	if err != nil || r.Method != http.MethodPost || r.URL.Path != "/v1/messages" {
@@ -151,6 +158,7 @@ func (s *Script) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	_, results := req.results()
 	s.mu.Lock()
+	s.called = true
 	maps.Copy(s.results, results)
 	if len(s.offered) == 0 {
 		for _, t := range req.Tools {

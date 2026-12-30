@@ -38,6 +38,7 @@ type Spec struct {
 	Shell                               *Shell
 	SkillGrant                          string
 	CaseGrant                           *ToolGrant
+	DescribeTools                       func(Request) string
 	ValidateModel                       func(string) error
 	CheckModel                          func(model string, probe func(...string) ([]byte, error)) error
 	StatusArgs                          func(string) []string
@@ -95,6 +96,7 @@ var allowedEnv = []string{
 type Request struct {
 	Prompt              string
 	PromptOmitted       bool
+	AppendSystemPrompt  string
 	Model               string
 	Effort              string
 	MaxTurns            *int
@@ -109,11 +111,14 @@ type Request struct {
 	Save                func(name string, src io.Reader) error
 	Extra               []string
 	Tools               []string
+	ToolsRestricted     bool
+	DisallowedTools     []string
 	RefuseTools         []string
 	AgentsFile          string
 	Denied              []string
 	VerbatimDeniedReads []string
 	Skills              []trial.StagedSkill
+	AddDirs             []trial.StagedDir
 	Fakes               []trial.StagedFake
 	PrivateTemp         string
 	RealHome            string

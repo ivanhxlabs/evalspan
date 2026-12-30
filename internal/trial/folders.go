@@ -45,7 +45,7 @@ func (e *TempError) Error() string { return "the temporary folder can't be used:
 func (e *TempError) Unwrap() error { return e.Err }
 
 func CheckDestinations(c plan.Case, getenv func(string) string) (err error) {
-	if len(c.Inputs) < 2 {
+	if len(c.Inputs) < 2 && len(c.AddDirInputs) < 2 {
 		return nil
 	}
 	base, err := tempBase(getenv)
@@ -70,19 +70,36 @@ func CheckDestinations(c plan.Case, getenv func(string) string) (err error) {
 			err = errors.Join(err, &TempError{Err: closeErr})
 		}
 	}()
-	for _, in := range c.Inputs {
-		if err := root.MkdirAll(filepath.Dir(in.To), 0o700); err != nil {
-			return fmt.Errorf("case %s: destination %q: %w", c.Ref(), in.To, err)
+	checkGroup := func(prefix, label string, items []plan.Input) error {
+		if len(items) < 2 {
+			return nil
 		}
-		file, err := root.OpenFile(in.To, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
-		if err != nil {
-			return fmt.Errorf("case %s: destination %q: %w", c.Ref(), in.To, err)
-		}
-		if err := file.Close(); err != nil {
+		if err := root.Mkdir(prefix, 0o700); err != nil {
 			return &TempError{Err: err}
 		}
+		sub, err := root.OpenRoot(prefix)
+		if err != nil {
+			return &TempError{Err: err}
+		}
+		defer func() { _ = sub.Close() }()
+		for _, in := range items {
+			if err := sub.MkdirAll(filepath.Dir(in.To), 0o700); err != nil {
+				return fmt.Errorf("case %s: %s %q: %w", c.Ref(), label, in.To, err)
+			}
+			file, err := sub.OpenFile(in.To, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o600)
+			if err != nil {
+				return fmt.Errorf("case %s: %s %q: %w", c.Ref(), label, in.To, err)
+			}
+			if err := file.Close(); err != nil {
+				return &TempError{Err: err}
+			}
+		}
+		return nil
 	}
-	return nil
+	if err := checkGroup("inputs", "destination", c.Inputs); err != nil {
+		return err
+	}
+	return checkGroup("add_dirs", "add_dirs", c.AddDirInputs)
 }
 
 func Build(c plan.Case, getenv func(string) string) (_ *Folders, err error) {

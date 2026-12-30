@@ -353,7 +353,9 @@ func runAdapter(ctx context.Context, spec harness.Spec, env Env, wire harness.Ru
 	var extraTools []string
 	var refuseTools []string
 	var agentsFile string
+	var toolsRestricted bool
 	var maxTurns *int
+	var timeoutSeconds *int
 	var fakes []trial.StagedFake
 	if wire.BuiltIn != nil {
 		realHome = wire.BuiltIn.RealHome
@@ -363,10 +365,15 @@ func runAdapter(ctx context.Context, spec harness.Spec, env Env, wire harness.Ru
 		extraTools = slices.Clone(wire.BuiltIn.ExtraTools)
 		refuseTools = slices.Clone(wire.BuiltIn.RefuseTools)
 		agentsFile = wire.BuiltIn.AgentsFile
+		toolsRestricted = wire.BuiltIn.ToolsRestricted
 		fakes = slices.Clone(wire.BuiltIn.Fakes)
 		if wire.BuiltIn.MaxTurns != nil {
 			mt := *wire.BuiltIn.MaxTurns
 			maxTurns = &mt
+		}
+		if wire.BuiltIn.TimeoutSeconds != nil {
+			ts := *wire.BuiltIn.TimeoutSeconds
+			timeoutSeconds = &ts
 		}
 		if wire.BuiltIn.InheritOutput || wire.BuiltIn.ObserveLaunch {
 			flags, err := unix.FcntlInt(3, unix.F_GETFD, 0)
@@ -418,7 +425,13 @@ func runAdapter(ctx context.Context, spec harness.Spec, env Env, wire harness.Ru
 		return exitInternal, &harness.Problem{Code: harness.StorageErrorCode, Message: fmt.Sprintf("open harnessOutput %s: %v", *wire.HarnessOutput, err)}
 	}
 
-	runCtx, cancelRun := context.WithCancel(ctx)
+	var runCtx context.Context
+	var cancelRun context.CancelFunc
+	if timeoutSeconds != nil {
+		runCtx, cancelRun = context.WithTimeout(ctx, time.Duration(*timeoutSeconds)*time.Second)
+	} else {
+		runCtx, cancelRun = context.WithCancel(ctx)
+	}
 	defer cancelRun()
 
 	rawWriter := &execStorageWriter{file: outFile, cancel: cancelRun}
@@ -487,6 +500,14 @@ func runAdapter(ctx context.Context, spec harness.Spec, env Env, wire harness.Ru
 	if wire.Effort != nil {
 		effort = *wire.Effort
 	}
+	appendSystem := ""
+	if wire.AppendSystemPrompt != nil {
+		appendSystem = *wire.AppendSystemPrompt
+	}
+	var disallowed []string
+	if wire.DisallowedTools != nil {
+		disallowed = slices.Clone(*wire.DisallowedTools)
+	}
 	var denied []string
 	if wire.Denied != nil {
 		denied = slices.Clone(*wire.Denied)
@@ -495,28 +516,36 @@ func runAdapter(ctx context.Context, spec harness.Spec, env Env, wire harness.Ru
 	if wire.Skills != nil {
 		skills = slices.Clone(*wire.Skills)
 	}
+	var addDirs []trial.StagedDir
+	if wire.AddDirs != nil {
+		addDirs = slices.Clone(*wire.AddDirs)
+	}
 	req := harness.Request{
-		Prompt:        *wire.Prompt,
-		Model:         *wire.Model,
-		Effort:        effort,
-		MaxTurns:      maxTurns,
-		Env:           wire.Env,
-		Home:          *wire.Home,
-		Workspace:     *wire.Workspace,
-		TrialRoot:     trialRoot,
-		TmpDir:        tmpdir,
-		HarnessOutput: rawWriter,
-		StopGrace:     adapterStopGrace,
-		Save:          saveExtra,
-		Tools:         *wire.Tools,
-		Extra:         extraTools,
-		RefuseTools:   refuseTools,
-		AgentsFile:    agentsFile,
-		Denied:        denied,
-		Skills:        skills,
-		Fakes:         fakes,
-		PrivateTemp:   privateTmp,
-		RealHome:      realHome,
+		Prompt:             *wire.Prompt,
+		AppendSystemPrompt: appendSystem,
+		Model:              *wire.Model,
+		Effort:             effort,
+		MaxTurns:           maxTurns,
+		Env:                wire.Env,
+		Home:               *wire.Home,
+		Workspace:          *wire.Workspace,
+		TrialRoot:          trialRoot,
+		TmpDir:             tmpdir,
+		HarnessOutput:      rawWriter,
+		StopGrace:          adapterStopGrace,
+		Save:               saveExtra,
+		Tools:              *wire.Tools,
+		ToolsRestricted:    toolsRestricted || len(*wire.Tools) > 0,
+		DisallowedTools:    disallowed,
+		Extra:              extraTools,
+		RefuseTools:        refuseTools,
+		AgentsFile:         agentsFile,
+		Denied:             denied,
+		Skills:             skills,
+		AddDirs:            addDirs,
+		Fakes:              fakes,
+		PrivateTemp:        privateTmp,
+		RealHome:           realHome,
 	}
 	started, liveAfter, runErr := installed.RunDirect(runCtx, req, env.Stdout)
 	if wire.BuiltIn != nil && wire.BuiltIn.ObserveLaunch && !started.IsZero() {

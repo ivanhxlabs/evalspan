@@ -20,7 +20,10 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
 
-const planVersion = 1
+const (
+	planVersion           = 1
+	DefaultAttemptSeconds = 600
+)
 
 type Error struct {
 	Code    string
@@ -40,8 +43,18 @@ type file struct {
 	Comparisons json.RawMessage         `json:"comparisons"`
 	Exceptions  json.RawMessage         `json:"exceptions" built:"no"`
 	Mappings    json.RawMessage         `json:"mappings" built:"no"`
-	Limits      json.RawMessage         `json:"limits" built:"no"`
+	Limits      *limitsEntry            `json:"limits"`
 	Policy      *policyEntry            `json:"policy"`
+}
+
+type limitsEntry struct {
+	AttemptSeconds   *int            `json:"attemptSeconds"`
+	Attempts         json.RawMessage `json:"attempts" built:"no"`
+	JudgeAttempts    json.RawMessage `json:"judgeAttempts" built:"no"`
+	Concurrency      json.RawMessage `json:"concurrency" built:"no"`
+	ActiveSeconds    json.RawMessage `json:"activeSeconds" built:"no"`
+	TransientRetries json.RawMessage `json:"transientRetries" built:"no"`
+	StopOnBlocker    json.RawMessage `json:"stopOnBlocker" built:"no"`
 }
 
 type defaultsEntry struct {
@@ -78,15 +91,16 @@ type targetEntry struct {
 }
 
 type Plan struct {
-	Path         string       `json:"path"`
-	Source       []byte       `json:"-"`
-	Trials       *int         `json:"trials,omitempty"`
-	Suites       []Suite      `json:"suites"`
-	Targets      []Target     `json:"targets"`
-	Cases        []Case       `json:"cases"`
-	Comparisons  []Comparison `json:"comparisons,omitempty"`
-	PrivateFiles []string     `json:"privateFiles"`
-	Fakes        []Fake       `json:"fakes,omitempty"`
+	Path           string       `json:"path"`
+	Source         []byte       `json:"-"`
+	Trials         *int         `json:"trials,omitempty"`
+	AttemptSeconds *int         `json:"attemptSeconds,omitempty"`
+	Suites         []Suite      `json:"suites"`
+	Targets        []Target     `json:"targets"`
+	Cases          []Case       `json:"cases"`
+	Comparisons    []Comparison `json:"comparisons,omitempty"`
+	PrivateFiles   []string     `json:"privateFiles"`
+	Fakes          []Fake       `json:"fakes,omitempty"`
 
 	allSuitePaths    []string
 	allSkillPaths    []string
@@ -169,9 +183,25 @@ func (p *Plan) MaxTurnsSource(c Case) Source {
 	return SourceDefault
 }
 
+func (p *Plan) TimeoutFor(c Case) int {
+	if c.TimeoutSeconds != nil {
+		return *c.TimeoutSeconds
+	}
+	if p.AttemptSeconds != nil {
+		return *p.AttemptSeconds
+	}
+	return DefaultAttemptSeconds
+}
+
 func (p *Plan) TimeoutSource(c Case) Source {
 	if c.TimeoutSet {
 		return SourceCase
+	}
+	if c.TimeoutSeconds != nil {
+		return SourceDefault
+	}
+	if p.AttemptSeconds != nil {
+		return SourcePlan
 	}
 	return SourceDefault
 }
@@ -594,6 +624,18 @@ func Read(path string, getenv func(string) string) (*Plan, error) {
 		return fail(`"trials" must be at least 1`)
 	}
 	p := &Plan{Path: abs, Source: data, Trials: f.Trials, PrivateFiles: []string{}}
+	if f.Limits != nil {
+		if field := unbuilt(*f.Limits); field != "" {
+			return notBuilt(field, " in \"limits\"")
+		}
+		if f.Limits.AttemptSeconds != nil {
+			if *f.Limits.AttemptSeconds < 1 || *f.Limits.AttemptSeconds > MaxTimeoutSeconds {
+				return fail(`limits.attemptSeconds must be between 1 and %d`, MaxTimeoutSeconds)
+			}
+			secs := *f.Limits.AttemptSeconds
+			p.AttemptSeconds = &secs
+		}
+	}
 	dir := filepath.Dir(abs)
 	if f.Policy != nil {
 		if field := unbuilt(*f.Policy); field != "" {
@@ -740,6 +782,17 @@ func Read(path string, getenv func(string) string) (*Plan, error) {
 			}
 			if err := c.Inputs[j].fingerprint(); err != nil {
 				return fail("case %s: input %q: %v", c.Ref(), c.Inputs[j].Entry, err)
+			}
+		}
+		for j := range c.AddDirInputs {
+			if err := c.AddDirInputs[j].protect(protected); err != nil {
+				return fail("case %s: %v", c.Ref(), err)
+			}
+			if private := c.AddDirInputs[j].touches(p.PrivateFiles, privateFiles); private != "" {
+				return nil, privateFileErr(c.Ref(), "add_dirs folder", c.AddDirInputs[j].Entry, private)
+			}
+			if err := c.AddDirInputs[j].fingerprint(); err != nil {
+				return fail("case %s: add_dirs %q: %v", c.Ref(), c.AddDirInputs[j].Entry, err)
 			}
 		}
 	}

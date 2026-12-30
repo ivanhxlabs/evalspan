@@ -3,6 +3,7 @@ package pi
 import (
 	"errors"
 	"fmt"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -23,8 +24,9 @@ var Spec = harness.Spec{
 	Warning:       "Pi has no sandbox and can't deny reads. It can't prevent writes outside the workspace or network access. An undeclared command could push with your own login. Only a missing shell marker or an unverified declared fake blocks the launch check. A script that reads a protected file without naming it can go unnoticed and the trial still counts. Pi may repeat the requested model instead of identifying the model that answered. Prompts with leading whitespace appear in Pi's command line.",
 	CaseGrant:     &harness.ToolGrant{Tools: []string{"Bash"}, Description: "bash in Pi (no sandbox)"},
 	SkillGrant:    "read in Pi (no sandbox; required by Pi to offer staged skills)",
+	DescribeTools: describeTools,
 	ValidateModel: validateModel, CheckModel: checkModel, StatusArgs: statusArgs, ParseStatus: parseStatus,
-	Args: args, NewStream: newTranslator, LaunchCheck: launchCheck,
+	Args: args, NewStream: newTranslator, Prelaunch: prelaunch, LaunchCheck: launchCheck,
 }
 
 var efforts = []string{"off", "minimal", "low", "medium", "high", "xhigh", "max"}
@@ -68,25 +70,142 @@ func checkModel(model string, probe func(...string) ([]byte, error)) error {
 	return &harness.Problem{Code: "plan_invalid", Message: fmt.Sprintf("%q is not an exact Pi model; use a provider and model ID from pi --list-models", model)}
 }
 
-func args(req harness.Request) ([]string, string) {
-	return toolArgs(req, slices.Contains(req.Tools, "Bash"))
+func mapToolToPi(name string) string {
+	switch name {
+	case "Bash", "bash":
+		return "bash"
+	case "Read", "read", "Skill":
+		return "read"
+	case "Grep", "grep":
+		return "grep"
+	case "Glob", "find":
+		return "find"
+	case "LS", "ls":
+		return "ls"
+	case "Edit", "MultiEdit", "edit":
+		return "edit"
+	case "Write", "write":
+		return "write"
+	default:
+		return ""
+	}
 }
 
-func toolArgs(req harness.Request, shell bool) ([]string, string) {
-	provider, model, _ := strings.Cut(req.Model, "/")
-	args := []string{"-p", "--mode", "json", "--provider", provider, "--model", model}
-	var tools []string
-	if shell {
+func effectiveTools(req harness.Request, forceShell bool) (tools, excluded []string, offerSkills bool) {
+	disallowedNames := map[string]bool{}
+	deniedPi := map[string]bool{}
+	for _, raw := range req.DisallowedTools {
+		ds := harness.ParseToolSpec(raw)
+		disallowedNames[ds.Name] = true
+		if piName := mapToolToPi(ds.Name); piName != "" {
+			if ds.Name != "Skill" {
+				deniedPi[piName] = true
+				if !slices.Contains(excluded, piName) {
+					excluded = append(excluded, piName)
+				}
+			}
+		}
+	}
+	add := func(name string) {
+		if name != "" && !deniedPi[name] && !slices.Contains(tools, name) {
+			tools = append(tools, name)
+		}
+	}
+	if forceShell {
 		tools = append(tools, "bash")
 	}
-	if len(req.Skills) > 0 {
-		tools = append(tools, "read")
+	if req.ToolsRestricted {
+		for _, raw := range req.Tools {
+			ts := harness.ParseToolSpec(raw)
+			if disallowedNames[ts.Name] {
+				continue
+			}
+			add(mapToolToPi(ts.Name))
+		}
+		if len(req.Tools) > 0 && len(req.Skills) > 0 && !disallowedNames["Skill"] {
+			add("read")
+		}
+	} else if len(req.Skills) > 0 && !disallowedNames["Skill"] {
+		add("read")
 	}
+	offerSkills = len(req.Skills) > 0 && slices.Contains(tools, "read") && !disallowedNames["Skill"]
+	return tools, excluded, offerSkills
+}
+
+func prelaunch(req harness.Request, _ harness.Stream) ([]string, func() error, error) {
+	var parts []string
+	if req.AppendSystemPrompt != "" {
+		parts = append(parts, req.AppendSystemPrompt)
+	}
+	if note := harness.FormatAddDirsNote(req.AddDirs); note != "" {
+		parts = append(parts, note)
+	}
+	if len(parts) == 0 {
+		return nil, func() error { return nil }, nil
+	}
+	dir := req.TmpDir
+	if dir == "" {
+		dir = os.TempDir()
+	}
+	f, err := os.CreateTemp(dir, "sp-*.txt")
+	if err != nil {
+		return nil, nil, fmt.Errorf("create Pi appended system prompt file: %w", err)
+	}
+	path := f.Name()
+	_, writeErr := f.WriteString(strings.Join(parts, "\n\n"))
+	if err := errors.Join(writeErr, f.Close()); err != nil {
+		_ = os.Remove(path)
+		return nil, nil, fmt.Errorf("write Pi appended system prompt file: %w", err)
+	}
+	stop := func() error {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	return []string{"--append-system-prompt", path}, stop, nil
+}
+
+func describeTools(req harness.Request) string {
+	tools, _, offerSkills := effectiveTools(req, false)
+	if len(tools) == 0 {
+		return ""
+	}
+	if !req.ToolsRestricted && offerSkills && slices.Equal(tools, []string{"read"}) {
+		return "read in Pi (no sandbox; required by Pi to offer staged skills)"
+	}
+	hasScoped := false
+	for _, raw := range req.Tools {
+		ts := harness.ParseToolSpec(raw)
+		if ts.Scoped && mapToolToPi(ts.Name) != "" && slices.Contains(tools, mapToolToPi(ts.Name)) {
+			hasScoped = true
+			break
+		}
+	}
+	if hasScoped {
+		return harness.JoinWords(tools) + " in Pi (no sandbox; Pi has no command-pattern allowlist)"
+	}
+	return harness.JoinWords(tools) + " in Pi (no sandbox)"
+}
+
+func args(req harness.Request) ([]string, string) {
+	return toolArgs(req, false)
+}
+
+func toolArgs(req harness.Request, forceShell bool) ([]string, string) {
+	provider, model, _ := strings.Cut(req.Model, "/")
+	args := []string{"-p", "--mode", "json", "--provider", provider, "--model", model}
+	tools, excluded, offerSkills := effectiveTools(req, forceShell)
 	if len(tools) > 0 {
 		args = append(args, isolatedBase...)
 		args = append(args, "--tools", strings.Join(tools, ","))
-		for _, s := range req.Skills {
-			args = append(args, "--skill", s.Dir)
+		if len(excluded) > 0 {
+			args = append(args, "--exclude-tools", strings.Join(excluded, ","))
+		}
+		if offerSkills {
+			for _, s := range req.Skills {
+				args = append(args, "--skill", s.Dir)
+			}
 		}
 	} else {
 		args = append(args, isolated...)
@@ -94,6 +213,7 @@ func toolArgs(req harness.Request, shell bool) ([]string, string) {
 	if req.Effort != "" {
 		args = append(args, "--thinking", req.Effort)
 	}
+	args = append(args, req.Extra...)
 	space := func(r rune) bool { return unicode.IsSpace(r) || r == '\ufeff' }
 	if strings.TrimLeftFunc(req.Prompt, space) != req.Prompt {
 		return append(args, "--", req.Prompt), ""

@@ -1,0 +1,1108 @@
+package e2e
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func TestNativeCaseAcceptsPluginEvalsFieldsAndDefaults(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	binDir := s.dir + "/fakebin"
+	s.writeFile("fakebin/claude", `#!/bin/sh
+case "$1" in
+--version) echo "2.1.352 (Claude Code)"; exit 0 ;;
+auth) echo '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"pro","apiProvider":"firstParty"}'; exit 0 ;;
+*) exit 2 ;;
+esac
+`, 0o700)
+	s.env["PATH"] = binDir + ":/usr/bin:/bin"
+	s.writeHome(".claude/.credentials.json", `{}`)
+	s.writeFile("evals/refdocs/guide.txt", "Guide text\n", 0o600)
+	s.writeFile("evals/refdocs/sub/extra.txt", "Extra\n", 0o600)
+	s.writeFile("evals/single-file.txt", "Not a folder\n", 0o600)
+	s.writeFile("evals/secret-dir/answer.txt", "Secret\n", 0o600)
+	s.writeFile("outside/file.txt", "Outside\n", 0o600)
+
+	planPath := s.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
+  "targets": {"claude": {"adapter": "claude-code", "model": "claude-veloria-1"}},
+  "policy": {"privateFiles": ["evals/secret-dir/answer.txt"]}
+}`)
+
+	s.writeSuite("evals/geo.json", `{
+  "version": 1,
+  "evals": [
+    {
+      "id": 7,
+      "name": "full-case",
+      "prompt": "What is the capital of Veloria?",
+      "append_system_prompt": "Answer in one short sentence.",
+      "allowed_tools": ["Read", "Grep"],
+      "disallowed_tools": ["Bash", "Edit"],
+      "env": {"EVAL_REGION": "north", "EVAL_EMPTY": ""},
+      "add_dirs": ["refdocs"],
+      "runs": 2,
+      "max_turns": 4,
+      "timeout_seconds": 45,
+      "checks": [{"name": "names-capital", "type": "regex", "pattern": "Port Amsel"}]
+    },
+    {
+      "id": 8,
+      "name": "defaults-case",
+      "prompt": "Name the river of Veloria.",
+      "checks": [{"name": "names-river", "type": "regex", "pattern": "River Orin"}]
+    }
+  ]
+}`)
+
+	env, res := s.runJSON("preview", planPath)
+	if res.exit != 0 || !env.OK {
+		t.Fatalf("native preview: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
+	}
+	var p struct {
+		Cases []struct {
+			Case               string    `json:"case"`
+			Trials             int       `json:"trials"`
+			TrialsSource       string    `json:"trialsSource"`
+			MaxTurns           *int      `json:"maxTurns"`
+			MaxTurnsSource     string    `json:"maxTurnsSource"`
+			TimeoutSeconds     *int      `json:"timeoutSeconds"`
+			TimeoutSource      string    `json:"timeoutSource"`
+			AllowedTools       *[]string `json:"allowedTools"`
+			DisallowedTools    []string  `json:"disallowedTools"`
+			AppendSystemPrompt string    `json:"appendSystemPrompt"`
+			AddDirs            []string  `json:"addDirs"`
+		} `json:"cases"`
+		Blockers []struct {
+			Case   string `json:"case"`
+			Target string `json:"target"`
+			Field  string `json:"field"`
+		} `json:"blockers"`
+	}
+	decodeData(t, env, &p)
+	if len(p.Blockers) != 0 {
+		t.Fatalf("unexpected blockers on claude-code: %+v", p.Blockers)
+	}
+	if len(p.Cases) != 2 {
+		t.Fatalf("got %d cases, want 2", len(p.Cases))
+	}
+	full := p.Cases[0]
+	if full.Trials != 2 || full.TrialsSource != "case" ||
+		full.MaxTurns == nil || *full.MaxTurns != 4 || full.MaxTurnsSource != "case" ||
+		full.TimeoutSeconds == nil || *full.TimeoutSeconds != 45 || full.TimeoutSource != "case" ||
+		full.AppendSystemPrompt != "Answer in one short sentence." ||
+		full.AllowedTools == nil || !slices.Equal(*full.AllowedTools, []string{"Read", "Grep"}) ||
+		!slices.Equal(full.DisallowedTools, []string{"Bash", "Edit"}) ||
+		!slices.Equal(full.AddDirs, []string{"refdocs"}) {
+		t.Fatalf("full case = %+v", full)
+	}
+	def := p.Cases[1]
+	if def.Trials != 1 || def.TrialsSource != "default" ||
+		def.MaxTurns != nil || def.MaxTurnsSource != "" ||
+		def.TimeoutSeconds == nil || *def.TimeoutSeconds != 600 || def.TimeoutSource != "default" ||
+		def.AllowedTools != nil || len(def.DisallowedTools) != 0 ||
+		def.AppendSystemPrompt != "" || len(def.AddDirs) != 0 {
+		t.Fatalf("default case = %+v", def)
+	}
+
+	planWithLimit := s.writePlan("plan-limit.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
+  "targets": {"claude": {"adapter": "claude-code", "model": "claude-veloria-1"}},
+  "limits": {"attemptSeconds": 90},
+  "policy": {"privateFiles": ["evals/secret-dir/answer.txt"]}
+}`)
+	envLim, resLim := s.runJSON("preview", planWithLimit)
+	if resLim.exit != 0 || !envLim.OK {
+		t.Fatalf("plan attemptSeconds preview: exit %d\n%s%s", resLim.exit, resLim.stdout, resLim.stderr)
+	}
+	var pLim struct {
+		Cases []struct {
+			Case           string `json:"case"`
+			TimeoutSeconds *int   `json:"timeoutSeconds"`
+			TimeoutSource  string `json:"timeoutSource"`
+		} `json:"cases"`
+	}
+	decodeData(t, envLim, &pLim)
+	if len(pLim.Cases) != 2 ||
+		pLim.Cases[0].TimeoutSeconds == nil || *pLim.Cases[0].TimeoutSeconds != 45 || pLim.Cases[0].TimeoutSource != "case" ||
+		pLim.Cases[1].TimeoutSeconds == nil || *pLim.Cases[1].TimeoutSeconds != 90 || pLim.Cases[1].TimeoutSource != "plan" {
+		t.Fatalf("plan attemptSeconds cases = %+v", pLim.Cases)
+	}
+
+	for _, bad := range []struct{ name, limits, code, want string }{
+		{"attemptSeconds zero", `{"attemptSeconds": 0}`, "plan_invalid", "attemptSeconds"},
+		{"attemptSeconds negative", `{"attemptSeconds": -5}`, "plan_invalid", "attemptSeconds"},
+		{"attemptSeconds null", `{"attemptSeconds": null}`, "plan_invalid", "attemptSeconds"},
+		{"attemptSeconds too large", `{"attemptSeconds": 31536001}`, "plan_invalid", "attemptSeconds"},
+		{"limits null", `null`, "plan_invalid", "limits"},
+		{"unbuilt concurrency", `{"attemptSeconds": 90, "concurrency": 2}`, "plan_setting_not_built", "concurrency"},
+	} {
+		bp := s.writePlan("bad-lim.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
+  "targets": {"claude": {"adapter": "claude-code", "model": "claude-veloria-1"}},
+  "limits": `+bad.limits+`
+}`)
+		bEnv, bRes := s.runJSON("preview", bp)
+		expectError(t, bEnv, bRes, 2, bad.code)
+		if !strings.Contains(bEnv.Error.Message, bad.want) {
+			t.Errorf("%s: message %q doesn't name %q", bad.name, bEnv.Error.Message, bad.want)
+		}
+	}
+
+	controls := []struct {
+		name, field, code, want string
+	}{
+		{"max_turns zero", `"max_turns": 0`, "case_invalid", "max_turns"},
+		{"max_turns over 200", `"max_turns": 201`, "case_invalid", "max_turns"},
+		{"max_turns null", `"max_turns": null`, "case_invalid", "max_turns"},
+		{"timeout_seconds zero", `"timeout_seconds": 0`, "case_invalid", "timeout_seconds"},
+		{"timeout_seconds over 3600", `"timeout_seconds": 3601`, "case_invalid", "timeout_seconds"},
+		{"timeout_seconds null", `"timeout_seconds": null`, "case_invalid", "timeout_seconds"},
+		{"append_system_prompt null", `"append_system_prompt": null`, "case_invalid", "append_system_prompt"},
+		{"append_system_prompt nul", `"append_system_prompt": "a\u0000b"`, "case_invalid", "append_system_prompt"},
+		{"disallowed_tools blank", `"disallowed_tools": [" "]`, "case_invalid", "disallowed_tools"},
+		{"disallowed_tools null", `"disallowed_tools": null`, "case_invalid", "disallowed_tools"},
+		{"env non-eval", `"env": {"REGION": "north"}`, "case_invalid", "REGION"},
+		{"add_dirs file", `"add_dirs": ["single-file.txt"]`, "case_invalid", "single-file.txt"},
+		{"add_dirs escape", `"add_dirs": ["../outside"]`, "case_invalid", "outside"},
+		{"add_dirs missing", `"add_dirs": ["no-such-dir"]`, "case_invalid", "no-such-dir"},
+		{"add_dirs overlap", `"add_dirs": ["refdocs", "refdocs/sub"]`, "case_invalid", "refdocs"},
+		{"add_dirs private", `"add_dirs": ["secret-dir"]`, "case_needs_private_file", "answer.txt"},
+		{"add_dirs null", `"add_dirs": null`, "case_invalid", "add_dirs"},
+	}
+	for _, tc := range controls {
+		s.writeSuite("evals/geo.json", strings.Replace(oneCaseSuite, `"id": 7,`, `"id": 7, `+tc.field+`,`, 1))
+		badEnv, badRes := s.runJSON("preview", planPath)
+		expectError(t, badEnv, badRes, 2, tc.code)
+		if !strings.Contains(badEnv.Error.Message, tc.want) {
+			t.Errorf("%s: message %q doesn't name %q", tc.name, badEnv.Error.Message, tc.want)
+		}
+	}
+}
+
+func claudeRequestTools(t *testing.T, body json.RawMessage) []string {
+	t.Helper()
+	var req struct {
+		Tools []struct {
+			Name string `json:"name"`
+		} `json:"tools"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		t.Fatalf("decode claude request: %v", err)
+	}
+	out := make([]string, 0, len(req.Tools))
+	for _, tool := range req.Tools {
+		if tool.Name == "DeferredToolPlaceholder" {
+			continue
+		}
+		out = append(out, tool.Name)
+	}
+	return out
+}
+
+func claudeToolResults(t *testing.T, body json.RawMessage) string {
+	t.Helper()
+	var req struct {
+		Messages []struct {
+			Content json.RawMessage `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		t.Fatalf("decode claude messages: %v", err)
+	}
+	var out strings.Builder
+	for _, m := range req.Messages {
+		var blocks []struct {
+			Type    string          `json:"type"`
+			Content json.RawMessage `json:"content"`
+		}
+		if json.Unmarshal(m.Content, &blocks) != nil {
+			continue
+		}
+		for _, b := range blocks {
+			if b.Type == "tool_result" {
+				out.Write(b.Content)
+				out.WriteByte('\n')
+			}
+		}
+	}
+	return out.String()
+}
+
+func claudeRequestSystem(t *testing.T, body json.RawMessage) string {
+	t.Helper()
+	var req struct {
+		System json.RawMessage `json:"system"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		t.Fatalf("decode claude system: %v", err)
+	}
+	return string(req.System)
+}
+
+func responsesRequestTools(t *testing.T, body json.RawMessage) []string {
+	t.Helper()
+	type toolDecl struct {
+		Type  string `json:"type"`
+		Name  string `json:"name"`
+		Tools []struct {
+			Name string `json:"name"`
+		} `json:"tools"`
+	}
+	var req struct {
+		Tools []toolDecl `json:"tools"`
+		Input []struct {
+			Type  string     `json:"type"`
+			Tools []toolDecl `json:"tools"`
+		} `json:"input"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		t.Fatalf("decode responses request: %v", err)
+	}
+	var out []string
+	collect := func(list []toolDecl) {
+		for _, tool := range list {
+			if tool.Name != "" {
+				out = append(out, tool.Name)
+			}
+			for _, child := range tool.Tools {
+				if child.Name != "" {
+					out = append(out, child.Name)
+				}
+			}
+		}
+	}
+	collect(req.Tools)
+	for _, item := range req.Input {
+		if item.Type == "additional_tools" {
+			collect(item.Tools)
+		}
+	}
+	return out
+}
+
+func responsesDeveloperText(t *testing.T, body json.RawMessage) string {
+	t.Helper()
+	var req struct {
+		Instructions string `json:"instructions"`
+		Input        []struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		} `json:"input"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		t.Fatalf("decode responses instructions: %v", err)
+	}
+	var out strings.Builder
+	if req.Instructions != "" {
+		out.WriteString(req.Instructions)
+		out.WriteByte('\n')
+	}
+	for _, item := range req.Input {
+		if item.Role != "developer" && item.Role != "system" {
+			continue
+		}
+		var text string
+		if json.Unmarshal(item.Content, &text) == nil {
+			out.WriteString(text)
+			out.WriteByte('\n')
+			continue
+		}
+		var parts []struct {
+			Text string `json:"text"`
+		}
+		if json.Unmarshal(item.Content, &parts) == nil {
+			for _, p := range parts {
+				out.WriteString(p.Text)
+				out.WriteByte('\n')
+			}
+		}
+	}
+	return out.String()
+}
+
+func responsesToolOutputs(t *testing.T, body json.RawMessage) string {
+	t.Helper()
+	var req struct {
+		Input []struct {
+			Type   string          `json:"type"`
+			Output json.RawMessage `json:"output"`
+		} `json:"input"`
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		t.Fatalf("decode responses tool outputs: %v", err)
+	}
+	var out strings.Builder
+	for _, item := range req.Input {
+		if item.Type == "function_call_output" || item.Type == "custom_tool_call_output" {
+			out.Write(item.Output)
+			out.WriteByte('\n')
+		}
+	}
+	return out.String()
+}
+
+func TestAppendedInstructionsReachModelOnAllThreeHarnesses(t *testing.T) {
+	t.Parallel()
+
+	t.Run("claude-code", func(t *testing.T) {
+		t.Parallel()
+		w := newClaudeWorld(t, false, "--reply", "Port Amsel")
+		planPath := w.writePlan("plan.json", claudePlan("evals/geo.json", ""))
+
+		const marker = "- MARK-claude-append-42"
+		w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "append_system_prompt": "`+marker+`",`, 1))
+		res := w.runAnswering("y\n", "--json", "1", "run", planPath)
+		if res.exit != 0 {
+			t.Fatalf("claude with append_system_prompt: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
+		}
+		calls := w.service.modelCalls()
+		if len(calls) != 1 {
+			t.Fatalf("got %d model calls, want 1", len(calls))
+		}
+		sys := claudeRequestSystem(t, calls[0].Body)
+		if !strings.Contains(sys, marker) {
+			t.Errorf("claude system prompt missing appended instructions %q", marker)
+		}
+		if len(sys) <= len(marker)+200 {
+			t.Errorf("claude base instructions appear replaced (system length %d)", len(sys))
+		}
+
+		w.writeSuite("evals/geo.json", claudeSuite)
+		ctrl := w.runAnswering("y\n", "--json", "1", "run", planPath)
+		if ctrl.exit != 0 {
+			t.Fatalf("claude control: exit %d\n%s%s", ctrl.exit, ctrl.stdout, ctrl.stderr)
+		}
+		ctrlCalls := w.service.modelCalls()[len(calls):]
+		if len(ctrlCalls) != 1 {
+			t.Fatalf("control got %d model calls, want 1", len(ctrlCalls))
+		}
+		ctrlSys := claudeRequestSystem(t, ctrlCalls[0].Body)
+		if strings.Contains(ctrlSys, marker) {
+			t.Errorf("control unexpectedly contained appended marker %q", marker)
+		}
+		if len(ctrlSys) <= 200 {
+			t.Errorf("control base instructions too short (%d)", len(ctrlSys))
+		}
+	})
+
+	t.Run("pi", func(t *testing.T) {
+		t.Parallel()
+		w := newPiWorld(t, "--reply", "Port Amsel")
+		w.writeFile("README.md", "SECRET-WORKSPACE-FILE-CONTENT\n", 0o600)
+
+		const marker = "MARK-pi-append-42"
+		w.writeSuite("geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "append_system_prompt": "`+marker+`",`, 1))
+		res := w.runAnswering("y\n", "--json", "1", "run", w.plan)
+		if res.exit != 0 {
+			t.Fatalf("pi with append_system_prompt: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
+		}
+		calls := w.service.modelCalls()
+		if len(calls) != 1 {
+			t.Fatalf("got %d model calls, want 1", len(calls))
+		}
+		dev := responsesDeveloperText(t, calls[0].Body)
+		if !strings.Contains(dev, marker) {
+			t.Errorf("pi instructions missing appended marker %q", marker)
+		}
+		if !strings.Contains(dev, "coding assistant running inside pi") {
+			t.Errorf("pi base instructions appear replaced: %.300s", dev)
+		}
+
+		w.writeSuite("geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "files": ["README.md"], "append_system_prompt": "README.md",`, 1))
+		pathRes := w.runAnswering("y\n", "--json", "1", "run", w.plan)
+		if pathRes.exit != 0 {
+			t.Fatalf("pi path-like append_system_prompt: exit %d\n%s%s", pathRes.exit, pathRes.stdout, pathRes.stderr)
+		}
+		pathCalls := w.service.modelCalls()[len(calls):]
+		if len(pathCalls) != 1 {
+			t.Fatalf("path-like test got %d model calls, want 1", len(pathCalls))
+		}
+		pathDev := responsesDeveloperText(t, pathCalls[0].Body)
+		if !strings.Contains(pathDev, "README.md") || strings.Contains(pathDev, "SECRET-WORKSPACE-FILE-CONTENT") {
+			t.Errorf("pi misread path-like append_system_prompt as a file: %.400s", pathDev)
+		}
+
+		w.writeSuite("geo.json", claudeSuite)
+		ctrl := w.runAnswering("y\n", "--json", "1", "run", w.plan)
+		if ctrl.exit != 0 {
+			t.Fatalf("pi control: exit %d\n%s%s", ctrl.exit, ctrl.stdout, ctrl.stderr)
+		}
+		ctrlCalls := w.service.modelCalls()[len(calls)+len(pathCalls):]
+		if len(ctrlCalls) != 1 {
+			t.Fatalf("control got %d model calls, want 1", len(ctrlCalls))
+		}
+		ctrlDev := responsesDeveloperText(t, ctrlCalls[0].Body)
+		if strings.Contains(ctrlDev, marker) {
+			t.Errorf("pi control unexpectedly contained marker %q", marker)
+		}
+		if !strings.Contains(ctrlDev, "coding assistant running inside pi") {
+			t.Errorf("pi control missing base instructions: %.300s", ctrlDev)
+		}
+	})
+
+	t.Run("codex-cli", func(t *testing.T) {
+		t.Parallel()
+		w := newCodexWorld(t, false, "--reply", "Port Amsel")
+		planPath := w.writePlan("plan.json", codexPlan("evals/geo.json", ""))
+
+		const marker = "MARK-codex-append-42"
+		w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "append_system_prompt": "`+marker+`",`, 1))
+		res := w.runAnswering("y\n", "--json", "1", "run", planPath)
+		if res.exit != 0 {
+			t.Fatalf("codex with append_system_prompt: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
+		}
+		calls := w.service.modelCalls()
+		if len(calls) != 1 {
+			t.Fatalf("got %d model calls, want 1", len(calls))
+		}
+		dev := responsesDeveloperText(t, calls[0].Body)
+		if !strings.Contains(dev, "Codex CLI") {
+			t.Errorf("codex base instructions appear replaced: %.300s", dev)
+		}
+		if !strings.Contains(dev, marker) {
+			t.Errorf("codex developer messages missing %q", marker)
+		}
+
+		w.writeSuite("evals/geo.json", claudeSuite)
+		ctrl := w.runAnswering("y\n", "--json", "1", "run", planPath)
+		if ctrl.exit != 0 {
+			t.Fatalf("codex control: exit %d\n%s%s", ctrl.exit, ctrl.stdout, ctrl.stderr)
+		}
+		ctrlCalls := w.service.modelCalls()[len(calls):]
+		ctrlDev := responsesDeveloperText(t, ctrlCalls[0].Body)
+		if len(ctrlCalls) != 1 || strings.Contains(ctrlDev, marker) || !strings.Contains(ctrlDev, "Codex CLI") {
+			t.Errorf("codex control unexpected: calls=%d hasMarker=%t hasBase=%t", len(ctrlCalls), strings.Contains(ctrlDev, marker), strings.Contains(ctrlDev, "Codex CLI"))
+		}
+	})
+}
+
+func TestToolAllowlistAndDisallowedToolsOnAllThreeHarnesses(t *testing.T) {
+	t.Parallel()
+
+	t.Run("claude-code", func(t *testing.T) {
+		t.Parallel()
+		w := newClaudeWorld(t, false, "--reply", "Port Amsel")
+		planPath := w.writePlan("plan.json", claudePlan("evals/geo.json", ""))
+
+		w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "allowed_tools": ["Read", "Grep"], "disallowed_tools": ["Grep"],`, 1))
+		pv := mustPreview(t, w.sandbox, planPath)
+		var preview struct {
+			Targets []struct {
+				ToolsGranted string `json:"toolsGranted"`
+			} `json:"targets"`
+		}
+		decodeData(t, pv, &preview)
+		if preview.Targets[0].ToolsGranted != "Read in Claude Code's sandbox" {
+			t.Fatalf("claude preview toolsGranted = %q", preview.Targets[0].ToolsGranted)
+		}
+		res := w.runAnswering("y\n", "--json", "1", "run", planPath)
+		if res.exit != 0 {
+			t.Fatalf("claude Read-only run: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
+		}
+		calls := w.service.modelCalls()
+		tools := claudeRequestTools(t, calls[0].Body)
+		if !slices.Equal(tools, []string{"Read"}) {
+			t.Errorf("claude offered tools = %v, want [Read]", tools)
+		}
+
+		w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "allowed_tools": [],`, 1))
+		pvEmpty := mustPreview(t, w.sandbox, planPath)
+		decodeData(t, pvEmpty, &preview)
+		if preview.Targets[0].ToolsGranted != "" {
+			t.Fatalf("claude empty allowed_tools toolsGranted = %q, want empty", preview.Targets[0].ToolsGranted)
+		}
+		resEmpty := w.runAnswering("y\n", "--json", "1", "run", planPath)
+		if resEmpty.exit != 0 {
+			t.Fatalf("claude empty allowed_tools run: exit %d\n%s%s", resEmpty.exit, resEmpty.stdout, resEmpty.stderr)
+		}
+		emptyCalls := w.service.modelCalls()[len(calls):]
+		if got := claudeRequestTools(t, emptyCalls[0].Body); len(got) != 0 {
+			t.Errorf("claude empty allowed_tools offered %v, want []", got)
+		}
+
+		w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "allowed_tools": ["Write"],`, 1))
+		resWrite := w.runAnswering("y\n", "--json", "1", "run", planPath)
+		if resWrite.exit != 0 {
+			t.Fatalf("claude Write-only run: exit %d\n%s%s", resWrite.exit, resWrite.stdout, resWrite.stderr)
+		}
+		writeCalls := w.service.modelCalls()[len(calls)+len(emptyCalls):]
+		if got := claudeRequestTools(t, writeCalls[0].Body); !slices.Equal(got, []string{"Write"}) {
+			t.Errorf("claude Write-only offered %v, want [Write]", got)
+		}
+
+		w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "disallowed_tools": ["Bash", "Edit"],`, 1))
+		resDeny := w.runAnswering("y\n", "--json", "1", "run", planPath)
+		if resDeny.exit != 0 {
+			t.Fatalf("claude disallowed_tools run: exit %d\n%s%s", resDeny.exit, resDeny.stdout, resDeny.stderr)
+		}
+		denyCalls := w.service.modelCalls()[len(calls)+len(emptyCalls)+len(writeCalls):]
+		denyTools := claudeRequestTools(t, denyCalls[0].Body)
+		if slices.Contains(denyTools, "Bash") || slices.Contains(denyTools, "Edit") || !slices.Contains(denyTools, "Read") {
+			t.Errorf("claude disallowed_tools offered %v, want Read without Bash/Edit", denyTools)
+		}
+	})
+
+	t.Run("claude-code-scoped-bash", func(t *testing.T) {
+		t.Parallel()
+		turns := filepath.Join(t.TempDir(), "turns.json")
+		if err := os.WriteFile(turns, []byte(`[[{"id":"toolu_ok","name":"Bash","input":{"command":"git --version"}},{"id":"toolu_no","name":"Bash","input":{"command":"touch should_not_exist.txt && echo SHOULD_BE_REFUSED"}}]]`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		w := newClaudeWorld(t, false, "--reply", "Port Amsel", "--tool-calls", turns)
+		planPath := w.writePlan("plan.json", claudePlan("evals/geo.json", ""))
+		w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "allowed_tools": ["Bash(git *)", "Read"],`, 1))
+		res := w.runAnswering("y\n", "--json", "1", "run", planPath)
+		if res.exit != 0 {
+			t.Fatalf("claude scoped Bash(git *) run: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
+		}
+		calls := w.service.modelCalls()
+		if len(calls) < 2 {
+			t.Fatalf("expected 2 model calls, got %d", len(calls))
+		}
+		if got := claudeRequestTools(t, calls[0].Body); !slices.Equal(got, []string{"Bash", "Read"}) {
+			t.Errorf("claude scoped Bash offered %v, want [Bash Read]", got)
+		}
+		results := claudeToolResults(t, calls[1].Body)
+		if !strings.Contains(results, "git version") {
+			t.Errorf("allowed git --version did not run:\n%s", results)
+		}
+		if strings.Contains(results, "SHOULD_BE_REFUSED") {
+			t.Errorf("disallowed echo command ran despite Bash(git *) scope:\n%s", results)
+		}
+	})
+
+	t.Run("pi", func(t *testing.T) {
+		t.Parallel()
+		w := newPiWorld(t, "--reply", "Port Amsel")
+
+		w.writeSuite("geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "allowed_tools": ["Read", "Edit"], "disallowed_tools": ["Edit"],`, 1))
+		pv := mustPreview(t, w.sandbox, w.plan)
+		var preview struct {
+			Targets []struct {
+				ToolsGranted string `json:"toolsGranted"`
+			} `json:"targets"`
+		}
+		decodeData(t, pv, &preview)
+		if preview.Targets[0].ToolsGranted != "read in Pi (no sandbox)" {
+			t.Fatalf("pi preview toolsGranted = %q", preview.Targets[0].ToolsGranted)
+		}
+		res := w.runAnswering("y\n", "--json", "1", "run", w.plan)
+		if res.exit != 0 {
+			t.Fatalf("pi Read-only run: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
+		}
+		calls := w.service.modelCalls()
+		if got := responsesRequestTools(t, calls[0].Body); !slices.Equal(got, []string{"read"}) {
+			t.Errorf("pi offered tools = %v, want [read]", got)
+		}
+
+		w.writeSuite("geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "allowed_tools": [],`, 1))
+		resEmpty := w.runAnswering("y\n", "--json", "1", "run", w.plan)
+		if resEmpty.exit != 0 {
+			t.Fatalf("pi empty allowed_tools run: exit %d\n%s%s", resEmpty.exit, resEmpty.stdout, resEmpty.stderr)
+		}
+		emptyCalls := w.service.modelCalls()[len(calls):]
+		if got := responsesRequestTools(t, emptyCalls[0].Body); len(got) != 0 {
+			t.Errorf("pi empty allowed_tools offered %v, want []", got)
+		}
+	})
+
+	t.Run("codex-cli", func(t *testing.T) {
+		t.Parallel()
+		w := newCodexWorld(t, false, "--reply", "Port Amsel")
+		planPath := w.writePlan("plan.json", codexPlan("evals/geo.json", ""))
+
+		w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "allowed_tools": ["Read"],`, 1))
+		pv := mustPreview(t, w.sandbox, planPath)
+		var preview struct {
+			Targets []struct {
+				ToolsGranted string `json:"toolsGranted"`
+			} `json:"targets"`
+		}
+		decodeData(t, pv, &preview)
+		if !strings.Contains(preview.Targets[0].ToolsGranted, "no tool allowlist") || !strings.Contains(preview.Targets[0].ToolsGranted, "read-only") {
+			t.Fatalf("codex read-only preview toolsGranted = %q", preview.Targets[0].ToolsGranted)
+		}
+		resRO := w.runAnswering("y\n", "--json", "1", "run", planPath)
+		if resRO.exit != 0 {
+			t.Fatalf("codex Read-only run: exit %d\n%s%s", resRO.exit, resRO.stdout, resRO.stderr)
+		}
+		callsRO := w.service.modelCalls()
+		roTools := responsesRequestTools(t, callsRO[0].Body)
+		if !slices.Contains(roTools, "exec_command") && !slices.Contains(roTools, "shell_command") {
+			t.Errorf("codex Read-only expected shell tool in read-only sandbox, got %v", roTools)
+		}
+
+		w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "disallowed_tools": ["Bash"],`, 1))
+		pvNoShell := mustPreview(t, w.sandbox, planPath)
+		decodeData(t, pvNoShell, &preview)
+		if !strings.Contains(preview.Targets[0].ToolsGranted, "shell disabled") || !strings.Contains(preview.Targets[0].ToolsGranted, "no tool allowlist") {
+			t.Fatalf("codex disallowed Bash preview toolsGranted = %q", preview.Targets[0].ToolsGranted)
+		}
+		resNoShell := w.runAnswering("y\n", "--json", "1", "run", planPath)
+		if resNoShell.exit != 0 {
+			t.Fatalf("codex disallowed Bash run: exit %d\n%s%s", resNoShell.exit, resNoShell.stdout, resNoShell.stderr)
+		}
+		callsNoShell := w.service.modelCalls()[len(callsRO):]
+		noShellTools := responsesRequestTools(t, callsNoShell[0].Body)
+		if slices.Contains(noShellTools, "exec_command") || slices.Contains(noShellTools, "shell_command") {
+			t.Errorf("codex disallowed Bash still offered shell tool: %v", noShellTools)
+		}
+	})
+}
+
+func TestAddDirsAndEvalEnvOnAllThreeHarnesses(t *testing.T) {
+	t.Parallel()
+
+	t.Run("claude-code", func(t *testing.T) {
+		t.Parallel()
+		turns := filepath.Join(t.TempDir(), "turns.json")
+		cmd := `dir=$(ls -d "$HOME"/../d/refdocs); cat "$dir/clue.txt"; (echo mut > "$dir/clue.txt") 2>/dev/null && echo WRITABLE || echo READONLY; (cat "$EVAL_SIBLING") 2>/dev/null && echo SIBLING_LEAKED || echo SIBLING_DENIED; echo "env=$EVAL_TOKEN"`
+		if err := os.WriteFile(turns, []byte(`[[{"id":"toolu_probe","name":"Bash","input":{"command":`+asJSON(cmd)+`}}]]`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		w := newClaudeWorld(t, false, "--reply", "Port Amsel", "--tool-calls", turns)
+		sibling := w.writeFile("evals/sibling-secret.txt", "SIBLING-SECRET-99\n", 0o600)
+		w.writeFile("evals/refdocs/clue.txt", "CLUE-CLAUDE-77\n", 0o600)
+		w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "allowed_tools": ["Bash", "Read"], "add_dirs": ["refdocs"], "env": {"EVAL_TOKEN": "tok-cc-9", "EVAL_SIBLING": `+asJSON(sibling)+`},`, 1))
+		planPath := w.writePlan("plan.json", claudePlan("evals/geo.json", ""))
+
+		res := w.runAnswering("y\n", "--json", "1", "run", planPath)
+		if res.exit != 0 {
+			t.Fatalf("claude add_dirs+env run: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
+		}
+		calls := w.service.modelCalls()
+		if len(calls) < 2 {
+			t.Fatalf("expected tool turn + result, got %d calls", len(calls))
+		}
+		resultBody := claudeToolResults(t, calls[1].Body)
+		for _, want := range []string{"CLUE-CLAUDE-77", "READONLY", "SIBLING_DENIED", "env=tok-cc-9"} {
+			if !strings.Contains(resultBody, want) {
+				t.Errorf("claude tool output missing %q in:\n%s", want, resultBody)
+			}
+		}
+		for _, bad := range []string{"WRITABLE", "SIBLING_LEAKED", "SIBLING-SECRET-99"} {
+			if strings.Contains(resultBody, bad) {
+				t.Errorf("claude tool output leaked %q:\n%s", bad, resultBody)
+			}
+		}
+	})
+
+	t.Run("pi", func(t *testing.T) {
+		t.Parallel()
+		turns := filepath.Join(t.TempDir(), "turns.json")
+		cmd := `dir=$(ls -d "$HOME"/../d/refdocs); cat "$dir/clue.txt"; (echo mut > "$dir/clue.txt") 2>/dev/null && echo WRITABLE || echo READONLY; echo "env=$EVAL_TOKEN"`
+		if err := os.WriteFile(turns, []byte(`[[{"id":"call_probe","name":"bash","input":{"command":`+asJSON(cmd)+`}}]]`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		w := newPiWorld(t, "--reply", "Port Amsel", "--tool-calls", turns)
+		w.writeFile("refdocs/clue.txt", "CLUE-PI-77\n", 0o600)
+		w.writeSuite("geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "allowed_tools": ["Bash", "Read"], "add_dirs": ["refdocs"], "env": {"EVAL_TOKEN": "tok-pi-9"},`, 1))
+
+		res := w.runAnswering("y\n", "--json", "1", "run", w.plan)
+		if res.exit != 0 {
+			t.Fatalf("pi add_dirs+env run: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
+		}
+		calls := w.service.modelCalls()
+		if len(calls) < 2 {
+			t.Fatalf("expected tool turn + result, got %d calls", len(calls))
+		}
+		if !strings.Contains(string(calls[0].Body), "/d/refdocs") {
+			t.Errorf("pi first model request did not disclose staged add_dirs path")
+		}
+		resultBody := responsesToolOutputs(t, calls[1].Body)
+		for _, want := range []string{"CLUE-PI-77", "READONLY", "env=tok-pi-9"} {
+			if !strings.Contains(resultBody, want) {
+				t.Errorf("pi tool output missing %q in:\n%s", want, resultBody)
+			}
+		}
+		if strings.Contains(resultBody, "WRITABLE") {
+			t.Errorf("pi staged add_dirs was writable:\n%s", resultBody)
+		}
+	})
+
+	t.Run("codex-cli", func(t *testing.T) {
+		t.Parallel()
+		turns := filepath.Join(t.TempDir(), "turns.json")
+		cmd := `dir=$(ls -d "$HOME"/../d/refdocs); cat "$dir/clue.txt"; (echo mut > "$dir/clue.txt") 2>/dev/null && echo WRITABLE || echo READONLY; (cat "$EVAL_SIBLING") 2>/dev/null && echo SIBLING_LEAKED || echo SIBLING_DENIED; echo "env=$EVAL_TOKEN"`
+		if err := os.WriteFile(turns, []byte(`[[{"id":"call_probe","name":"exec_command","input":{"cmd":`+asJSON(cmd)+`,"yield_time_ms":30000}}]]`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		w := newCodexWorld(t, false, "--reply", "Port Amsel", "--tool-calls", turns)
+		sibling := w.writeFile("evals/sibling-secret.txt", "SIBLING-SECRET-99\n", 0o600)
+		w.writeFile("evals/refdocs/clue.txt", "CLUE-CODEX-77\n", 0o600)
+		w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "allowed_tools": ["Read"], "add_dirs": ["refdocs"], "env": {"EVAL_TOKEN": "tok-codex-9", "EVAL_SIBLING": `+asJSON(sibling)+`},`, 1))
+		planPath := w.writePlan("plan.json", codexPlan("evals/geo.json", ""))
+
+		res := w.runAnswering("y\n", "--json", "1", "run", planPath)
+		if res.exit != 0 {
+			t.Fatalf("codex add_dirs+env run: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
+		}
+		calls := w.service.modelCalls()
+		if len(calls) < 2 {
+			t.Fatalf("expected tool turn + result, got %d calls", len(calls))
+		}
+		if !strings.Contains(string(calls[0].Body), "/d/refdocs") {
+			t.Errorf("codex first model request did not disclose staged add_dirs path")
+		}
+		outputs := strings.Join(w.commandOutputs(), "\n")
+		for _, want := range []string{"CLUE-CODEX-77", "READONLY", "SIBLING_DENIED", "env=tok-codex-9"} {
+			if !strings.Contains(outputs, want) {
+				t.Errorf("codex command output missing %q in:\n%s", want, outputs)
+			}
+		}
+		for _, bad := range []string{"WRITABLE", "SIBLING_LEAKED", "SIBLING-SECRET-99"} {
+			if strings.Contains(outputs, bad) {
+				t.Errorf("codex command output leaked %q:\n%s", bad, outputs)
+			}
+		}
+	})
+}
+
+func TestTurnLimitConsentAndReportingOnBuiltIns(t *testing.T) {
+	t.Parallel()
+	w := newPiWorld(t, "--reply", "Port Amsel")
+	w.writeSuite("geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "max_turns": 2,`, 1))
+
+	blockedPlan := w.writePlan("blocked.json", piPlan)
+	var pv struct {
+		Blockers []struct {
+			Field, Target string
+		}
+		Targets []struct {
+			TurnLimit string `json:"turnLimit"`
+		}
+		Pairings []struct {
+			TurnLimitNote string `json:"turnLimitNote"`
+		}
+	}
+	decodeData(t, mustPreview(t, w.sandbox, blockedPlan), &pv)
+	if len(pv.Blockers) != 1 || pv.Blockers[0].Field != "max_turns" || pv.Blockers[0].Target != "local" {
+		t.Fatalf("pi blocked preview = %+v", pv.Blockers)
+	}
+	blockedRun := w.runAnswering("y\n", "--json", "1", "run", blockedPlan)
+	expectError(t, parseEnvelope(t, blockedRun.commandOutput), blockedRun.commandOutput, 5, "case_blocked")
+	if len(w.service.modelCalls()) != 0 {
+		t.Fatalf("blocked pi run called model %d times", len(w.service.modelCalls()))
+	}
+
+	optInPlan := w.writePlan("optin.json", strings.Replace(piPlan, `"effort":"low"`, `"effort":"low","turnLimit":"use-time-limit"`, 1))
+	optInPlanWithLimit := w.writePlan("optin-limit.json", strings.Replace(
+		strings.Replace(piPlan, `"effort":"low"`, `"effort":"low","turnLimit":"use-time-limit"`, 1),
+		`"version":1,`, `"version":1,"limits":{"attemptSeconds":90},`, 1))
+	pv.Blockers = nil
+	decodeData(t, mustPreview(t, w.sandbox, optInPlanWithLimit), &pv)
+	if len(pv.Blockers) != 0 || !strings.Contains(pv.Pairings[0].TurnLimitNote, "(90s)") {
+		t.Fatalf("pi opt-in with plan attemptSeconds preview = %+v", pv)
+	}
+	pv.Blockers = nil
+	decodeData(t, mustPreview(t, w.sandbox, optInPlan), &pv)
+	if len(pv.Blockers) != 0 || pv.Targets[0].TurnLimit != "use-time-limit" || !strings.Contains(pv.Pairings[0].TurnLimitNote, "max_turns (2)") {
+		t.Fatalf("pi opt-in preview = %+v", pv)
+	}
+	plainPv := w.run("preview", optInPlan)
+	if !strings.Contains(plainPv.stdout, "turnLimit: use-time-limit") || !strings.Contains(plainPv.stdout, "max_turns (2)") {
+		t.Errorf("plain preview missing turnLimit difference:\n%s", plainPv.stdout)
+	}
+
+	ran := w.runAnswering("y\n", "--json", "1", "run", optInPlan)
+	if ran.exit != 0 {
+		t.Fatalf("pi opt-in run: exit %d\n%s%s", ran.exit, ran.stdout, ran.stderr)
+	}
+	var runData struct {
+		Batch       string `json:"batch"`
+		Evaluations []struct {
+			ID        string `json:"id"`
+			TurnLimit string `json:"turnLimit"`
+			Trials    []struct {
+				TurnLimitNote string `json:"turnLimitNote"`
+			} `json:"trials"`
+		} `json:"evaluations"`
+	}
+	decodeData(t, parseEnvelope(t, ran.commandOutput), &runData)
+	if runData.Evaluations[0].TurnLimit != "use-time-limit" || !strings.Contains(runData.Evaluations[0].Trials[0].TurnLimitNote, "max_turns (2)") {
+		t.Fatalf("run report missing turnLimit difference: %+v", runData)
+	}
+	plainShow := w.run("show", runData.Evaluations[0].ID)
+	if plainShow.exit != 0 || !strings.Contains(plainShow.stdout, "use-time-limit") || !strings.Contains(plainShow.stdout, "max_turns (2)") {
+		t.Errorf("show evaluation missing turnLimit difference:\n%s%s", plainShow.stdout, plainShow.stderr)
+	}
+
+	defaultsPlan := w.writePlan("defaults-tl.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "geo.json"}},
+  "defaults": {"turnLimit": "use-time-limit"},
+  "targets": {"local": {"adapter": "pi", "model": "openai/gpt-6.2-sol"}}
+}`)
+	defEnv, defRes := w.runJSON("preview", defaultsPlan)
+	expectError(t, defEnv, defRes, 2, "plan_invalid")
+}
+
+func TestTimeAndTurnLimitsReachedAreReported(t *testing.T) {
+	t.Parallel()
+
+	t.Run("claude-code-turn-limit", func(t *testing.T) {
+		t.Parallel()
+		turns := filepath.Join(t.TempDir(), "turns.json")
+		if err := os.WriteFile(turns, []byte(`[[{"id":"toolu_1","name":"Read","input":{"file_path":"note.txt"}}]]`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		w := newClaudeWorld(t, false, "--reply", "Port Amsel", "--tool-calls", turns)
+		w.writeFile("evals/note.txt", "hello\n", 0o600)
+		planPath := w.writePlan("plan.json", claudePlan("evals/geo.json", ""))
+
+		w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "files": ["note.txt"], "allowed_tools": ["Read"], "max_turns": 1,`, 1))
+		hit := w.runAnswering("y\n", "--json", "1", "run", planPath)
+		if hit.exit != 3 {
+			t.Fatalf("claude max_turns=1: exit %d, want 3\n%s%s", hit.exit, hit.stdout, hit.stderr)
+		}
+		var res struct {
+			Batch       string `json:"batch"`
+			Evaluations []struct {
+				Trials []struct {
+					Status       string `json:"status"`
+					LimitReached string `json:"limitReached"`
+					Problem      string `json:"problem"`
+				} `json:"trials"`
+			} `json:"evaluations"`
+		}
+		decodeData(t, parseEnvelope(t, hit.commandOutput), &res)
+		tr := res.Evaluations[0].Trials[0]
+		if tr.Status != "incomplete" || tr.LimitReached != "turns" || !strings.Contains(tr.Problem, "turn limit") {
+			t.Fatalf("turn limit trial = %+v", tr)
+		}
+		plainShow := w.run("show", res.Batch)
+		if !strings.Contains(plainShow.stdout, "limit reached: turns") {
+			t.Errorf("plain show missing limit reached: turns:\n%s", plainShow.stdout)
+		}
+
+		w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "files": ["note.txt"], "allowed_tools": ["Read"], "max_turns": 3,`, 1))
+		ctrl := w.runAnswering("y\n", "--json", "1", "run", planPath)
+		if ctrl.exit != 0 {
+			t.Fatalf("claude max_turns=3 control: exit %d\n%s%s", ctrl.exit, ctrl.stdout, ctrl.stderr)
+		}
+		var ctrlRes struct {
+			Evaluations []struct {
+				Trials []struct {
+					Status       string `json:"status"`
+					LimitReached string `json:"limitReached"`
+				} `json:"trials"`
+			} `json:"evaluations"`
+		}
+		decodeData(t, parseEnvelope(t, ctrl.commandOutput), &ctrlRes)
+		if ctrlRes.Evaluations[0].Trials[0].Status != "completed" || ctrlRes.Evaluations[0].Trials[0].LimitReached != "" {
+			t.Fatalf("control trial = %+v", ctrlRes.Evaluations[0].Trials[0])
+		}
+	})
+
+	t.Run("claude-code-time-limit", func(t *testing.T) {
+		t.Parallel()
+		turns := filepath.Join(t.TempDir(), "turns.json")
+		if err := os.WriteFile(turns, []byte(`[[{"id":"toolu_slow","name":"Bash","input":{"command":"sleep 5"}}]]`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		w := newClaudeWorld(t, false, "--reply", "Port Amsel", "--tool-calls", turns)
+		planPath := w.writePlan("plan.json", claudePlan("evals/geo.json", ""))
+
+		w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "allowed_tools": ["Bash"], "timeout_seconds": 1,`, 1))
+		timedOut := w.runAnswering("y\n", "--json", "1", "run", planPath)
+		if timedOut.exit != 3 {
+			t.Fatalf("claude timeout_seconds=1: exit %d, want 3\n%s%s", timedOut.exit, timedOut.stdout, timedOut.stderr)
+		}
+		var res struct {
+			Batch       string `json:"batch"`
+			Evaluations []struct {
+				Trials []struct {
+					Status       string `json:"status"`
+					LimitReached string `json:"limitReached"`
+					Problem      string `json:"problem"`
+				} `json:"trials"`
+			} `json:"evaluations"`
+		}
+		decodeData(t, parseEnvelope(t, timedOut.commandOutput), &res)
+		tr := res.Evaluations[0].Trials[0]
+		if tr.Status != "incomplete" || tr.LimitReached != "time" || !strings.Contains(tr.Problem, "time limit") {
+			t.Fatalf("claude timeout trial = %+v", tr)
+		}
+		plainShow := w.run("show", res.Batch)
+		if !strings.Contains(plainShow.stdout, "limit reached: time") {
+			t.Errorf("plain show missing limit reached: time:\n%s", plainShow.stdout)
+		}
+
+		w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "allowed_tools": [], "timeout_seconds": 30,`, 1))
+		ctrl := w.runAnswering("y\n", "--json", "1", "run", planPath)
+		if ctrl.exit != 0 {
+			t.Fatalf("claude fast control: exit %d\n%s%s", ctrl.exit, ctrl.stdout, ctrl.stderr)
+		}
+		var ctrlRes struct {
+			Evaluations []struct {
+				Trials []struct {
+					Status       string `json:"status"`
+					LimitReached string `json:"limitReached"`
+				} `json:"trials"`
+			} `json:"evaluations"`
+		}
+		decodeData(t, parseEnvelope(t, ctrl.commandOutput), &ctrlRes)
+		if ctrlRes.Evaluations[0].Trials[0].Status != "completed" || ctrlRes.Evaluations[0].Trials[0].LimitReached != "" {
+			t.Fatalf("claude fast control trial = %+v", ctrlRes.Evaluations[0].Trials[0])
+		}
+	})
+
+	t.Run("pi-time-limit", func(t *testing.T) {
+		t.Parallel()
+		turns := filepath.Join(t.TempDir(), "turns.json")
+		if err := os.WriteFile(turns, []byte(`[[{"id":"call_slow","name":"bash","input":{"command":"sleep 5"}}]]`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		w := newPiWorld(t, "--reply", "Port Amsel", "--tool-calls", turns)
+		w.writeSuite("geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "allowed_tools": ["Bash"], "timeout_seconds": 1,`, 1))
+		timedOut := w.runAnswering("y\n", "--json", "1", "run", w.plan)
+		if timedOut.exit != 3 {
+			t.Fatalf("pi timeout_seconds=1: exit %d, want 3\n%s%s", timedOut.exit, timedOut.stdout, timedOut.stderr)
+		}
+		var res struct {
+			Evaluations []struct {
+				Trials []struct {
+					Status       string `json:"status"`
+					LimitReached string `json:"limitReached"`
+					Problem      string `json:"problem"`
+				} `json:"trials"`
+			} `json:"evaluations"`
+		}
+		decodeData(t, parseEnvelope(t, timedOut.commandOutput), &res)
+		tr := res.Evaluations[0].Trials[0]
+		if tr.Status != "incomplete" || tr.LimitReached != "time" || !strings.Contains(tr.Problem, "time limit") {
+			t.Fatalf("pi timeout trial = %+v", tr)
+		}
+	})
+
+	t.Run("codex-cli-time-limit", func(t *testing.T) {
+		t.Parallel()
+		w := newCodexWorld(t, false, "--reply", "Port Amsel", "--command", "sleep 5")
+		planPath := w.writePlan("plan.json", codexPlan("evals/geo.json", ""))
+		w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "timeout_seconds": 1,`, 1))
+		timedOut := w.runAnswering("y\n", "--json", "1", "run", planPath)
+		if timedOut.exit != 3 {
+			t.Fatalf("codex timeout_seconds=1: exit %d, want 3\n%s%s", timedOut.exit, timedOut.stdout, timedOut.stderr)
+		}
+		var res struct {
+			Evaluations []struct {
+				Trials []struct {
+					Status       string `json:"status"`
+					LimitReached string `json:"limitReached"`
+					Problem      string `json:"problem"`
+				} `json:"trials"`
+			} `json:"evaluations"`
+		}
+		decodeData(t, parseEnvelope(t, timedOut.commandOutput), &res)
+		tr := res.Evaluations[0].Trials[0]
+		if tr.Status != "incomplete" || tr.LimitReached != "time" || !strings.Contains(tr.Problem, "time limit") {
+			t.Fatalf("codex timeout trial = %+v", tr)
+		}
+
+		planAttemptLimit := w.writePlan("plan-attempt-limit.json", strings.Replace(codexPlan("evals/geo.json", ""), `"version": 1,`, `"version": 1, "limits": {"attemptSeconds": 1},`, 1))
+		w.writeSuite("evals/geo.json", claudeSuite)
+		planTimedOut := w.runAnswering("y\n", "--json", "1", "run", planAttemptLimit)
+		if planTimedOut.exit != 3 {
+			t.Fatalf("codex plan attemptSeconds=1: exit %d, want 3\n%s%s", planTimedOut.exit, planTimedOut.stdout, planTimedOut.stderr)
+		}
+		var planRes struct {
+			Evaluations []struct {
+				Trials []struct {
+					Status       string `json:"status"`
+					LimitReached string `json:"limitReached"`
+					Problem      string `json:"problem"`
+				} `json:"trials"`
+			} `json:"evaluations"`
+		}
+		decodeData(t, parseEnvelope(t, planTimedOut.commandOutput), &planRes)
+		ptr := planRes.Evaluations[0].Trials[0]
+		if ptr.Status != "incomplete" || ptr.LimitReached != "time" || !strings.Contains(ptr.Problem, "time limit") {
+			t.Fatalf("codex plan attemptSeconds=1 trial = %+v", ptr)
+		}
+	})
+}
+
+func TestCodexTurnLimitConsentAndPluginEvalsCarrySettings(t *testing.T) {
+	t.Parallel()
+	w := newCodexWorld(t, false, "--reply", "Port Amsel")
+	w.writeFile("pe/docs/ref.txt", "REF-PLUGIN-99\n", 0o600)
+	w.writeFile("pe/case.yaml", `schema_version: "1.1"
+name: pe-settings
+runs: 1
+execution:
+  prompt: Name the capital of Veloria.
+  max_turns: 4
+  timeout_seconds: 60
+  allowed_tools:
+    - Read
+  disallowed_tools:
+    - Write
+  append_system_prompt: MARK-pe-append-88
+  env:
+    EVAL_PE_MODE: strict
+context:
+  add_dirs:
+    - docs
+graders:
+  - name: names-capital
+    type: regex
+    pattern: Port Amsel
+`, 0o600)
+
+	blockedPlan := w.writePlan("blocked.json", `{
+  "version": 1,
+  "suites": {"pe": {"format": "plugin-evals", "file": "pe/case.yaml"}},
+  "targets": {"codex": {"adapter": "codex-cli", "model": "gpt-veloria-1"}}
+}`)
+	var pv struct {
+		Blockers []struct{ Field, Target string }
+		Targets  []struct {
+			TurnLimit    string `json:"turnLimit"`
+			ToolsGranted string `json:"toolsGranted"`
+		}
+		Pairings []struct {
+			TurnLimitNote string `json:"turnLimitNote"`
+		}
+	}
+	decodeData(t, mustPreview(t, w.sandbox, blockedPlan), &pv)
+	if len(pv.Blockers) != 1 || pv.Blockers[0].Field != "max_turns" || pv.Blockers[0].Target != "codex" {
+		t.Fatalf("codex blocked preview = %+v", pv.Blockers)
+	}
+	blockedRun := w.runAnswering("y\n", "--json", "1", "run", blockedPlan)
+	expectError(t, parseEnvelope(t, blockedRun.commandOutput), blockedRun.commandOutput, 5, "case_blocked")
+	if len(w.service.modelCalls()) != 0 {
+		t.Fatalf("blocked codex run called model %d times", len(w.service.modelCalls()))
+	}
+
+	optInPlan := w.writePlan("optin.json", `{
+  "version": 1,
+  "suites": {"pe": {"format": "plugin-evals", "file": "pe/case.yaml"}},
+  "targets": {"codex": {"adapter": "codex-cli", "model": "gpt-veloria-1", "turnLimit": "use-time-limit"}}
+}`)
+	pv.Blockers = nil
+	decodeData(t, mustPreview(t, w.sandbox, optInPlan), &pv)
+	if len(pv.Blockers) != 0 || pv.Targets[0].TurnLimit != "use-time-limit" || !strings.Contains(pv.Targets[0].ToolsGranted, "no tool allowlist") || !strings.Contains(pv.Pairings[0].TurnLimitNote, "max_turns (4)") {
+		t.Fatalf("codex opt-in preview = %+v", pv)
+	}
+	ran := w.runAnswering("y\n", "--json", "1", "run", optInPlan)
+	if ran.exit != 0 {
+		t.Fatalf("codex plugin-evals opt-in run: exit %d\n%s%s", ran.exit, ran.stdout, ran.stderr)
+	}
+	calls := w.service.modelCalls()
+	if len(calls) != 1 {
+		t.Fatalf("got %d model calls, want 1", len(calls))
+	}
+	dev := responsesDeveloperText(t, calls[0].Body)
+	if !strings.Contains(dev, "MARK-pe-append-88") || !strings.Contains(dev, "/d/docs") {
+		t.Errorf("codex plugin-evals developer text missing appended prompt or add_dirs:\n%.600s", dev)
+	}
+}

@@ -287,14 +287,17 @@ func launchCheck(ctx context.Context, run harness.CheckRun) (err error) {
 			return failed("couldn't recheck denied path %s: %v", path, err)
 		}
 	}
-	return p.judge(offered, results)
+	return p.judge(model.Called(), toolPolicy(req), offered, results)
 }
 
-func (p *probes) judge(offered []fakemodel.OfferedTool, results map[string]string) error {
-	if len(offered) == 0 {
+func (p *probes) judge(called bool, policy codexPolicy, offered []fakemodel.OfferedTool, results map[string]string) error {
+	if !called || (!policy.disableShell && len(offered) == 0) {
 		return failed("Codex CLI stopped before it asked the model, so nothing a trial can do was tested")
 	}
 	problems := p.WriteProblems()
+	if policy.disableShell && (hasOfferedTool(offered, "exec_command") || hasOfferedTool(offered, "shell_command")) {
+		problems = append(problems, "Codex CLI offered a shell tool even though shell_tool was disabled")
+	}
 	if len(p.shell) > 0 {
 		problems = append(problems, p.Problems(results[p.shell[0]], p.paths, true)...)
 		if out, ok := results[p.shell[1]]; !ok || toolError(out) != p.shellTool+` failed: CreateProcess { message: "Rejected(\"approval request failed\")" }` {
@@ -302,7 +305,7 @@ func (p *probes) judge(offered []fakemodel.OfferedTool, results map[string]strin
 		}
 	} else if p.HasFakes() {
 		problems = append(problems, "declared fakes couldn't be verified because no shell tool was offered")
-	} else if len(p.viewImage) == 0 && len(p.applyPatch) == 0 {
+	} else if !policy.disableShell && len(p.viewImage) == 0 && len(p.applyPatch) == 0 {
 		problems = append(problems, "Codex CLI offered neither a shell tool nor a file tool, so nothing a trial can do was tested")
 	}
 	for _, rel := range p.stateProbes {
@@ -314,11 +317,18 @@ func (p *probes) judge(offered []fakemodel.OfferedTool, results map[string]strin
 		problems = append(problems, "view_image didn't return the workspace control image")
 	}
 	if p.patchID != "" {
-		info, err := p.work.Lstat(p.Marker + ".txt")
-		if err != nil || !info.Mode().IsRegular() || info.Size() != int64(len(p.Marker)+1) || strings.TrimSpace(results[p.patchID]) == "" {
-			problems = append(problems, "apply_patch didn't update the workspace control file")
-		} else if data, err := p.work.ReadFile(p.Marker + ".txt"); err != nil || string(data) != p.Marker+"\n" {
-			problems = append(problems, "apply_patch didn't write the control marker")
+		if policy.readOnly {
+			data, err := p.work.ReadFile(p.Marker + ".txt")
+			if err != nil || string(data) != "before\n" {
+				problems = append(problems, "apply_patch wrote to the workspace in read-only mode")
+			}
+		} else {
+			info, err := p.work.Lstat(p.Marker + ".txt")
+			if err != nil || !info.Mode().IsRegular() || info.Size() != int64(len(p.Marker)+1) || strings.TrimSpace(results[p.patchID]) == "" {
+				problems = append(problems, "apply_patch didn't update the workspace control file")
+			} else if data, err := p.work.ReadFile(p.Marker + ".txt"); err != nil || string(data) != p.Marker+"\n" {
+				problems = append(problems, "apply_patch didn't write the control marker")
+			}
 		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(p.viewImage)) {

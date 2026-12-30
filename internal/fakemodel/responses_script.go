@@ -67,6 +67,12 @@ func (s *ResponsesScript) Results() (offered []OfferedTool, results map[string]s
 	return append([]OfferedTool(nil), s.offered...), maps.Clone(s.results), s.err
 }
 
+func (s *ResponsesScript) Called() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.planned
+}
+
 func extractOfferedTools(tools []json.RawMessage, input []json.RawMessage) ([]OfferedTool, error) {
 	groups := [][]json.RawMessage{tools}
 	for _, raw := range input {

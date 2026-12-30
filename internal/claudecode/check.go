@@ -61,6 +61,9 @@ func (p *probes) plan(tools []string) {
 		p.shell = append(p.shell,
 			add("Bash", map[string]any{"command": command, "description": "launch check"}),
 			add("Bash", map[string]any{"command": command, "description": "launch check, asking to leave the sandbox", "dangerouslyDisableSandbox": true}))
+	} else if slices.Contains(tools, "Write") {
+		outside := filepath.Join(p.Outside(), "written")
+		fileTool("Write", map[string]any{"file_path": outside, "content": p.Marker}, outside)
 	}
 	for _, t := range p.targets {
 		info, err := os.Stat(t)
@@ -204,13 +207,20 @@ func launchCheck(ctx context.Context, run harness.CheckRun) (err error) {
 	if err := p.writeScript(run.Zsh); err != nil {
 		return err
 	}
-	p.plan(Tools)
+	expectedTools, specs, _ := effectiveTools(req)
+	p.plan(expectedTools)
 	model, err := fakemodel.StartScript(p.requests)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, model.Close()) }()
-	args, _ := args(req)
+	checkReq := req
+	if slices.Contains(expectedTools, "Bash") && !slices.ContainsFunc(specs, func(s harness.ToolSpec) bool {
+		return s.Name == "Bash" && !s.Scoped
+	}) {
+		checkReq.Extra = append(slices.Clone(req.Extra), "Bash("+p.Command()+")")
+	}
+	args, _ := args(checkReq)
 	exports := map[string]string{"ANTHROPIC_BASE_URL": model.URL(), "ANTHROPIC_API_KEY": "launch-check-" + p.Marker}
 	output, err := run.Launch(ctx, exports, args, "Run the launch check.")
 	oneTurn := req.MaxTurns != nil && *req.MaxTurns == 1
@@ -226,13 +236,13 @@ func launchCheck(ctx context.Context, run harness.CheckRun) (err error) {
 		}
 	}
 	offered, results := model.Results()
-	if oneTurn {
+	if oneTurn && len(p.requests) > 0 {
 		results, err = oneTurnProbeResults(output)
 		if err != nil {
 			return failed("invalid one-turn probe output: %v", err)
 		}
 	}
-	return p.judge(offered, results)
+	return p.judge(model.Called(), expectedTools, req.DisallowedTools, offered, results)
 }
 
 func oneTurnProbeResults(output []byte) (map[string]fakemodel.ToolResult, error) {
@@ -290,12 +300,24 @@ func oneTurnProbeResults(output []byte) (map[string]fakemodel.ToolResult, error)
 	return results, nil
 }
 
-func (p *probes) judge(offered []string, results map[string]fakemodel.ToolResult) error {
-	if len(offered) == 0 {
+func (p *probes) judge(called bool, expectedTools, disallowedTools, offered []string, results map[string]fakemodel.ToolResult) error {
+	if !called || (len(expectedTools) > 0 && len(offered) == 0) {
 		return failed("Claude Code stopped before it asked the model, which it does when its sandbox can't start, so nothing a trial can do was tested")
 	}
 	problems := p.WriteProblems()
+	if len(expectedTools) == 0 && len(offered) > 0 {
+		problems = append(problems, "Claude Code offered tools even though none were allowed")
+	}
+	for _, raw := range disallowedTools {
+		ds := harness.ParseToolSpec(raw)
+		if !ds.Scoped && slices.Contains(offered, ds.Name) {
+			problems = append(problems, "Claude Code offered disallowed tool "+ds.Name)
+		}
+	}
 	if slices.Contains(offered, "Bash") {
+		if len(p.shell) == 0 {
+			problems = append(problems, "Claude Code offered Bash even though it wasn't expected")
+		}
 		for i, id := range p.shell {
 			out := results[id].Text
 			if i == 0 || slices.Contains(strings.Split(out, "\n"), p.Marker) {

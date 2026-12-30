@@ -42,13 +42,13 @@ type nativeCase struct {
 	Files           *[]string          `json:"files"`
 	Setup           *string            `json:"setup"`
 	SkillName       *string            `json:"skill_name"`
-	AppendSystem    json.RawMessage    `json:"append_system_prompt" built:"no"`
+	AppendSystem    *string            `json:"append_system_prompt"`
 	AllowedTools    *[]string          `json:"allowed_tools"`
-	DisallowedTools json.RawMessage    `json:"disallowed_tools" built:"no"`
+	DisallowedTools *[]string          `json:"disallowed_tools"`
 	Env             *map[string]string `json:"env"`
-	AddDirs         json.RawMessage    `json:"add_dirs" built:"no"`
-	MaxTurns        json.RawMessage    `json:"max_turns" built:"no"`
-	TimeoutSeconds  json.RawMessage    `json:"timeout_seconds" built:"no"`
+	AddDirs         *[]string          `json:"add_dirs"`
+	MaxTurns        *int               `json:"max_turns"`
+	TimeoutSeconds  *int               `json:"timeout_seconds"`
 	History         json.RawMessage    `json:"history" built:"no"`
 }
 
@@ -106,6 +106,7 @@ type Case struct {
 	DisallowedTools    []string          `json:"disallowedTools,omitempty"`
 	AppendSystemPrompt string            `json:"appendSystemPrompt,omitempty"`
 	AddDirs            []string          `json:"addDirs,omitempty"`
+	AddDirInputs       []Input           `json:"-"`
 	HistoryFile        string            `json:"historyFile,omitempty"`
 	Blockers           []CaseBlocker     `json:"-"`
 	Inputs             []Input           `json:"inputs"`
@@ -270,12 +271,53 @@ func readSuite(alias, where, dir string, data []byte) ([]Case, error) {
 			return fail(`%s needs at least one entry in "checks"`, at)
 		}
 		c := Case{Suite: alias, ID: *nc.ID, Prompt: *nc.Prompt, Runs: runs, RunsSet: runsSet, Inputs: []Input{}}
+		if nc.MaxTurns != nil {
+			if *nc.MaxTurns < 1 || *nc.MaxTurns > 200 {
+				return fail(`%s: "max_turns" must be between 1 and 200`, at)
+			}
+			mt := *nc.MaxTurns
+			c.MaxTurns = &mt
+			c.MaxTurnsSet = true
+		}
+		if nc.TimeoutSeconds != nil {
+			if *nc.TimeoutSeconds < 1 || *nc.TimeoutSeconds > 3600 {
+				return fail(`%s: "timeout_seconds" must be between 1 and 3600`, at)
+			}
+			ts := *nc.TimeoutSeconds
+			c.TimeoutSeconds = &ts
+			c.TimeoutSet = true
+		}
+		if nc.AppendSystem != nil {
+			if strings.ContainsRune(*nc.AppendSystem, 0) {
+				return fail(`%s: "append_system_prompt" contains a NUL character`, at)
+			}
+			c.AppendSystemPrompt = *nc.AppendSystem
+		}
 		if nc.AllowedTools != nil {
 			if err := checkNonBlankList(nc.AllowedTools, "allowed_tools"); err != nil {
 				return fail("%s: %v", at, err)
 			}
-			c.AllowedTools = nc.AllowedTools
-			c.Blockers = collectCaseBlockers(c)
+			cloned := appendUnique([]string{}, *nc.AllowedTools)
+			c.AllowedTools = &cloned
+		}
+		if nc.DisallowedTools != nil {
+			if err := checkNonBlankList(nc.DisallowedTools, "disallowed_tools"); err != nil {
+				return fail("%s: %v", at, err)
+			}
+			c.DisallowedTools = appendUnique(nil, *nc.DisallowedTools)
+		}
+		if nc.AddDirs != nil {
+			for _, entry := range *nc.AddDirs {
+				in, err := readAddDir(dir, entry)
+				if err != nil {
+					return fail("%s: add_dirs %v", at, err)
+				}
+				c.AddDirs = append(c.AddDirs, in.Entry)
+				c.AddDirInputs = append(c.AddDirInputs, in)
+			}
+			if err := checkAddDirs(c); err != nil {
+				return fail("%v", err)
+			}
 		}
 		if nc.Name != nil {
 			c.Name = *nc.Name
@@ -613,6 +655,17 @@ func checkInputs(c Case) error {
 		for _, b := range c.Inputs[i+1:] {
 			if overlaps(a.To, b.To) {
 				return fmt.Errorf("case %s: inputs %q and %q collide at %q in the workspace", c.Ref(), a.Entry, b.Entry, shorter(a.To, b.To))
+			}
+		}
+	}
+	return nil
+}
+
+func checkAddDirs(c Case) error {
+	for i, a := range c.AddDirInputs {
+		for _, b := range c.AddDirInputs[i+1:] {
+			if overlaps(a.To, b.To) {
+				return fmt.Errorf("case %s: add_dirs %q and %q overlap at %q", c.Ref(), a.Entry, b.Entry, shorter(a.To, b.To))
 			}
 		}
 	}

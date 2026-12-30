@@ -87,6 +87,7 @@ func launchCheck(ctx context.Context, run harness.CheckRun) (err error) {
 	}
 	defer func() { err = errors.Join(err, home.Remove(catalog)) }()
 	req.Model, req.Prompt = "launch-check/shell", "Run the launch check."
+	req.DisallowedTools = nil
 	args, stdin := toolArgs(req, true)
 	_, launchErr := run.Launch(ctx, nil, args, stdin)
 	if _, ok := errors.AsType[*harness.Problem](launchErr); ok {

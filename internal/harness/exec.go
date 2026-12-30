@@ -41,36 +41,41 @@ var knownDescribeProblemCodes = []string{
 }
 
 type RunWireRequest struct {
-	Contract      *int                 `json:"contract"`
-	Batch         *string              `json:"batch"`
-	Case          *string              `json:"case"`
-	Trial         *int                 `json:"trial"`
-	Attempt       *int                 `json:"attempt"`
-	Prompt        *string              `json:"prompt"`
-	Model         *string              `json:"model"`
-	Effort        *string              `json:"effort,omitempty"`
-	Tools         *[]string            `json:"tools"`
-	Workspace     *string              `json:"workspace"`
-	Home          *string              `json:"home"`
-	HarnessOutput *string              `json:"harnessOutput"`
-	Env           map[string]string    `json:"env,omitempty"`
-	Denied        *[]string            `json:"denied,omitempty"`
-	Skills        *[]trial.StagedSkill `json:"skills,omitempty"`
-	BuiltIn       *BuiltInPlumbing     `json:"builtIn,omitempty"`
+	Contract           *int                 `json:"contract"`
+	Batch              *string              `json:"batch"`
+	Case               *string              `json:"case"`
+	Trial              *int                 `json:"trial"`
+	Attempt            *int                 `json:"attempt"`
+	Prompt             *string              `json:"prompt"`
+	AppendSystemPrompt *string              `json:"appendSystemPrompt,omitempty"`
+	Model              *string              `json:"model"`
+	Effort             *string              `json:"effort,omitempty"`
+	Tools              *[]string            `json:"tools"`
+	DisallowedTools    *[]string            `json:"disallowedTools,omitempty"`
+	Workspace          *string              `json:"workspace"`
+	Home               *string              `json:"home"`
+	HarnessOutput      *string              `json:"harnessOutput"`
+	Env                map[string]string    `json:"env,omitempty"`
+	Denied             *[]string            `json:"denied,omitempty"`
+	Skills             *[]trial.StagedSkill `json:"skills,omitempty"`
+	AddDirs            *[]trial.StagedDir   `json:"addDirs,omitempty"`
+	BuiltIn            *BuiltInPlumbing     `json:"builtIn,omitempty"`
 }
 
 type BuiltInPlumbing struct {
-	RealHome      string             `json:"realHome,omitempty"`
-	PrivateTemp   string             `json:"privateTemp,omitempty"`
-	TrialRoot     string             `json:"trialRoot,omitempty"`
-	ExtrasDir     string             `json:"extrasDir,omitempty"`
-	ExtraTools    []string           `json:"extraTools,omitempty"`
-	RefuseTools   []string           `json:"refuseTools,omitempty"`
-	AgentsFile    string             `json:"agentsFile,omitempty"`
-	MaxTurns      *int               `json:"maxTurns,omitempty"`
-	Fakes         []trial.StagedFake `json:"fakes,omitempty"`
-	InheritOutput bool               `json:"inheritOutput,omitempty"`
-	ObserveLaunch bool               `json:"observeLaunch,omitempty"`
+	RealHome        string             `json:"realHome,omitempty"`
+	PrivateTemp     string             `json:"privateTemp,omitempty"`
+	TrialRoot       string             `json:"trialRoot,omitempty"`
+	ExtrasDir       string             `json:"extrasDir,omitempty"`
+	ExtraTools      []string           `json:"extraTools,omitempty"`
+	RefuseTools     []string           `json:"refuseTools,omitempty"`
+	AgentsFile      string             `json:"agentsFile,omitempty"`
+	ToolsRestricted bool               `json:"toolsRestricted,omitempty"`
+	MaxTurns        *int               `json:"maxTurns,omitempty"`
+	TimeoutSeconds  *int               `json:"timeoutSeconds,omitempty"`
+	Fakes           []trial.StagedFake `json:"fakes,omitempty"`
+	InheritOutput   bool               `json:"inheritOutput,omitempty"`
+	ObserveLaunch   bool               `json:"observeLaunch,omitempty"`
 }
 
 type TranslateWireRequest struct {
@@ -290,12 +295,22 @@ func DecodeRunRequest(spec Spec, data []byte) (RunWireRequest, error) {
 		return RunWireRequest{}, errors.New("run request is missing tools")
 	}
 	for _, tool := range *req.Tools {
-		if strings.TrimSpace(tool) == "" {
-			return RunWireRequest{}, errors.New("run request contains a blank tool name")
+		if strings.TrimSpace(tool) == "" || strings.ContainsRune(tool, 0) {
+			return RunWireRequest{}, errors.New("run request contains a blank or invalid tool name")
 		}
 	}
-	if !spec.SupportsTools(*req.Tools) {
-		return RunWireRequest{}, fmt.Errorf("tool selection isn't supported by %s", spec.Label)
+	if req.DisallowedTools != nil {
+		for _, tool := range *req.DisallowedTools {
+			if strings.TrimSpace(tool) == "" || strings.ContainsRune(tool, 0) {
+				return RunWireRequest{}, errors.New("run request contains a blank or invalid disallowed tool name")
+			}
+		}
+	}
+	if req.AppendSystemPrompt != nil && strings.ContainsRune(*req.AppendSystemPrompt, 0) {
+		return RunWireRequest{}, errors.New("run request appendSystemPrompt contains a NUL byte")
+	}
+	if err := validateWireAddDirs(req.AddDirs); err != nil {
+		return RunWireRequest{}, err
 	}
 	for _, p := range []struct {
 		name, val string
@@ -367,6 +382,11 @@ func DecodeRunRequest(spec Spec, data []byte) (RunWireRequest, error) {
 			}
 			if *req.BuiltIn.MaxTurns < 1 || *req.BuiltIn.MaxTurns > 200 {
 				return RunWireRequest{}, errors.New("builtIn.maxTurns must be between 1 and 200")
+			}
+		}
+		if req.BuiltIn.TimeoutSeconds != nil {
+			if *req.BuiltIn.TimeoutSeconds < 1 || *req.BuiltIn.TimeoutSeconds > plan.MaxTimeoutSeconds {
+				return RunWireRequest{}, fmt.Errorf("builtIn.timeoutSeconds must be between 1 and %d", plan.MaxTimeoutSeconds)
 			}
 		}
 		if len(req.BuiltIn.Fakes) > 0 && spec.LaunchCheck == nil {
@@ -448,6 +468,26 @@ func validateWireSkills(skills *[]trial.StagedSkill, kind string) error {
 		if !plan.IsValidSHA256(s.SHA256) {
 			return fmt.Errorf("%s request skill %q has invalid sha256", kind, s.Name)
 		}
+	}
+	return nil
+}
+
+func validateWireAddDirs(dirs *[]trial.StagedDir) error {
+	if dirs == nil {
+		return nil
+	}
+	seenPaths := map[string]bool{}
+	for _, d := range *dirs {
+		if strings.TrimSpace(d.Entry) == "" || strings.ContainsRune(d.Entry, 0) {
+			return errors.New("run request addDirs contains a blank or invalid entry")
+		}
+		if strings.ContainsRune(d.Path, 0) || !filepath.IsAbs(d.Path) || filepath.Clean(d.Path) != d.Path {
+			return fmt.Errorf("run request addDirs %q path must be a clean absolute path", d.Entry)
+		}
+		if seenPaths[d.Path] {
+			return fmt.Errorf("run request addDirs repeats path %q", d.Path)
+		}
+		seenPaths[d.Path] = true
 	}
 	return nil
 }

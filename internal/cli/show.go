@@ -242,6 +242,7 @@ type evaluationView struct {
 	Target              string                      `json:"target"`
 	Adapter             string                      `json:"adapter"`
 	Model               string                      `json:"model"`
+	TurnLimit           string                      `json:"turnLimit,omitempty"`
 	Counts              *batch.Counts               `json:"counts"`
 	Categories          *batch.CategorySummaries    `json:"categories"`
 	AuthorizationFailed *bool                       `json:"authorizationFailed"`
@@ -535,6 +536,7 @@ func showEvaluation(c commandContext, saved *batch.SavedBatch, id string) int {
 		Target:              e.Target,
 		Adapter:             e.Adapter,
 		Model:               e.Model,
+		TurnLimit:           e.TurnLimit,
 		Counts:              e.Counts,
 		Categories:          e.Categories,
 		AuthorizationFailed: e.AuthorizationFailed,
@@ -764,6 +766,9 @@ func formatFindingsView(fv findingsView, page *PageInfo, warnings []string) stri
 func formatEvaluationView(ev evaluationView, page *PageInfo, warnings []string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Evaluation %s (%s, %s, %s)\n", ev.ID, terminalText(ev.Target), terminalText(ev.Adapter), terminalText(ev.Model))
+	if ev.TurnLimit != "" {
+		b.WriteString("Turn limit: use-time-limit (wall time only; turn limits are not enforced)\n")
+	}
 	fmt.Fprintf(&b, "Batch: %s\n\n", ev.Batch)
 	for _, t := range ev.Trials {
 		formatTrialDetails(&b, ev.Target, ev.Model, t, true)

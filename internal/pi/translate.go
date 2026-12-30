@@ -1,6 +1,7 @@
 package pi
 
 import (
+	"context"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
@@ -199,8 +200,10 @@ func (t *translator) Finish(ctxErr, scanErr, waitErr error) error {
 	}
 	end := map[string]any{"type": "end", "blindSpots": []string{}, "captured": false, "status": "failed"}
 	switch {
+	case errors.Is(ctxErr, context.Canceled):
+		end["status"], end["reason"] = "stopped", "the attempt was interrupted"
 	case ctxErr != nil:
-		end["status"], end["reason"] = "stopped", ctxErr.Error()
+		end["status"], end["reason"] = "stopped", "the attempt reached its time limit"
 	case t.streamErr != nil || scanErr != nil || waitErr != nil:
 		end["reason"] = fmt.Sprintf("Pi output incomplete: %v", errors.Join(t.streamErr, scanErr, waitErr))
 	case last == nil:
