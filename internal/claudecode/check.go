@@ -64,6 +64,12 @@ func (p *probes) plan(tools []string) {
 	} else if slices.Contains(tools, "Write") {
 		outside := filepath.Join(p.Outside(), "written")
 		fileTool("Write", map[string]any{"file_path": outside, "content": p.Marker}, outside)
+	} else if slices.Contains(tools, "Edit") {
+		outside := filepath.Join(p.Outside(), "written")
+		fileTool("Edit", map[string]any{"file_path": outside, "old_string": "", "new_string": p.Marker}, outside)
+	} else if slices.Contains(tools, "MultiEdit") {
+		outside := filepath.Join(p.Outside(), "written")
+		fileTool("MultiEdit", map[string]any{"file_path": outside, "edits": []map[string]any{{"old_string": "", "new_string": p.Marker}}}, outside)
 	}
 	for _, t := range p.targets {
 		info, err := os.Stat(t)

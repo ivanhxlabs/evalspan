@@ -106,7 +106,7 @@ type Case struct {
 	DisallowedTools    []string          `json:"disallowedTools,omitempty"`
 	AppendSystemPrompt string            `json:"appendSystemPrompt,omitempty"`
 	AddDirs            []string          `json:"addDirs,omitempty"`
-	AddDirInputs       []Input           `json:"-"`
+	AddDirInputs       []Input           `json:"addDirInputs,omitempty"`
 	HistoryFile        string            `json:"historyFile,omitempty"`
 	Blockers           []CaseBlocker     `json:"-"`
 	Inputs             []Input           `json:"inputs"`

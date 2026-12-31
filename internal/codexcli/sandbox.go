@@ -58,7 +58,7 @@ func toolPolicy(req harness.Request) codexPolicy {
 		disallowed[ds.Name] = true
 	}
 	bashDenied := disallowed["Bash"]
-	writesDenied := disallowed["Write"] || disallowed["Edit"]
+	writesDenied := disallowed["Write"] || disallowed["Edit"] || disallowed["MultiEdit"] || disallowed["NotebookEdit"]
 	if !req.ToolsRestricted {
 		return codexPolicy{
 			disableShell:  bashDenied,

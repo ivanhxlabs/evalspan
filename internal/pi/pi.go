@@ -115,14 +115,18 @@ func effectiveTools(req harness.Request, forceShell bool) (tools, excluded []str
 		tools = append(tools, "bash")
 	}
 	if req.ToolsRestricted {
+		addedFromAllowed := false
 		for _, raw := range req.Tools {
 			ts := harness.ParseToolSpec(raw)
 			if disallowedNames[ts.Name] {
 				continue
 			}
-			add(mapToolToPi(ts.Name))
+			if piName := mapToolToPi(ts.Name); piName != "" && !deniedPi[piName] {
+				add(piName)
+				addedFromAllowed = true
+			}
 		}
-		if len(req.Tools) > 0 && len(req.Skills) > 0 && !disallowedNames["Skill"] {
+		if addedFromAllowed && len(req.Skills) > 0 && !disallowedNames["Skill"] {
 			add("read")
 		}
 	} else if len(req.Skills) > 0 && !disallowedNames["Skill"] {
@@ -191,7 +195,7 @@ func describeTools(req harness.Request) string {
 	}
 	for _, raw := range req.DisallowedTools {
 		ds := harness.ParseToolSpec(raw)
-		if ds.Scoped && mapToolToPi(ds.Name) != "" && ds.Name != "Skill" {
+		if ds.Scoped && ((mapToolToPi(ds.Name) != "" && ds.Name != "Skill") || (ds.Name == "Skill" && len(req.Skills) > 0)) {
 			hasScopedDeny = true
 		}
 	}

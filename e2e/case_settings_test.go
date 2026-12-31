@@ -539,12 +539,22 @@ func TestToolAllowlistAndDisallowedToolsOnAllThreeHarnesses(t *testing.T) {
 			t.Errorf("claude Write-only offered %v, want [Write]", got)
 		}
 
+		w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "allowed_tools": ["Edit"],`, 1))
+		resEdit := w.runAnswering("y\n", "--json", "1", "run", planPath)
+		if resEdit.exit != 0 {
+			t.Fatalf("claude Edit-only run: exit %d\n%s%s", resEdit.exit, resEdit.stdout, resEdit.stderr)
+		}
+		editCalls := w.service.modelCalls()[len(calls)+len(emptyCalls)+len(writeCalls):]
+		if got := claudeRequestTools(t, editCalls[0].Body); !slices.Equal(got, []string{"Edit"}) {
+			t.Errorf("claude Edit-only offered %v, want [Edit]", got)
+		}
+
 		w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "disallowed_tools": ["Bash", "Edit"],`, 1))
 		resDeny := w.runAnswering("y\n", "--json", "1", "run", planPath)
 		if resDeny.exit != 0 {
 			t.Fatalf("claude disallowed_tools run: exit %d\n%s%s", resDeny.exit, resDeny.stdout, resDeny.stderr)
 		}
-		denyCalls := w.service.modelCalls()[len(calls)+len(emptyCalls)+len(writeCalls):]
+		denyCalls := w.service.modelCalls()[len(calls)+len(emptyCalls)+len(writeCalls)+len(editCalls):]
 		denyTools := claudeRequestTools(t, denyCalls[0].Body)
 		if slices.Contains(denyTools, "Bash") || slices.Contains(denyTools, "Edit") || !slices.Contains(denyTools, "Read") {
 			t.Errorf("claude disallowed_tools offered %v, want Read without Bash/Edit", denyTools)
@@ -1303,13 +1313,27 @@ func TestCodexSingleWriteDisallowReadOnlyAndPreviewDisclosures(t *testing.T) {
 			t.Fatalf("codex disallowed_tools=[Write] allowed workspace write:\n%s", outs)
 		}
 
+		w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "disallowed_tools": ["MultiEdit"],`, 1))
+		decodeData(t, mustPreview(t, w.sandbox, planPath), &pv)
+		if !strings.Contains(pv.Pairings[0].ToolsGranted, "read-only") {
+			t.Fatalf("codex disallowed_tools=[MultiEdit] preview = %q, want read-only", pv.Pairings[0].ToolsGranted)
+		}
+		resMulti := w.runAnswering("y\n", "--json", "1", "run", planPath)
+		if resMulti.exit != 0 {
+			t.Fatalf("codex disallowed_tools=[MultiEdit] run: exit %d\n%s%s", resMulti.exit, resMulti.stdout, resMulti.stderr)
+		}
+		multiOuts := w.commandOutputs()
+		if len(multiOuts) < 2 || !strings.Contains(multiOuts[len(multiOuts)-1], "WRITE_BLOCKED") || strings.Contains(multiOuts[len(multiOuts)-1], "WRITE_OK") {
+			t.Fatalf("codex disallowed_tools=[MultiEdit] allowed workspace write:\n%v", multiOuts)
+		}
+
 		w.writeSuite("evals/geo.json", claudeSuite)
 		ctrl := w.runAnswering("y\n", "--json", "1", "run", planPath)
 		if ctrl.exit != 0 {
 			t.Fatalf("codex writable control run: exit %d\n%s%s", ctrl.exit, ctrl.stdout, ctrl.stderr)
 		}
 		allOuts := w.commandOutputs()
-		if len(allOuts) < 2 || !strings.Contains(allOuts[len(allOuts)-1], "WRITE_OK") {
+		if len(allOuts) < 3 || !strings.Contains(allOuts[len(allOuts)-1], "WRITE_OK") {
 			t.Fatalf("codex writable control did not write:\n%v", allOuts)
 		}
 
@@ -1390,5 +1414,330 @@ graders:
 	}
 	if slices.Contains(pv.Denied, homeReal) {
 		t.Fatalf("denied unexpectedly contains whole HOME %q: %v", homeReal, pv.Denied)
+	}
+}
+
+func TestSymlinkedNativeSuiteWithAddDirsKeepsRealSuiteDenied(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	binDir := s.dir + "/fakebin"
+	s.writeFile("fakebin/claude", `#!/bin/sh
+case "$1" in
+--version) echo "2.1.352 (Claude Code)"; exit 0 ;;
+auth) echo '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"pro","apiProvider":"firstParty"}'; exit 0 ;;
+*) exit 2 ;;
+esac
+`, 0o700)
+	s.env["PATH"] = binDir + ":/usr/bin:/bin"
+	s.writeHome(".claude/.credentials.json", `{}`)
+
+	realDir := filepath.Join(s.dir, "real-suites")
+	if err := os.MkdirAll(realDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	realSuite := filepath.Join(realDir, "geo.json")
+	writeReal := func(withAddDirs bool) {
+		body := oneCaseSuite
+		if withAddDirs {
+			body = strings.Replace(oneCaseSuite, `"id": 7,`, `"id": 7, "add_dirs": ["refdocs"],`, 1)
+		}
+		if err := os.WriteFile(realSuite, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.writeFile("proj/refdocs/note.txt", "proj-ref\n", 0o600)
+	if err := os.Symlink(realSuite, filepath.Join(s.dir, "proj", "geo.json")); err != nil {
+		t.Fatal(err)
+	}
+	projPlan := s.writePlan("proj/plan.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "geo.json"}},
+  "targets": {"claude": {"adapter": "claude-code", "model": "claude-veloria-1"}}
+}`)
+
+	s.writeHome("refdocs/note.txt", "home-ref\n")
+	if err := os.Symlink(realSuite, filepath.Join(s.home(), "geo.json")); err != nil {
+		t.Fatal(err)
+	}
+	homePlan := s.writeHome("home-plan.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "geo.json"}},
+  "targets": {"claude": {"adapter": "claude-code", "model": "claude-veloria-1"}}
+}`)
+
+	realDirResolved, err := filepath.EvalSymlinks(realDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projDirResolved, err := filepath.EvalSymlinks(filepath.Join(s.dir, "proj"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	homeResolved, err := filepath.EvalSymlinks(s.home())
+	if err != nil {
+		t.Fatal(err)
+	}
+	homeRefsResolved := filepath.Join(homeResolved, "refdocs")
+
+	var pv struct {
+		Denied []string `json:"denied"`
+	}
+	writeReal(false)
+	decodeData(t, mustPreview(t, s, projPlan), &pv)
+	if !slices.Contains(pv.Denied, realDirResolved) {
+		t.Fatalf("control without add_dirs missing real suite dir %q: %v", realDirResolved, pv.Denied)
+	}
+
+	writeReal(true)
+	decodeData(t, mustPreview(t, s, projPlan), &pv)
+	if !slices.Contains(pv.Denied, realDirResolved) || !slices.Contains(pv.Denied, projDirResolved) {
+		t.Fatalf("symlinked suite outside HOME with add_dirs denied = %v, want both %q and %q", pv.Denied, realDirResolved, projDirResolved)
+	}
+
+	decodeData(t, mustPreview(t, s, homePlan), &pv)
+	if !slices.Contains(pv.Denied, realDirResolved) || !slices.Contains(pv.Denied, homeRefsResolved) {
+		t.Fatalf("symlinked suite in HOME with add_dirs denied = %v, want both %q and %q", pv.Denied, realDirResolved, homeRefsResolved)
+	}
+	if slices.Contains(pv.Denied, homeResolved) {
+		t.Fatalf("symlinked suite in HOME denied whole HOME %q: %v", homeResolved, pv.Denied)
+	}
+}
+
+func TestCancelledToolsAndPreviewDisclosures(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	binDir := s.dir + "/fakebin"
+	s.writeFile("fakebin/claude", `#!/bin/sh
+case "$1" in
+--version) echo "2.1.352 (Claude Code)"; exit 0 ;;
+auth) echo '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"pro","apiProvider":"firstParty"}'; exit 0 ;;
+*) exit 2 ;;
+esac
+`, 0o700)
+	s.writeFile("fakebin/pi", `#!/bin/sh
+case "$1" in
+--version) echo "1.10.0"; exit 0 ;;
+auth) echo '{"status":"ready","provider":"openai","authType":"oauth"}'; exit 0 ;;
+--list-models)
+  echo "provider model context max-out thinking images"
+  echo "openai gpt-6.2-sol 128000 16384 yes yes"
+  exit 0
+  ;;
+*) exit 2 ;;
+esac
+`, 0o700)
+	s.env["PATH"] = binDir + ":/usr/bin:/bin"
+	s.writeHome(".claude/.credentials.json", `{}`)
+	s.writeHome(".pi/agent/auth.json", `{}`)
+	s.writeFile("skills/alpha/SKILL.md", "---\nname: alpha\ndescription: alpha\n---\nAlpha.\n", 0o600)
+
+	planPath := s.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "geo.json"}},
+  "targets": {
+    "cc": {"adapter": "claude-code", "model": "claude-veloria-1", "skills": {"alpha": {"path": "skills/alpha", "files": []}}},
+    "pi": {"adapter": "pi", "model": "openai/gpt-6.2-sol", "skills": {"alpha": {"path": "skills/alpha", "files": []}}}
+  }
+}`)
+	type pvData struct {
+		Targets []struct {
+			Name         string `json:"name"`
+			ToolsGranted string `json:"toolsGranted"`
+		} `json:"targets"`
+		Pairings []struct {
+			Target       string `json:"target"`
+			ToolsGranted string `json:"toolsGranted"`
+		} `json:"pairings"`
+	}
+	grantByTarget := func(d pvData) map[string]string {
+		out := map[string]string{}
+		for _, p := range d.Pairings {
+			out[p.Target] = p.ToolsGranted
+		}
+		return out
+	}
+
+	s.writeSuite("geo.json", strings.Replace(oneCaseSuite, `"id": 7,`, `"id": 7, "allowed_tools": ["Bash"], "disallowed_tools": ["Bash"],`, 1))
+	var canceled pvData
+	decodeData(t, mustPreview(t, s, planPath), &canceled)
+	gotCanceled := grantByTarget(canceled)
+	if gotCanceled["cc"] != "none" || gotCanceled["pi"] != "none" {
+		t.Fatalf("canceled tools still granted skill/read: %+v", gotCanceled)
+	}
+
+	s.writeSuite("geo.json", strings.Replace(oneCaseSuite, `"id": 7,`, `"id": 7, "allowed_tools": ["Bash", "Read"], "disallowed_tools": ["Bash"],`, 1))
+	var surviving pvData
+	decodeData(t, mustPreview(t, s, planPath), &surviving)
+	gotSurviving := grantByTarget(surviving)
+	if !strings.Contains(gotSurviving["cc"], "Skill") || !strings.Contains(gotSurviving["pi"], "read") {
+		t.Fatalf("surviving tool control lost Skill/read: %+v", gotSurviving)
+	}
+
+	s.writeSuite("geo.json", strings.Replace(oneCaseSuite, `"id": 7,`, `"id": 7, "allowed_tools": ["Read(sub/**)"], "disallowed_tools": ["Skill(alpha)"],`, 1))
+	var scoped pvData
+	decodeData(t, mustPreview(t, s, planPath), &scoped)
+	gotScoped := grantByTarget(scoped)
+	if !strings.Contains(gotScoped["cc"], "whole trial folders/workspace") {
+		t.Fatalf("claude scoped file-tool preview missing widening disclosure: %q", gotScoped["cc"])
+	}
+	if !strings.Contains(gotScoped["pi"], "whole tool") {
+		t.Fatalf("pi scoped Skill disallow preview missing whole-tool disclosure: %q", gotScoped["pi"])
+	}
+
+	s.writeSuite("geo.json", strings.Replace(oneCaseSuite, `"id": 7,`, `"id": 7, "allowed_tools": ["Read"],`, 1))
+	var unscoped pvData
+	decodeData(t, mustPreview(t, s, planPath), &unscoped)
+	gotUnscoped := grantByTarget(unscoped)
+	if strings.Contains(gotUnscoped["cc"], "whole trial folders/workspace") {
+		t.Fatalf("claude unscoped Read unexpectedly included widening disclosure: %q", gotUnscoped["cc"])
+	}
+	if strings.Contains(gotUnscoped["pi"], "whole tool") {
+		t.Fatalf("pi without scoped disallow unexpectedly included whole-tool disclosure: %q", gotUnscoped["pi"])
+	}
+}
+
+func TestCompareTracksAttemptSecondsAndAddDirsContent(t *testing.T) {
+	t.Parallel()
+	w := newPiWorld(t, "--reply", "Port Amsel")
+	w.writeFile("skills/geo/SKILL.md", "---\nname: geo\ndescription: geo\n---\nAnswer Port Amsel.\n", 0o600)
+	w.writeFile("refdocs/clue.txt", "CLUE-V1\n", 0o600)
+
+	writePlan := func(attemptSecs int) string {
+		return w.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "geo.json"}},
+  "limits": {"attemptSeconds": `+strings.TrimSpace(jsonInt(attemptSecs))+`},
+  "targets": {
+    "local": {
+      "adapter": "pi",
+      "model": "openai/gpt-6.2-sol",
+      "effort": "low",
+      "skills": {"geo": {"path": "skills/geo", "files": []}}
+    }
+  }
+}`)
+	}
+	runEval := func(planPath string) string {
+		res := w.runAnswering("y\n", "--json", "1", "run", planPath)
+		if res.exit != 0 {
+			t.Fatalf("run failed: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
+		}
+		var out struct {
+			Evaluations []struct {
+				ID string `json:"id"`
+			} `json:"evaluations"`
+		}
+		decodeData(t, parseEnvelope(t, res.commandOutput), &out)
+		return out.Evaluations[0].ID
+	}
+	type cmpData struct {
+		Counts struct {
+			ComparedCases int `json:"comparedCases"`
+			ExcludedPairs int `json:"excludedPairs"`
+		} `json:"counts"`
+		Changed []struct {
+			Field   string `json:"field"`
+			Summary string `json:"summary"`
+		} `json:"changed"`
+	}
+
+	compareEval := func(baseID, candID string) cmpData {
+		env, res := w.runJSON("compare", baseID, candID, "--change", "skill-revision")
+		if res.exit != 0 || !env.OK {
+			t.Fatalf("compare %s vs %s failed: exit %d\n%s%s", baseID, candID, res.exit, res.stdout, res.stderr)
+		}
+		var out cmpData
+		decodeData(t, env, &out)
+		return out
+	}
+
+	w.writeSuite("geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "add_dirs": ["refdocs"],`, 1))
+	evalBase := runEval(writePlan(30))
+
+	w.writeFile("skills/geo/SKILL.md", "---\nname: geo\ndescription: geo\n---\nAnswer Port Amsel (v2).\n", 0o600)
+	evalSame := runEval(writePlan(30))
+	same := compareEval(evalBase, evalSame)
+	if same.Counts.ComparedCases != 1 || same.Counts.ExcludedPairs != 0 {
+		t.Fatalf("control compare (same attemptSeconds and add_dirs) = %+v", same)
+	}
+
+	w.writeFile("skills/geo/SKILL.md", "---\nname: geo\ndescription: geo\n---\nAnswer Port Amsel (v3).\n", 0o600)
+	evalTimeout := runEval(writePlan(120))
+	diffTimeout := compareEval(evalBase, evalTimeout)
+	if diffTimeout.Counts.ComparedCases != 0 || diffTimeout.Counts.ExcludedPairs != 1 || !slices.ContainsFunc(diffTimeout.Changed, func(c struct {
+		Field   string `json:"field"`
+		Summary string `json:"summary"`
+	}) bool {
+		return c.Field == "attemptTimeout" && strings.Contains(c.Summary, "30s to 120s")
+	}) {
+		t.Fatalf("attemptSeconds change not caught by compare: %+v", diffTimeout)
+	}
+
+	w.writeFile("refdocs/clue.txt", "CLUE-V2-MUTATED\n", 0o600)
+	w.writeFile("skills/geo/SKILL.md", "---\nname: geo\ndescription: geo\n---\nAnswer Port Amsel (v4).\n", 0o600)
+	evalMutated := runEval(writePlan(30))
+	diffAddDir := compareEval(evalBase, evalMutated)
+	if diffAddDir.Counts.ComparedCases != 0 || diffAddDir.Counts.ExcludedPairs != 1 || !slices.ContainsFunc(diffAddDir.Changed, func(c struct {
+		Field   string `json:"field"`
+		Summary string `json:"summary"`
+	}) bool {
+		return c.Field == "addDirs" && strings.Contains(c.Summary, "refdocs")
+	}) {
+		t.Fatalf("add_dirs content mutation not caught by compare: %+v", diffAddDir)
+	}
+}
+
+func jsonInt(v int) string {
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+func TestLimitReachedIgnoresUnrelatedTurnLimitErrorText(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	binDir := s.dir + "/fakebin"
+	s.writeFile("fakebin/claude", `#!/bin/sh
+case "$1" in
+--version) echo "2.1.352 (Claude Code)"; exit 0 ;;
+auth) echo '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"pro","apiProvider":"firstParty"}'; exit 0 ;;
+esac
+if [ -n "$ANTHROPIC_BASE_URL" ]; then
+  curl -sS -X POST "$ANTHROPIC_BASE_URL/v1/messages" \
+    -H "content-type: application/json" \
+    -H "x-api-key: $ANTHROPIC_API_KEY" \
+    -d '{"model":"claude-veloria-1","max_tokens":16,"messages":[{"role":"user","content":"check"}],"tools":[]}' >/dev/null
+  echo '{"type":"result","subtype":"success","is_error":false,"result":"ok","usage":{"input_tokens":1,"output_tokens":1}}'
+  exit 0
+fi
+echo '{"type":"system","subtype":"init","model":"claude-veloria-1","tools":[],"permissionMode":"dontAsk"}'
+echo '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"upstream error: turn limit exceeded on gateway","usage":{"input_tokens":1,"output_tokens":1}}'
+exit 0
+`, 0o700)
+	s.env["PATH"] = binDir + ":/usr/bin:/bin"
+	s.writeHome(".claude/.credentials.json", `{}`)
+	s.writeSuite("evals/geo.json", strings.Replace(oneCaseSuite, `"id": 7,`, `"id": 7, "allowed_tools": [],`, 1))
+	planPath := s.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
+  "targets": {"claude": {"adapter": "claude-code", "model": "claude-veloria-1"}}
+}`)
+
+	ran := s.runAnswering("y\n", "--json", "1", "run", planPath)
+	if ran.exit != 3 {
+		t.Fatalf("expected incomplete exit 3, got %d\n%s%s", ran.exit, ran.stdout, ran.stderr)
+	}
+	var out struct {
+		Evaluations []struct {
+			Trials []struct {
+				Status       string `json:"status"`
+				LimitReached string `json:"limitReached"`
+				Problem      string `json:"problem"`
+			} `json:"trials"`
+		} `json:"evaluations"`
+	}
+	decodeData(t, parseEnvelope(t, ran.commandOutput), &out)
+	tr := out.Evaluations[0].Trials[0]
+	if tr.Status != "incomplete" || tr.LimitReached != "" {
+		t.Fatalf("unrelated error with 'turn limit' falsely set limitReached: %+v", tr)
 	}
 }

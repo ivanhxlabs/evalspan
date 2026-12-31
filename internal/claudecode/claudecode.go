@@ -100,10 +100,21 @@ func describeTools(req harness.Request) string {
 		return ""
 	}
 	names := make([]string, 0, len(specs))
+	hasScopedFile := false
 	for _, ts := range specs {
 		names = append(names, ts.Raw)
+		if ts.Scoped {
+			switch ts.Name {
+			case "Read", "Grep", "Glob", "Edit", "Write", "MultiEdit", "NotebookEdit":
+				hasScopedFile = true
+			}
+		}
 	}
-	return harness.JoinWords(names) + " in Claude Code's sandbox"
+	out := harness.JoinWords(names) + " in Claude Code's sandbox"
+	if hasScopedFile {
+		out += " (scoped file-tool rules apply to the whole trial folders/workspace)"
+	}
+	return out
 }
 
 func args(req harness.Request) ([]string, string) {

@@ -28,20 +28,11 @@ func effectiveTools(req harness.Request) (builtIn []string, specs []harness.Tool
 			deny = append(deny, ds.Raw)
 		}
 	}
-	var requested []string
-	if req.ToolsRestricted {
-		requested = slices.Concat(req.Tools, req.Extra)
-	} else {
-		requested = slices.Concat(Tools, req.Extra)
-	}
-	if len(req.Skills) > 0 && (!req.ToolsRestricted || len(req.Tools) > 0) && !slices.Contains(requested, "Skill") {
-		requested = append(requested, "Skill")
-	}
 	seenRaw := map[string]bool{}
-	for _, raw := range requested {
+	addSpec := func(raw string) bool {
 		ts := harness.ParseToolSpec(raw)
 		if unscopedDenied[ts.Name] || exactDenied[ts.Raw] {
-			continue
+			return false
 		}
 		if !seenRaw[ts.Raw] {
 			seenRaw[ts.Raw] = true
@@ -50,6 +41,25 @@ func effectiveTools(req harness.Request) (builtIn []string, specs []harness.Tool
 		if !slices.Contains(builtIn, ts.Name) {
 			builtIn = append(builtIn, ts.Name)
 		}
+		return true
+	}
+	hasAllowedTool := false
+	if req.ToolsRestricted {
+		for _, raw := range req.Tools {
+			if addSpec(raw) {
+				hasAllowedTool = true
+			}
+		}
+		for _, raw := range req.Extra {
+			addSpec(raw)
+		}
+	} else {
+		for _, raw := range slices.Concat(Tools, req.Extra) {
+			addSpec(raw)
+		}
+	}
+	if len(req.Skills) > 0 && (!req.ToolsRestricted || hasAllowedTool) {
+		addSpec("Skill")
 	}
 	return builtIn, specs, deny
 }

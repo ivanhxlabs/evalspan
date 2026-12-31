@@ -292,11 +292,14 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	var problems []string
 	var runErr, closeErr error
 	var registeredTimedOut bool
+	var builtInTimedOut bool
+	var enforcesTurnLimit bool
 	timeout := time.Duration(plan.ResolveTimeoutSeconds(l.Case.TimeoutSeconds, l.PlanAttemptSeconds)) * time.Second
 	if l.Case.MaxTurns != nil && l.Target.TurnLimit == "use-time-limit" {
 		t.TurnLimitNote = TurnLimitNoteFor(*l.Case.MaxTurns, l.Target.Adapter, int(timeout.Seconds()))
 	}
 	if l.BuiltIn != nil {
+		enforcesTurnLimit = prep.Spec.EnforcesTurnLimit
 		output, _, startErr := o.startEvidence(attempt, l, folders, stagedSkills, stagedAgents, stagedAddDirs, n)
 		if startErr != nil {
 			runErr = startErr
@@ -304,6 +307,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 			ctx, cancel := context.WithTimeout(parent, timeout+15*time.Second)
 			defer cancel()
 			problems, runErr = o.runBuiltInSubprocess(ctx, attempt, output, l, folders, stagedSkills, stagedAddDirs, prep, n, timeout, captured, stderr, &record)
+			builtInTimedOut = errors.Is(ctx.Err(), context.DeadlineExceeded)
 			runErr = errors.Join(runErr, output.Close())
 		}
 		closeErr = closePrep()
@@ -396,7 +400,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	switch {
 	case t.AdapterFailed:
 		t.Status = AdapterError
-		if registeredTimedOut {
+		if registeredTimedOut || builtInTimedOut {
 			t.LimitReached = "time"
 		}
 		if l.BuiltIn != nil && summary.EndStatus == "failed" && summary.EndReason != "" {
@@ -409,9 +413,11 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		t.Status = Incomplete
 		if l.BuiltIn != nil {
 			switch {
-			case strings.Contains(summary.EndReason, "turn limit"):
+			case l.Case.MaxTurns != nil && enforcesTurnLimit &&
+				((summary.EndStatus == "stopped" && summary.EndReason == "the attempt reached its turn limit") ||
+					(summary.EndStatus == "failed" && strings.HasPrefix(summary.EndReason, "Claude Code exited with an error after reaching its turn limit:"))):
 				t.LimitReached = "turns"
-			case summary.EndStatus == "stopped" && strings.Contains(summary.EndReason, "time limit"):
+			case summary.EndStatus == "stopped" && summary.EndReason == "the attempt reached its time limit":
 				t.LimitReached = "time"
 			}
 		}

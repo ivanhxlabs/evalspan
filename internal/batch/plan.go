@@ -155,6 +155,7 @@ type savedCase struct {
 	DisallowedTools    []string        `json:"disallowedTools,omitempty" added:"132"`
 	AppendSystemPrompt string          `json:"appendSystemPrompt,omitempty" added:"132"`
 	AddDirs            []string        `json:"addDirs,omitempty" added:"132"`
+	AddDirInputs       []savedInput    `json:"addDirInputs,omitempty" added:"134"`
 	HistoryFile        string          `json:"historyFile,omitempty" added:"132"`
 	History            json.RawMessage `json:"history,omitempty" added:"135"`
 	Inputs             []savedInput    `json:"inputs" added:"129"`
@@ -381,6 +382,22 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 			}
 			if in.SHA256 != nil && !plan.IsValidSHA256(*in.SHA256) {
 				return nil, fmt.Errorf("saved plan case %q input %q has invalid sha256", ref, in.Entry)
+			}
+		}
+		addDirEntries := make(map[string]bool, len(c.AddDirInputs))
+		for _, in := range c.AddDirInputs {
+			if addDirEntries[in.Entry] {
+				return nil, fmt.Errorf("saved plan case %q has duplicate add_dirs input %q", ref, in.Entry)
+			}
+			addDirEntries[in.Entry] = true
+			if !in.Dir {
+				return nil, fmt.Errorf("saved plan case %q add_dirs %q must be a folder", ref, in.Entry)
+			}
+			if in.OwnerExecutable != nil {
+				return nil, fmt.Errorf("saved plan case %q add_dirs %q has unexpected ownerExecutable", ref, in.Entry)
+			}
+			if in.SHA256 != nil && !plan.IsValidSHA256(*in.SHA256) {
+				return nil, fmt.Errorf("saved plan case %q add_dirs %q has invalid sha256", ref, in.Entry)
 			}
 		}
 		if len(c.History) > 0 {
