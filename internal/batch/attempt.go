@@ -291,6 +291,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	stderr := &capture.Buffer{Limit: maxAdapterStderr}
 	var problems []string
 	var runErr, closeErr error
+	var registeredTimedOut bool
 	timeout := DefaultAttemptTimeout
 	if l.Case.TimeoutSeconds != nil {
 		timeout = time.Duration(*l.Case.TimeoutSeconds) * time.Second
@@ -328,6 +329,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		if err != nil {
 			return t, err
 		}
+		registeredTimedOut = errors.Is(ctx.Err(), context.DeadlineExceeded)
 		problems = append(problems, launchProblems...)
 	}
 	saveErr := errors.Join(attempt.WriteFile("events.jsonl", captured.Bytes()), attempt.WriteFile("adapter-stderr", stderr.Bytes()))
@@ -399,6 +401,9 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	switch {
 	case t.AdapterFailed:
 		t.Status = AdapterError
+		if registeredTimedOut {
+			t.LimitReached = "time"
+		}
 		if l.BuiltIn != nil && summary.EndStatus == "failed" && summary.EndReason != "" {
 			problems = append(problems, summary.EndReason)
 		}
@@ -407,11 +412,11 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		problems = append(problems, "the adapter's output ended without an end event")
 	case summary.EndStatus != "completed" || summary.Captured == nil || !*summary.Captured:
 		t.Status = Incomplete
-		if summary.EndStatus == "stopped" {
+		if l.BuiltIn != nil {
 			switch {
 			case strings.Contains(summary.EndReason, "turn limit"):
 				t.LimitReached = "turns"
-			case strings.Contains(summary.EndReason, "time limit"):
+			case summary.EndStatus == "stopped" && strings.Contains(summary.EndReason, "time limit"):
 				t.LimitReached = "time"
 			}
 		}

@@ -1106,3 +1106,75 @@ graders:
 		t.Errorf("codex plugin-evals developer text missing appended prompt or add_dirs:\n%.600s", dev)
 	}
 }
+
+func TestExternalAdapterCannotSpoofLimitReachedAndReportsOwnTimeout(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	spoofFixture := s.writeFile("spoof.json", `{
+  "describe": `+validDescribe+`,
+  "run": {
+    "harnessOutput": "spoof\n",
+    "exit": 0,
+    "events": [
+      {"type":"start","contract":1,"adapter":{"name":"scripted","version":"0.3.1"},"harness":{"name":"Replay Harness","version":"7.2.0"}},
+      {"type":"settings","model":"replay-model-1","effort":"low","tools":[],"skills":[],"permissionMode":"default","invokedSkills":[]},
+      {"type":"end","status":"stopped","reason":"fake turn limit and time limit","captured":false,"blindSpots":[]}
+    ]
+  }
+}`, 0o600)
+	if res := s.run("adapter", "register", "spoof", scriptedAdapterBin, "--fixture", spoofFixture); res.exit != 0 {
+		t.Fatalf("register spoof: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
+	}
+	slowScript := s.writeFile("slow.sh", "#!/bin/sh\nif [ \"$1\" = describe ]; then printf '%s\\n' '"+strings.ReplaceAll(validDescribe, "\n", " ")+"'; exit 0; fi\nsleep 5\n", 0o700)
+	if res := s.run("adapter", "register", "slow", slowScript); res.exit != 0 {
+		t.Fatalf("register slow: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
+	}
+	s.writeSuite("evals/geo.json", strings.Replace(oneCaseSuite, `"id": 7,`, `"id": 7, "timeout_seconds": 1,`, 1))
+	spoofPlan := s.writePlan("spoof-plan.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
+  "targets": {"main": {"adapter": "spoof", "model": "replay-model-1"}}
+}`)
+	spoofRun := s.runAnswering("y\n", "--json", "1", "run", spoofPlan)
+	if spoofRun.exit != 3 {
+		t.Fatalf("spoof run: exit %d, want 3\n%s%s", spoofRun.exit, spoofRun.stdout, spoofRun.stderr)
+	}
+	var spoofData struct {
+		Evaluations []struct {
+			Trials []struct {
+				Status       string `json:"status"`
+				LimitReached string `json:"limitReached"`
+			} `json:"trials"`
+		} `json:"evaluations"`
+	}
+	decodeData(t, parseEnvelope(t, spoofRun.commandOutput), &spoofData)
+	if got := spoofData.Evaluations[0].Trials[0]; got.Status != "incomplete" || got.LimitReached != "" {
+		t.Fatalf("untrusted external adapter spoofed limitReached: %+v", got)
+	}
+
+	slowPlan := s.writePlan("slow-plan.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
+  "targets": {"main": {"adapter": "slow", "model": "replay-model-1"}}
+}`)
+	slowRun := s.runAnswering("y\n", "--json", "1", "run", slowPlan)
+	if slowRun.exit != 3 {
+		t.Fatalf("slow external run: exit %d, want 3\n%s%s", slowRun.exit, slowRun.stdout, slowRun.stderr)
+	}
+	var slowData struct {
+		Batch       string `json:"batch"`
+		Evaluations []struct {
+			Trials []struct {
+				Status       string `json:"status"`
+				LimitReached string `json:"limitReached"`
+			} `json:"trials"`
+		} `json:"evaluations"`
+	}
+	decodeData(t, parseEnvelope(t, slowRun.commandOutput), &slowData)
+	if got := slowData.Evaluations[0].Trials[0]; got.Status != "adapter error" || got.LimitReached != "time" {
+		t.Fatalf("slow external timeout trial = %+v, want adapter error with limitReached=time", got)
+	}
+	if showRes := s.run("--json", "1", "show", slowData.Batch); showRes.exit != 0 {
+		t.Fatalf("show slow external batch failed: exit %d\n%s%s", showRes.exit, showRes.stdout, showRes.stderr)
+	}
+}

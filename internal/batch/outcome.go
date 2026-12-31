@@ -794,7 +794,10 @@ func (r *Result) validate(id string, loadPlan func() (*savedPlan, error)) error 
 				if t.LimitReached != "time" && t.LimitReached != "turns" {
 					return fmt.Errorf("invalid limitReached %q at trial %d", t.LimitReached, recorded)
 				}
-				if t.Events["end"] != 1 || (t.Status != Incomplete && t.Status != SetAside) {
+				if t.LimitReached == "turns" && (t.Events["end"] != 1 || (t.Status != Incomplete && t.Status != SetAside)) {
+					return fmt.Errorf("inconsistent limitReached %q at trial %d", t.LimitReached, recorded)
+				}
+				if t.LimitReached == "time" && t.Status != Incomplete && t.Status != SetAside && t.Status != AdapterError {
 					return fmt.Errorf("inconsistent limitReached %q at trial %d", t.LimitReached, recorded)
 				}
 			}
