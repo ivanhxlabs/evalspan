@@ -62,27 +62,32 @@ func buildEvidenceCorpus(
 	}, nil
 }
 
-func readAttemptTelemetry(attempt *home.Folder) ([][]byte, error) {
+func readAttemptTelemetry(attempt *home.Folder) ([][]byte, bool, error) {
 	if attempt == nil {
-		return nil, nil
+		return nil, false, nil
 	}
 	names, err := attempt.ReadDirNames()
 	if err != nil {
-		return nil, err
+		return nil, true, err
 	}
 	slices.Sort(names)
 	var blobs [][]byte
+	oversized := false
 	for _, name := range names {
 		if !codexcli.ValidTelemetryName(name) {
 			continue
 		}
 		data, err := readEvidenceFile(attempt, name)
+		if errors.Is(err, errEvidenceTooLarge) {
+			oversized = true
+			continue
+		}
 		if err != nil {
-			return nil, err
+			return nil, true, err
 		}
 		blobs = append(blobs, data)
 	}
-	return blobs, nil
+	return blobs, oversized, nil
 }
 
 func readChangedFilesContents(attempt *home.Folder) ([]string, bool, error) {
@@ -147,7 +152,10 @@ func collectObservedTools(adapterName string, summary events.Summary, attempt *h
 	if attempt != nil {
 		var err error
 		harnessOut, err = readEvidenceFile(attempt, "harness-output")
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, errEvidenceTooLarge) {
+			malformed = true
+			harnessOut = nil
+		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, nil, true, err
 		}
 	}
@@ -155,7 +163,9 @@ func collectObservedTools(adapterName string, summary events.Summary, attempt *h
 	case claudecode.Name:
 		if len(harnessOut) > 0 {
 			var byID map[string]string
-			toolOutputs, byID, malformed = claudecode.ExtractToolResultTexts(harnessOut)
+			var claudeBad bool
+			toolOutputs, byID, claudeBad = claudecode.ExtractToolResultTexts(harnessOut)
+			malformed = malformed || claudeBad
 			for i := range tools {
 				if tools[i].ID != "" && tools[i].Output == "" {
 					tools[i].Output = byID[tools[i].ID]
@@ -172,10 +182,11 @@ func collectObservedTools(adapterName string, summary events.Summary, attempt *h
 		}
 		tools = mergeObservedTools(tools, piTools)
 	case codexcli.Name:
-		telemetry, err := readAttemptTelemetry(attempt)
+		telemetry, telOversized, err := readAttemptTelemetry(attempt)
 		if err != nil {
 			return nil, nil, true, err
 		}
+		malformed = malformed || telOversized
 		cxTools, cxBad := codexcli.ExtractToolCalls(harnessOut, telemetry)
 		malformed = malformed || cxBad
 		for _, ct := range cxTools {
