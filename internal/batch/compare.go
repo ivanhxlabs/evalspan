@@ -39,8 +39,9 @@ func (e *EvaluationNotFoundError) Is(target error) bool {
 }
 
 type CompareOptions struct {
-	Change string
-	Tags   []string
+	Change   string
+	Tags     []string
+	RealHome string
 }
 
 type ComparisonSide struct {
@@ -701,7 +702,7 @@ func compareSources(baseSrc, candSrc compareSource, opts CompareOptions, include
 			continue
 		}
 
-		evalResult, err := evaluateCasePair(caseRef, opts.Change, baseSrc, candSrc, bSide, cSide)
+		evalResult, err := evaluateCasePair(caseRef, opts.Change, baseSrc, candSrc, bSide, cSide, includeStats, opts.RealHome)
 		if err != nil {
 			return ComparisonReport{}, err
 		}
@@ -848,7 +849,7 @@ type casePairCheck struct {
 	originalSkillReadNote string
 }
 
-func evaluateCasePair(caseRef, change string, baseSrc, candSrc compareSource, bSide, cSide *sideCaseData) (casePairCheck, error) {
+func evaluateCasePair(caseRef, change string, baseSrc, candSrc compareSource, bSide, cSide *sideCaseData, rescanSkills bool, realHome string) (casePairCheck, error) {
 	var res casePairCheck
 	controlled := change != "full-configuration"
 	addExclusion := func(reason string) {
@@ -889,7 +890,7 @@ func evaluateCasePair(caseRef, change string, baseSrc, candSrc compareSource, bS
 	checkTurnLimit(change, controlled, bSide, cSide, &res, addControlledExclusion)
 	checkAttemptTimeout(caseRef, controlled, baseSrc.plan, candSrc.plan, bSide, cSide, &res, addControlledExclusion)
 	checkSkills(change, controlled, bSide, cSide, &res, addControlledExclusion)
-	if err := checkWithoutSkillOriginalReads(caseRef, change, baseSrc, candSrc, bSide, cSide, &res); err != nil {
+	if err := checkWithoutSkillOriginalReads(caseRef, change, baseSrc, candSrc, bSide, cSide, rescanSkills, realHome, &res); err != nil {
 		return res, err
 	}
 	checkContextFiles(change, controlled, bSide, cSide, &res, addControlledExclusion)
@@ -1504,7 +1505,7 @@ func sortedSkillSnapshots(m map[string]skillSnapshot) []skillSnapshot {
 	return out
 }
 
-func checkWithoutSkillOriginalReads(caseRef, change string, baseSrc, candSrc compareSource, bSide, cSide *sideCaseData, res *casePairCheck) error {
+func checkWithoutSkillOriginalReads(caseRef, change string, baseSrc, candSrc compareSource, bSide, cSide *sideCaseData, rescanSkills bool, realHome string, res *casePairCheck) error {
 	if change != "skill-availability" && change != "all-skills-availability" {
 		return nil
 	}
@@ -1533,9 +1534,15 @@ func checkWithoutSkillOriginalReads(caseRef, change string, baseSrc, candSrc com
 		}
 		var readSkills []string
 		for _, ot := range side.countable {
-			hitPaths, err := trialReadOriginalSkills(src.folder, src.eval.Adapter, ot.trial, paths)
-			if err != nil {
-				return err
+			var hitPaths []string
+			if rescanSkills {
+				var err error
+				hitPaths, err = trialReadOriginalSkills(src.folder, src.eval.Adapter, ot.trial, paths, realHome, side.savedCase)
+				if err != nil {
+					return err
+				}
+			} else {
+				hitPaths = recordedOriginalSkills(ot.trial.OriginalSkillReads, paths)
 			}
 			for _, hp := range hitPaths {
 				sk := byPath[hp]

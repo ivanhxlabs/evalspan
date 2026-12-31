@@ -873,7 +873,9 @@ func (r *Result) validate(id string, loadPlan func() (*savedPlan, error)) error 
 			if err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return err
 			}
-			if t.OverlayRead != "" && (t.Events["request"] == 0 || sp == nil || !sp.hasOverlay(t.OverlayRead)) {
+			if t.OverlayRead != "" && ((t.Events["request"] == 0 && !slices.ContainsFunc(t.ProtectedReads, func(pr ProtectedRead) bool {
+				return pr.Kind == ProtectedKindFile && pr.Path == t.OverlayRead
+			})) || sp == nil || !sp.hasOverlay(t.OverlayRead)) {
 				return fmt.Errorf("invalid overlayRead at trial %d", recorded)
 			}
 			if sp != nil {

@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -537,7 +538,13 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		}
 		realHome = rh
 	}
-	paths := trialPaths{workspace: folders.Workspace, trialHome: folders.Home, realHome: realHome}
+	var codexHome string
+	if dir := o.getenv("CODEX_HOME"); filepath.IsAbs(dir) {
+		if ch, err := home.RealPath(dir); err == nil {
+			codexHome = ch
+		}
+	}
+	paths := trialPaths{workspace: folders.Workspace, trialHome: folders.Home, realHome: realHome, codexHome: codexHome}
 	access, accessErr := assessAccess(l, launchProof, t, summary, attempt, paths)
 	if accessErr != nil {
 		return t, accessErr

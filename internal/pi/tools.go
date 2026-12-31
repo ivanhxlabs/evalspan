@@ -15,14 +15,27 @@ func ExtractToolCalls(harnessOutput []byte) ([]harness.ObservedTool, bool) {
 	var anon []harness.ObservedTool
 	malformed := false
 
+	objectJSON := func(raw json.RawMessage) (json.RawMessage, string) {
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+			return nil, ""
+		}
+		if trimmed[0] == '{' {
+			return trimmed, ""
+		}
+		malformed = true
+		return nil, string(trimmed)
+	}
+
 	upsert := func(id, name string, input json.RawMessage) *harness.ObservedTool {
+		obj, rawStr := objectJSON(input)
 		if id == "" {
-			anon = append(anon, harness.ObservedTool{Name: name, Input: input})
+			anon = append(anon, harness.ObservedTool{Name: name, Input: obj, RawInput: rawStr})
 			return &anon[len(anon)-1]
 		}
 		cur, ok := byID[id]
 		if !ok {
-			cur = &harness.ObservedTool{ID: id, Name: name, Input: input}
+			cur = &harness.ObservedTool{ID: id, Name: name, Input: obj, RawInput: rawStr}
 			byID[id] = cur
 			order = append(order, id)
 			return cur
@@ -30,8 +43,11 @@ func ExtractToolCalls(harnessOutput []byte) ([]harness.ObservedTool, bool) {
 		if cur.Name == "" && name != "" {
 			cur.Name = name
 		}
-		if len(cur.Input) == 0 && len(input) > 0 {
-			cur.Input = input
+		if len(cur.Input) == 0 && len(obj) > 0 {
+			cur.Input = obj
+		}
+		if cur.RawInput == "" && rawStr != "" {
+			cur.RawInput = rawStr
 		}
 		return cur
 	}

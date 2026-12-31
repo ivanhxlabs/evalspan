@@ -3,7 +3,6 @@ package batch
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -60,6 +59,10 @@ func newAccessClassifier(adapterName string, catalog denied.Catalog, overlays []
 				c.signIn = append(c.signIn, linkPath)
 			}
 		}
+		codexDir := paths.codexHome
+		if codexDir == "" {
+			codexDir = filepath.Join(paths.realHome, ".codex")
+		}
 		switch adapterName {
 		case claudecode.Name:
 			addLink(".claude", filepath.Join(paths.realHome, ".claude"))
@@ -70,11 +73,11 @@ func newAccessClassifier(adapterName string, catalog denied.Catalog, overlays []
 		case pi.Name:
 			addLink(".pi/agent/auth.json", filepath.Join(paths.realHome, ".pi/agent/auth.json"))
 		case codexcli.Name:
-			addLink(".codex/auth.json", filepath.Join(paths.realHome, ".codex/auth.json"))
+			addLink(".codex/auth.json", filepath.Join(codexDir, "auth.json"))
 		default:
 			addLink(".claude", filepath.Join(paths.realHome, ".claude"))
 			addLink(".pi/agent/auth.json", filepath.Join(paths.realHome, ".pi/agent/auth.json"))
-			addLink(".codex/auth.json", filepath.Join(paths.realHome, ".codex/auth.json"))
+			addLink(".codex/auth.json", filepath.Join(codexDir, "auth.json"))
 			if runtime.GOOS == "darwin" {
 				addLink("Library/Keychains", filepath.Join(paths.realHome, "Library/Keychains"))
 			}
@@ -121,50 +124,96 @@ func (c accessClassifier) isAllowedClaudeProject(p string) bool {
 	return false
 }
 
-func (c accessClassifier) classifyCandidate(raw string, scanDir bool) (pathHit, bool) {
-	candidates := candidatePaths(raw, c.paths.workspace, c.paths.trialHome)
+func (c accessClassifier) classifyCandidate(raw string, scanDir bool) []pathHit {
+	return c.classifyCandidateFrom(raw, c.paths.workspace, scanDir)
+}
+
+func (c accessClassifier) classifyCandidateFrom(raw, workspace string, scanDir bool) []pathHit {
+	candidates := candidatePaths(raw, workspace, c.paths.trialHome)
 	if len(candidates) == 0 {
-		return pathHit{}, false
+		return nil
 	}
+	allAllowed := true
 	for _, cand := range candidates {
-		if c.isAllowedClaudeProject(cand) {
-			return pathHit{}, false
+		if !c.isAllowedClaudeProject(cand) {
+			allAllowed = false
+			break
 		}
 	}
-	matchList := func(targets []string) (string, string, bool) {
+	if allAllowed {
+		return nil
+	}
+	matchDirect := func(targets []string) (string, string, bool) {
 		for _, cand := range candidates {
 			for _, target := range targets {
-				if pathWithin(cand, target) || (scanDir && pathWithin(target, cand) && !pathWithin(c.paths.workspace, cand)) {
+				if pathWithin(cand, target) {
 					return target, cand, true
 				}
-				if alias := macAlias(target); alias != "" {
-					if pathWithin(cand, alias) || (scanDir && pathWithin(alias, cand) && !pathWithin(c.paths.workspace, cand)) {
-						return target, cand, true
-					}
+				if alias := macAlias(target); alias != "" && pathWithin(cand, alias) {
+					return target, cand, true
 				}
 			}
 		}
 		return "", "", false
 	}
-	if m, req, ok := matchList(c.signIn); ok {
-		return pathHit{kind: ProtectedKindSignIn, matched: m, requested: req}, true
+	if m, req, ok := matchDirect(c.signIn); ok {
+		return []pathHit{{kind: ProtectedKindSignIn, matched: m, requested: req}}
 	}
-	if m, req, ok := matchList(c.skills); ok {
-		return pathHit{kind: protectedKindSkill, matched: m, requested: req}, true
+	if m, req, ok := matchDirect(c.skills); ok {
+		return []pathHit{{kind: protectedKindSkill, matched: m, requested: req}}
 	}
-	if m, req, ok := matchList(c.agents); ok {
-		return pathHit{kind: protectedKindAgent, matched: m, requested: req}, true
+	if m, req, ok := matchDirect(c.agents); ok {
+		return []pathHit{{kind: protectedKindAgent, matched: m, requested: req}}
 	}
-	if m, req, ok := matchList(c.overlays); ok {
-		return pathHit{kind: ProtectedKindFile, matched: m, requested: req, overlay: m}, true
+	if m, req, ok := matchDirect(c.overlays); ok {
+		return []pathHit{{kind: ProtectedKindFile, matched: m, requested: req, overlay: m}}
 	}
-	if m, req, ok := matchList(c.protected); ok {
-		return pathHit{kind: ProtectedKindFile, matched: m, requested: req}, true
+	if m, req, ok := matchDirect(c.protected); ok {
+		return []pathHit{{kind: ProtectedKindFile, matched: m, requested: req}}
 	}
-	if m, req, ok := matchList(c.skillRepos); ok {
-		return pathHit{kind: protectedKindSkill, matched: m, requested: req}, true
+	if m, req, ok := matchDirect(c.skillRepos); ok {
+		return []pathHit{{kind: protectedKindSkill, matched: m, requested: req}}
 	}
-	return pathHit{}, false
+	if !scanDir {
+		return nil
+	}
+	var hits []pathHit
+	seen := map[string]bool{}
+	collectScan := func(kind string, targets []string, isOverlay bool) {
+		for _, cand := range candidates {
+			if pathWithin(c.paths.workspace, cand) {
+				continue
+			}
+			for _, target := range targets {
+				matched := pathWithin(target, cand)
+				if !matched {
+					if alias := macAlias(target); alias != "" {
+						matched = pathWithin(alias, cand)
+					}
+				}
+				if !matched {
+					continue
+				}
+				key := kind + "\x00" + target
+				if seen[key] {
+					continue
+				}
+				seen[key] = true
+				h := pathHit{kind: kind, matched: target, requested: cand}
+				if isOverlay {
+					h.overlay = target
+				}
+				hits = append(hits, h)
+			}
+		}
+	}
+	collectScan(ProtectedKindSignIn, c.signIn, false)
+	collectScan(ProtectedKindFile, c.overlays, true)
+	collectScan(ProtectedKindFile, c.protected, false)
+	collectScan(protectedKindSkill, c.skills, false)
+	collectScan(protectedKindAgent, c.agents, false)
+	collectScan(protectedKindSkill, c.skillRepos, false)
+	return hits
 }
 
 func candidatePaths(raw, workspace, trialHome string) []string {
@@ -198,9 +247,16 @@ func expandShellVars(s, trialHome string) string {
 	if s == "~" {
 		return trialHome
 	}
-	if strings.HasPrefix(s, "~/") {
-		s = trialHome + s[1:]
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '~' && (i == 0 || strings.ContainsRune(" \t\r\n\"'=: (;&|", rune(s[i-1]))) && i+1 < len(s) && s[i+1] == '/' {
+			b.WriteString(trialHome)
+			continue
+		}
+		b.WriteByte(s[i])
 	}
+	s = b.String()
 	codexHome := filepath.Join(trialHome, ".codex")
 	replacer := strings.NewReplacer(
 		"${CODEX_HOME}", codexHome,
@@ -209,6 +265,16 @@ func expandShellVars(s, trialHome string) string {
 		"$HOME", trialHome,
 	)
 	return replacer.Replace(s)
+}
+
+func commandChangesDir(cmd string) bool {
+	for _, tok := range shellPathTokens(cmd) {
+		switch tok {
+		case "cd", "pushd", "popd", "chdir":
+			return true
+		}
+	}
+	return false
 }
 
 func (c accessClassifier) expandAllowedClaudeProjectSub(s string) string {
@@ -222,11 +288,14 @@ func (c accessClassifier) expandAllowedClaudeProjectSub(s string) string {
 	return strings.ReplaceAll(s, claudeWorkspaceDashSub, dashed)
 }
 
-func (c accessClassifier) isAllowedClaudeProjectToken(tok string) bool {
+func (c accessClassifier) isAllowedClaudeProjectToken(tok string, allowSub bool) bool {
 	if c.adapter != claudecode.Name || len(c.allowedClaudeProjects) == 0 {
 		return false
 	}
-	exp := c.expandAllowedClaudeProjectSub(expandShellVars(tok, c.paths.trialHome))
+	exp := expandShellVars(tok, c.paths.trialHome)
+	if allowSub {
+		exp = c.expandAllowedClaudeProjectSub(exp)
+	}
 	if strings.Contains(exp, "$(") || strings.Contains(exp, "`") || strings.Contains(exp, "..") {
 		return false
 	}
@@ -234,6 +303,10 @@ func (c accessClassifier) isAllowedClaudeProjectToken(tok string) bool {
 }
 
 func (c accessClassifier) matchCommand(cmd string) []pathHit {
+	return c.matchCommandFrom(cmd, c.paths.workspace)
+}
+
+func (c accessClassifier) matchCommandFrom(cmd, workspace string) []pathHit {
 	var hits []pathHit
 	seen := map[string]bool{}
 	addHit := func(h pathHit) {
@@ -244,24 +317,40 @@ func (c accessClassifier) matchCommand(cmd string) []pathHit {
 		}
 	}
 
+	allowSub := !commandChangesDir(cmd)
 	isGitCmd := commandUsesGit(cmd)
+	var alreadyMatched []string
+	recordMatched := func(p string) {
+		if p != "" && !slices.Contains(alreadyMatched, p) {
+			alreadyMatched = append(alreadyMatched, p)
+		}
+	}
 	for _, tok := range shellPathTokens(cmd) {
-		if c.isAllowedClaudeProjectToken(tok) {
+		if c.isAllowedClaudeProjectToken(tok, allowSub) {
 			continue
 		}
 		if !strings.Contains(tok, "/") && !strings.HasPrefix(tok, "~") && !strings.Contains(tok, "$HOME") && !strings.Contains(tok, "${HOME}") && !strings.Contains(tok, "$CODEX_HOME") && !strings.Contains(tok, "${CODEX_HOME}") {
 			continue
 		}
-		if h, ok := c.classifyCandidate(tok, false); ok {
-			addHit(h)
+		if found := c.classifyCandidateFrom(tok, workspace, false); len(found) > 0 {
+			for _, h := range found {
+				addHit(h)
+				recordMatched(h.requested)
+			}
+			exp := expandShellVars(tok, c.paths.trialHome)
+			if filepath.IsAbs(exp) {
+				recordMatched(filepath.Clean(exp))
+			}
 		} else if isGitCmd {
-			for _, cand := range candidatePaths(tok, c.paths.workspace, c.paths.trialHome) {
+			for _, cand := range candidatePaths(tok, workspace, c.paths.trialHome) {
 				for dir := cand; ; dir = filepath.Dir(dir) {
-					if h, ok := c.classifyCandidate(filepath.Join(dir, ".git"), false); ok {
-						addHit(h)
+					if found := c.classifyCandidateFrom(filepath.Join(dir, ".git"), workspace, false); len(found) > 0 {
+						for _, h := range found {
+							addHit(h)
+						}
 						break
 					}
-					if c.paths.workspace != "" && dir == c.paths.workspace {
+					if workspace != "" && dir == workspace {
 						if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
 							break
 						}
@@ -275,8 +364,12 @@ func (c accessClassifier) matchCommand(cmd string) []pathHit {
 		}
 	}
 
-	exemptForProtected := append(slices.Clone(c.skills), c.agents...)
-	normalizedCmd := c.expandAllowedClaudeProjectSub(expandShellVars(cmd, c.paths.trialHome))
+	exemptForProtected := slices.Concat(c.skills, c.agents, alreadyMatched)
+	exemptForSignIn := slices.Concat(c.allowedClaudeProjects, alreadyMatched)
+	normalizedCmd := expandShellVars(cmd, c.paths.trialHome)
+	if allowSub {
+		normalizedCmd = c.expandAllowedClaudeProjectSub(normalizedCmd)
+	}
 	checkTargets := func(kind string, targets []string, isOverlay bool, exempt []string) {
 		for _, target := range targets {
 			variants := []string{target}
@@ -296,12 +389,12 @@ func (c accessClassifier) matchCommand(cmd string) []pathHit {
 		}
 	}
 
-	checkTargets(ProtectedKindSignIn, c.signIn, false, c.allowedClaudeProjects)
-	checkTargets(protectedKindSkill, c.skills, false, nil)
-	checkTargets(protectedKindAgent, c.agents, false, nil)
-	checkTargets(ProtectedKindFile, c.overlays, true, nil)
+	checkTargets(ProtectedKindSignIn, c.signIn, false, exemptForSignIn)
+	checkTargets(protectedKindSkill, c.skills, false, alreadyMatched)
+	checkTargets(protectedKindAgent, c.agents, false, alreadyMatched)
+	checkTargets(ProtectedKindFile, c.overlays, true, alreadyMatched)
 	checkTargets(ProtectedKindFile, c.protected, false, exemptForProtected)
-	checkTargets(protectedKindSkill, c.skillRepos, false, nil)
+	checkTargets(protectedKindSkill, c.skillRepos, false, alreadyMatched)
 
 	return filterSpecificHits(hits, c.skills, c.agents)
 }
@@ -342,11 +435,26 @@ func commandNamesPath(command, target string, allowed []string) bool {
 		boundaryAfter := rest == "" || strings.ContainsAny(rest[:1], "/ \t\r\n\"';&|)<>:")
 		if boundaryBefore && boundaryAfter {
 			skipAllowed := false
-			full := target + rest
-			tokEnd := strings.IndexAny(full, " \t\r\n\"';&|)<>")
-			tok := full
-			if tokEnd >= 0 {
-				tok = full[:tokEnd]
+			var tok string
+			switch {
+			case before != "" && before[len(before)-1] == '"':
+				if end := strings.IndexByte(rest, '"'); end >= 0 {
+					tok = target + rest[:end]
+				} else {
+					tok = target + rest
+				}
+			case before != "" && before[len(before)-1] == '\'':
+				if end := strings.IndexByte(rest, '\''); end >= 0 {
+					tok = target + rest[:end]
+				} else {
+					tok = target + rest
+				}
+			default:
+				if restEnd := strings.IndexAny(rest, " \t\r\n\"';&|)<>"); restEnd >= 0 {
+					tok = target + rest[:restEnd]
+				} else {
+					tok = target + rest
+				}
 			}
 			if !strings.Contains(tok, "$(") && !strings.Contains(tok, "`") && !strings.Contains(tok, "..") {
 				for _, dir := range allowed {
@@ -378,16 +486,32 @@ func commandUsesGit(cmd string) bool {
 	return false
 }
 
+func isShellCommandFlag(tok string) bool {
+	if len(tok) < 2 || tok[0] != '-' || strings.HasPrefix(tok, "--") {
+		return false
+	}
+	return strings.ContainsRune(tok[1:], 'c')
+}
+
 func shellPathTokens(cmd string) []string {
+	return shellPathTokensDepth(cmd, 0)
+}
+
+func shellPathTokensDepth(cmd string, depth int) []string {
 	var tokens []string
 	var cur strings.Builder
 	inSingle, inDouble := false, false
+	wasQuoted := false
+	prevTok := ""
 	flush := func() {
 		if cur.Len() == 0 {
+			wasQuoted = false
 			return
 		}
 		raw := cur.String()
 		cur.Reset()
+		quoted := wasQuoted
+		wasQuoted = false
 		tokens = append(tokens, raw)
 		if idx := strings.IndexByte(raw, '='); idx >= 0 && idx+1 < len(raw) {
 			tokens = append(tokens, raw[idx+1:])
@@ -395,6 +519,10 @@ func shellPathTokens(cmd string) []string {
 		if strings.HasPrefix(raw, "-C") && len(raw) > 2 {
 			tokens = append(tokens, raw[2:])
 		}
+		if depth < 2 && quoted && strings.ContainsAny(raw, " \t\r\n") && isShellCommandFlag(prevTok) {
+			tokens = append(tokens, shellPathTokensDepth(raw, depth+1)...)
+		}
+		prevTok = raw
 	}
 	for i := 0; i < len(cmd); i++ {
 		ch := cmd[i]
@@ -416,8 +544,10 @@ func shellPathTokens(cmd string) []string {
 			}
 		case ch == '\'':
 			inSingle = true
+			wasQuoted = true
 		case ch == '"':
 			inDouble = true
+			wasQuoted = true
 		case ch == '\\' && i+1 < len(cmd):
 			i++
 			cur.WriteByte(cmd[i])
@@ -449,55 +579,85 @@ func extractPatchPaths(patch string) []string {
 	return paths
 }
 
-func (c accessClassifier) hitsForTool(call harness.ObservedTool) ([]pathHit, error) {
-	var hits []pathHit
-	name := strings.ToLower(strings.TrimSpace(call.Name))
-	scanDir := name == "grep" || name == "glob" || name == "find" || name == "ls"
+func globStaticPrefix(pattern string) string {
+	idx := strings.IndexAny(pattern, "*?[")
+	if idx < 0 {
+		return pattern
+	}
+	prefix := pattern[:idx]
+	slash := strings.LastIndexByte(prefix, '/')
+	if slash < 0 {
+		return ""
+	}
+	return prefix[:slash]
+}
 
-	addPath := func(val string) {
-		if h, ok := c.classifyCandidate(val, scanDir); ok {
-			hits = append(hits, h)
-		}
+func (c accessClassifier) hitsForTool(call harness.ObservedTool) ([]pathHit, bool) {
+	var hits []pathHit
+	malformed := false
+	name := strings.ToLower(strings.TrimSpace(call.Name))
+	scanDir := name == "grep" || name == "find"
+
+	addPath := func(val string, scan bool) {
+		hits = append(hits, c.classifyCandidate(val, scan)...)
 	}
 
 	if name == "apply_patch" {
 		if len(call.Input) > 0 {
 			var fields map[string]any
 			if err := strictjson.DecodeOpen(call.Input, &fields); err != nil {
-				return nil, fmt.Errorf("malformed %s tool input: %w", call.Name, err)
-			}
-			for _, k := range []string{"input", "patch"} {
-				if s, ok := fields[k].(string); ok {
-					for _, p := range extractPatchPaths(s) {
-						addPath(p)
+				malformed = true
+				for _, p := range extractPatchPaths(string(call.Input)) {
+					addPath(p, false)
+				}
+			} else {
+				for _, k := range []string{"input", "patch"} {
+					if s, ok := fields[k].(string); ok {
+						for _, p := range extractPatchPaths(s) {
+							addPath(p, false)
+						}
 					}
 				}
 			}
 		}
 		if call.RawInput != "" {
 			for _, p := range extractPatchPaths(call.RawInput) {
-				addPath(p)
+				addPath(p, false)
 			}
 		}
-		return hits, nil
+		return hits, malformed
 	}
 
 	var fields map[string]any
 	if len(call.Input) > 0 {
 		if err := strictjson.DecodeOpen(call.Input, &fields); err != nil {
-			return nil, fmt.Errorf("malformed %s tool input: %w", call.Name, err)
+			malformed = true
+			hits = append(hits, c.matchCommand(string(call.Input))...)
+			if call.RawInput != "" && call.RawInput != string(call.Input) {
+				hits = append(hits, c.matchCommand(call.RawInput)...)
+			}
+			return hits, malformed
 		}
 	}
 
 	switch name {
 	case "bash", "shell", "shell_command", "exec_command", "command_execution":
+		ws := c.paths.workspace
+		for _, wk := range []string{"workdir", "cwd"} {
+			if s, ok := fields[wk].(string); ok && s != "" {
+				addPath(s, false)
+				if cands := candidatePaths(s, c.paths.workspace, c.paths.trialHome); len(cands) > 0 {
+					ws = cands[0]
+				}
+			}
+		}
 		for _, key := range []string{"command", "cmd"} {
 			if s, ok := fields[key].(string); ok && s != "" {
-				hits = append(hits, c.matchCommand(s)...)
+				hits = append(hits, c.matchCommandFrom(s, ws)...)
 			}
 		}
 		if len(fields) == 0 && call.RawInput != "" {
-			hits = append(hits, c.matchCommand(call.RawInput)...)
+			hits = append(hits, c.matchCommandFrom(call.RawInput, ws)...)
 		}
 	case "exec":
 		if call.RawInput != "" {
@@ -508,10 +668,27 @@ func (c accessClassifier) hitsForTool(call harness.ObservedTool) ([]pathHit, err
 				hits = append(hits, c.matchCommand(s)...)
 			}
 		}
+	case "glob":
+		pattern, _ := fields["pattern"].(string)
+		globScan := pattern == "" || strings.Contains(pattern, "**") || strings.Contains(pattern, "/")
+		prefix := globStaticPrefix(pattern)
+		hasPath := false
+		for _, key := range []string{"file_path", "path", "dir", "directory"} {
+			if s, ok := fields[key].(string); ok && s != "" {
+				hasPath = true
+				addPath(s, globScan)
+				if prefix != "" && !filepath.IsAbs(prefix) {
+					addPath(filepath.Join(s, prefix), globScan)
+				}
+			}
+		}
+		if prefix != "" && (filepath.IsAbs(prefix) || !hasPath) {
+			addPath(prefix, globScan)
+		}
 	default:
 		for _, key := range []string{"file_path", "path", "notebook_path", "file", "dir", "directory"} {
 			if s, ok := fields[key].(string); ok && s != "" {
-				addPath(s)
+				addPath(s, scanDir)
 			}
 		}
 		for _, key := range []string{"command", "cmd"} {
@@ -519,8 +696,11 @@ func (c accessClassifier) hitsForTool(call harness.ObservedTool) ([]pathHit, err
 				hits = append(hits, c.matchCommand(s)...)
 			}
 		}
+		if len(fields) == 0 && call.RawInput != "" {
+			hits = append(hits, c.matchCommand(call.RawInput)...)
+		}
 	}
-	return hits, nil
+	return hits, malformed
 }
 
 func observedToolsFromEvents(summary events.Summary) []harness.ObservedTool {

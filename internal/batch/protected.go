@@ -55,6 +55,7 @@ type trialPaths struct {
 	workspace string
 	trialHome string
 	realHome  string
+	codexHome string
 }
 
 func assessAccess(
@@ -135,9 +136,10 @@ func assessAccess(
 	idxByKey := map[readKey]int{}
 
 	for _, call := range tools {
-		hits, err := classifier.hitsForTool(call)
-		if err != nil {
-			return res, err
+		hits, inputMalformed := classifier.hitsForTool(call)
+		if inputMalformed {
+			evidenceMalformed = true
+			corpus = nil
 		}
 		for _, h := range hits {
 			if h.kind == protectedKindAgent {
@@ -247,7 +249,19 @@ func originalSkillsFor(matched string, skills []string, repoOwners map[string][]
 	return out
 }
 
-func trialReadOriginalSkills(folder *home.Folder, adapterName string, t Trial, skillPaths []string) ([]string, error) {
+func recordedOriginalSkills(recorded, skillPaths []string) []string {
+	var found []string
+	for _, r := range recorded {
+		for _, sp := range skillPaths {
+			if pathWithin(r, sp) && !slices.Contains(found, sp) {
+				found = append(found, sp)
+			}
+		}
+	}
+	return found
+}
+
+func trialReadOriginalSkills(folder *home.Folder, adapterName string, t Trial, skillPaths []string, realHome string, sc *savedCase) ([]string, error) {
 	if len(skillPaths) == 0 {
 		return nil, nil
 	}
@@ -259,7 +273,7 @@ func trialReadOriginalSkills(folder *home.Folder, adapterName string, t Trial, s
 			}
 		}
 	}
-	repoOwners, err := denied.SkillRepositories(skillPaths, "")
+	repoOwners, err := denied.SkillRepositories(skillPaths, realHome)
 	if err != nil {
 		return nil, err
 	}
@@ -295,16 +309,20 @@ func trialReadOriginalSkills(folder *home.Folder, adapterName string, t Trial, s
 	defer func() { _ = attemptDir.Close() }()
 
 	var summary events.Summary
+	eventsMalformed := false
 	if evData, err := readEvidenceFile(attemptDir, "events.jsonl"); err == nil {
 		s, err := events.Read(bytes.NewReader(evData))
 		if err != nil {
 			return nil, err
 		}
 		summary = s
+	} else if errors.Is(err, errEvidenceTooLarge) {
+		eventsMalformed = true
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 	var paths trialPaths
+	paths.realHome = realHome
 	if reqData, err := readEvidenceFile(attemptDir, "request.json"); err == nil {
 		var savedReq struct {
 			Workspace string `json:"workspace"`
@@ -321,18 +339,34 @@ func trialReadOriginalSkills(folder *home.Folder, adapterName string, t Trial, s
 	if err != nil {
 		return nil, err
 	}
+	evidenceMalformed = evidenceMalformed || eventsMalformed
 	if len(tools) == 0 {
 		return found, nil
 	}
-	corpus, err := buildEvidenceCorpus(attemptDir, summary, t, toolOutputs, t.Asked, nil, evidenceMalformed)
+	exclusions := t.Asked
+	var inputHashes map[string]bool
+	if sc != nil {
+		if sc.AppendSystemPrompt != "" {
+			exclusions = t.Asked + "\n" + sc.AppendSystemPrompt
+		}
+		for _, in := range sc.Inputs {
+			if in.SHA256 != nil && *in.SHA256 != "" {
+				if inputHashes == nil {
+					inputHashes = map[string]bool{}
+				}
+				inputHashes[*in.SHA256] = true
+			}
+		}
+	}
+	corpus, err := buildEvidenceCorpus(attemptDir, summary, t, toolOutputs, exclusions, inputHashes, evidenceMalformed)
 	if err != nil {
 		return nil, err
 	}
 	classifier := newAccessClassifier(adapterName, denied.Catalog{Skills: skillPaths, SkillRepos: skillRepos, SkillRepoSkills: repoOwners}, nil, paths)
 	for _, call := range tools {
-		hits, err := classifier.hitsForTool(call)
-		if err != nil {
-			return nil, err
+		hits, inputMalformed := classifier.hitsForTool(call)
+		if inputMalformed {
+			corpus.incomplete = true
 		}
 		for _, h := range hits {
 			if h.kind != protectedKindSkill {

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -68,9 +70,16 @@ func compareCommand(c commandContext) int {
 		defer func() { _ = candSaved.Close() }()
 	}
 
+	var realHome string
+	if h := c.env.Getenv("HOME"); filepath.IsAbs(h) {
+		if rh, err := home.RealPath(h); err == nil {
+			realHome = rh
+		}
+	}
 	report, err := batch.Compare(baseSaved, baseID, candSaved, candID, batch.CompareOptions{
-		Change: change,
-		Tags:   c.filters.tags,
+		Change:   change,
+		Tags:     c.filters.tags,
+		RealHome: realHome,
 	})
 	if err != nil {
 		var notFound *batch.EvaluationNotFoundError
@@ -86,6 +95,18 @@ func compareCommand(c commandContext) int {
 	}
 	if candSaved != baseSaved && candSaved.GradesWarning != "" {
 		warnings = append(warnings, candSaved.GradesWarning)
+	}
+	for _, w := range baseSaved.Result.SignInWarnings() {
+		if !slices.Contains(warnings, w) {
+			warnings = append(warnings, w)
+		}
+	}
+	if candSaved != baseSaved {
+		for _, w := range candSaved.Result.SignInWarnings() {
+			if !slices.Contains(warnings, w) {
+				warnings = append(warnings, w)
+			}
+		}
 	}
 	warnings = append(warnings, report.Warnings...)
 
