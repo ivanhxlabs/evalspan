@@ -1222,6 +1222,85 @@ func TestContributionTamperLaunchCheckSkillsRejected(t *testing.T) {
 	expectError(t, env, showOut, 6, "batch_unreadable")
 }
 
+func TestContributionTamperSavedEmptySharedTasksRejected(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	s.writeSuite("evals/geo.json", oneCaseSuite)
+	s.writeFile("skills/alpha/SKILL.md", "---\nname: alpha\n---\nAlpha.\n", 0o600)
+	replay := s.newReplayAdapter("replay", nil, "", 0)
+	replay.setFixtureRuns([]map[string]any{
+		{"when": map[string]any{"skillCount": 1}, "events": rawEvents(skillEvents("replay-model-1", "Port Amsel", []string{"alpha"}, []string{}))},
+		{"when": map[string]any{"skillCount": 0}, "events": rawEvents(skillEvents("replay-model-1", "Port Amsel", []string{}, []string{}))},
+	}, nil)
+	replay.register("replay")
+
+	genPlan := s.writePlan("gen.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
+  "defaults": {"adapter": "replay", "model": "replay-model-1", "effort": "low"},
+  "targets": {"cand": {"skills": {"alpha": {"path": "skills/alpha"}}}},
+  "comparisons": [{"candidate": "cand", "change": "skill-availability", "baseline": {"removeSkill": "alpha"}}]
+}`)
+	genRun, genOut := runConfirmed(t, s, genPlan)
+	if genOut.exit != 0 {
+		t.Fatalf("gen run: %d %s", genOut.exit, genOut.stdout)
+	}
+	envOK, outOK := s.runJSON("show", genRun.Batch)
+	if outOK.exit != 0 || !envOK.OK {
+		t.Fatalf("untampered control show failed: %d %s", outOK.exit, outOK.stdout)
+	}
+	planFile := filepath.Join(genRun.Folder, "plan.json")
+	raw, err := os.ReadFile(planFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	for _, rawT := range doc["targets"].([]any) {
+		tm := rawT.(map[string]any)
+		if b, ok := tm["baseline"].(map[string]any); ok {
+			b["sharedTasks"] = map[string]any{}
+		}
+	}
+	if err := os.WriteFile(planFile, []byte(asJSON(doc)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	envBadGen, outBadGen := s.runJSON("show", genRun.Batch)
+	expectError(t, envBadGen, outBadGen, 6, "batch_unreadable")
+
+	ordPlan := s.writePlan("ord.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
+  "defaults": {"adapter": "replay", "model": "replay-model-1", "effort": "low"},
+  "targets": {
+    "base": {},
+    "cand": {"skills": {"alpha": {"path": "skills/alpha"}}}
+  },
+  "comparisons": [{"baseline": "base", "candidate": "cand", "change": "skill-availability"}]
+}`)
+	ordRun, ordOut := runConfirmed(t, s, ordPlan)
+	if ordOut.exit != 0 {
+		t.Fatalf("ord run: %d %s", ordOut.exit, ordOut.stdout)
+	}
+	ordPlanFile := filepath.Join(ordRun.Folder, "plan.json")
+	ordRaw, err := os.ReadFile(ordPlanFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ordDoc map[string]any
+	if err := json.Unmarshal(ordRaw, &ordDoc); err != nil {
+		t.Fatal(err)
+	}
+	ordDoc["comparisons"].([]any)[0].(map[string]any)["sharedTasks"] = map[string]any{}
+	if err := os.WriteFile(ordPlanFile, []byte(asJSON(ordDoc)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	envBadOrd, outBadOrd := s.runJSON("show", ordRun.Batch)
+	expectError(t, envBadOrd, outBadOrd, 6, "batch_unreadable")
+}
+
 func TestContributionPiEmptySkillsEscapedAndConflictingContent(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t)

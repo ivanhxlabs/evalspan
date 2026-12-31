@@ -771,13 +771,26 @@ func validateSavedBaselines(targets []savedTarget, byName map[string]savedTarget
 				return fmt.Errorf("target %q baseline removeAllSkills target must have no skills", t.Name)
 			}
 		}
-		for ref, task := range b.SharedTasks {
-			if _, ok := casesByRef[ref]; !ok {
-				return fmt.Errorf("target %q baseline sharedTasks references unknown case %q", t.Name, ref)
-			}
-			if strings.TrimSpace(task) == "" || strings.ContainsRune(task, 0) {
-				return fmt.Errorf("target %q baseline sharedTasks[%q] must be nonblank", t.Name, ref)
-			}
+		if err := validateSavedSharedTasks(fmt.Sprintf("target %q baseline", t.Name), b.SharedTasks, casesByRef); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateSavedSharedTasks(scope string, shared map[string]string, casesByRef map[string]savedCase) error {
+	if shared == nil {
+		return nil
+	}
+	if len(shared) == 0 {
+		return fmt.Errorf("%s: sharedTasks must not be empty", scope)
+	}
+	for ref, task := range shared {
+		if _, ok := casesByRef[ref]; !ok {
+			return fmt.Errorf("%s: sharedTasks references unknown case %q", scope, ref)
+		}
+		if strings.TrimSpace(task) == "" || strings.ContainsRune(task, 0) {
+			return fmt.Errorf("%s: sharedTasks[%q] must be nonblank", scope, ref)
 		}
 	}
 	return nil
@@ -806,14 +819,10 @@ func validateSavedComparisonBaseline(i int, cmp plan.Comparison, byName map[stri
 		if !base.Baseline.Equal(want) {
 			return fmt.Errorf("comparisons[%d]: baseline metadata does not match target %q", i, cmp.Baseline)
 		}
-		for ref, task := range cmp.SharedTasks {
-			if _, ok := casesByRef[ref]; !ok {
-				return fmt.Errorf("comparisons[%d]: sharedTasks references unknown case %q", i, ref)
-			}
-			if strings.TrimSpace(task) == "" || strings.ContainsRune(task, 0) {
-				return fmt.Errorf("comparisons[%d]: sharedTasks[%q] must be nonblank", i, ref)
-			}
-		}
+		return validateSavedSharedTasks(fmt.Sprintf("comparisons[%d]", i), cmp.SharedTasks, casesByRef)
+	}
+	if cmp.SharedTasks != nil {
+		return fmt.Errorf("comparisons[%d]: sharedTasks is only allowed with a generated without-skill baseline", i)
 	}
 	return nil
 }

@@ -27,6 +27,7 @@ func (b *TargetBaseline) Equal(other *TargetBaseline) bool {
 	return b.Candidate == other.Candidate &&
 		b.RemoveSkill == other.RemoveSkill &&
 		b.RemoveAllSkills == other.RemoveAllSkills &&
+		(b.SharedTasks == nil) == (other.SharedTasks == nil) &&
 		maps.Equal(b.SharedTasks, other.SharedTasks)
 }
 
@@ -99,8 +100,13 @@ func ValidateComparisons(comparisons []Comparison, knownTargets map[string]bool)
 		if cmp.RemoveAllSkills && cmp.Change != "all-skills-availability" {
 			return fmt.Errorf(`comparisons[%d]: "removeAllSkills" baseline requires change "all-skills-availability", not %q`, i, cmp.Change)
 		}
-		if len(cmp.SharedTasks) > 0 && !cmp.GeneratedBaseline() {
-			return fmt.Errorf(`comparisons[%d]: "sharedTasks" is only allowed with a generated without-skill baseline`, i)
+		if cmp.SharedTasks != nil {
+			if !cmp.GeneratedBaseline() {
+				return fmt.Errorf(`comparisons[%d]: "sharedTasks" is only allowed with a generated without-skill baseline`, i)
+			}
+			if len(cmp.SharedTasks) == 0 {
+				return fmt.Errorf(`comparisons[%d]: "sharedTasks" must not be empty`, i)
+			}
 		}
 		key := compKey{cmp.Baseline, cmp.Candidate, cmp.Change}
 		if seenKeys[key] {
