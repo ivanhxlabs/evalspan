@@ -592,12 +592,21 @@ func parseUserToolResults(raw json.RawMessage) ([]parsedResult, error) {
 		if err != nil {
 			return nil, err
 		}
-		results = append(results, parsedResult{toolUseID: id, kind: blockType, failed: failed, content: obj["content"]})
+		content := obj["content"]
+		if len(content) == 0 || (content[0] != '"' && content[0] != '[') {
+			return nil, fmt.Errorf("%s.content must be a string or an array", label)
+		}
+		results = append(results, parsedResult{toolUseID: id, kind: blockType, failed: failed, content: content})
 	}
 	return results, nil
 }
 
-func parseToolResultMetaRefusals(raw json.RawMessage) ([]string, error) {
+type toolRefusal struct {
+	id          string
+	notExecuted bool
+}
+
+func parseToolResultMetaRefusals(raw json.RawMessage) ([]toolRefusal, error) {
 	if len(raw) == 0 {
 		return nil, nil
 	}
@@ -605,7 +614,7 @@ func parseToolResultMetaRefusals(raw json.RawMessage) ([]string, error) {
 	if err := json.Unmarshal(raw, &entries); err != nil || entries == nil {
 		return nil, errors.New("a Claude Code user tool_result_meta must be a JSON array")
 	}
-	var refused []string
+	var refused []toolRefusal
 	for i, rawEntry := range entries {
 		var entry map[string]json.RawMessage
 		if err := json.Unmarshal(rawEntry, &entry); err != nil || entry == nil {
@@ -630,7 +639,11 @@ func parseToolResultMetaRefusals(raw json.RawMessage) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		refused = append(refused, id)
+		kind, err := decodeOptionalString(entry, "non_execution_kind", fmt.Sprintf("the Claude Code tool_result_meta[%d] entry", i))
+		if err != nil {
+			return nil, err
+		}
+		refused = append(refused, toolRefusal{id: id, notExecuted: kind == "permission-rule"})
 	}
 	return refused, nil
 }
@@ -870,8 +883,8 @@ func (t *translator) Line(raw []byte) {
 			t.streamErr = err
 			return
 		}
-		for _, id := range refused {
-			t.emitRefusal(id)
+		for _, refusal := range refused {
+			t.emitRefusal(refusal.id)
 			if t.streamErr != nil || t.err != nil {
 				return
 			}

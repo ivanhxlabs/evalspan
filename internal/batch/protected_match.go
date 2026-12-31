@@ -3,11 +3,13 @@ package batch
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"slices"
 	"strings"
+	"syscall"
 
 	"github.com/ivanhxlabs/evalspan/internal/check"
 	"github.com/ivanhxlabs/evalspan/internal/claudecode"
@@ -28,7 +30,9 @@ type accessClassifier struct {
 	allowedClaudeProjects []string
 	skills                []string
 	skillRepos            []string
-	skillRepoSkills       map[string][]string
+	savedOnly             bool
+	unresolved            bool
+	explicit              []string
 	agents                []string
 	protected             []string
 	overlays              []string
@@ -41,7 +45,7 @@ func newAccessClassifier(adapterName string, catalog denied.Catalog, overlays []
 		signIn:           slices.Clone(catalog.SignIn),
 		signInTrialLinks: map[string]string{},
 		skills:           slices.Clone(catalog.Skills),
-		skillRepoSkills:  catalog.SkillRepoSkills,
+		explicit:         catalog.Explicit,
 		agents:           slices.Clone(catalog.Agents),
 		protected:        slices.Clone(catalog.Protected),
 		overlays:         slices.Clone(overlays),
@@ -93,6 +97,12 @@ type pathHit struct {
 	overlay   string
 }
 
+func deniedPathCovered(path string, denied []string) bool {
+	return validInventoryPath(path) && slices.ContainsFunc(denied, func(root string) bool {
+		return validInventoryPath(root) && pathWithin(path, root)
+	})
+}
+
 func pathWithin(candidate, target string) bool {
 	if candidate == "" || target == "" {
 		return false
@@ -124,12 +134,12 @@ func (c accessClassifier) isAllowedClaudeProject(p string) bool {
 	return false
 }
 
-func (c accessClassifier) classifyCandidate(raw string, scanDir bool) []pathHit {
+func (c *accessClassifier) classifyCandidate(raw string, scanDir bool) []pathHit {
 	return c.classifyCandidateFrom(raw, c.paths.workspace, scanDir)
 }
 
-func (c accessClassifier) classifyCandidateFrom(raw, workspace string, scanDir bool) []pathHit {
-	candidates := candidatePaths(raw, workspace, c.paths.trialHome)
+func (c *accessClassifier) classifyCandidateFrom(raw, workspace string, scanDir bool) []pathHit {
+	candidates := c.candidatePaths(raw, workspace)
 	if len(candidates) == 0 {
 		return nil
 	}
@@ -156,17 +166,23 @@ func (c accessClassifier) classifyCandidateFrom(raw, workspace string, scanDir b
 		}
 		return "", "", false
 	}
-	if m, req, ok := matchDirect(c.signIn); ok {
-		return []pathHit{{kind: ProtectedKindSignIn, matched: m, requested: req}}
+	if m, req, ok := matchDirect(c.overlays); ok {
+		return []pathHit{{kind: ProtectedKindFile, matched: m, requested: req, overlay: m}}
+	}
+	if m, req, ok := matchDirect(c.explicit); ok {
+		return []pathHit{{kind: ProtectedKindFile, matched: m, requested: req}}
 	}
 	if m, req, ok := matchDirect(c.skills); ok {
-		return []pathHit{{kind: protectedKindSkill, matched: m, requested: req}}
+		if !scanDir {
+			return []pathHit{{kind: protectedKindSkill, matched: m, requested: req}}
+		}
+		return append([]pathHit{{kind: protectedKindSkill, matched: m, requested: req}}, c.nestedProtected(req)...)
 	}
 	if m, req, ok := matchDirect(c.agents); ok {
 		return []pathHit{{kind: protectedKindAgent, matched: m, requested: req}}
 	}
-	if m, req, ok := matchDirect(c.overlays); ok {
-		return []pathHit{{kind: ProtectedKindFile, matched: m, requested: req, overlay: m}}
+	if m, req, ok := matchDirect(c.signIn); ok {
+		return []pathHit{{kind: ProtectedKindSignIn, matched: m, requested: req}}
 	}
 	if m, req, ok := matchDirect(c.protected); ok {
 		return []pathHit{{kind: ProtectedKindFile, matched: m, requested: req}}
@@ -216,28 +232,50 @@ func (c accessClassifier) classifyCandidateFrom(raw, workspace string, scanDir b
 	return hits
 }
 
-func candidatePaths(raw, workspace, trialHome string) []string {
+func (c accessClassifier) nestedProtected(dir string) []pathHit {
+	var hits []pathHit
+	for _, target := range c.explicit {
+		if pathWithin(target, dir) {
+			h := pathHit{kind: ProtectedKindFile, matched: target, requested: dir}
+			if slices.Contains(c.overlays, target) {
+				h.overlay = target
+			}
+			hits = append(hits, h)
+		}
+	}
+	return hits
+}
+
+func (c *accessClassifier) candidatePaths(raw, workspace string) []string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || strings.ContainsRune(raw, 0) {
 		return nil
 	}
-	expanded := expandShellVars(raw, trialHome)
+	expanded := expandShellVars(raw, c.paths.trialHome)
 	if expanded == "" {
 		return nil
 	}
-	var cleaned string
-	if filepath.IsAbs(expanded) {
-		cleaned = filepath.Clean(expanded)
-	} else if workspace != "" {
-		cleaned = filepath.Clean(filepath.Join(workspace, expanded))
-	} else {
-		return nil
+	if !filepath.IsAbs(expanded) {
+		if workspace == "" {
+			return nil
+		}
+		expanded = workspace + "/" + expanded
 	}
-	out := []string{cleaned}
-	if real, err := home.RealPath(cleaned); err == nil && real != cleaned {
-		out = append(out, real)
+	if c.savedOnly {
+		return []string{filepath.Clean(expanded)}
 	}
-	return out
+	real, err := home.RealPath(expanded)
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		return []string{expanded}
+	}
+	if err != nil {
+		c.unresolved = true
+		return []string{expanded}
+	}
+	if alias := filepath.Clean(expanded); alias != real && !slices.Contains(strings.Split(expanded, "/"), "..") {
+		return []string{real, alias}
+	}
+	return []string{real}
 }
 
 func expandShellVars(s, trialHome string) string {
@@ -302,11 +340,11 @@ func (c accessClassifier) isAllowedClaudeProjectToken(tok string, allowSub bool)
 	return c.isAllowedClaudeProject(filepath.Clean(exp))
 }
 
-func (c accessClassifier) matchCommand(cmd string) []pathHit {
+func (c *accessClassifier) matchCommand(cmd string) []pathHit {
 	return c.matchCommandFrom(cmd, c.paths.workspace)
 }
 
-func (c accessClassifier) matchCommandFrom(cmd, workspace string) []pathHit {
+func (c *accessClassifier) matchCommandFrom(cmd, workspace string) []pathHit {
 	var hits []pathHit
 	seen := map[string]bool{}
 	addHit := func(h pathHit) {
@@ -342,7 +380,7 @@ func (c accessClassifier) matchCommandFrom(cmd, workspace string) []pathHit {
 				recordMatched(filepath.Clean(exp))
 			}
 		} else if isGitCmd {
-			for _, cand := range candidatePaths(tok, workspace, c.paths.trialHome) {
+			for _, cand := range c.candidatePaths(tok, workspace) {
 				for dir := cand; ; dir = filepath.Dir(dir) {
 					if found := c.classifyCandidateFrom(filepath.Join(dir, ".git"), workspace, false); len(found) > 0 {
 						for _, h := range found {
@@ -350,7 +388,7 @@ func (c accessClassifier) matchCommandFrom(cmd, workspace string) []pathHit {
 						}
 						break
 					}
-					if workspace != "" && dir == workspace {
+					if !c.savedOnly && workspace != "" && dir == workspace {
 						if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
 							break
 						}
@@ -567,9 +605,7 @@ func extractPatchPaths(patch string) []string {
 		trimmed := strings.TrimSpace(line)
 		for _, prefix := range []string{
 			"*** Update File: ",
-			"*** Add File: ",
 			"*** Delete File: ",
-			"*** Move to: ",
 		} {
 			if target, ok := strings.CutPrefix(trimmed, prefix); ok && strings.TrimSpace(target) != "" {
 				paths = append(paths, strings.TrimSpace(target))
@@ -596,6 +632,9 @@ func (c accessClassifier) hitsForTool(call harness.ObservedTool) ([]pathHit, boo
 	var hits []pathHit
 	malformed := false
 	name := strings.ToLower(strings.TrimSpace(call.Name))
+	if name == "write" {
+		return nil, false
+	}
 	scanDir := name == "grep" || name == "find"
 
 	addPath := func(val string, scan bool) {
@@ -625,7 +664,7 @@ func (c accessClassifier) hitsForTool(call harness.ObservedTool) ([]pathHit, boo
 				addPath(p, false)
 			}
 		}
-		return hits, malformed
+		return hits, malformed || c.unresolved
 	}
 
 	var fields map[string]any
@@ -646,7 +685,7 @@ func (c accessClassifier) hitsForTool(call harness.ObservedTool) ([]pathHit, boo
 		for _, wk := range []string{"workdir", "cwd"} {
 			if s, ok := fields[wk].(string); ok && s != "" {
 				addPath(s, false)
-				if cands := candidatePaths(s, c.paths.workspace, c.paths.trialHome); len(cands) > 0 {
+				if cands := c.candidatePaths(s, c.paths.workspace); len(cands) > 0 {
 					ws = cands[0]
 				}
 			}
@@ -678,7 +717,7 @@ func (c accessClassifier) hitsForTool(call harness.ObservedTool) ([]pathHit, boo
 				hasPath = true
 				addPath(s, globScan)
 				if prefix != "" && !filepath.IsAbs(prefix) {
-					addPath(filepath.Join(s, prefix), globScan)
+					addPath(s+"/"+prefix, globScan)
 				}
 			}
 		}
@@ -700,7 +739,7 @@ func (c accessClassifier) hitsForTool(call harness.ObservedTool) ([]pathHit, boo
 			hits = append(hits, c.matchCommand(call.RawInput)...)
 		}
 	}
-	return hits, malformed
+	return hits, malformed || c.unresolved
 }
 
 func observedToolsFromEvents(summary events.Summary) []harness.ObservedTool {

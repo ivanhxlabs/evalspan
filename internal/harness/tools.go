@@ -9,14 +9,15 @@ import (
 )
 
 type ObservedTool struct {
-	ID        string
-	Name      string
-	Input     json.RawMessage
-	RawInput  string
-	Output    string
-	Refused   bool
-	Failed    bool
-	Succeeded bool
+	ID          string
+	Name        string
+	Input       json.RawMessage
+	RawInput    string
+	Output      string
+	Refused     bool
+	NotExecuted bool
+	Failed      bool
+	Succeeded   bool
 }
 
 type ToolSpec struct {

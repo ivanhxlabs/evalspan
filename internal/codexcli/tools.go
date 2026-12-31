@@ -3,197 +3,160 @@ package codexcli
 import (
 	"bytes"
 	"encoding/json"
-	"regexp"
 	"strings"
 
 	"github.com/ivanhxlabs/evalspan/internal/harness"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
 
-var codexExitCodePattern = regexp.MustCompile(`(?m)(?:Process )?[Ee]xited with code (\d+)`)
-
 func ExtractToolCalls(harnessOutput []byte, telemetry [][]byte) ([]harness.ObservedTool, bool) {
 	var out []harness.ObservedTool
-	seenCmds := map[string]bool{}
 	malformed := false
 
 	for _, blob := range telemetry {
-		var batch struct {
-			ResourceLogs []struct {
-				ScopeLogs []struct {
-					LogRecords []struct {
-						Attributes []struct {
-							Key   string `json:"key"`
-							Value *struct {
-								String *string `json:"stringValue"`
-								Bool   *bool   `json:"boolValue"`
-							} `json:"value"`
-						} `json:"attributes"`
-					} `json:"logRecords"`
-				} `json:"scopeLogs"`
-			} `json:"resourceLogs"`
-		}
-		if err := strictjson.DecodeOpen(blob, &batch); err != nil {
-			malformed = true
-			continue
-		}
-		for _, rl := range batch.ResourceLogs {
-			for _, sl := range rl.ScopeLogs {
-				for _, lr := range sl.LogRecords {
-					fields := map[string]string{}
-					for _, a := range lr.Attributes {
-						if a.Value == nil {
-							continue
-						}
-						if a.Value.String != nil {
-							fields[a.Key] = *a.Value.String
-						} else if a.Value.Bool != nil {
-							if *a.Value.Bool {
-								fields[a.Key] = "true"
-							} else {
-								fields[a.Key] = "false"
-							}
-						}
-					}
-					switch fields["event.name"] {
-					case "codex.tool_result":
-						toolName := fields["tool_name"]
-						if toolName == "" {
-							continue
-						}
-						args := fields["arguments"]
-						output := fields["output"]
-						call := harness.ObservedTool{
-							ID:       fields["call_id"],
-							Name:     toolName,
-							RawInput: args,
-							Output:   output,
-						}
-						if trimmed := strings.TrimSpace(args); len(trimmed) > 0 && trimmed[0] == '{' {
-							call.Input = json.RawMessage(trimmed)
-						}
-						success := fields["success"] == "true"
-						if toolName == "exec_command" || toolName == "shell_command" {
-							if !success {
-								call.Failed = true
-							} else if m := codexExitCodePattern.FindStringSubmatch(output); m != nil && m[1] != "0" {
-								call.Failed = true
-							} else if strings.Contains(output, "CreateProcess {") || strings.Contains(output, "Rejected(") {
-								call.Failed = true
-								call.Refused = true
-							} else {
-								call.Succeeded = true
-							}
-							seenCmds[args] = true
-						} else {
-							if success {
-								call.Succeeded = true
-							} else {
-								call.Failed = true
-								if strings.Contains(output, "Permission denied") || strings.Contains(output, "Operation not permitted") || strings.Contains(output, "approval request failed") {
-									call.Refused = true
-								}
-							}
-						}
-						out = append(out, call)
-					case "codex.tool_decision":
-						toolName := fields["tool_name"]
-						decision := strings.ToLower(fields["decision"])
-						if toolName == "" || (decision != "denied" && decision != "rejected" && decision != "abort") {
-							continue
-						}
-						args := fields["arguments"]
-						call := harness.ObservedTool{
-							ID:       fields["call_id"],
-							Name:     toolName,
-							RawInput: args,
-							Refused:  true,
-							Failed:   true,
-						}
-						if trimmed := strings.TrimSpace(args); len(trimmed) > 0 && trimmed[0] == '{' {
-							call.Input = json.RawMessage(trimmed)
-						}
-						out = append(out, call)
+		err := visitTelemetry(blob, func(fields map[string]string) {
+			if fields["output_truncated"] == "true" {
+				malformed = true
+			}
+			call := harness.ObservedTool{
+				ID: fields["call_id"], Name: fields["tool_name"],
+				RawInput: fields["arguments"], Output: fields["output"],
+			}
+			switch fields["event.name"] {
+			case "codex.tool_result":
+				call.Succeeded = fields["success"] == "true"
+				call.Failed = fields["success"] == "false"
+			case "codex.tool_decision":
+				switch fields["decision"] {
+				case "denied", "rejected", "abort":
+					call.Refused, call.Failed = true, true
+				case "approved":
+					if call.Output == "" {
+						return
 					}
 				}
+			default:
+				if call.Output == "" {
+					return
+				}
 			}
+			if args := strings.TrimSpace(call.RawInput); strings.HasPrefix(args, "{") {
+				call.Input = json.RawMessage(args)
+			}
+			out = append(out, call)
+		})
+		if err != nil {
+			malformed = true
 		}
 	}
 
+	type streamRequest struct{ id, name, input string }
+	pending := map[streamRequest]int{}
+	observe := func(call harness.ObservedTool, done bool) {
+		key := streamRequest{call.ID, call.Name, string(call.Input)}
+		if idx, exists := pending[key]; exists {
+			if done {
+				out[idx], call = call, out[idx]
+				delete(pending, key)
+			}
+			if call.Output != "" {
+				out = append(out, harness.ObservedTool{Output: call.Output})
+			}
+			return
+		}
+		if !done {
+			pending[key] = len(out)
+		}
+		out = append(out, call)
+	}
 	for line := range bytes.Lines(harnessOutput) {
 		if len(bytes.TrimSpace(line)) == 0 {
 			continue
 		}
-		var ev struct {
-			Type string `json:"type"`
-			Item *struct {
-				ID               string `json:"id"`
-				Type             string `json:"type"`
-				Command          string `json:"command"`
-				AggregatedOutput string `json:"aggregated_output"`
-				ExitCode         *int   `json:"exit_code"`
-				Status           string `json:"status"`
-				Changes          []struct {
-					Path string `json:"path"`
-				} `json:"changes"`
-			} `json:"item"`
-		}
+		var ev map[string]json.RawMessage
 		if err := strictjson.DecodeOpen(line, &ev); err != nil {
 			malformed = true
 			continue
 		}
-		if ev.Item == nil {
+		var event string
+		if err := strictjson.Decode(ev["type"], &event); err != nil || event == "" {
+			malformed = true
 			continue
 		}
-		if ev.Type != "item.completed" {
+		done := event == "item.completed"
+		if !done && event != "item.started" && event != "item.updated" {
 			continue
 		}
-		switch ev.Item.Type {
-		case "command_execution":
-			if ev.Item.Command == "" {
-				continue
-			}
-			input, _ := json.Marshal(map[string]string{"command": ev.Item.Command})
-			if seenCmds[string(input)] {
-				continue
-			}
-			alreadyCovered := false
-			for _, existing := range out {
-				if (existing.Name == "exec_command" || existing.Name == "shell_command") && strings.Contains(existing.RawInput, ev.Item.Command) {
-					alreadyCovered = true
-					break
+		var item map[string]json.RawMessage
+		if err := strictjson.Decode(ev["item"], &item); err != nil {
+			malformed = true
+			continue
+		}
+		field := func(key string) string {
+			var value string
+			if raw, ok := item[key]; ok {
+				if err := strictjson.Decode(raw, &value); err != nil {
+					malformed = true
 				}
 			}
-			if alreadyCovered {
+			return value
+		}
+		kind := field("type")
+		if strings.TrimSpace(kind) == "" {
+			malformed = true
+		}
+		if text := field("text"); text != "" {
+			out = append(out, harness.ObservedTool{Output: text})
+		}
+		id, status := field("id"), field("status")
+		switch kind {
+		case "command_execution":
+			command, output := field("command"), field("aggregated_output")
+			input, _ := json.Marshal(map[string]string{"command": command})
+			call := harness.ObservedTool{
+				ID: id, Name: "command_execution", Input: input, Output: output,
+			}
+			if !done {
+				observe(call, false)
 				continue
 			}
-			call := harness.ObservedTool{
-				ID:     ev.Item.ID,
-				Name:   "command_execution",
-				Input:  input,
-				Output: ev.Item.AggregatedOutput,
-			}
-			if ev.Item.ExitCode != nil && *ev.Item.ExitCode != 0 || ev.Item.Status == "failed" {
+			var code int32
+			err := strictjson.Decode(item["exit_code"], &code)
+			if strings.TrimSpace(id) == "" || strings.TrimSpace(command) == "" || item["aggregated_output"] == nil || err != nil {
+				malformed = true
+			} else if status == "failed" && code != 0 {
 				call.Failed = true
-			} else if ev.Item.ExitCode != nil && *ev.Item.ExitCode == 0 {
+			} else if status == "completed" && code == 0 {
 				call.Succeeded = true
+			} else {
+				malformed = true
 			}
-			out = append(out, call)
+			observe(call, true)
 		case "file_change":
-			for _, ch := range ev.Item.Changes {
-				if ch.Path == "" {
+			var changes []any
+			if err := strictjson.Decode(item["changes"], &changes); err != nil || len(changes) == 0 || strings.TrimSpace(id) == "" || (done && status != "completed" && status != "failed") {
+				malformed = true
+			}
+			for _, raw := range changes {
+				ch, _ := raw.(map[string]any)
+				path, _ := ch["path"].(string)
+				if strings.TrimSpace(path) == "" {
+					malformed = true
 					continue
 				}
-				input, _ := json.Marshal(map[string]string{"file_path": ch.Path})
-				out = append(out, harness.ObservedTool{
-					ID:        ev.Item.ID,
-					Name:      "Write",
-					Input:     input,
-					Succeeded: ev.Item.Status != "failed",
-					Failed:    ev.Item.Status == "failed",
-				})
+				if ch["kind"] == "add" {
+					continue
+				}
+				if ch["kind"] != "update" && ch["kind"] != "delete" {
+					malformed = true
+				}
+				input, _ := json.Marshal(map[string]string{"file_path": path})
+				observe(harness.ObservedTool{
+					ID: id, Name: "Edit", Input: input,
+					Succeeded: done && status == "completed", Failed: done && status == "failed",
+				}, done)
 			}
 		}
 	}
-	return out, malformed
+	return out, malformed || len(pending) != 0
 }

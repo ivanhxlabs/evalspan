@@ -231,6 +231,63 @@ func TestDeniedPathsCoverAllGitLayoutsAndNeverDenyHome(t *testing.T) {
 	})
 }
 
+func TestDeniedPathsCoverEffectiveGitWorktree(t *testing.T) {
+	t.Parallel()
+	s := previewClaudeSandbox(t)
+	s.writeSuite("repo/evals/geo.json", claudeSuite)
+	plan := s.writePlan("plan.json", claudePlan("repo/evals/geo.json", ""))
+	repo := filepath.Join(s.dir, "repo")
+	runGit(t, repo, "init", "-b", "main")
+	worktree := filepath.Dir(s.writeFile(`other #1; "quoted"/answer`, "MARK-other", 0o600))
+	decoy := filepath.Dir(s.writeFile("decoy/answer", "MARK-decoy", 0o600))
+	if err := os.Symlink(repo, filepath.Join(repo, ".git", "alias")); err != nil {
+		t.Fatal(err)
+	}
+	s.writeFile("repo/.git/config", `[core]
+	repositoryformatversion = 0
+	bare = false
+	worktree = ../../decoy
+[CoRe] WoRkTrEe = "alias/../other #1; \"quoted\"" ; a comment
+[remote "mirror"]
+	worktree = ../../decoy
+`, 0o600)
+	denied := previewDenied(t, s, plan)
+	if !slices.Contains(denied, worktree) || slices.Contains(denied, decoy) {
+		t.Errorf("denied %v, want worktree %q and not %q", denied, worktree, decoy)
+	}
+}
+
+func TestDeniedPathsRefuseUnresolvedGitOverrides(t *testing.T) {
+	t.Parallel()
+	s := previewClaudeSandbox(t)
+	s.writeSuite("repo/evals/geo.json", claudeSuite)
+	plan := s.writePlan("plan.json", claudePlan("repo/evals/geo.json", ""))
+	runGit(t, filepath.Join(s.dir, "repo"), "init", "-b", "main")
+	other := filepath.Dir(s.writeFile("other/answer", "MARK-other", 0o600))
+	const config = "[core]\nrepositoryformatversion = 1\nbare = false\nworktree = ../../other\n"
+	s.writeFile("override/answer", "MARK-override", 0o600)
+	s.writeFile("repo/.git/config.worktree", "[core]\nworktree = ../../override\n", 0o600)
+	for _, override := range []string{
+		"[include]\npath = config.worktree\n",
+		"[includeIf \"gitdir:**/repo/.git\"]\npath = config.worktree\n",
+		"[extensions]\nworktreeConfig = true\n",
+		"[core]\nworktree\n",
+		"[core]\nname = continued\\\n[remote]\nworktree = ../../override\n",
+	} {
+		t.Run(override, func(t *testing.T) {
+			s.writeFile("repo/.git/config", config+override, 0o600)
+			env, res := s.runJSON("preview", plan)
+			expectError(t, env, res, 6, "denied_paths_unresolved")
+		})
+	}
+	for _, control := range []string{"\ufeff" + config, config + "[extensions]\nworktreeConfig = false\n"} {
+		s.writeFile("repo/.git/config", control, 0o600)
+		if denied := previewDenied(t, s, plan); !slices.Contains(denied, other) || slices.Contains(denied, filepath.Join(s.dir, "override")) {
+			t.Errorf("denied %v, want %q without the override", denied, other)
+		}
+	}
+}
+
 func TestDeniedPathsCoversSeparateGitDirAndWorktree(t *testing.T) {
 	t.Parallel()
 	s := previewClaudeSandbox(t)
@@ -253,13 +310,34 @@ func TestDeniedPathsCoversSeparateGitDirAndWorktree(t *testing.T) {
 			t.Errorf("separate-git-dir main denied %v missing %q", mainDenied, want)
 		}
 	}
-	runGit(t, mainRepo, "config", "core.worktree", mainRepo)
 	s.writeSuite("wt-sep/evals/geo.json", claudeSuite)
 	plan := s.writePlan("sep-plan.json", claudePlan("wt-sep/evals/geo.json", ""))
+	env, res := s.runJSON("preview", plan)
+	expectError(t, env, res, 6, "denied_paths_unresolved")
+	if !strings.Contains(env.Error.Message, "core.worktree") {
+		t.Errorf("missing guidance for unresolved main worktree: %s", env.Error.Message)
+	}
+
+	runGit(t, mainRepo, "config", "core.worktree", "../missing-main")
+	env, res = s.runJSON("preview", plan)
+	expectError(t, env, res, 6, "denied_paths_unresolved")
+
+	runGit(t, s.dir, "config", "--file", filepath.Join(sepGit, "config"), "core.worktree", mainRepo)
 	denied := previewDenied(t, s, plan)
 	for _, want := range []string{wt, sepGit, mainRepo} {
 		if !slices.Contains(denied, want) {
 			t.Errorf("separate-git-dir worktree denied %v missing %q", denied, want)
 		}
+	}
+
+	if err := os.Rename(sepGit, sepGit+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(sepGit, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, broken := range []string{plan, mainPlan} {
+		env, res := s.runJSON("preview", broken)
+		expectError(t, env, res, 6, "denied_paths_unresolved")
 	}
 }

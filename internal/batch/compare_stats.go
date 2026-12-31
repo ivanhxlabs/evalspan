@@ -46,24 +46,16 @@ type comparedCaseInput struct {
 	pair                           stats.CompareCaseInput
 	baseUsage, candUsage           []stats.TrialUsage
 	baseActivation, candActivation *ActivationSummary
-	inconclusiveReason             string
 }
 
 func comparisonMetrics(cases []comparedCaseInput) ComparisonMetrics {
 	pairs := make([]stats.CompareCaseInput, 0, len(cases))
-	deltaPairs := make([]stats.CompareCaseInput, 0, len(cases))
 	base := make([]stats.CaseInput, 0, len(cases))
 	cand := make([]stats.CaseInput, 0, len(cases))
 	var baseUsage, candUsage []stats.TrialUsage
 	var baseActivation, candActivation *ActivationSummary
-	var inconclusiveReason string
 	for _, c := range cases {
 		pairs = append(pairs, c.pair)
-		if c.inconclusiveReason == "" {
-			deltaPairs = append(deltaPairs, c.pair)
-		} else if inconclusiveReason == "" {
-			inconclusiveReason = c.inconclusiveReason
-		}
 		base = append(base, c.pair.Baseline)
 		cand = append(cand, c.pair.Candidate)
 		baseUsage = append(baseUsage, c.baseUsage...)
@@ -71,29 +63,15 @@ func comparisonMetrics(cases []comparedCaseInput) ComparisonMetrics {
 		mergeActivationSummary(&baseActivation, c.baseActivation)
 		mergeActivationSummary(&candActivation, c.candActivation)
 	}
-	delta := stats.ComputeSuiteComparisonDelta(deltaPairs)
-	if len(deltaPairs) == 0 && inconclusiveReason != "" {
-		clearComparisonDelta(&delta.ReliabilityDelta, inconclusiveReason)
-	}
 	return ComparisonMetrics{
 		Baseline:          stats.ComputeSuiteSummary(base),
 		Candidate:         stats.ComputeSuiteSummary(cand),
-		Delta:             delta,
-		Tags:              stats.ComputeTagComparisons(deltaPairs),
+		Delta:             stats.ComputeSuiteComparisonDelta(pairs),
+		Tags:              stats.ComputeTagComparisons(pairs),
 		Usage:             stats.ComputeUsageComparison(baseUsage, candUsage),
 		Activation:        buildActivationComparison(baseActivation, candActivation),
 		SingleTrialNotice: stats.CompareSingleTrialNotice(pairs),
 	}
-}
-
-func clearComparisonDelta(d *stats.ReliabilityDelta, reason string) {
-	r := reason
-	d.PassRate = nil
-	d.PassRateReason = &r
-	d.PassAll = nil
-	d.PassAllReason = &r
-	d.PassAny = nil
-	d.PassAnyReason = &r
 }
 
 func readLaunchDurations(folder *home.Folder, batchID string, evaluations []Evaluation) (map[int]float64, string, error) {

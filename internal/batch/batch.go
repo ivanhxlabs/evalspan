@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ivanhxlabs/evalspan/internal/denied"
 	"github.com/ivanhxlabs/evalspan/internal/home"
 	"github.com/ivanhxlabs/evalspan/internal/plan"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
@@ -43,7 +44,7 @@ type Owner struct {
 	nextAttempt int
 }
 
-func Begin(h *home.Folder, p *plan.Plan, getenv func(string) string) (*Owner, error) {
+func Begin(h *home.Folder, p *plan.Plan, catalog denied.Catalog, getenv func(string) string) (*Owner, error) {
 	id, err := NewID(time.Now())
 	if err != nil {
 		return nil, err
@@ -65,7 +66,10 @@ func Begin(h *home.Folder, p *plan.Plan, getenv func(string) string) (*Owner, er
 		_ = folder.Close()
 		return nil, err
 	}
-	resolved, err := json.MarshalIndent(p, "", "  ")
+	resolved, err := json.MarshalIndent(struct {
+		*plan.Plan
+		SkillRepositories map[string][]string `json:"skillRepositories,omitempty"`
+	}{p, skillRepositories(catalog)}, "", "  ")
 	if err != nil {
 		o.Close()
 		return nil, err

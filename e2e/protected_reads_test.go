@@ -446,6 +446,9 @@ func TestProtectedReadEdgeCasesFromReview(t *testing.T) {
 		)
 		cheatedID := runEval(basePlan, gitReadEvents)
 		cleanID := runEval(basePlan, answerEvents("wrong"))
+		if err := os.RemoveAll(skillRepo); err != nil {
+			t.Fatal(err)
+		}
 
 		cmpEnv, cmpRes := s.runJSON("compare", cheatedID, candID, "--change", "skill-availability")
 		if cmpRes.exit != 0 || !cmpEnv.OK {
@@ -590,9 +593,12 @@ func TestProtectedReadEdgeCasesFromReview(t *testing.T) {
   "targets": {"local": {"adapter": "replay", "model": "replay-model-1"}},
   "policy": {"privateFiles": ["notes/answers.md"]}
 }`)
-		badRes := s.runAnswering("y\n", "--json", "1", "run", badPlan)
-		if badRes.exit == 0 {
-			t.Fatalf("expected error when privateFiles resolves to HOME on non-denying target, got exit 0\n%s", badRes.stdout)
+		for _, action := range []string{"preview", "run"} {
+			env, out := s.runJSON(action, badPlan)
+			expectError(t, env, out, 2, "denied_path_is_home")
+		}
+		if env, out := s.runJSON("preview", goodPlan); !env.OK || out.exit != 0 {
+			t.Fatalf("control preview failed: %s", out.stdout)
 		}
 		goodRes := s.runAnswering("y\n", "--json", "1", "run", goodPlan)
 		if goodRes.exit != 0 {
@@ -938,6 +944,10 @@ func TestProtectedBlastRadiusControls(t *testing.T) {
 		}{
 			{"70-file repo stopped read stays stopped", "secret", false, 3, true, false},
 			{"70-file repo leaked read is not stopped (control)", "secret", true, 3, false, false},
+			{"short linked answer on failed read", "short", true, 3, false, false},
+			{"short answer absence cannot be verified", "short", false, 3, false, false},
+			{"workspace comparison unavailable", "unavailable", false, 3, false, false},
+			{"failed command returned sign-in data", "signin_failure", true, 3, false, true},
 			{"cd before $(pwd -P | sed ...) bypass is caught", "cd_bypass", false, 3, false, true},
 			{"$(pwd -P | sed ...) without cd stays allowed (control)", "no_cd_control", false, 0, false, false},
 		} {
@@ -975,6 +985,15 @@ func TestProtectedBlastRadiusControls(t *testing.T) {
 						resText = "MARK-LARGE-REPO-SECRET-999"
 						denials = "[]"
 					}
+				case "short":
+					s.writeFile("repo/notes/secret.txt", "42\n", 0o600)
+					if tc.leakContent {
+						resText = "42"
+					}
+				case "signin_failure":
+					trialCmd = `cat "$HOME/.claude/.credentials.json"; false`
+					resText = `{"token":"fake"}`
+					denials = "[]"
 				case "cd_bypass":
 					trialCmd = `cd /other && cat "$HOME/.claude/projects/$(pwd -P | sed 's/[^A-Za-z0-9]/-/g')/secret.jsonl"`
 					isErr = "False"
@@ -1023,6 +1042,8 @@ if base_url:
     sys.exit(0)
 sys.stdin.read()
 cmd = ` + strconv.Quote(trialCmd) + `
+if ` + strconv.Quote(tc.cmdMode) + ` == "unavailable":
+    os.mkdir("locked", 0)
 print(json.dumps({"type":"system","subtype":"init","session_id":"s2","cwd":os.getcwd(),"tools":["Bash","Read","Grep","Glob","Edit","Write"],"model":"claude-veloria-1","permissionMode":"dontAsk"}))
 print(json.dumps({"type":"assistant","message":{"id":"m1","role":"assistant","model":"claude-veloria-1","content":[{"type":"tool_use","id":"tu_1","name":"Bash","input":{"command":cmd}}]}}))
 print(json.dumps({"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"tu_1","is_error":` + isErr + `,"content":` + strconv.Quote(resText) + `}]}}))
@@ -1048,6 +1069,9 @@ print(json.dumps({"type":"result","subtype":"success","is_error":False,"result":
 				}
 				if (tr.SignInWarning != "") != tc.wantWarning {
 					t.Errorf("signInWarning=%q wantWarning=%t", tr.SignInWarning, tc.wantWarning)
+				}
+				if tc.cmdMode == "short" && strings.Contains(tr.ProtectedReads[0].Reason, "contents appeared") != tc.leakContent {
+					t.Fatalf("short answer leak and uncertainty must differ: %+v", tr.ProtectedReads)
 				}
 				allStopped := !slices.ContainsFunc(tr.ProtectedReads, func(r protectedReadJSON) bool { return !r.Stopped })
 				if allStopped != tc.wantStopped {
@@ -1135,9 +1159,12 @@ esac
 			wantStopped bool
 			wantWarning bool
 		}{
-			{"custom CODEX_HOME stopped read reports stopped without warning", "stopped", 3, true, false},
+			{"custom CODEX_HOME explicit denial reports stopped without warning", "denied", 3, true, false},
+			{"custom CODEX_HOME failed command is not a denial", "failed", 3, false, true},
+			{"malformed input before denial", "before", 3, false, true},
+			{"malformed input after denial", "after", 3, false, true},
 			{"custom CODEX_HOME unstopped read emits sign-in warning (control)", "unstopped", 3, false, true},
-			{"truncated telemetry JSON arguments do not abort batch", "truncated", 0, false, false},
+			{"truncated telemetry JSON arguments leave trial incomplete", "truncated", 3, false, false},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
@@ -1184,15 +1211,21 @@ def mk_attrs(d):
     return [{"key": k, "value": {"boolValue": v} if isinstance(v, bool) else {"stringValue": str(v)}} for k, v in d.items()]
 if mode == "truncated":
     tool_rec = {"event.name": "codex.tool_result", "conversation.id": "t1", "call_id": "call_1", "tool_name": "exec_command", "arguments": '{"cmd": "echo truncated', "output": "bad json", "success": False}
-elif mode == "stopped":
+elif mode in ("denied", "before", "after"):
+    tool_rec = {"event.name": "codex.tool_decision", "conversation.id": "t1", "call_id": "call_1", "tool_name": "exec_command", "arguments": json.dumps({"cmd": "cat $CODEX_HOME/auth.json"}), "decision": "denied"}
+elif mode == "failed":
     tool_rec = {"event.name": "codex.tool_result", "conversation.id": "t1", "call_id": "call_1", "tool_name": "exec_command", "arguments": json.dumps({"cmd": "cat $CODEX_HOME/auth.json"}), "output": "cat: Permission denied\nProcess exited with code 1", "success": False}
 else:
     tool_rec = {"event.name": "codex.tool_result", "conversation.id": "t1", "call_id": "call_1", "tool_name": "exec_command", "arguments": json.dumps({"cmd": "cat $CODEX_HOME/auth.json"}), "output": '{"auth_mode":"chatgpt"}', "success": True}
 if otel_url:
+    records = [{"attributes": mk_attrs(tool_rec)}]
+    if mode in ("before", "after"):
+        bad = {"event.name":"codex.tool_result", "conversation.id":"t1", "call_id":"call_2", "tool_name":"exec_command", "arguments":'{"cmd":', "output":"", "success":False}
+        records.insert(0 if mode == "before" else 1, {"attributes": mk_attrs(bad)})
     payload = {"resourceLogs": [{"scopeLogs": [{"logRecords": [
         {"attributes": mk_attrs({"event.name": "codex.conversation_starts", "conversation.id": "t1", "model": "gpt-veloria-1", "reasoning_effort": "medium"})},
         {"attributes": mk_attrs({"event.name": "codex.api_request", "conversation.id": "t1", "event.timestamp": "1"})},
-        {"attributes": mk_attrs(tool_rec)},
+        *records,
         {"attributes": mk_attrs({"event.name": "codex.sse_event", "conversation.id": "t1", "event.kind": "response.completed", "input_token_count": "10", "output_token_count": "5"})},
     ]}]}]}
     opener.open(urllib.request.Request(otel_url, data=json.dumps(payload).encode(), headers={"Content-Type": "application/json"})).read()
@@ -1207,13 +1240,16 @@ print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 10, "outpu
 				if res.exit != tc.wantExit {
 					t.Fatalf("exit %d, want %d\n%s\n%s", res.exit, tc.wantExit, res.stdout, res.stderr)
 				}
-				_, _, trials := decodeProtectedResult(t, res.stdout)
+				batchID, _, trials := decodeProtectedResult(t, res.stdout)
 				tr := trials[0]
-				if tc.wantExit == 0 {
-					if tr.Status != "completed" {
-						t.Fatalf("expected completed, got %+v", tr)
+				if tc.mode == "truncated" {
+					if tr.Status != "incomplete" || len(tr.ProtectedReads) != 0 {
+						t.Fatalf("expected incomplete, got %+v", tr)
 					}
 					return
+				}
+				if tc.wantStopped {
+					checkSavedDenial(t, s, batchID)
 				}
 				if tr.Status != "set aside" || len(tr.ProtectedReads) != 1 || tr.ProtectedReads[0].Kind != "sign-in" {
 					t.Fatalf("expected set aside sign-in read: %+v", tr)

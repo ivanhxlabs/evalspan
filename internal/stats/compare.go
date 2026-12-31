@@ -63,10 +63,11 @@ type UsageComparison struct {
 }
 
 type CompareCaseInput struct {
-	Case      string
-	Tags      []string
-	Baseline  CaseInput
-	Candidate CaseInput
+	InconclusiveReason string
+	Case               string
+	Tags               []string
+	Baseline           CaseInput
+	Candidate          CaseInput
 }
 
 func stabilityPtr(s StabilityLabel) *StabilityLabel {
@@ -88,6 +89,10 @@ func BaselineStability(b CaseInput) (*StabilityLabel, *string) {
 		return nil, strPtr(UndecidedBaselineReason)
 	}
 	return stabilityPtr(StabilityStable), nil
+}
+
+func unavailableDelta(reason string) ReliabilityDelta {
+	return ReliabilityDelta{PassRateReason: &reason, PassAllReason: &reason, PassAnyReason: &reason}
 }
 
 func ComputeCaseComparison(in CompareCaseInput) CaseComparisonStatistics {
@@ -120,6 +125,9 @@ func ComputeCaseComparison(in CompareCaseInput) CaseComparisonStatistics {
 		delta.PassAny = &dAny
 	}
 
+	if in.InconclusiveReason != "" {
+		delta = unavailableDelta(in.InconclusiveReason)
+	}
 	stab, stabReason := BaselineStability(in.Baseline)
 	return CaseComparisonStatistics{
 		Baseline:                base,
@@ -132,20 +140,21 @@ func ComputeCaseComparison(in CompareCaseInput) CaseComparisonStatistics {
 
 func ComputeSuiteComparisonDelta(pairs []CompareCaseInput) SuiteComparisonDelta {
 	delta := SuiteComparisonDelta{}
-	if len(pairs) == 0 {
-		delta.PassRateReason = strPtr(NoComparedCasesReason)
-		delta.PassAllReason = strPtr(NoComparedCasesReason)
-		delta.PassAnyReason = strPtr(NoComparedCasesReason)
-		delta.ConsistencyReason = strPtr(NoComparedCasesReason)
-		return delta
-	}
 
 	jointPairs := make([]CompareCaseInput, 0, len(pairs))
 	jointBase := make([]CaseInput, 0, len(pairs))
 	jointCand := make([]CaseInput, 0, len(pairs))
 	var basePassed, candPassed, baseDecided, candDecided int
 	minJointN := 0
+	reason := NoComparedCasesReason
 	for _, p := range pairs {
+		if p.InconclusiveReason != "" {
+			if reason == NoComparedCasesReason {
+				reason = p.InconclusiveReason
+			}
+			continue
+		}
+		reason = MissingSideTrialsReason
 		bn := p.Baseline.DecidedTrials()
 		cn := p.Candidate.DecidedTrials()
 		if bn == 0 || cn == 0 {
@@ -167,11 +176,7 @@ func ComputeSuiteComparisonDelta(pairs []CompareCaseInput) SuiteComparisonDelta 
 	}
 
 	if len(jointPairs) == 0 {
-		delta.PassRateReason = strPtr(MissingSideTrialsReason)
-		delta.PassAllReason = strPtr(MissingSideTrialsReason)
-		delta.PassAnyReason = strPtr(MissingSideTrialsReason)
-		delta.ConsistencyReason = strPtr(MissingSideTrialsReason)
-		return delta
+		return SuiteComparisonDelta{ReliabilityDelta: unavailableDelta(reason), ConsistencyReason: &reason}
 	}
 
 	dRate := float64(candPassed)/float64(candDecided) - float64(basePassed)/float64(baseDecided)

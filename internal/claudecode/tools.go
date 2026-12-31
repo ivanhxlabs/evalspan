@@ -11,13 +11,19 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
 
-func ExtractToolResultTexts(harnessOutput []byte) ([]string, map[string]string, bool) {
+type ToolResultEvidence struct {
+	Text        string
+	NotExecuted bool
+}
+
+func ExtractToolResultTexts(harnessOutput []byte) ([]string, map[string]ToolResultEvidence, bool) {
 	var out []string
-	byID := map[string]string{}
+	byID := map[string]ToolResultEvidence{}
 	malformed := false
 	decodeText := func(raw json.RawMessage) string {
 		trimmed := bytes.TrimSpace(raw)
 		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+			malformed = true
 			return ""
 		}
 		if trimmed[0] == '"' {
@@ -87,21 +93,27 @@ func ExtractToolResultTexts(harnessOutput []byte) ([]string, map[string]string, 
 			malformed = true
 			continue
 		}
+		refusals, err := parseToolResultMetaRefusals(record["tool_result_meta"])
+		if err != nil {
+			malformed = true
+		}
+		notExecuted := map[string]bool{}
+		for _, refusal := range refusals {
+			notExecuted[refusal.id] = refusal.notExecuted
+		}
 		for _, b := range blocks {
-			if b.Type == "tool_result" || strings.HasSuffix(b.Type, "_tool_result") {
-				text := decodeText(b.Content)
-				if text == "" {
-					continue
-				}
-				out = append(out, text)
-				if b.ToolUseID != "" {
-					if prev := byID[b.ToolUseID]; prev == "" {
-						byID[b.ToolUseID] = text
-					} else if !strings.Contains(prev, text) {
-						byID[b.ToolUseID] = prev + "\n" + text
-					}
-				}
+			if b.Type != "tool_result" && !strings.HasSuffix(b.Type, "_tool_result") {
+				continue
 			}
+			text := decodeText(b.Content)
+			if text != "" {
+				out = append(out, text)
+			}
+			if _, duplicate := byID[b.ToolUseID]; duplicate || b.ToolUseID == "" {
+				malformed = true
+				continue
+			}
+			byID[b.ToolUseID] = ToolResultEvidence{Text: text, NotExecuted: notExecuted[b.ToolUseID]}
 		}
 	}
 	return out, byID, malformed

@@ -540,14 +540,22 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	}
 	var codexHome string
 	if dir := o.getenv("CODEX_HOME"); filepath.IsAbs(dir) {
-		if ch, err := home.RealPath(dir); err == nil {
-			codexHome = ch
+		ch, err := home.RealPath(dir)
+		if err != nil {
+			return t, fmt.Errorf("can't resolve CODEX_HOME for protected-read detection: %w", err)
 		}
+		codexHome = ch
 	}
 	paths := trialPaths{workspace: folders.Workspace, trialHome: folders.Home, realHome: realHome, codexHome: codexHome}
 	access, accessErr := assessAccess(l, launchProof, t, summary, attempt, paths)
 	if accessErr != nil {
 		return t, accessErr
+	}
+	if access.Incomplete {
+		problems = append(problems, "protected-read evidence was malformed, missing or exceeded the processing limit")
+		if t.Status == Completed {
+			t.Status = Incomplete
+		}
 	}
 	if len(access.ProtectedReads) > 0 {
 		t.Status = SetAside

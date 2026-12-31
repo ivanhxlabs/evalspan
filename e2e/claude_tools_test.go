@@ -499,6 +499,8 @@ func TestClaudeCodeToolStrictDecoding(t *testing.T) {
 		{"tool_use null input", []string{`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Read","input":null}]}}`, endLine}, "input"},
 		{"duplicate tool_use id", []string{reqLine, reqLine, endLine}, "duplicate"},
 		{"tool_result unknown id", []string{resLine, endLine}, "unknown tool_use_id"},
+		{"tool_result missing content", []string{reqLine, strings.Replace(resLine, `,"content":"ok"`, "", 1), endLine}, "content"},
+		{"tool_result null content", []string{reqLine, strings.Replace(resLine, `"ok"`, `null`, 1), endLine}, "content"},
 		{"tool_result non-bool is_error", []string{reqLine, `{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","is_error":"yes"}]}}`, endLine}, "is_error"},
 		{"tool_result missing tool_use_id", []string{reqLine, `{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"ok"}]}}`, endLine}, "tool_use_id"},
 		{"user content null", []string{reqLine, `{"type":"user","message":{"role":"user","content":null}}`, endLine}, "content"},
@@ -536,7 +538,7 @@ func TestClaudeCodeToolStrictDecoding(t *testing.T) {
 		})
 	}
 
-	control := translateClaudeTools(t, reqLine, resLine, endLine)
+	control := translateClaudeTools(t, reqLine, strings.Replace(resLine, `"ok"`, `""`, 1), endLine)
 	if control.out.exit != 0 || control.end == nil || control.end.Status != "completed" || !control.end.Captured || len(control.requests) != 1 || len(control.results) != 1 {
 		t.Fatalf("valid control: exit=%d end=%+v reqs=%+v res=%+v", control.out.exit, control.end, control.requests, control.results)
 	}

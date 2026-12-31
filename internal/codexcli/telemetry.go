@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -123,9 +124,7 @@ func readExtras(paths []string) (func(harness.Stream) error, error) {
 
 func (r *receiver) receive(src io.Reader) (int, error) {
 	status, err := r.ingest(src)
-	if r.err == nil || errors.Is(err, errAttributeConflict) {
-		r.err = err
-	}
+	r.err = telemetryProblem(r.err, err)
 	return status, err
 }
 
@@ -188,71 +187,146 @@ func (r *receiver) stop() error {
 }
 
 func decodeBatch(body []byte) ([]startRecord, []skillInvocationRecord, error) {
-	var batch struct {
-		ResourceLogs []struct {
-			ScopeLogs []struct {
-				LogRecords []struct {
-					Attributes []struct {
-						Key   string `json:"key"`
-						Value *struct {
-							String *string `json:"stringValue"`
-						} `json:"value"`
-					} `json:"attributes"`
-				} `json:"logRecords"`
-			} `json:"scopeLogs"`
-		} `json:"resourceLogs"`
-	}
-	if err := strictjson.DecodeOpen(body, &batch); err != nil {
-		return nil, nil, fmt.Errorf("a telemetry batch isn't OTLP JSON: %w", err)
-	}
-	if batch.ResourceLogs == nil {
-		return nil, nil, errors.New("an OTLP batch has no resourceLogs array")
-	}
 	var starts []startRecord
 	var invocations []skillInvocationRecord
-	for _, rl := range batch.ResourceLogs {
-		if rl.ScopeLogs == nil {
-			return nil, nil, errors.New("OTLP resource logs have no scopeLogs array")
+	err := visitTelemetry(body, func(fields map[string]string) {
+		switch fields["event.name"] {
+		case "codex.conversation_starts":
+			starts = append(starts, startRecord{thread: fields["conversation.id"], model: fields["model"], effort: fields["reasoning_effort"]})
+		case "codex.skill_invocation":
+			invocations = append(invocations, skillInvocationRecord{
+				thread:         fields["conversation.id"],
+				name:           fields["skill.name"],
+				invocationType: fields["skill.invocation_type"],
+			})
 		}
-		for _, sl := range rl.ScopeLogs {
-			if sl.LogRecords == nil {
-				return nil, nil, errors.New("OTLP scope logs have no logRecords array")
+	})
+	return starts, invocations, err
+}
+
+func otlpArray(parent any, name string) ([]any, error) {
+	obj, _ := parent.(map[string]any)
+	values, ok := obj[name].([]any)
+	if !ok {
+		return nil, fmt.Errorf("an OTLP batch has no %s array", name)
+	}
+	return values, nil
+}
+
+func telemetryProblem(previous, err error) error {
+	if previous == nil || errors.Is(err, errAttributeConflict) {
+		return err
+	}
+	return previous
+}
+
+func visitTelemetry(body []byte, visit func(map[string]string)) error {
+	var batch map[string]any
+	if err := strictjson.DecodeOpen(body, &batch); err != nil {
+		return fmt.Errorf("a telemetry batch isn't OTLP JSON: %w", err)
+	}
+	resources, err := otlpArray(batch, "resourceLogs")
+	if err != nil {
+		return err
+	}
+	var problem error
+	for _, resource := range resources {
+		scopes, err := otlpArray(resource, "scopeLogs")
+		if err != nil {
+			problem = telemetryProblem(problem, err)
+			continue
+		}
+		for _, scope := range scopes {
+			records, err := otlpArray(scope, "logRecords")
+			if err != nil {
+				problem = telemetryProblem(problem, err)
+				continue
 			}
-			for _, lr := range sl.LogRecords {
-				if lr.Attributes == nil {
-					return nil, nil, errors.New("an OTLP log record has no attributes array")
+			for _, record := range records {
+				attrs, err := otlpArray(record, "attributes")
+				if err != nil {
+					problem = telemetryProblem(problem, err)
+					continue
 				}
-				fields := map[string]string{}
-				for _, a := range lr.Attributes {
-					if a.Key == "" || a.Value == nil {
-						return nil, nil, errors.New("an OTLP attribute lacks a key or value")
-					}
-					switch a.Key {
-					case "event.name", "conversation.id", "model", "reasoning_effort", "skill.name", "skill.invocation_type":
-						if a.Value.String == nil {
-							return nil, nil, fmt.Errorf("the Codex CLI attribute %s isn't a string", a.Key)
-						}
-						if old, ok := fields[a.Key]; ok && old != *a.Value.String {
-							return nil, nil, fmt.Errorf("%w: %s", errAttributeConflict, a.Key)
-						}
-						fields[a.Key] = *a.Value.String
-					}
+				fields, err := telemetryFields(attrs)
+				if err != nil {
+					problem = telemetryProblem(problem, err)
 				}
-				switch fields["event.name"] {
-				case "codex.conversation_starts":
-					starts = append(starts, startRecord{thread: fields["conversation.id"], model: fields["model"], effort: fields["reasoning_effort"]})
-				case "codex.skill_invocation":
-					if strings.TrimSpace(fields["skill.name"]) == "" {
-						return nil, nil, errors.New("a Codex CLI skill_invocation event is missing skill.name")
-					}
-					invocations = append(invocations, skillInvocationRecord{
-						thread:         fields["conversation.id"],
-						name:           fields["skill.name"],
-						invocationType: fields["skill.invocation_type"],
-					})
-				}
+				visit(fields)
 			}
 		}
 	}
-	return starts, invocations, nil
+	return problem
+}
+
+func telemetryFields(attrs []any) (map[string]string, error) {
+	fields := map[string]string{}
+	var problem error
+	for _, raw := range attrs {
+		attr, _ := raw.(map[string]any)
+		key, _ := attr["key"].(string)
+		value, _ := attr["value"].(map[string]any)
+		if key == "" || len(value) != 1 {
+			problem = telemetryProblem(problem, errors.New("an OTLP attribute needs a key and one value"))
+			continue
+		}
+		s, ok := value["stringValue"].(string)
+		old, exists := fields[key]
+		switch key {
+		case "event.name", "conversation.id", "model", "reasoning_effort", "skill.name", "skill.invocation_type":
+			if exists && old != s {
+				problem = telemetryProblem(problem, fmt.Errorf("%w: %s", errAttributeConflict, key))
+				continue
+			}
+		case "call_id", "tool_name", "arguments", "output", "success", "decision", "output_truncated":
+			if exists {
+				problem = telemetryProblem(problem, fmt.Errorf("duplicate Codex CLI attribute %s", key))
+				continue
+			}
+			if key == "success" || key == "output_truncated" {
+				if b, isBool := value["boolValue"].(bool); isBool {
+					s, ok = strconv.FormatBool(b), true
+				}
+				if s != "true" && s != "false" {
+					problem = telemetryProblem(problem, fmt.Errorf("invalid Codex CLI %s flag", key))
+					continue
+				}
+			}
+		default:
+			continue
+		}
+		if !ok {
+			problem = telemetryProblem(problem, fmt.Errorf("the Codex CLI attribute %s isn't a string", key))
+			continue
+		}
+		fields[key] = s
+	}
+	if problem != nil {
+		return fields, problem
+	}
+	switch fields["event.name"] {
+	case "codex.skill_invocation":
+		if strings.TrimSpace(fields["skill.name"]) == "" {
+			return fields, errors.New("a Codex CLI skill_invocation event is missing skill.name")
+		}
+	case "":
+		return fields, errors.New("a Codex CLI telemetry record is missing event.name")
+	case "codex.tool_result", "codex.tool_decision":
+		keys := []string{"conversation.id", "tool_name", "call_id"}
+		if fields["event.name"] == "codex.tool_result" {
+			keys = append(keys, "arguments", "success", "output")
+		} else {
+			switch fields["decision"] {
+			case "approved", "denied", "rejected", "abort":
+			default:
+				return fields, errors.New("a Codex CLI tool_decision event has no recognized decision")
+			}
+		}
+		for _, key := range keys {
+			if value, ok := fields[key]; !ok || (key != "output" && strings.TrimSpace(value) == "") {
+				return fields, fmt.Errorf("a Codex CLI %s event is missing %s", fields["event.name"], key)
+			}
+		}
+	}
+	return fields, nil
 }

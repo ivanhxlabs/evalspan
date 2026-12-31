@@ -806,8 +806,8 @@ func (r *Result) validate(id string, loadPlan func() (*savedPlan, error)) error 
 				}
 				if pr.Stopped {
 					spec, ok := builtin.Lookup(e.Adapter)
-					if !ok || !spec.DeniesReads || t.DeniedReads == nil {
-						return fmt.Errorf("stopped protectedRead without read-denying adapter at trial %d", recorded)
+					if !ok || !spec.DeniesReads || t.DeniedReads == nil || !deniedPathCovered(pr.Path, *t.DeniedReads) {
+						return fmt.Errorf("stopped protectedRead without matching read denial at trial %d", recorded)
 					}
 				}
 				if pr.Kind == ProtectedKindSignIn && !pr.Stopped {

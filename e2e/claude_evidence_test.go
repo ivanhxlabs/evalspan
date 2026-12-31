@@ -116,7 +116,7 @@ func TestClaudeEvidenceStrictLinksAndMetadata(t *testing.T) {
 			t.Errorf("invalid link or denial: %s", tr.out.stdout)
 		}
 	}
-	failed := strings.Replace(skillResult, `"content":"loaded"`, `"is_error":true`, 1)
+	failed := strings.Replace(skillResult, `"content":"loaded"`, `"is_error":true,"content":""`, 1)
 	failure := translateClaudeTools(t, skillTurn, strings.TrimSuffix(failed, "}")+`,"tool_use_result":"failed"}`, toolEnd)
 	if failure.end == nil || !failure.end.Captured || !reflect.DeepEqual(failure.results, []wireResult{{"s", "failed"}}) {
 		t.Fatalf("failed tool: %s", failure.out.stdout)

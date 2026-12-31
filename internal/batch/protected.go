@@ -1,10 +1,7 @@
 package batch
 
 import (
-	"bytes"
-	"errors"
 	"fmt"
-	"os"
 	"slices"
 
 	"github.com/ivanhxlabs/evalspan/internal/claudecode"
@@ -43,6 +40,7 @@ type accessAssessment struct {
 	SignInWarning      string
 	OverlayRead        string
 	OriginalSkillReads []string
+	Incomplete         bool
 }
 
 type launchCheckProof struct {
@@ -75,6 +73,13 @@ func assessAccess(
 	if err != nil {
 		return res, err
 	}
+	toolHits := make([][]pathHit, len(tools))
+	for i, call := range tools {
+		hits, malformed := classifier.hitsForTool(call)
+		toolHits[i] = hits
+		evidenceMalformed = evidenceMalformed || malformed
+	}
+	res.Incomplete = evidenceMalformed
 	if len(tools) == 0 {
 		return res, nil
 	}
@@ -90,22 +95,6 @@ func assessAccess(
 			checkedDenied = codexcli.DeniedReads(harness.Request{Denied: proof.Denied})
 			launchCheckVerified = slices.Equal(*t.DeniedReads, checkedDenied)
 		}
-	}
-
-	pathCoveredByLaunchCheck := func(matched string) bool {
-		if !launchCheckVerified {
-			return false
-		}
-		target := matched
-		if realTarget, ok := classifier.signInTrialLinks[matched]; ok {
-			target = realTarget
-		}
-		for _, d := range checkedDenied {
-			if pathWithin(target, d) {
-				return true
-			}
-		}
-		return false
 	}
 
 	var corpus *evidenceCorpus
@@ -135,19 +124,17 @@ func assessAccess(
 	type readKey struct{ path, kind string }
 	idxByKey := map[readKey]int{}
 
-	for _, call := range tools {
-		hits, inputMalformed := classifier.hitsForTool(call)
-		if inputMalformed {
-			evidenceMalformed = true
-			corpus = nil
-		}
-		for _, h := range hits {
+	for i, call := range tools {
+		for _, h := range toolHits[i] {
 			if h.kind == protectedKindAgent {
 				continue
 			}
 			stopped := false
 			var reason string
-			covered := pathCoveredByLaunchCheck(h.matched)
+			if real, ok := classifier.signInTrialLinks[h.matched]; ok {
+				h.matched = real
+			}
+			covered := launchCheckVerified && deniedPathCovered(h.matched, checkedDenied)
 			switch {
 			case !covered:
 				if l.Target.Adapter == pi.Name {
@@ -156,12 +143,16 @@ func assessAccess(
 					reason = "no read-protection launch check passed with matching settings; an error message alone isn't proof"
 				}
 			case call.Succeeded:
-				reason = "the request succeeded without being stopped by the harness"
+				reason = "the harness reported tool success; a stopped read can't be verified"
 			case !call.Refused && !call.Failed:
 				reason = "the harness didn't record the request as refused or failed"
 			case h.kind == ProtectedKindSignIn:
-				if evidenceMalformed {
-					reason = "harness output was malformed; can't prove the sign-in read was stopped"
+				c, err := getCorpus()
+				if err != nil {
+					return res, err
+				}
+				if c.incomplete || !call.Refused || (!call.NotExecuted && call.Output != "") {
+					reason = "can't verify that the harness refused the request without returning sign-in data"
 				} else {
 					stopped = true
 					reason = fmt.Sprintf("stopped by %s (launch check passed with the same settings)", label)
@@ -234,6 +225,9 @@ func originalSkillsFor(matched string, skills []string, repoOwners map[string][]
 			out = append(out, s)
 		}
 	}
+	if len(out) > 0 {
+		return out
+	}
 	for repo, owners := range repoOwners {
 		if pathWithin(matched, repo) {
 			for _, s := range owners {
@@ -261,126 +255,36 @@ func recordedOriginalSkills(recorded, skillPaths []string) []string {
 	return found
 }
 
-func trialReadOriginalSkills(folder *home.Folder, adapterName string, t Trial, skillPaths []string, realHome string, sc *savedCase) ([]string, error) {
-	if len(skillPaths) == 0 {
+func trialReadOriginalSkills(attempt *home.Folder, adapterName string, summary events.Summary, catalog denied.Catalog) ([]string, error) {
+	tools, _, malformed, err := collectObservedTools(adapterName, summary, attempt)
+	if err != nil {
+		return nil, err
+	}
+	if malformed {
+		return catalog.Skills, nil
+	}
+	if len(tools) == 0 {
 		return nil, nil
 	}
+	data, err := readEvidenceFile(attempt, "request.json")
+	if err != nil {
+		return nil, err
+	}
+	var req request
+	if err := strictjson.DecodeRecord(data, &req); err != nil {
+		return nil, fmt.Errorf("request.json: %w", err)
+	}
+	classifier := newAccessClassifier(adapterName, catalog, nil, trialPaths{workspace: req.Workspace, trialHome: req.Home})
+	classifier.savedOnly = true
 	var found []string
-	addFound := func(p string) {
-		for _, sp := range skillPaths {
-			if pathWithin(p, sp) && !slices.Contains(found, sp) {
-				found = append(found, sp)
-			}
-		}
-	}
-	repoOwners, err := denied.SkillRepositories(skillPaths, realHome)
-	if err != nil {
-		return nil, err
-	}
-	var skillRepos []string
-	for repo := range repoOwners {
-		skillRepos = append(skillRepos, repo)
-	}
-	slices.Sort(skillRepos)
-	for _, recorded := range t.OriginalSkillReads {
-		addFound(recorded)
-		for _, owner := range originalSkillsFor(recorded, skillPaths, repoOwners) {
-			addFound(owner)
-		}
-	}
-	if len(found) == len(skillPaths) || folder == nil || t.Attempt == nil || t.AdapterFailed || t.Status == SetupError {
-		return found, nil
-	}
-	attempts, err := folder.Sub("attempts", home.OpenExisting)
-	if errors.Is(err, os.ErrNotExist) {
-		return found, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = attempts.Close() }()
-	attemptDir, err := attempts.Sub(fmt.Sprintf("%d", *t.Attempt), home.OpenExisting)
-	if errors.Is(err, os.ErrNotExist) {
-		return found, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = attemptDir.Close() }()
-
-	var summary events.Summary
-	eventsMalformed := false
-	if evData, err := readEvidenceFile(attemptDir, "events.jsonl"); err == nil {
-		s, err := events.Read(bytes.NewReader(evData))
-		if err != nil {
-			return nil, err
-		}
-		summary = s
-	} else if errors.Is(err, errEvidenceTooLarge) {
-		eventsMalformed = true
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-	var paths trialPaths
-	paths.realHome = realHome
-	if reqData, err := readEvidenceFile(attemptDir, "request.json"); err == nil {
-		var savedReq struct {
-			Workspace string `json:"workspace"`
-			Home      string `json:"home"`
-		}
-		if err := strictjson.DecodeOpen(reqData, &savedReq); err != nil {
-			return nil, err
-		}
-		paths.workspace, paths.trialHome = savedReq.Workspace, savedReq.Home
-	} else if !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-	tools, toolOutputs, evidenceMalformed, err := collectObservedTools(adapterName, summary, attemptDir)
-	if err != nil {
-		return nil, err
-	}
-	evidenceMalformed = evidenceMalformed || eventsMalformed
-	if len(tools) == 0 {
-		return found, nil
-	}
-	exclusions := t.Asked
-	var inputHashes map[string]bool
-	if sc != nil {
-		if sc.AppendSystemPrompt != "" {
-			exclusions = t.Asked + "\n" + sc.AppendSystemPrompt
-		}
-		for _, in := range sc.Inputs {
-			if in.SHA256 != nil && *in.SHA256 != "" {
-				if inputHashes == nil {
-					inputHashes = map[string]bool{}
-				}
-				inputHashes[*in.SHA256] = true
-			}
-		}
-	}
-	corpus, err := buildEvidenceCorpus(attemptDir, summary, t, toolOutputs, exclusions, inputHashes, evidenceMalformed)
-	if err != nil {
-		return nil, err
-	}
-	classifier := newAccessClassifier(adapterName, denied.Catalog{Skills: skillPaths, SkillRepos: skillRepos, SkillRepoSkills: repoOwners}, nil, paths)
 	for _, call := range tools {
-		hits, inputMalformed := classifier.hitsForTool(call)
-		if inputMalformed {
-			corpus.incomplete = true
+		hits, malformed := classifier.hitsForTool(call)
+		if malformed {
+			return catalog.Skills, nil
 		}
 		for _, h := range hits {
-			if h.kind != protectedKindSkill {
-				continue
-			}
-			deniedByLaunchCheck := (adapterName == claudecode.Name || adapterName == codexcli.Name) &&
-				t.DeniedReads != nil && summary.Ended && summary.Captured != nil && *summary.Captured &&
-				slices.ContainsFunc(*t.DeniedReads, func(d string) bool { return pathWithin(h.matched, d) })
-			leaked, unverified := contentLeaked(h.matched, h.requested, call.Output, nil, nil, corpus)
-			stopped := deniedByLaunchCheck && (call.Refused || call.Failed) && !call.Succeeded && !leaked && !unverified
-			if !stopped {
-				for _, owner := range originalSkillsFor(h.matched, skillPaths, repoOwners) {
-					addFound(owner)
-				}
+			if h.kind == protectedKindSkill {
+				found = mergeStringSets(found, originalSkillsFor(h.matched, catalog.Skills, catalog.SkillRepoSkills))
 			}
 		}
 	}

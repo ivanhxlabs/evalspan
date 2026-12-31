@@ -95,12 +95,24 @@ func addGitDir(gitDir, realHome string, add, addRoot func(string) error, seenGit
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
+	if !isGitMetadataDir(commonDir) {
+		return fmt.Errorf("can't verify the Git history folder %q", commonDir)
+	}
 	if worktree, err := gitConfigWorktree(filepath.Join(commonDir, "config")); err != nil {
 		return err
 	} else if worktree != "" {
+		info, err := os.Lstat(worktree)
+		if err != nil {
+			return fmt.Errorf("resolve core.worktree: %w", err)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("core.worktree %q isn't a directory", worktree)
+		}
 		if err := addRoot(worktree); err != nil {
 			return err
 		}
+	} else if commonDir != gitDir && filepath.Base(commonDir) != ".git" {
+		return fmt.Errorf("can't locate the main worktree of %q from a linked worktree without core.worktree", commonDir)
 	}
 	if err := addWorktrees(commonDir, addRoot); err != nil {
 		return err
@@ -172,40 +184,77 @@ func gitConfigWorktree(configPath string) (string, error) {
 	if len(data) > limit {
 		return "", fmt.Errorf("git config %q exceeds %d bytes", configPath, limit)
 	}
-	inCore := false
-	for line := range strings.Lines(string(data)) {
-		trimmed := strings.TrimSpace(line)
+	var target, section string
+	for line := range strings.Lines(strings.TrimPrefix(string(data), "\ufeff")) {
+		trimmed := strings.Trim(line, " \t\r\n")
+		for strings.HasPrefix(trimmed, "[") {
+			name, rest, ok := strings.Cut(trimmed[1:], "]")
+			if !ok {
+				return "", fmt.Errorf("invalid section in git config %q", configPath)
+			}
+			section = strings.ToLower(name)
+			if section == "include" || strings.HasPrefix(section, "includeif") {
+				return "", fmt.Errorf("can't resolve core.worktree with includes in git config %q", configPath)
+			}
+			trimmed = strings.TrimLeft(rest, " \t")
+		}
 		if trimmed == "" || strings.HasPrefix(trimmed, "#") || strings.HasPrefix(trimmed, ";") {
 			continue
 		}
-		if strings.HasPrefix(trimmed, "[") {
-			end := strings.IndexByte(trimmed, ']')
-			if end > 0 {
-				section := strings.TrimSpace(trimmed[1:end])
-				inCore = strings.EqualFold(section, "core")
+		if strings.HasSuffix(trimmed, "\\") {
+			return "", fmt.Errorf("unsupported continuation in git config %q", configPath)
+		}
+		key, val, _ := strings.Cut(trimmed, "=")
+		switch section + "." + strings.ToLower(strings.TrimSpace(key)) {
+		case "extensions.worktreeconfig":
+			switch strings.ToLower(strings.TrimSpace(val)) {
+			case "false", "no", "off", "0":
+			default:
+				return "", fmt.Errorf("can't resolve core.worktree with extensions.worktreeConfig in git config %q", configPath)
 			}
-			continue
+		case "core.worktree":
+			var ok bool
+			target, ok = gitWorktreeValue(val)
+			if !ok {
+				return "", fmt.Errorf("invalid or unsupported core.worktree in git config %q", configPath)
+			}
 		}
-		if !inCore {
-			continue
-		}
-		key, val, ok := strings.Cut(trimmed, "=")
-		if !ok || !strings.EqualFold(strings.TrimSpace(key), "worktree") {
-			continue
-		}
-		target := strings.TrimSpace(val)
-		if len(target) >= 2 && target[0] == '"' && target[len(target)-1] == '"' {
-			target = target[1 : len(target)-1]
-		}
-		if target == "" || strings.ContainsRune(target, 0) {
-			return "", nil
-		}
-		if !filepath.IsAbs(target) {
-			target = filepath.Join(filepath.Dir(configPath), target)
-		}
-		return home.RealPath(target)
 	}
-	return "", nil
+	if target == "" {
+		return "", nil
+	}
+	return gitTarget(configPath, target)
+}
+
+func gitWorktreeValue(value string) (string, bool) {
+	value = strings.TrimLeft(value, " \t")
+	var path strings.Builder
+	quoted := false
+	end := 0
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if !quoted && (c == '#' || c == ';') {
+			break
+		}
+		switch c {
+		case '"':
+			quoted = !quoted
+			continue
+		case '\\':
+			i++
+			if i == len(value) || (value[i] != '\\' && value[i] != '"') {
+				return "", false
+			}
+			c = value[i]
+		case 0:
+			return "", false
+		}
+		path.WriteByte(c)
+		if quoted || (c != ' ' && c != '\t') {
+			end = path.Len()
+		}
+	}
+	return path.String()[:end], !quoted && end > 0
 }
 
 func gitPointer(path, prefix string) (string, error) {
@@ -222,8 +271,12 @@ func gitPointer(path, prefix string) (string, error) {
 	if !ok || target == "" || len(data) > limit || strings.ContainsAny(target, "\x00\r\n") {
 		return "", fmt.Errorf("invalid Git pointer %q", path)
 	}
+	return gitTarget(path, target)
+}
+
+func gitTarget(path, target string) (string, error) {
 	if !filepath.IsAbs(target) {
-		target = filepath.Join(filepath.Dir(path), target)
+		target = filepath.Dir(path) + "/" + target
 	}
-	return home.RealPath(target)
+	return filepath.EvalSymlinks(target)
 }

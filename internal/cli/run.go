@@ -204,7 +204,6 @@ type prepared struct {
 	capabilities map[string][]string
 	compatChecks map[string]*compat.Record
 	denied       denied.Catalog
-	hasDenied    bool
 	preview      previewData
 	folder       *home.Folder
 	home         home.Home
@@ -293,16 +292,14 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 		})
 	}
 	described := map[string]adapter.Description{}
-	var deniedPaths []string
+	cat, cerr := c.resolveDenied(p)
+	if cerr != nil {
+		return nil, cerr
+	}
+	prep.denied = cat
+	deniedPaths := cat.All
 	for _, t := range p.Targets {
 		if spec, ok := builtin.Lookup(t.Adapter); ok && spec.DeniesReads {
-			cat, cerr := c.resolveDenied(p)
-			if cerr != nil {
-				return nil, cerr
-			}
-			prep.denied = cat
-			prep.hasDenied = true
-			deniedPaths = cat.All
 			preview.Denied = slices.Clone(deniedPaths)
 			break
 		}
@@ -872,14 +869,6 @@ func runCommand(c commandContext) int {
 			blocked[key] = append(blocked[key], b.Reason)
 		}
 	}
-	deniedCatalog := pr.denied
-	if !pr.hasDenied {
-		cat, cerr := c.resolveDenied(pr.plan)
-		if cerr != nil {
-			return c.fail(cerr)
-		}
-		deniedCatalog = cat
-	}
 	text := formatPreview(pr.preview)
 	question := fmt.Sprintf("Launch %d trials now?", pr.preview.Launches.Total)
 	if e := confirm(c.env.LookupEnv, text, question); e != nil {
@@ -893,7 +882,7 @@ func runCommand(c commandContext) int {
 		}
 		pr.folder = folder
 	}
-	owner, err := batch.Begin(folder, pr.plan, c.env.Getenv)
+	owner, err := batch.Begin(folder, pr.plan, pr.denied, c.env.Getenv)
 	if err != nil {
 		return c.fail(batchError(err))
 	}
@@ -934,7 +923,7 @@ func runCommand(c commandContext) int {
 					Capabilities:       pr.capabilities[t.Name],
 					Compat:             pr.compatChecks[t.Name],
 					Case:               cs,
-					Denied:             deniedCatalog,
+					Denied:             pr.denied,
 					OverlayPaths:       overlays,
 					PlanAttemptSeconds: pr.plan.AttemptSeconds,
 					Fakes:              pr.plan.FakesFor(cs.Ref()),

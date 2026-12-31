@@ -13,13 +13,32 @@ import (
 	"strings"
 
 	"github.com/ivanhxlabs/evalspan/internal/check"
+	"github.com/ivanhxlabs/evalspan/internal/denied"
 	"github.com/ivanhxlabs/evalspan/internal/events"
 	"github.com/ivanhxlabs/evalspan/internal/home"
 	"github.com/ivanhxlabs/evalspan/internal/plan"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
 
+func skillRepositories(catalog denied.Catalog) map[string][]string {
+	repos := make(map[string][]string, len(catalog.Skills))
+	for _, path := range catalog.Skills {
+		repos[path] = []string{}
+	}
+	for _, repo := range catalog.SkillRepos {
+		for _, path := range catalog.SkillRepoSkills[repo] {
+			repos[path] = append(repos[path], repo)
+		}
+	}
+	return repos
+}
+
+func validInventoryPath(path string) bool {
+	return filepath.IsAbs(path) && path != "/" && filepath.Clean(path) == path && !strings.ContainsRune(path, 0)
+}
+
 type savedPlan struct {
+	skillRepositories  map[string][]string
 	checks             map[string]map[string]savedCheck
 	pinnedModels       map[string]string
 	tags               map[string][]string
@@ -79,6 +98,7 @@ func (p *savedPlan) sanitizesGitHistory(caseRef string) bool {
 }
 
 type savedPlanFile struct {
+	SkillRepositories  map[string][]string    `json:"skillRepositories,omitempty" added:"141"`
 	Path               string                 `json:"path"`
 	Trials             *int                   `json:"trials,omitempty" nullable:"no"`
 	AttemptSeconds     *int                   `json:"attemptSeconds,omitempty" added:"134" nullable:"no"`
@@ -258,6 +278,18 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 	if len(saved.Targets) == 0 {
 		return nil, errors.New(`saved plan "targets" must not be empty`)
 	}
+	for path, repos := range saved.SkillRepositories {
+		if !validInventoryPath(path) {
+			return nil, fmt.Errorf("saved plan skillRepositories has invalid skill path %q", path)
+		}
+		seen := make(map[string]bool, len(repos))
+		for _, repo := range repos {
+			if !validInventoryPath(repo) || seen[repo] {
+				return nil, fmt.Errorf("saved plan skillRepositories has invalid or duplicate repository %q", repo)
+			}
+			seen[repo] = true
+		}
+	}
 	targetAgents := make([]map[string]bool, len(saved.Targets))
 	targetNames := make([]string, 0, len(saved.Targets))
 	targetsByName := make(map[string]savedTarget, len(saved.Targets))
@@ -302,6 +334,9 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 			}
 			if !filepath.IsAbs(skill.RealPath) || strings.ContainsRune(skill.RealPath, 0) {
 				return nil, fmt.Errorf("saved plan target %q skill %q has invalid realPath", target.Name, skill.Name)
+			}
+			if _, ok := saved.SkillRepositories[skill.RealPath]; saved.SkillRepositories != nil && !ok {
+				return nil, fmt.Errorf("saved plan skillRepositories is missing skill %q", skill.Name)
 			}
 			if err := plan.ValidateSkillFiles(skill.Included); err != nil {
 				return nil, fmt.Errorf("saved plan target %q skill %q included files: %w", target.Name, skill.Name, err)
@@ -537,6 +572,7 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 		return nil, fmt.Errorf("saved plan: %w", err)
 	}
 	return &savedPlan{
+		skillRepositories:  saved.SkillRepositories,
 		checks:             cases,
 		pinnedModels:       pinnedModels,
 		tags:               tagsByCase,

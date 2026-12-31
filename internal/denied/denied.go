@@ -27,46 +27,12 @@ func (e *HomeError) Error() string {
 type Catalog struct {
 	All             []string
 	Protected       []string
+	Explicit        []string
 	SignIn          []string
 	Skills          []string
 	SkillRepos      []string
 	SkillRepoSkills map[string][]string
 	Agents          []string
-	AgentRepos      []string
-}
-
-func SkillRepositories(skillPaths []string, realHome string) (map[string][]string, error) {
-	if len(skillPaths) == 0 {
-		return nil, nil
-	}
-	if realHome == "" {
-		realHome = string(filepath.Separator) + "nonexistent-evalspan-home"
-	}
-	owners := map[string][]string{}
-	for _, s := range skillPaths {
-		real, err := home.RealPath(s)
-		if err != nil {
-			continue
-		}
-		err = addRepository(real, realHome, func(repoPath string) error {
-			if !slices.Contains(owners[repoPath], real) {
-				owners[repoPath] = append(owners[repoPath], real)
-			}
-			return nil
-		})
-		if err != nil {
-			return nil, err
-		}
-	}
-	return owners, nil
-}
-
-func Paths(p *plan.Plan, getenv func(string) string) ([]string, error) {
-	cat, err := Resolve(p, getenv)
-	if err != nil {
-		return nil, err
-	}
-	return cat.All, nil
 }
 
 func Resolve(p *plan.Plan, getenv func(string) string) (Catalog, error) {
@@ -104,12 +70,15 @@ func Resolve(p *plan.Plan, getenv func(string) string) (Catalog, error) {
 	addSkill := addTo(&cat.Skills)
 	addSkillRepo := addTo(&cat.SkillRepos)
 	addAgent := addTo(&cat.Agents)
-	addAgentRepo := ignoreReal(addTo(&cat.AgentRepos))
+	addAgentRepo := ignoreReal(addTo(nil))
 
-	addProtectedWithRepo := func(label, path string) error {
+	addProtectedWithRepo := func(label, path string, explicit bool) error {
 		real, err := addProtected(path)
 		if err != nil {
 			return err
+		}
+		if explicit && !slices.Contains(cat.Explicit, real) {
+			cat.Explicit = append(cat.Explicit, real)
 		}
 		if err := addRepository(real, realHome, ignoreReal(addProtected)); err != nil {
 			return fmt.Errorf("%s %q repository: %w", label, path, err)
@@ -117,7 +86,7 @@ func Resolve(p *plan.Plan, getenv func(string) string) (Catalog, error) {
 		return nil
 	}
 
-	if err := addProtectedWithRepo("plan", p.Path); err != nil {
+	if err := addProtectedWithRepo("plan", p.Path, true); err != nil {
 		return Catalog{}, err
 	}
 	for _, suitePath := range p.SuitePaths() {
@@ -159,13 +128,13 @@ func Resolve(p *plan.Plan, getenv func(string) string) (Catalog, error) {
 			}
 		}
 		for _, source := range toDeny {
-			if err := addProtectedWithRepo("suite", source); err != nil {
+			if err := addProtectedWithRepo("suite", source, source == file && !info.IsDir()); err != nil {
 				return Catalog{}, err
 			}
 		}
 	}
 	for _, f := range p.PrivateFiles {
-		if err := addProtectedWithRepo("private file", f); err != nil {
+		if err := addProtectedWithRepo("private file", f, true); err != nil {
 			return Catalog{}, err
 		}
 	}
@@ -198,7 +167,7 @@ func Resolve(p *plan.Plan, getenv func(string) string) (Catalog, error) {
 		}
 	}
 	for _, o := range p.OverlayPaths() {
-		if err := addProtectedWithRepo("command overlay", o); err != nil {
+		if err := addProtectedWithRepo("command overlay", o, true); err != nil {
 			return Catalog{}, err
 		}
 	}

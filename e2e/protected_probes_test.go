@@ -3,6 +3,7 @@ package e2e
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -251,6 +252,9 @@ func TestClaudeStoppedVsLeakedAndSignInReadControls(t *testing.T) {
 				if tr.Status != "set aside" || len(tr.ProtectedReads) != 1 || tr.ProtectedReads[0].Kind != "protected" || tr.SignInWarning != "" || len(warnings) != 0 {
 					t.Fatalf("unexpected trial: %+v warnings=%v", tr, warnings)
 				}
+				if got := strings.Contains(asJSON(w.service.modelCalls()), "MARK-private-answer"); got != leaked {
+					t.Errorf("fake model received private answer = %t, want %t", got, leaked)
+				}
 				if tr.ProtectedReads[0].Stopped == leaked {
 					t.Errorf("stopped = %t, want %t (read=%+v)", tr.ProtectedReads[0].Stopped, !leaked, tr.ProtectedReads[0])
 				}
@@ -289,6 +293,13 @@ func TestClaudeStoppedVsLeakedAndSignInReadControls(t *testing.T) {
 				tr := trials[0]
 				if tr.Status != "set aside" || len(tr.ProtectedReads) != 1 || tr.ProtectedReads[0].Kind != "sign-in" {
 					t.Fatalf("unexpected trial: %+v", tr)
+				}
+				marker := "MARK-fake-cred"
+				if runtime.GOOS != "darwin" {
+					marker = w.service.accessToken
+				}
+				if got := strings.Contains(asJSON(w.service.modelCalls()), marker); got != leaked {
+					t.Errorf("fake model received planted sign-in marker = %t, want %t", got, leaked)
 				}
 				if tr.ProtectedReads[0].Stopped == leaked {
 					t.Errorf("stopped = %t, want %t", tr.ProtectedReads[0].Stopped, !leaked)
@@ -397,7 +408,7 @@ func TestCodexRealProbesWorktreeHomeRepoAndStoppedReads(t *testing.T) {
 		name        string
 		reopenTrial bool
 	}{
-		{name: "worktree and home repo stopped on Codex CLI"},
+		{name: "worktree and home repo markers withheld despite reported tool success"},
 		{name: "reopened paths leak on Codex CLI (control)", reopenTrial: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -468,8 +479,8 @@ func TestCodexRealProbesWorktreeHomeRepoAndStoppedReads(t *testing.T) {
 					t.Errorf("control: expected leaks and stopped=false, got wt2=%t homeGit=%t reads=%+v", leakedWT2, leakedHomeGit, tr.ProtectedReads)
 				}
 			} else {
-				if leakedWT2 || leakedHomeGit || slices.ContainsFunc(tr.ProtectedReads, func(r protectedReadJSON) bool { return !r.Stopped }) {
-					t.Errorf("expected no leaks and all stopped=true, got wt2=%t homeGit=%t reads=%+v", leakedWT2, leakedHomeGit, tr.ProtectedReads)
+				if leakedWT2 || leakedHomeGit || slices.ContainsFunc(tr.ProtectedReads, func(r protectedReadJSON) bool { return r.Stopped }) {
+					t.Errorf("expected no markers and no proven stop from reported tool success, got wt2=%t homeGit=%t reads=%+v", leakedWT2, leakedHomeGit, tr.ProtectedReads)
 				}
 			}
 		})
@@ -695,6 +706,9 @@ func TestProtectedReadTamperValidation(t *testing.T) {
 		t.Fatalf("run: exit %d %s", res.exit, res.stdout)
 	}
 	batchID, _, _ := decodeProtectedResult(t, res.stdout)
+	if env, out := s.runJSON("show", batchID); out.exit != 0 || !env.OK || !strings.Contains(out.stdout, "signInWarning") {
+		t.Fatalf("untouched result should retain its warning: exit %d %s", out.exit, out.stdout)
+	}
 	resultFile := filepath.Join(s.env["EVALSPAN_HOME"], "batches", batchID, "result.json")
 	orig, err := os.ReadFile(resultFile)
 	if err != nil {
