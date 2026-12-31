@@ -1221,3 +1221,40 @@ func TestContributionTamperLaunchCheckSkillsRejected(t *testing.T) {
 	env, showOut := s.runJSON("show", ran.Batch)
 	expectError(t, env, showOut, 6, "batch_unreadable")
 }
+
+func TestContributionPiEmptySkillsEscapedAndConflictingContent(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	runTranslate := func(name string, lines []string) commandOutput {
+		t.Helper()
+		raw := s.writeFile(name, strings.Join(lines, "\n")+"\n", 0o600)
+		return s.runWithStdin(asJSON(map[string]any{"contract": 1, "harnessVersion": "1.12.0", "harnessOutput": raw}), "adapter-exec", "pi", "translate")
+	}
+	tail := []string{
+		`{"type":"message_end","message":{"role":"user","content":[{"type":"text","text":"hi"}]}}`,
+		`{"type":"agent_end","messages":[{"role":"assistant","provider":"openai","model":"example","stopReason":"stop","content":[{"type":"text","text":"done"}]}]}`,
+		`{"type":"agent_settled","aborted":false}`,
+	}
+
+	clean := runTranslate("clean.jsonl", append([]string{
+		`{"type":"message_start","message":{"role":"system","sections":{"preamble":"ok"},"content":"No skills here."}}`,
+	}, tail...))
+	if clean.exit != 0 || !strings.Contains(clean.stdout, `"skills":[]`) {
+		t.Fatalf("clean control should emit empty skills:\n%s\n%s", clean.stdout, clean.stderr)
+	}
+
+	escaped := runTranslate("escaped.jsonl", append([]string{
+		`{"type":"message_start","message":{"role":"system","sections":{"preamble":"ok"},"content":"\u003cavailable_skills\u003e\u003cskill\u003ealpha\u003c/skill\u003e\u003c/available_skills\u003e"}}`,
+	}, tail...))
+	if escaped.exit != 0 || strings.Contains(escaped.stdout, `"skills":[]`) || !strings.Contains(escaped.stdout, `"permissionMode","skills"`) {
+		t.Fatalf("escaped available_skills must not claim empty skills:\n%s\n%s", escaped.stdout, escaped.stderr)
+	}
+
+	laterSkills := runTranslate("later.jsonl", append([]string{
+		`{"type":"message_start","message":{"role":"system","sections":{"preamble":"ok"},"content":"No skills yet."}}`,
+		`{"type":"message_start","message":{"role":"system","sections":{"preamble":"ok"},"content":[{"type":"text","text":"\u003cavailable_skills\u003ealpha\u003c/available_skills\u003e"}]}}`,
+	}, tail...))
+	if !strings.Contains(laterSkills.stdout, `"status":"failed"`) || strings.Contains(laterSkills.stdout, `"skills":[]`) {
+		t.Fatalf("later system message with available_skills must fail rather than preserve empty skills:\n%s\n%s", laterSkills.stdout, laterSkills.stderr)
+	}
+}

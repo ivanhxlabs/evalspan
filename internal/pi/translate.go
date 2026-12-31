@@ -299,6 +299,48 @@ func textPhase(raw json.RawMessage) (string, error) {
 	return *parsed.Phase, nil
 }
 
+func piContentContainsAvailableSkills(content json.RawMessage) bool {
+	trimmed := strings.TrimSpace(string(content))
+	if trimmed == "" || trimmed == "null" {
+		return false
+	}
+	if strings.HasPrefix(trimmed, `"`) {
+		var text string
+		if err := json.Unmarshal(content, &text); err != nil {
+			return true
+		}
+		return strings.Contains(text, "<available_skills>")
+	}
+	var parts []struct {
+		Type string  `json:"type"`
+		Text *string `json:"text"`
+	}
+	if err := json.Unmarshal(content, &parts); err != nil {
+		return true
+	}
+	for _, p := range parts {
+		if p.Type == "text" && p.Text != nil && strings.Contains(*p.Text, "<available_skills>") {
+			return true
+		}
+	}
+	return false
+}
+
+func (t *translator) observeEmptySkills(content json.RawMessage) error {
+	if piContentContainsAvailableSkills(content) {
+		if t.skillLocations != nil {
+			return errors.New("conflicting Pi skill inventories")
+		}
+		return nil
+	}
+	if len(t.skillLocations) > 0 {
+		return errors.New("conflicting Pi skill inventories")
+	}
+	t.availableSkills = []string{}
+	t.skillLocations = map[string]string{}
+	return nil
+}
+
 func (t *translator) observeSkillContext(m message) error {
 	switch m.Role {
 	case "system":
@@ -307,30 +349,14 @@ func (t *translator) observeSkillContext(m message) error {
 		}
 		rawSec, ok := m.Sections["skills"]
 		if !ok {
-			if strings.Contains(string(m.Content), "<available_skills>") {
-				return nil
-			}
-			if len(t.skillLocations) > 0 {
-				return errors.New("conflicting Pi skill inventories")
-			}
-			t.availableSkills = []string{}
-			t.skillLocations = map[string]string{}
-			return nil
+			return t.observeEmptySkills(m.Content)
 		}
 		var sec string
 		if err := strictjson.Decode(rawSec, &sec); err != nil {
 			return fmt.Errorf("invalid Pi skills section: %w", err)
 		}
 		if strings.TrimSpace(sec) == "" {
-			if strings.Contains(string(m.Content), "<available_skills>") {
-				return nil
-			}
-			if len(t.skillLocations) > 0 {
-				return errors.New("conflicting Pi skill inventories")
-			}
-			t.availableSkills = []string{}
-			t.skillLocations = map[string]string{}
-			return nil
+			return t.observeEmptySkills(m.Content)
 		}
 		names, locs, err := parsePiAvailableSkills(sec)
 		if err != nil {
