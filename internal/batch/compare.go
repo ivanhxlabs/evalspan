@@ -739,6 +739,14 @@ func compareSources(baseSrc, candSrc compareSource, opts CompareOptions, include
 		if len(comparedChecks) == 0 {
 			continue
 		}
+		if evalResult.originalSkillReadNote != "" {
+			for i := range comparedChecks {
+				comparedChecks[i].Status = CompareInconclusive
+				comparedChecks[i].Summary = fmt.Sprintf("%s (%s)", comparedChecks[i].Summary, evalResult.originalSkillReadNote)
+			}
+			caseRegressions = nil
+			caseGains = nil
+		}
 
 		caseName := bSide.caseName
 		if caseName == "" {
@@ -774,6 +782,16 @@ func compareSources(baseSrc, candSrc compareSource, opts CompareOptions, include
 				Candidate: sideCaseInput(caseRef, caseName, tags, cSide, comparedCheckSet),
 			}
 			caseStats = stats.ComputeCaseComparison(input.pair)
+			if evalResult.originalSkillReadNote != "" {
+				reason := evalResult.originalSkillReadNote
+				input.inconclusiveReason = reason
+				caseStats.Delta.PassRate = nil
+				caseStats.Delta.PassRateReason = &reason
+				caseStats.Delta.PassAll = nil
+				caseStats.Delta.PassAllReason = &reason
+				caseStats.Delta.PassAny = nil
+				caseStats.Delta.PassAnyReason = &reason
+			}
 			inputs = append(inputs, input)
 			suite := bSide.savedCase.Suite
 			bySuite[suite] = append(bySuite[suite], input)
@@ -826,13 +844,14 @@ func compareSources(baseSrc, candSrc compareSource, opts CompareOptions, include
 }
 
 type casePairCheck struct {
-	changed             []ComparisonFact
-	fixed               []ComparisonFact
-	unverifiable        []string
-	disclosures         []string
-	caseDisclosures     []string
-	excludeReasons      []string
-	controlledExclusion bool
+	changed               []ComparisonFact
+	fixed                 []ComparisonFact
+	unverifiable          []string
+	disclosures           []string
+	caseDisclosures       []string
+	excludeReasons        []string
+	controlledExclusion   bool
+	originalSkillReadNote string
 }
 
 func evaluateCasePair(caseRef, change string, baseSrc, candSrc compareSource, bSide, cSide *sideCaseData) (casePairCheck, error) {
@@ -876,6 +895,9 @@ func evaluateCasePair(caseRef, change string, baseSrc, candSrc compareSource, bS
 	checkTurnLimit(change, controlled, bSide, cSide, &res, addControlledExclusion)
 	checkAttemptTimeout(caseRef, controlled, baseSrc.plan, candSrc.plan, bSide, cSide, &res, addControlledExclusion)
 	checkSkills(change, controlled, bSide, cSide, &res, addControlledExclusion)
+	if err := checkWithoutSkillOriginalReads(caseRef, change, baseSrc, candSrc, bSide, cSide, &res); err != nil {
+		return res, err
+	}
 	checkContextFiles(change, controlled, bSide, cSide, &res, addControlledExclusion)
 	checkAgents(change, controlled, bSide, cSide, &res, addControlledExclusion)
 	checkFakes(caseRef, change, controlled, baseSrc.plan.fakesFor(caseRef), candSrc.plan.fakesFor(caseRef), &res, addControlledExclusion)
@@ -1486,6 +1508,78 @@ func sortedSkillSnapshots(m map[string]skillSnapshot) []skillSnapshot {
 		out = append(out, m[k])
 	}
 	return out
+}
+
+func checkWithoutSkillOriginalReads(caseRef, change string, baseSrc, candSrc compareSource, bSide, cSide *sideCaseData, res *casePairCheck) error {
+	if change != "skill-availability" && change != "all-skills-availability" {
+		return nil
+	}
+	bNames := map[string]bool{}
+	for _, s := range bSide.target.Skills {
+		bNames[s.Name] = true
+	}
+	cNames := map[string]bool{}
+	for _, s := range cSide.target.Skills {
+		cNames[s.Name] = true
+	}
+	checkSide := func(label string, src compareSource, side *sideCaseData, missing []savedSkill) error {
+		if len(missing) == 0 {
+			return nil
+		}
+		var paths []string
+		byPath := map[string]savedSkill{}
+		for _, sk := range missing {
+			if sk.RealPath != "" && !slices.Contains(paths, sk.RealPath) {
+				paths = append(paths, sk.RealPath)
+				byPath[sk.RealPath] = sk
+			}
+		}
+		if len(paths) == 0 {
+			return nil
+		}
+		var readSkills []string
+		for _, ot := range side.countable {
+			hitPaths, err := trialReadOriginalSkills(src.folder, src.eval.Adapter, ot.trial, paths)
+			if err != nil {
+				return err
+			}
+			for _, hp := range hitPaths {
+				sk := byPath[hp]
+				desc := fmt.Sprintf("%q (%s)", sk.Name, hp)
+				if !slices.Contains(readSkills, desc) {
+					readSkills = append(readSkills, desc)
+				}
+			}
+		}
+		if len(readSkills) == 0 {
+			return nil
+		}
+		note := fmt.Sprintf("contribution is inconclusive for %s: a %s trial meant to run without original skill %s read or may have read it", caseRef, label, strings.Join(readSkills, ", "))
+		res.unverifiable = append(res.unverifiable, note)
+		res.disclosures = append(res.disclosures, note)
+		res.caseDisclosures = append(res.caseDisclosures, note)
+		if res.originalSkillReadNote == "" {
+			res.originalSkillReadNote = note
+		} else {
+			res.originalSkillReadNote += "; " + note
+		}
+		return nil
+	}
+	var absentOnBase, absentOnCand []savedSkill
+	for _, s := range cSide.target.Skills {
+		if !bNames[s.Name] {
+			absentOnBase = append(absentOnBase, s)
+		}
+	}
+	for _, s := range bSide.target.Skills {
+		if !cNames[s.Name] {
+			absentOnCand = append(absentOnCand, s)
+		}
+	}
+	if err := checkSide("baseline", baseSrc, bSide, absentOnBase); err != nil {
+		return err
+	}
+	return checkSide("candidate", candSrc, cSide, absentOnCand)
 }
 
 type contextFilesState struct {

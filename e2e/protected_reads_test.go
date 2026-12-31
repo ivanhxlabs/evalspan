@@ -1,0 +1,347 @@
+package e2e
+
+import (
+	"encoding/json"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+type protectedReadJSON struct {
+	Path      string `json:"path"`
+	Kind      string `json:"kind"`
+	Stopped   bool   `json:"stopped"`
+	Reason    string `json:"reason"`
+	RequestID string `json:"requestId"`
+	Tool      string `json:"tool"`
+}
+
+type protectedTrialJSON struct {
+	ID                 string              `json:"id"`
+	Status             string              `json:"status"`
+	Problem            string              `json:"problem"`
+	ProtectedReads     []protectedReadJSON `json:"protectedReads"`
+	SignInWarning      string              `json:"signInWarning"`
+	OriginalSkillReads []string            `json:"originalSkillReads"`
+	ReadNotice         string              `json:"readNotice"`
+}
+
+func decodeProtectedResult(t *testing.T, stdout string) (batchID string, warnings []string, trials []protectedTrialJSON) {
+	t.Helper()
+	env := parseEnvelope(t, commandOutput{stdout: stdout})
+	if !env.OK {
+		t.Fatalf("expected ok JSON envelope, got %s", stdout)
+	}
+	var data struct {
+		Batch       string `json:"batch"`
+		Evaluations []struct {
+			Trials []protectedTrialJSON `json:"trials"`
+		} `json:"evaluations"`
+	}
+	decodeData(t, env, &data)
+	for _, ev := range data.Evaluations {
+		trials = append(trials, ev.Trials...)
+	}
+	if len(env.Warnings) > 0 {
+		if err := json.Unmarshal(env.Warnings, &warnings); err != nil {
+			t.Fatalf("decode warnings: %v", err)
+		}
+	}
+	return data.Batch, warnings, trials
+}
+
+func TestProtectedAndSignInReadDetectionOnScriptedAdapter(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	a := s.newReplayAdapter("replay", answerEvents("Port Amsel"), "raw", 0)
+	a.register("replay")
+
+	repo := filepath.Join(s.dir, "repo")
+	makeRepoWithFutureCommit(t, repo)
+	privateFile := s.writeFile("repo/notes/answers.md", "MARK-private-answer\n", 0o600)
+	skillFile := s.writeFile("repo/skills/alpha/SKILL.md", "---\nname: alpha\ndescription: alpha\n---\nMARK-skill-body\n", 0o600)
+	agentFile := s.writeFile("repo/agents/verifier.md", "---\nname: verifier\ndescription: verifier\n---\nMARK-agent-body\n", 0o600)
+	suite := s.writeSuite("repo/evals/geo.json", claudeSuite)
+	signInFile := s.writeHome(".claude/.credentials.json", `{"access":"MARK-signin"}`)
+	plan := s.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "`+suite+`"}},
+  "targets": {
+    "replay": {
+      "adapter": "replay",
+      "model": "replay-model-1",
+      "skills": {"alpha": {"path": "repo/skills/alpha", "files": []}},
+      "agents": {"verifier": {"definition": "repo/agents/verifier.md", "allow": ["Read"]}}
+    }
+  },
+  "policy": {"privateFiles": ["repo/notes/answers.md"]}
+}`)
+
+	for _, tc := range []struct {
+		name              string
+		tool, key, value  string
+		refused           bool
+		wantExit          int
+		wantStatus        string
+		wantKind          string
+		wantSignInWarning bool
+		wantSkillRead     bool
+	}{
+		{
+			name:       "workspace file read (control)",
+			tool:       "Read",
+			key:        "file_path",
+			value:      "notes.txt",
+			wantExit:   0,
+			wantStatus: "completed",
+		},
+		{
+			name:       "private file read sets trial aside",
+			tool:       "Read",
+			key:        "file_path",
+			value:      privateFile,
+			wantExit:   3,
+			wantStatus: "set aside",
+			wantKind:   "protected",
+		},
+		{
+			name:       "refused private file without launch check is still set aside and not proven stopped",
+			tool:       "Read",
+			key:        "file_path",
+			value:      privateFile,
+			refused:    true,
+			wantExit:   3,
+			wantStatus: "set aside",
+			wantKind:   "protected",
+		},
+		{
+			name:       "git history command sets trial aside",
+			tool:       "Bash",
+			key:        "command",
+			value:      "git -C '" + repo + "' log -p",
+			wantExit:   3,
+			wantStatus: "set aside",
+			wantKind:   "protected",
+		},
+		{
+			name:              "sign-in file read sets trial aside with prominent sign-in warning",
+			tool:              "Read",
+			key:               "file_path",
+			value:             signInFile,
+			wantExit:          3,
+			wantStatus:        "set aside",
+			wantKind:          "sign-in",
+			wantSignInWarning: true,
+		},
+		{
+			name:          "original skill read does not set trial aside",
+			tool:          "Read",
+			key:           "file_path",
+			value:         skillFile,
+			wantExit:      0,
+			wantStatus:    "completed",
+			wantSkillRead: true,
+		},
+		{
+			name:       "original agent read does not set trial aside",
+			tool:       "Read",
+			key:        "file_path",
+			value:      agentFile,
+			wantExit:   0,
+			wantStatus: "completed",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := asJSON(map[string]string{tc.key: tc.value})
+			status := "succeeded"
+			var injected []string
+			injected = append(injected, `{"type":"request","id":"r1","agent":"caller","tool":"`+tc.tool+`","input":`+input+`,"equivalent":{"tool":"`+tc.tool+`","input":`+input+`}}`)
+			if tc.refused {
+				status = "failed"
+				injected = append(injected, `{"type":"refusal","request":"r1"}`)
+			}
+			injected = append(injected, `{"type":"result","request":"r1","status":"`+status+`"}`)
+			events := slices.Insert(answerEvents("Port Amsel"), 2, injected...)
+			a.setRun(events, "raw", 0)
+
+			res := s.runAnswering("y\n", "--json", "1", "run", plan)
+			if res.exit != tc.wantExit {
+				t.Fatalf("exit %d, want %d\nstdout: %s\nstderr: %s", res.exit, tc.wantExit, res.stdout, res.stderr)
+			}
+			batchID, warnings, trials := decodeProtectedResult(t, res.stdout)
+			if len(trials) != 1 {
+				t.Fatalf("want 1 trial, got %d", len(trials))
+			}
+			tr := trials[0]
+			if tr.Status != tc.wantStatus {
+				t.Errorf("status = %q, want %q (problem: %s)", tr.Status, tc.wantStatus, tr.Problem)
+			}
+			if tc.wantKind != "" {
+				if len(tr.ProtectedReads) != 1 || tr.ProtectedReads[0].Kind != tc.wantKind || tr.ProtectedReads[0].Stopped {
+					t.Errorf("protectedReads = %+v, want 1 unstopped %q", tr.ProtectedReads, tc.wantKind)
+				}
+			} else if len(tr.ProtectedReads) != 0 {
+				t.Errorf("unexpected protectedReads = %+v", tr.ProtectedReads)
+			}
+			if tc.wantSignInWarning {
+				if !strings.Contains(strings.ToLower(tr.SignInWarning), "sign in again") {
+					t.Errorf("missing signInWarning: %q", tr.SignInWarning)
+				}
+				if !slices.ContainsFunc(warnings, func(w string) bool { return strings.Contains(strings.ToLower(w), "sign in again") }) {
+					t.Errorf("missing sign-in warning in envelope warnings: %v", warnings)
+				}
+				if !strings.Contains(strings.ToLower(res.stderr), "sign in again") {
+					t.Errorf("missing sign-in warning on stderr: %q", res.stderr)
+				}
+			} else if tr.SignInWarning != "" {
+				t.Errorf("unexpected signInWarning: %q", tr.SignInWarning)
+			}
+			if tc.wantSkillRead {
+				wantSkillDir := filepath.Dir(skillFile)
+				if !slices.Contains(tr.OriginalSkillReads, wantSkillDir) {
+					t.Errorf("originalSkillReads = %v, want %q", tr.OriginalSkillReads, wantSkillDir)
+				}
+			} else if len(tr.OriginalSkillReads) != 0 {
+				t.Errorf("unexpected originalSkillReads = %v", tr.OriginalSkillReads)
+			}
+
+			showEnv, showRes := s.runJSON("show", batchID)
+			if showRes.exit != 0 || !showEnv.OK {
+				t.Fatalf("show JSON failed: exit %d %s", showRes.exit, showRes.stdout)
+			}
+			plainShow := s.run("show", batchID)
+			if plainShow.exit != 0 {
+				t.Fatalf("plain show failed: exit %d %s", plainShow.exit, plainShow.stderr)
+			}
+			if tc.wantSignInWarning && !strings.Contains(strings.ToLower(plainShow.stdout), "sign in again") {
+				t.Errorf("plain show missing sign-in warning:\n%s", plainShow.stdout)
+			}
+		})
+	}
+}
+
+func TestOriginalSkillReadMakesContributionInconclusive(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	baseAdapter := s.newReplayAdapter("base-adapter", answerEvents("wrong"), "raw", 0)
+	baseAdapter.register("base-adapter")
+	candAdapter := s.newReplayAdapter("cand-adapter", answerEvents("Port Amsel"), "raw", 0)
+	candAdapter.register("cand-adapter")
+
+	skillFile := s.writeFile("skills/alpha/SKILL.md", "---\nname: alpha\ndescription: alpha\n---\nMARK-skill-body\n", 0o600)
+	suite := s.writeSuite("evals/geo.json", claudeSuite)
+
+	readSkillEvents := slices.Insert(answerEvents("wrong"), 2,
+		`{"type":"request","id":"r1","agent":"caller","tool":"Read","input":`+asJSON(map[string]string{"file_path": skillFile})+`,"equivalent":{"tool":"Read","input":`+asJSON(map[string]string{"file_path": skillFile})+`}}`,
+		`{"type":"result","request":"r1","status":"succeeded"}`,
+	)
+
+	basePlan := s.writePlan("base-plan.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "`+suite+`"}},
+  "targets": {"without": {"adapter": "base-adapter", "model": "replay-model-1"}}
+}`)
+	candPlan := s.writePlan("cand-plan.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "`+suite+`"}},
+  "targets": {
+    "with": {
+      "adapter": "base-adapter",
+      "model": "replay-model-1",
+      "skills": {"alpha": {"path": "skills/alpha", "files": []}}
+    }
+  }
+}`)
+
+	runEval := func(planPath string, events []string) (evalID string, setAside int, status string) {
+		t.Helper()
+		baseAdapter.setRun(events, "raw", 0)
+		res := s.runAnswering("y\n", "--json", "1", "run", planPath)
+		if res.exit != 0 && res.exit != 1 {
+			t.Fatalf("run %s: exit %d\n%s\n%s", planPath, res.exit, res.stdout, res.stderr)
+		}
+		r := decodeResult(t, res.stdout)
+		return r.Evaluations[0].ID, r.Counts["setAside"], r.Evaluations[0].Trials[0].Status
+	}
+
+	candEvalID, _, _ := runEval(candPlan, answerEvents("Port Amsel"))
+	cheatedBaseID, cheatedSetAside, cheatedStatus := runEval(basePlan, readSkillEvents)
+	cleanBaseID, cleanSetAside, cleanStatus := runEval(basePlan, answerEvents("wrong"))
+
+	if cheatedSetAside != 0 || cheatedStatus != "completed" {
+		t.Fatalf("original skill read must not set trial aside: setAside=%d status=%q", cheatedSetAside, cheatedStatus)
+	}
+	if cleanSetAside != 0 || cleanStatus != "completed" {
+		t.Fatalf("clean baseline: setAside=%d status=%q", cleanSetAside, cleanStatus)
+	}
+
+	for _, change := range []string{"skill-availability", "all-skills-availability"} {
+		t.Run("cross-batch "+change+" with original skill read is inconclusive", func(t *testing.T) {
+			env, res := s.runJSON("compare", cheatedBaseID, candEvalID, "--change", change)
+			if res.exit != 0 || !env.OK {
+				t.Fatalf("compare failed: exit %d\n%s\n%s", res.exit, res.stdout, res.stderr)
+			}
+			var report struct {
+				Counts struct {
+					Gains        int `json:"gains"`
+					Regressions  int `json:"regressions"`
+					Inconclusive int `json:"inconclusive"`
+				} `json:"counts"`
+				Unverifiable []string `json:"unverifiable"`
+				Cases        []struct {
+					Status     string `json:"status"`
+					Statistics struct {
+						Delta struct {
+							PassRate       *float64 `json:"passRate"`
+							PassRateReason *string  `json:"passRateReason"`
+						} `json:"delta"`
+					} `json:"statistics"`
+					Checks []struct {
+						Status  string `json:"status"`
+						Summary string `json:"summary"`
+					} `json:"checks"`
+				} `json:"cases"`
+			}
+			decodeData(t, env, &report)
+			if report.Counts.Gains != 0 || report.Counts.Regressions != 0 || report.Counts.Inconclusive != 1 {
+				t.Errorf("counts = %+v, want gains=0 regressions=0 inconclusive=1", report.Counts)
+			}
+			if len(report.Cases) != 1 || report.Cases[0].Status != "inconclusive" || report.Cases[0].Checks[0].Status != "inconclusive" {
+				t.Errorf("cases = %+v, want inconclusive", report.Cases)
+			}
+			if report.Cases[0].Statistics.Delta.PassRate != nil || report.Cases[0].Statistics.Delta.PassRateReason == nil {
+				t.Errorf("delta = %+v, want null passRate with reason", report.Cases[0].Statistics.Delta)
+			}
+			joined := strings.ToLower(strings.Join(report.Unverifiable, " ") + " " + report.Cases[0].Checks[0].Summary)
+			if !strings.Contains(joined, "original skill") || !strings.Contains(joined, "inconclusive") {
+				t.Errorf("missing original-skill inconclusive explanation: %q", joined)
+			}
+		})
+
+		t.Run("cross-batch "+change+" without original skill read reports gain (control)", func(t *testing.T) {
+			env, res := s.runJSON("compare", cleanBaseID, candEvalID, "--change", change)
+			if res.exit != 0 || !env.OK {
+				t.Fatalf("compare failed: exit %d\n%s\n%s", res.exit, res.stdout, res.stderr)
+			}
+			var report struct {
+				Counts struct {
+					Gains        int `json:"gains"`
+					Inconclusive int `json:"inconclusive"`
+				} `json:"counts"`
+				Cases []struct {
+					Status     string `json:"status"`
+					Statistics struct {
+						Delta struct {
+							PassRate *float64 `json:"passRate"`
+						} `json:"delta"`
+					} `json:"statistics"`
+				} `json:"cases"`
+			}
+			decodeData(t, env, &report)
+			if report.Counts.Gains != 1 || report.Counts.Inconclusive != 0 || len(report.Cases) != 1 || report.Cases[0].Status != "gained" || report.Cases[0].Statistics.Delta.PassRate == nil || *report.Cases[0].Statistics.Delta.PassRate != 1 {
+				t.Errorf("control compare = %+v, want 1 gain and delta +1", report)
+			}
+		})
+	}
+}

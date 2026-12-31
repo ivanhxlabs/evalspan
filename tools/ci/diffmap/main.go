@@ -80,15 +80,24 @@ var pathRules = []pathRule{
 		reason: "launch-check-isolation",
 		match: func(p string) bool {
 			return strings.HasPrefix(p, "internal/launchcheck/") ||
-				strings.HasPrefix(p, "internal/denied/")
+				strings.HasPrefix(p, "internal/denied/") ||
+				p == "internal/batch/protected.go" ||
+				p == "e2e/denied_paths_test.go" ||
+				p == "e2e/protected_reads_test.go" ||
+				p == "e2e/protected_probes_test.go"
 		},
 		terms: []string{
+			"TestClaudeRealProbesSingleFileWorktreeSubmoduleAndHomeRepo",
+			"TestClaudeStoppedVsLeakedAndSignInReadControls",
 			"TestCodexEachBrokenLaunchSettingBlocksTheTrial",
 			"TestCodexFileOnlyCheckProbesSiblingImage",
 			"TestCodexGitWritableExceptHooksAndConfig",
 			"TestCodexReadProtectionBlocksCommandPatchAndImageView",
+			"TestCodexRealProbesWorktreeHomeRepoAndStoppedReads",
+			"TestDeniedPathsCoverAllGitLayoutsAndNeverDenyHome",
 			"TestDeniedPathsFollowEveryLinkButNeverDenyTheHome",
 			"TestEachBrokenLaunchSettingBlocksTheTrial",
+			"TestPiProtectedSignInAndHiddenScriptControls",
 			"TestTheLaunchCheckUsesTheShippedFakeModelAndTheTrialsSettings",
 		},
 	},

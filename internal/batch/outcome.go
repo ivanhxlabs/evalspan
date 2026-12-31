@@ -13,6 +13,7 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/builtin"
 	"github.com/ivanhxlabs/evalspan/internal/check"
 	"github.com/ivanhxlabs/evalspan/internal/events"
+	"github.com/ivanhxlabs/evalspan/internal/pi"
 	"github.com/ivanhxlabs/evalspan/internal/plan"
 	"github.com/ivanhxlabs/evalspan/internal/stats"
 	"github.com/ivanhxlabs/evalspan/internal/usage"
@@ -266,6 +267,18 @@ type Summary struct {
 	Activation          *ActivationSummary
 }
 
+func (r Result) SignInWarnings() []string {
+	var out []string
+	for _, e := range r.Evaluations {
+		for _, t := range e.Trials {
+			if t.SignInWarning != "" && !slices.Contains(out, t.SignInWarning) {
+				out = append(out, t.SignInWarning)
+			}
+		}
+	}
+	return out
+}
+
 func (r Result) Summary() Summary {
 	return Summary{
 		Counts:              r.Counts,
@@ -330,37 +343,41 @@ type Evaluation struct {
 const PinnedModelDifferentNote = "a run on another model doesn't reproduce a failure specific to the pinned model"
 
 type Trial struct {
-	ID              string         `json:"id,omitempty" added:"160"`
-	Asked           string         `json:"asked"`
-	Case            string         `json:"case"`
-	CaseName        string         `json:"caseName,omitempty"`
-	Tags            []string       `json:"tags,omitempty" added:"160"`
-	Trial           int            `json:"trial"`
-	Setup           int            `json:"setup"`
-	Attempt         *int           `json:"attempt"`
-	Status          TrialStatus    `json:"status"`
-	AdapterFailed   bool           `json:"adapterFailed,omitempty"`
-	Problem         string         `json:"problem,omitempty"`
-	Answer          *string        `json:"answer"`
-	ReportedModel   *string        `json:"reportedModel"`
-	ModelStatus     *ModelStatus   `json:"modelStatus" group:"summary"`
-	PinnedModel     *string        `json:"pinnedModel,omitempty" added:"132" nullable:"no"`
-	PinnedModelNote string         `json:"pinnedModelNote,omitempty" added:"132"`
-	TurnLimitNote   string         `json:"turnLimitNote,omitempty" added:"134"`
-	LimitReached    string         `json:"limitReached,omitempty" added:"134"`
-	Effort          *string        `json:"effort" added:"122"`
-	EffortSource    *string        `json:"effortSource" added:"122"`
-	DeniedReads     *[]string      `json:"deniedReads" added:"125"`
-	OverlayRead     string         `json:"overlayRead,omitempty" added:"241"`
-	Usage           *events.Usage  `json:"usage" added:"122"`
-	CostUnknown     *string        `json:"costUnknown" added:"122"`
-	Events          map[string]int `json:"events"`
-	Created         *[]string      `json:"created"`
-	Deleted         *[]string      `json:"deleted"`
-	NotSaved        *[]string      `json:"notSaved"`
-	InvokedSkills   *[]string      `json:"invokedSkills" added:"139"`
-	Refusals        *[]Refusal     `json:"refusals" added:"139"`
-	Findings        []Finding      `json:"findings"`
+	ID                 string          `json:"id,omitempty" added:"160"`
+	Asked              string          `json:"asked"`
+	Case               string          `json:"case"`
+	CaseName           string          `json:"caseName,omitempty"`
+	Tags               []string        `json:"tags,omitempty" added:"160"`
+	Trial              int             `json:"trial"`
+	Setup              int             `json:"setup"`
+	Attempt            *int            `json:"attempt"`
+	Status             TrialStatus     `json:"status"`
+	AdapterFailed      bool            `json:"adapterFailed,omitempty"`
+	Problem            string          `json:"problem,omitempty"`
+	Answer             *string         `json:"answer"`
+	ReportedModel      *string         `json:"reportedModel"`
+	ModelStatus        *ModelStatus    `json:"modelStatus" group:"summary"`
+	PinnedModel        *string         `json:"pinnedModel,omitempty" added:"132" nullable:"no"`
+	PinnedModelNote    string          `json:"pinnedModelNote,omitempty" added:"132"`
+	TurnLimitNote      string          `json:"turnLimitNote,omitempty" added:"134"`
+	LimitReached       string          `json:"limitReached,omitempty" added:"134"`
+	Effort             *string         `json:"effort" added:"122"`
+	EffortSource       *string         `json:"effortSource" added:"122"`
+	DeniedReads        *[]string       `json:"deniedReads" added:"125"`
+	OverlayRead        string          `json:"overlayRead,omitempty" added:"241"`
+	ProtectedReads     []ProtectedRead `json:"protectedReads,omitempty" added:"141"`
+	SignInWarning      string          `json:"signInWarning,omitempty" added:"141"`
+	OriginalSkillReads []string        `json:"originalSkillReads,omitempty" added:"141"`
+	ReadNotice         string          `json:"readNotice,omitempty" added:"141"`
+	Usage              *events.Usage   `json:"usage" added:"122"`
+	CostUnknown        *string         `json:"costUnknown" added:"122"`
+	Events             map[string]int  `json:"events"`
+	Created            *[]string       `json:"created"`
+	Deleted            *[]string       `json:"deleted"`
+	NotSaved           *[]string       `json:"notSaved"`
+	InvokedSkills      *[]string       `json:"invokedSkills" added:"139"`
+	Refusals           *[]Refusal      `json:"refusals" added:"139"`
+	Findings           []Finding       `json:"findings"`
 }
 
 type Refusal struct {
@@ -775,8 +792,46 @@ func (r *Result) validate(id string, loadPlan func() (*savedPlan, error)) error 
 				return fmt.Errorf("inconsistent adapter failure at trial %d", recorded)
 			}
 			wrongModel := t.ReportedModel != nil && *t.ReportedModel != e.Model
-			if (wrongModel || t.OverlayRead != "") != (t.Status == SetAside) || (t.Status != Completed && t.Problem == "") {
+			setAsideReason := wrongModel || t.OverlayRead != "" || len(t.ProtectedReads) > 0
+			if setAsideReason != (t.Status == SetAside) || (t.Status != Completed && t.Problem == "") {
 				return fmt.Errorf("inconsistent status at trial %d", recorded)
+			}
+			hasUnstoppedSignIn := false
+			for _, pr := range t.ProtectedReads {
+				if strings.TrimSpace(pr.Path) == "" || strings.ContainsRune(pr.Path, 0) || strings.TrimSpace(pr.Reason) == "" {
+					return fmt.Errorf("invalid protectedRead at trial %d", recorded)
+				}
+				if pr.Kind != ProtectedKindFile && pr.Kind != ProtectedKindSignIn {
+					return fmt.Errorf("invalid protectedRead kind %q at trial %d", pr.Kind, recorded)
+				}
+				if pr.Stopped {
+					spec, ok := builtin.Lookup(e.Adapter)
+					if !ok || !spec.DeniesReads || t.DeniedReads == nil {
+						return fmt.Errorf("stopped protectedRead without read-denying adapter at trial %d", recorded)
+					}
+				}
+				if pr.Kind == ProtectedKindSignIn && !pr.Stopped {
+					hasUnstoppedSignIn = true
+				}
+			}
+			if hasUnstoppedSignIn {
+				if t.SignInWarning != SignInReadWarning {
+					return fmt.Errorf("missing or invalid signInWarning at trial %d", recorded)
+				}
+			} else if t.SignInWarning != "" {
+				return fmt.Errorf("unexpected signInWarning without unstopped sign-in read at trial %d", recorded)
+			}
+			if len(t.OriginalSkillReads) > 0 {
+				seenSkills := map[string]bool{}
+				for _, sk := range t.OriginalSkillReads {
+					if strings.TrimSpace(sk) == "" || strings.ContainsRune(sk, 0) || seenSkills[sk] {
+						return fmt.Errorf("invalid originalSkillReads at trial %d", recorded)
+					}
+					seenSkills[sk] = true
+				}
+			}
+			if t.ReadNotice != "" && (e.Adapter != pi.Name || t.ReadNotice != PiReadLimitationNotice) {
+				return fmt.Errorf("invalid readNotice at trial %d", recorded)
 			}
 			wantModelStatus := modelStatusFor(t.Status, t.ReportedModel, e.Model)
 			if hasSummary && !equalPtr(t.ModelStatus, wantModelStatus) {

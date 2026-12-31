@@ -1,6 +1,7 @@
 package claudecode
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -9,6 +10,70 @@ import (
 
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
+
+func ExtractToolResultTexts(harnessOutput []byte) []string {
+	var out []string
+	appendContent := func(raw json.RawMessage) {
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+			return
+		}
+		if trimmed[0] == '"' {
+			var s string
+			if strictjson.DecodeOpen(trimmed, &s) == nil && s != "" {
+				out = append(out, s)
+			}
+			return
+		}
+		if trimmed[0] == '[' {
+			var blocks []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			}
+			if strictjson.DecodeOpen(trimmed, &blocks) == nil {
+				for _, b := range blocks {
+					if b.Text != "" {
+						out = append(out, b.Text)
+					}
+				}
+			}
+			return
+		}
+		out = append(out, string(trimmed))
+	}
+	for line := range bytes.Lines(harnessOutput) {
+		var record map[string]json.RawMessage
+		if strictjson.DecodeOpen(line, &record) != nil {
+			continue
+		}
+		var kind string
+		if strictjson.DecodeOpen(record["type"], &kind) != nil {
+			continue
+		}
+		if kind != "user" && kind != "assistant" {
+			continue
+		}
+		var msg struct {
+			Content json.RawMessage `json:"content"`
+		}
+		if strictjson.DecodeOpen(record["message"], &msg) != nil {
+			continue
+		}
+		var blocks []struct {
+			Type    string          `json:"type"`
+			Content json.RawMessage `json:"content"`
+		}
+		if strictjson.DecodeOpen(msg.Content, &blocks) != nil {
+			continue
+		}
+		for _, b := range blocks {
+			if b.Type == "tool_result" || strings.HasSuffix(b.Type, "_tool_result") {
+				appendContent(b.Content)
+			}
+		}
+	}
+	return out
+}
 
 type permissionDenial struct {
 	id, name string

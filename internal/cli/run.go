@@ -203,6 +203,8 @@ type prepared struct {
 	builtIn      map[string]batch.BuiltIn
 	capabilities map[string][]string
 	compatChecks map[string]*compat.Record
+	denied       denied.Catalog
+	hasDenied    bool
 	preview      previewData
 	folder       *home.Folder
 	home         home.Home
@@ -294,12 +296,16 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 	var deniedPaths []string
 	for _, t := range p.Targets {
 		if spec, ok := builtin.Lookup(t.Adapter); ok && spec.DeniesReads {
-			if deniedPaths, err = denied.Paths(p, c.env.Getenv); err != nil {
+			cat, err := denied.Resolve(p, c.env.Getenv)
+			if err != nil {
 				if homeErr, ok := errors.AsType[*denied.HomeError](err); ok {
 					return nil, invalid("denied_path_is_home", "%v", homeErr)
 				}
 				return nil, internal("denied_paths_unresolved", "can't work out the real paths a trial must not read: %v", err)
 			}
+			prep.denied = cat
+			prep.hasDenied = true
+			deniedPaths = cat.All
 			preview.Denied = slices.Clone(deniedPaths)
 			break
 		}
@@ -893,6 +899,12 @@ func runCommand(c commandContext) int {
 
 	ctx, stop := trialContext()
 	defer stop()
+	deniedCatalog := pr.denied
+	if !pr.hasDenied {
+		if cat, err := denied.ResolveForDetection(pr.plan, c.env.Getenv); err == nil {
+			deniedCatalog = cat
+		}
+	}
 	plannedBySuite := make(map[string]int, len(pr.plan.Suites))
 	var overlays []string
 	for _, cs := range pr.plan.Cases {
@@ -923,6 +935,7 @@ func runCommand(c commandContext) int {
 					Capabilities:       pr.capabilities[t.Name],
 					Compat:             pr.compatChecks[t.Name],
 					Case:               cs,
+					Denied:             deniedCatalog,
 					OverlayPaths:       overlays,
 					PlanAttemptSeconds: pr.plan.AttemptSeconds,
 					Fakes:              pr.plan.FakesFor(cs.Ref()),
@@ -944,7 +957,11 @@ func runCommand(c commandContext) int {
 	if err != nil {
 		return c.fail(batchError(err))
 	}
-	if code := c.out.success(c.action, result, formatResultWithTrials(result, result.Evaluations, false)); code != exitOK {
+	warnings := result.SignInWarnings()
+	for _, w := range warnings {
+		c.out.diagnosticf("evalspan: %s\n", terminalText(w))
+	}
+	if code := c.out.successWith(c.action, result, nil, warnings, formatResultWithTrials(result, result.Evaluations, false)); code != exitOK {
 		return code
 	}
 	return result.ExitCode
@@ -1504,6 +1521,22 @@ func formatTrialDetails(b *strings.Builder, target, plannedModel string, t batch
 	}
 	if t.Problem != "" {
 		fmt.Fprintf(b, "  problem: %s\n", terminalText(t.Problem))
+	}
+	for _, pr := range t.ProtectedReads {
+		state := "not stopped"
+		if pr.Stopped {
+			state = "stopped"
+		}
+		fmt.Fprintf(b, "  protected read (%s, %s): %s — %s\n", terminalText(pr.Kind), state, terminalText(pr.Path), terminalText(pr.Reason))
+	}
+	if t.SignInWarning != "" {
+		fmt.Fprintf(b, "  %s\n", terminalText(t.SignInWarning))
+	}
+	if len(t.OriginalSkillReads) > 0 {
+		fmt.Fprintf(b, "  original skill read: %s\n", terminalText(strings.Join(t.OriginalSkillReads, ", ")))
+	}
+	if t.ReadNotice != "" {
+		fmt.Fprintf(b, "  note: %s\n", terminalText(t.ReadNotice))
 	}
 	if t.ReportedModel != nil && *t.ReportedModel != plannedModel {
 		fmt.Fprintf(b, "  model: the plan named %s and the adapter reported %s\n", terminalText(plannedModel), terminalText(*t.ReportedModel))

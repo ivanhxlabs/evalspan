@@ -46,16 +46,24 @@ type comparedCaseInput struct {
 	pair                           stats.CompareCaseInput
 	baseUsage, candUsage           []stats.TrialUsage
 	baseActivation, candActivation *ActivationSummary
+	inconclusiveReason             string
 }
 
 func comparisonMetrics(cases []comparedCaseInput) ComparisonMetrics {
 	pairs := make([]stats.CompareCaseInput, 0, len(cases))
+	deltaPairs := make([]stats.CompareCaseInput, 0, len(cases))
 	base := make([]stats.CaseInput, 0, len(cases))
 	cand := make([]stats.CaseInput, 0, len(cases))
 	var baseUsage, candUsage []stats.TrialUsage
 	var baseActivation, candActivation *ActivationSummary
+	var inconclusiveReason string
 	for _, c := range cases {
 		pairs = append(pairs, c.pair)
+		if c.inconclusiveReason == "" {
+			deltaPairs = append(deltaPairs, c.pair)
+		} else if inconclusiveReason == "" {
+			inconclusiveReason = c.inconclusiveReason
+		}
 		base = append(base, c.pair.Baseline)
 		cand = append(cand, c.pair.Candidate)
 		baseUsage = append(baseUsage, c.baseUsage...)
@@ -63,11 +71,21 @@ func comparisonMetrics(cases []comparedCaseInput) ComparisonMetrics {
 		mergeActivationSummary(&baseActivation, c.baseActivation)
 		mergeActivationSummary(&candActivation, c.candActivation)
 	}
+	delta := stats.ComputeSuiteComparisonDelta(deltaPairs)
+	if len(deltaPairs) == 0 && inconclusiveReason != "" {
+		reason := inconclusiveReason
+		delta.PassRate = nil
+		delta.PassRateReason = &reason
+		delta.PassAll = nil
+		delta.PassAllReason = &reason
+		delta.PassAny = nil
+		delta.PassAnyReason = &reason
+	}
 	return ComparisonMetrics{
 		Baseline:          stats.ComputeSuiteSummary(base),
 		Candidate:         stats.ComputeSuiteSummary(cand),
-		Delta:             stats.ComputeSuiteComparisonDelta(pairs),
-		Tags:              stats.ComputeTagComparisons(pairs),
+		Delta:             delta,
+		Tags:              stats.ComputeTagComparisons(deltaPairs),
 		Usage:             stats.ComputeUsageComparison(baseUsage, candUsage),
 		Activation:        buildActivationComparison(baseActivation, candActivation),
 		SingleTrialNotice: stats.CompareSingleTrialNotice(pairs),

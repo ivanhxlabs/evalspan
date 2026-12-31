@@ -77,6 +77,21 @@ func DeniedReads(req harness.Request) []string {
 	return append(slices.Clone(req.Denied), sharedTemps()...)
 }
 
+func AllowedProjectDirs(realHome, trialHome, workspace string) []string {
+	if workspace == "" {
+		return nil
+	}
+	projects := "/.claude/projects/" + notAlphanumeric.ReplaceAllString(workspace, "-")
+	var dirs []string
+	if realHome != "" {
+		dirs = append(dirs, realHome+projects)
+	}
+	if trialHome != "" && trialHome != realHome {
+		dirs = append(dirs, trialHome+projects)
+	}
+	return dirs
+}
+
 func settings(req harness.Request) string {
 	home, workspace, root := req.Home, req.Workspace, req.TrialRoot
 	if req.Folders != nil {
@@ -86,7 +101,6 @@ func settings(req harness.Request) string {
 	if realHome == "" {
 		realHome = home
 	}
-	projects := "/.claude/projects/" + notAlphanumeric.ReplaceAllString(workspace, "-")
 	refuse := func(tool string) bool { return slices.Contains(req.RefuseTools, tool) }
 	_, specs, denyRules := effectiveTools(req)
 	allow := []string{}
@@ -142,10 +156,7 @@ func settings(req harness.Request) string {
 		deny = append(deny, "Read(/"+realHome+"/.claude/"+d+"/**)")
 	}
 	deny = append(deny, denyRules...)
-	allowRead := []string{realHome + projects}
-	if home != realHome {
-		allowRead = append(allowRead, home+projects)
-	}
+	allowRead := AllowedProjectDirs(realHome, home, workspace)
 	permissions := map[string]any{"allow": allow, "deny": deny}
 	if len(req.RefuseTools) > 0 {
 		permissions["ask"] = slices.Clone(req.RefuseTools)
