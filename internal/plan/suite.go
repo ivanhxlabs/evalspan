@@ -271,26 +271,20 @@ func readSuite(alias, where, dir string, data []byte) ([]Case, error) {
 			return fail(`%s needs at least one entry in "checks"`, at)
 		}
 		c := Case{Suite: alias, ID: *nc.ID, Prompt: *nc.Prompt, Runs: runs, RunsSet: runsSet, Inputs: []Input{}}
+		if err := validateCaseExecutionOptions("", nc.MaxTurns, nc.TimeoutSeconds, nc.AppendSystem); err != nil {
+			return fail("%s: %v", at, err)
+		}
 		if nc.MaxTurns != nil {
-			if *nc.MaxTurns < 1 || *nc.MaxTurns > 200 {
-				return fail(`%s: "max_turns" must be between 1 and 200`, at)
-			}
 			mt := *nc.MaxTurns
 			c.MaxTurns = &mt
 			c.MaxTurnsSet = true
 		}
 		if nc.TimeoutSeconds != nil {
-			if *nc.TimeoutSeconds < 1 || *nc.TimeoutSeconds > 3600 {
-				return fail(`%s: "timeout_seconds" must be between 1 and 3600`, at)
-			}
 			ts := *nc.TimeoutSeconds
 			c.TimeoutSeconds = &ts
 			c.TimeoutSet = true
 		}
 		if nc.AppendSystem != nil {
-			if strings.ContainsRune(*nc.AppendSystem, 0) {
-				return fail(`%s: "append_system_prompt" contains a NUL character`, at)
-			}
 			c.AppendSystemPrompt = *nc.AppendSystem
 		}
 		if nc.AllowedTools != nil {

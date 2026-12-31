@@ -183,14 +183,18 @@ func (p *Plan) MaxTurnsSource(c Case) Source {
 	return SourceDefault
 }
 
-func (p *Plan) TimeoutFor(c Case) int {
-	if c.TimeoutSeconds != nil {
-		return *c.TimeoutSeconds
+func ResolveTimeoutSeconds(caseTimeout, planAttempt *int) int {
+	if caseTimeout != nil {
+		return *caseTimeout
 	}
-	if p.AttemptSeconds != nil {
-		return *p.AttemptSeconds
+	if planAttempt != nil {
+		return *planAttempt
 	}
 	return DefaultAttemptSeconds
+}
+
+func (p *Plan) TimeoutFor(c Case) int {
+	return ResolveTimeoutSeconds(c.TimeoutSeconds, p.AttemptSeconds)
 }
 
 func (p *Plan) TimeoutSource(c Case) Source {

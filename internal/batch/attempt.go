@@ -31,7 +31,7 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/usage"
 )
 
-const DefaultAttemptTimeout = 600 * time.Second
+const DefaultAttemptTimeout = time.Duration(plan.DefaultAttemptSeconds) * time.Second
 
 func TurnLimitNoteFor(maxTurns int, adapterName string, timeoutSeconds int) string {
 	return fmt.Sprintf("case max_turns (%d) is not enforced on %s; using wall time limit (%ds) instead", maxTurns, adapterName, timeoutSeconds)
@@ -292,12 +292,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	var problems []string
 	var runErr, closeErr error
 	var registeredTimedOut bool
-	timeout := DefaultAttemptTimeout
-	if l.Case.TimeoutSeconds != nil {
-		timeout = time.Duration(*l.Case.TimeoutSeconds) * time.Second
-	} else if l.PlanAttemptSeconds != nil {
-		timeout = time.Duration(*l.PlanAttemptSeconds) * time.Second
-	}
+	timeout := time.Duration(plan.ResolveTimeoutSeconds(l.Case.TimeoutSeconds, l.PlanAttemptSeconds)) * time.Second
 	if l.Case.MaxTurns != nil && l.Target.TurnLimit == "use-time-limit" {
 		t.TurnLimitNote = TurnLimitNoteFor(*l.Case.MaxTurns, l.Target.Adapter, int(timeout.Seconds()))
 	}

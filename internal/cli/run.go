@@ -639,14 +639,12 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 	return prep, nil
 }
 
-func previewToolRequest(t plan.Target, cs plan.Case) harness.Request {
+const useTimeLimitDescription = "use-time-limit (wall time only; turn limits are not enforced)"
+
+func caseToolRequest(cs plan.Case, skills []trial.StagedSkill) harness.Request {
 	var tools []string
 	if cs.AllowedTools != nil {
 		tools = slices.Clone(*cs.AllowedTools)
-	}
-	skills := make([]trial.StagedSkill, 0, len(t.Skills))
-	for _, sk := range t.Skills {
-		skills = append(skills, trial.StagedSkill{Name: sk.Name, FrontmatterName: sk.FrontmatterName})
 	}
 	return harness.Request{
 		Tools:           tools,
@@ -654,6 +652,14 @@ func previewToolRequest(t plan.Target, cs plan.Case) harness.Request {
 		DisallowedTools: slices.Clone(cs.DisallowedTools),
 		Skills:          skills,
 	}
+}
+
+func previewToolRequest(t plan.Target, cs plan.Case) harness.Request {
+	skills := make([]trial.StagedSkill, 0, len(t.Skills))
+	for _, sk := range t.Skills {
+		skills = append(skills, trial.StagedSkill{Name: sk.Name, FrontmatterName: sk.FrontmatterName})
+	}
+	return caseToolRequest(cs, skills)
 }
 
 func summarizeTargetTools(spec harness.Spec, t plan.Target, cases []plan.Case) string {
@@ -908,25 +914,16 @@ func runCommand(c commandContext) int {
 
 func prepareBuiltIn(h *harness.Harness, t plan.Target, confirmed harness.SignIn, deniedPaths []string) batch.BuiltIn {
 	return func(ctx context.Context, cs plan.Case, folders *trial.Folders, skills []trial.StagedSkill, addDirs []trial.StagedDir, fakes []trial.StagedFake) (*batch.PreparedBuiltIn, error) {
-		var tools []string
-		if cs.AllowedTools != nil {
-			tools = slices.Clone(*cs.AllowedTools)
-		}
-		req := harness.Request{
-			Prompt:             cs.Prompt,
-			AppendSystemPrompt: cs.AppendSystemPrompt,
-			Model:              t.Model,
-			Effort:             t.Effort,
-			Env:                cs.Env,
-			Tools:              tools,
-			ToolsRestricted:    cs.AllowedTools != nil,
-			DisallowedTools:    slices.Clone(cs.DisallowedTools),
-			Folders:            folders,
-			Denied:             deniedPaths,
-			Skills:             skills,
-			AddDirs:            addDirs,
-			Fakes:              fakes,
-		}
+		req := caseToolRequest(cs, skills)
+		req.Prompt = cs.Prompt
+		req.AppendSystemPrompt = cs.AppendSystemPrompt
+		req.Model = t.Model
+		req.Effort = t.Effort
+		req.Env = cs.Env
+		req.Folders = folders
+		req.Denied = deniedPaths
+		req.AddDirs = addDirs
+		req.Fakes = fakes
 		if h.EnforcesTurnLimit {
 			req.MaxTurns = cs.MaxTurns
 		}
@@ -1012,7 +1009,7 @@ func formatPreview(p previewData) string {
 	for _, t := range p.Targets {
 		fmt.Fprintf(&b, "Target %s: adapter %s, model %s\n", terminalText(t.Name), terminalText(t.Adapter), terminalText(t.Model))
 		if t.TurnLimit != "" {
-			b.WriteString("  turnLimit: use-time-limit (wall time only; turn limits are not enforced)\n")
+			fmt.Fprintf(&b, "  turnLimit: %s\n", useTimeLimitDescription)
 		}
 		if t.Effort != "" {
 			fmt.Fprintf(&b, "  effort: %s\n", terminalText(t.Effort))
@@ -1330,7 +1327,7 @@ func formatResultWithTrials(r batch.Result, shownEvals []batch.Evaluation, showI
 		for _, e := range r.Evaluations {
 			fmt.Fprintf(&b, "\nEvaluation %s (%s, %s)\n", terminalText(e.Target), terminalText(e.Adapter), terminalText(e.Model))
 			if e.TurnLimit != "" {
-				b.WriteString("  turnLimit: use-time-limit (wall time only; turn limits are not enforced)\n")
+				fmt.Fprintf(&b, "  turnLimit: %s\n", useTimeLimitDescription)
 			}
 			if s, ok := e.Summary(); ok {
 				writeSummaryBlock(&b, s, "  ")
@@ -1346,7 +1343,7 @@ func formatResultWithTrials(r batch.Result, shownEvals []batch.Evaluation, showI
 	}
 	if len(r.Evaluations) == 1 {
 		if r.Evaluations[0].TurnLimit != "" {
-			b.WriteString("  turnLimit: use-time-limit (wall time only; turn limits are not enforced)\n")
+			fmt.Fprintf(&b, "  turnLimit: %s\n", useTimeLimitDescription)
 		}
 		writeSuiteSummaries(&b, r.Evaluations[0].Suites)
 		writeEvaluationStatistics(&b, r.Evaluations[0].Statistics, "  ", false)

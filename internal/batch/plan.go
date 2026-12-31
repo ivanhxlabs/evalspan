@@ -37,13 +37,11 @@ type savedPlan struct {
 }
 
 func (p *savedPlan) timeoutSecondsFor(sc savedCase) int {
-	if sc.TimeoutSeconds != nil {
-		return *sc.TimeoutSeconds
+	var attempt *int
+	if p != nil {
+		attempt = p.attemptSeconds
 	}
-	if p != nil && p.attemptSeconds != nil {
-		return *p.attemptSeconds
-	}
-	return plan.DefaultAttemptSeconds
+	return plan.ResolveTimeoutSeconds(sc.TimeoutSeconds, attempt)
 }
 
 func (p *savedPlan) fakesFor(caseRef string) []plan.Fake {

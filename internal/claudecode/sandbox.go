@@ -31,14 +31,11 @@ func effectiveTools(req harness.Request) (builtIn []string, specs []harness.Tool
 	var requested []string
 	if req.ToolsRestricted {
 		requested = slices.Concat(req.Tools, req.Extra)
-		if len(req.Tools) > 0 && len(req.Skills) > 0 && !slices.Contains(requested, "Skill") {
-			requested = append(requested, "Skill")
-		}
 	} else {
 		requested = slices.Concat(Tools, req.Extra)
-		if len(req.Skills) > 0 && !slices.Contains(requested, "Skill") {
-			requested = append(requested, "Skill")
-		}
+	}
+	if len(req.Skills) > 0 && (!req.ToolsRestricted || len(req.Tools) > 0) && !slices.Contains(requested, "Skill") {
+		requested = append(requested, "Skill")
 	}
 	seenRaw := map[string]bool{}
 	for _, raw := range requested {

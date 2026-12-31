@@ -767,7 +767,7 @@ func formatEvaluationView(ev evaluationView, page *PageInfo, warnings []string) 
 	var b strings.Builder
 	fmt.Fprintf(&b, "Evaluation %s (%s, %s, %s)\n", ev.ID, terminalText(ev.Target), terminalText(ev.Adapter), terminalText(ev.Model))
 	if ev.TurnLimit != "" {
-		b.WriteString("Turn limit: use-time-limit (wall time only; turn limits are not enforced)\n")
+		fmt.Fprintf(&b, "Turn limit: %s\n", useTimeLimitDescription)
 	}
 	fmt.Fprintf(&b, "Batch: %s\n\n", ev.Batch)
 	for _, t := range ev.Trials {

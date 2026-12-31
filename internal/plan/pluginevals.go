@@ -758,10 +758,7 @@ func validateCaseMetadata(schemaVersion, name *string, requireName bool, runs *i
 	return nil
 }
 
-func validateExecutionFields(prefix string, model *string, maxTurns, timeoutSeconds *int, allowedTools, disallowedTools *[]string, appendSystem *string, env *map[string]string) error {
-	if model != nil && strings.TrimSpace(*model) == "" {
-		return fmt.Errorf(`"%smodel" can't be blank`, prefix)
-	}
+func validateCaseExecutionOptions(prefix string, maxTurns, timeoutSeconds *int, appendSystem *string) error {
 	if maxTurns != nil && (*maxTurns < 1 || *maxTurns > 200) {
 		return fmt.Errorf(`"%smax_turns" must be between 1 and 200`, prefix)
 	}
@@ -770,6 +767,16 @@ func validateExecutionFields(prefix string, model *string, maxTurns, timeoutSeco
 	}
 	if appendSystem != nil && strings.ContainsRune(*appendSystem, 0) {
 		return fmt.Errorf(`"%sappend_system_prompt" contains a NUL character`, prefix)
+	}
+	return nil
+}
+
+func validateExecutionFields(prefix string, model *string, maxTurns, timeoutSeconds *int, allowedTools, disallowedTools *[]string, appendSystem *string, env *map[string]string) error {
+	if model != nil && strings.TrimSpace(*model) == "" {
+		return fmt.Errorf(`"%smodel" can't be blank`, prefix)
+	}
+	if err := validateCaseExecutionOptions(prefix, maxTurns, timeoutSeconds, appendSystem); err != nil {
+		return err
 	}
 	if err := checkNonBlankList(allowedTools, prefix+"allowed_tools"); err != nil {
 		return err
