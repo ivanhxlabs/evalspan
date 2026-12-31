@@ -58,9 +58,10 @@ type Spec struct {
 }
 
 type CheckRun struct {
-	Request Request
-	Zsh     string
-	Launch  func(ctx context.Context, exports map[string]string, args []string, stdin string) ([]byte, error)
+	Request   Request
+	Zsh       string
+	Launch    func(ctx context.Context, exports map[string]string, args []string, stdin string) ([]byte, error)
+	SetSkills func([]string)
 }
 
 type EndDetails struct {
@@ -350,14 +351,15 @@ func (t *trialHome) unlink() error {
 }
 
 type Prepared struct {
-	h             *Harness
-	home          *trialHome
-	privateTmp    string
-	trialTmp      string
-	req           Request
-	SignIn        SignIn
-	LiveAfterStop bool
-	removed       bool
+	h              *Harness
+	home           *trialHome
+	privateTmp     string
+	trialTmp       string
+	req            Request
+	SignIn         SignIn
+	LiveAfterStop  bool
+	observedSkills *[]string
+	removed        bool
 }
 
 func (h *Harness) Prepare(ctx context.Context, req Request) (*Prepared, error) {
@@ -437,6 +439,14 @@ func (p *Prepared) PrivateTemp() string { return p.privateTmp }
 func (p *Prepared) TmpDir() string { return p.tmpdir() }
 
 func (p *Prepared) RealHome() string { return p.req.RealHome }
+
+func (p *Prepared) ObservedSkills() *[]string {
+	if p.observedSkills == nil {
+		return nil
+	}
+	cloned := slices.Clone(*p.observedSkills)
+	return &cloned
+}
 
 func (h *Harness) requestEnv(home, tmpdir, privateTmp string, extra map[string]string) []string {
 	env := h.baseEnv(home)
@@ -638,7 +648,18 @@ func (p *Prepared) LaunchCheck(ctx context.Context) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, checkTimeout)
 	defer cancel()
-	err := p.h.LaunchCheck(ctx, CheckRun{Request: p.req, Zsh: p.h.Zsh, Launch: p.runCheck})
+	err := p.h.LaunchCheck(ctx, CheckRun{
+		Request: p.req,
+		Zsh:     p.h.Zsh,
+		Launch:  p.runCheck,
+		SetSkills: func(skills []string) {
+			cloned := slices.Clone(skills)
+			if cloned == nil {
+				cloned = []string{}
+			}
+			p.observedSkills = &cloned
+		},
+	})
 	if problem, ok := errors.AsType[*Problem](err); ok && problem.Code == LiveGroupErrorCode {
 		return err
 	}

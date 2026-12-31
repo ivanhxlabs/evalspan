@@ -302,8 +302,19 @@ func textPhase(raw json.RawMessage) (string, error) {
 func (t *translator) observeSkillContext(m message) error {
 	switch m.Role {
 	case "system":
+		if len(m.Sections) == 0 {
+			return nil
+		}
 		rawSec, ok := m.Sections["skills"]
 		if !ok {
+			if strings.Contains(string(m.Content), "<available_skills>") {
+				return nil
+			}
+			if len(t.skillLocations) > 0 {
+				return errors.New("conflicting Pi skill inventories")
+			}
+			t.availableSkills = []string{}
+			t.skillLocations = map[string]string{}
 			return nil
 		}
 		var sec string
@@ -311,6 +322,14 @@ func (t *translator) observeSkillContext(m message) error {
 			return fmt.Errorf("invalid Pi skills section: %w", err)
 		}
 		if strings.TrimSpace(sec) == "" {
+			if strings.Contains(string(m.Content), "<available_skills>") {
+				return nil
+			}
+			if len(t.skillLocations) > 0 {
+				return errors.New("conflicting Pi skill inventories")
+			}
+			t.availableSkills = []string{}
+			t.skillLocations = map[string]string{}
 			return nil
 		}
 		names, locs, err := parsePiAvailableSkills(sec)

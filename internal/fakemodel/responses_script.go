@@ -32,13 +32,14 @@ type ResponsesScript struct {
 	listener net.Listener
 	server   *http.Server
 
-	mu      sync.Mutex
-	planned bool
-	turns   [][]ResponsesCall
-	offered []OfferedTool
-	results map[string]string
-	issued  map[string]bool
-	err     error
+	mu             sync.Mutex
+	planned        bool
+	turns          [][]ResponsesCall
+	offered        []OfferedTool
+	firstInputText []string
+	results        map[string]string
+	issued         map[string]bool
+	err            error
 }
 
 func StartResponsesScript(plan func([]OfferedTool) [][]ResponsesCall) (*ResponsesScript, error) {
@@ -71,6 +72,49 @@ func (s *ResponsesScript) Called() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.planned
+}
+
+func (s *ResponsesScript) FirstInputTexts() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.firstInputText...)
+}
+
+func extractInputTexts(input []json.RawMessage) []string {
+	var texts []string
+	for _, raw := range input {
+		var item struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		}
+		if json.Unmarshal(raw, &item) != nil || len(item.Content) == 0 {
+			continue
+		}
+		trimmed := strings.TrimSpace(string(item.Content))
+		if len(trimmed) == 0 {
+			continue
+		}
+		if trimmed[0] == '"' {
+			var s string
+			if json.Unmarshal(item.Content, &s) == nil && s != "" {
+				texts = append(texts, s)
+			}
+			continue
+		}
+		if trimmed[0] == '[' {
+			var parts []struct {
+				Text *string `json:"text"`
+			}
+			if json.Unmarshal(item.Content, &parts) == nil {
+				for _, p := range parts {
+					if p.Text != nil && *p.Text != "" {
+						texts = append(texts, *p.Text)
+					}
+				}
+			}
+		}
+	}
+	return texts
 }
 
 func extractOfferedTools(tools []json.RawMessage, input []json.RawMessage) ([]OfferedTool, error) {
@@ -358,6 +402,7 @@ func (s *ResponsesScript) serve(w http.ResponseWriter, r *http.Request) {
 	if !s.planned {
 		s.planned = true
 		s.offered = offered
+		s.firstInputText = extractInputTexts(req.Input)
 		if s.plan != nil {
 			s.turns = s.plan(offered)
 		}

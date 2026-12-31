@@ -108,7 +108,7 @@ func assessAccess(
 				inputHashes[in.SHA256] = true
 			}
 		}
-		c, err := buildEvidenceCorpus(attempt, summary, t, toolOutputs, l.Case.Prompt+"\n"+l.Case.AppendSystemPrompt, inputHashes, evidenceMalformed)
+		c, err := buildEvidenceCorpus(attempt, summary, t, toolOutputs, l.Target.PromptFor(l.Case.Ref(), l.Case.Prompt)+"\n"+l.Case.AppendSystemPrompt, inputHashes, evidenceMalformed)
 		if err != nil {
 			return evidenceCorpus{}, err
 		}

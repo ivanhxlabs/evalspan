@@ -95,6 +95,7 @@ type previewPairing struct {
 	Target          string          `json:"target"`
 	Case            string          `json:"case"`
 	Trials          int             `json:"trials"`
+	SharedTask      string          `json:"sharedTask,omitempty"`
 	Model           string          `json:"model,omitempty"`
 	PinnedModel     string          `json:"pinnedModel,omitempty"`
 	PinnedModelNote string          `json:"pinnedModelNote,omitempty"`
@@ -177,6 +178,7 @@ type previewTarget struct {
 	Model              string                 `json:"model"`
 	Effort             string                 `json:"effort,omitempty"`
 	TurnLimit          string                 `json:"turnLimit,omitempty"`
+	Baseline           *plan.TargetBaseline   `json:"baseline,omitempty"`
 	Skills             []previewSkill         `json:"skills,omitempty"`
 	Agents             []previewAgent         `json:"agents,omitempty"`
 	Sources            map[string]plan.Source `json:"sources"`
@@ -305,7 +307,7 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 		}
 	}
 	for _, t := range p.Targets {
-		target := previewTarget{Name: t.Name, Adapter: t.Adapter, Model: t.Model, Effort: t.Effort, TurnLimit: t.TurnLimit, Sources: maps.Clone(t.Sources)}
+		target := previewTarget{Name: t.Name, Adapter: t.Adapter, Model: t.Model, Effort: t.Effort, TurnLimit: t.TurnLimit, Baseline: t.Baseline, Sources: maps.Clone(t.Sources)}
 		for _, sk := range t.Skills {
 			target.Skills = append(target.Skills, previewSkill{
 				Name:            sk.Name,
@@ -563,6 +565,11 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 				Case:   cs.Case,
 				Trials: cs.Trials,
 			}
+			if t.Baseline != nil {
+				if shared, ok := t.Baseline.SharedTasks[cs.Case]; ok {
+					pair.SharedTask = shared
+				}
+			}
 			if cs.PinnedModel != "" {
 				pair.Model = t.Model
 				pair.PinnedModel = cs.PinnedModel
@@ -591,7 +598,7 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 					LeftOutAgents:  leftAgents,
 					Loaded:         false,
 				})
-				if len(incSkills) == 0 && len(incAgents) == 0 {
+				if len(incSkills) == 0 && len(incAgents) == 0 && t.Baseline == nil {
 					reason := fmt.Sprintf("target %q lists no skill or agent from plugin %q (%s); EvalSpan never loads plugins directly", t.Name, pl.Name, pl.Entry)
 					if pl.Missing {
 						reason = fmt.Sprintf("plugin %q wasn't found and target %q lists no skill or agent from it; EvalSpan never loads plugins directly", pl.Entry, t.Name)
@@ -912,7 +919,7 @@ func runCommand(c commandContext) int {
 	var evals []batch.Evaluation
 	evalPlanned := make([][]batch.SuitePlan, 0, len(pr.plan.Targets))
 	for _, t := range pr.plan.Targets {
-		ev := batch.Evaluation{Target: t.Name, Adapter: t.Adapter, Model: t.Model, TurnLimit: t.TurnLimit, Trials: []batch.Trial{}}
+		ev := batch.Evaluation{Target: t.Name, Adapter: t.Adapter, Model: t.Model, TurnLimit: t.TurnLimit, Baseline: t.Baseline, Trials: []batch.Trial{}}
 		for _, cs := range pr.plan.Cases {
 			n := pr.plan.TrialsFor(cs)
 			for i := range n {
@@ -958,7 +965,7 @@ func runCommand(c commandContext) int {
 func prepareBuiltIn(h *harness.Harness, t plan.Target, confirmed harness.SignIn, deniedPaths []string) batch.BuiltIn {
 	return func(ctx context.Context, cs plan.Case, folders *trial.Folders, skills []trial.StagedSkill, addDirs []trial.StagedDir, fakes []trial.StagedFake) (*batch.PreparedBuiltIn, error) {
 		req := caseToolRequest(cs, skills)
-		req.Prompt = cs.Prompt
+		req.Prompt = t.PromptFor(cs.Ref(), cs.Prompt)
 		req.AppendSystemPrompt = cs.AppendSystemPrompt
 		req.Model = t.Model
 		req.Effort = t.Effort
@@ -1010,15 +1017,16 @@ func prepareBuiltIn(h *harness.Harness, t plan.Target, confirmed harness.SignIn,
 			}
 		}
 		return &batch.PreparedBuiltIn{
-			Spec:        h.Spec,
-			RealHome:    session.RealHome(),
-			PrivateTemp: session.PrivateTemp(),
-			TmpDir:      session.TmpDir(),
-			Denied:      slices.Clone(deniedPaths),
-			Fakes:       slices.Clone(fakes),
-			ExtrasDir:   extrasDir,
-			ExtrasRoot:  extrasRoot,
-			Close:       closeFn,
+			Spec:           h.Spec,
+			RealHome:       session.RealHome(),
+			PrivateTemp:    session.PrivateTemp(),
+			TmpDir:         session.TmpDir(),
+			Denied:         slices.Clone(deniedPaths),
+			Fakes:          slices.Clone(fakes),
+			ObservedSkills: session.ObservedSkills(),
+			ExtrasDir:      extrasDir,
+			ExtrasRoot:     extrasRoot,
+			Close:          closeFn,
 		}, nil
 	}
 }
@@ -1050,7 +1058,15 @@ func formatPreview(p previewData) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Plan %s\n\n", terminalText(p.Plan))
 	for _, t := range p.Targets {
-		fmt.Fprintf(&b, "Target %s: adapter %s, model %s\n", terminalText(t.Name), terminalText(t.Adapter), terminalText(t.Model))
+		if t.Baseline != nil {
+			if t.Baseline.RemoveAllSkills {
+				fmt.Fprintf(&b, "Target %s (baseline for %s, removing all skills): adapter %s, model %s\n", terminalText(t.Name), terminalText(t.Baseline.Candidate), terminalText(t.Adapter), terminalText(t.Model))
+			} else {
+				fmt.Fprintf(&b, "Target %s (baseline for %s, removing skill %s): adapter %s, model %s\n", terminalText(t.Name), terminalText(t.Baseline.Candidate), terminalText(t.Baseline.RemoveSkill), terminalText(t.Adapter), terminalText(t.Model))
+			}
+		} else {
+			fmt.Fprintf(&b, "Target %s: adapter %s, model %s\n", terminalText(t.Name), terminalText(t.Adapter), terminalText(t.Model))
+		}
 		if t.TurnLimit != "" {
 			fmt.Fprintf(&b, "  turnLimit: %s\n", useTimeLimitDescription)
 		}
@@ -1225,6 +1241,9 @@ func formatPreview(p previewData) string {
 			} else {
 				fmt.Fprintf(&b, "  %s on %s: %d trial(s)\n", terminalText(pair.Case), terminalText(pair.Target), pair.Trials)
 			}
+			if pair.SharedTask != "" {
+				fmt.Fprintf(&b, "    shared task: %s\n", terminalText(pair.SharedTask))
+			}
 			if pair.TurnLimitNote != "" {
 				fmt.Fprintf(&b, "    turn limit: %s\n", terminalText(pair.TurnLimitNote))
 			}
@@ -1244,7 +1263,13 @@ func formatPreview(p previewData) string {
 	if len(p.Comparisons) > 0 {
 		b.WriteString("\nComparisons:\n")
 		for _, cmp := range p.Comparisons {
-			fmt.Fprintf(&b, "  %s -> %s (%s)\n", terminalText(cmp.Baseline), terminalText(cmp.Candidate), terminalText(cmp.Change))
+			extra := ""
+			if cmp.RemoveAllSkills {
+				extra = ", removing all skills"
+			} else if cmp.RemoveSkill != "" {
+				extra = ", removing skill " + terminalText(cmp.RemoveSkill)
+			}
+			fmt.Fprintf(&b, "  %s -> %s (%s%s)\n", terminalText(cmp.Baseline), terminalText(cmp.Candidate), terminalText(cmp.Change), extra)
 		}
 	}
 	if len(p.Blockers) > 0 {
@@ -1408,7 +1433,11 @@ func formatResultWithTrials(r batch.Result, shownEvals []batch.Evaluation, showI
 	}
 	if len(r.Evaluations) > 1 {
 		for _, e := range r.Evaluations {
-			fmt.Fprintf(&b, "\nEvaluation %s (%s, %s)\n", terminalText(e.Target), terminalText(e.Adapter), terminalText(e.Model))
+			if e.Baseline != nil {
+				fmt.Fprintf(&b, "\nEvaluation %s (without-skill baseline for %s; %s, %s)\n", terminalText(e.Target), terminalText(e.Baseline.Candidate), terminalText(e.Adapter), terminalText(e.Model))
+			} else {
+				fmt.Fprintf(&b, "\nEvaluation %s (%s, %s)\n", terminalText(e.Target), terminalText(e.Adapter), terminalText(e.Model))
+			}
 			if e.TurnLimit != "" {
 				fmt.Fprintf(&b, "  turnLimit: %s\n", useTimeLimitDescription)
 			}
@@ -1440,6 +1469,13 @@ func formatResultWithTrials(r batch.Result, shownEvals []batch.Evaluation, showI
 			fmt.Fprintf(&b, "  %s -> %s (%s): %d regression(s), %d gain(s), %d excluded pair(s)\n",
 				terminalText(cmp.Baseline.Target), terminalText(cmp.Candidate.Target), terminalText(cmp.Change),
 				cmp.Counts.Regressions, cmp.Counts.Gains, cmp.Counts.ExcludedPairs)
+			if cmp.ContributionStatus != "" && cmp.ContributionStatus != "verified" {
+				if cmp.ContributionReason != "" {
+					fmt.Fprintf(&b, "    contribution: %s (%s)\n", terminalText(cmp.ContributionStatus), terminalText(cmp.ContributionReason))
+				} else {
+					fmt.Fprintf(&b, "    contribution: %s\n", terminalText(cmp.ContributionStatus))
+				}
+			}
 			fmt.Fprintf(&b, "    baseline: %s\n", cmp.Baseline.EvaluationID)
 			fmt.Fprintf(&b, "    candidate: %s\n", cmp.Candidate.EvaluationID)
 			fmt.Fprintf(&b, "    compare: %s\n", terminalText(cmp.CompareCommand))

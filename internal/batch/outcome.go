@@ -12,6 +12,7 @@ import (
 
 	"github.com/ivanhxlabs/evalspan/internal/builtin"
 	"github.com/ivanhxlabs/evalspan/internal/check"
+	"github.com/ivanhxlabs/evalspan/internal/codexcli"
 	"github.com/ivanhxlabs/evalspan/internal/events"
 	"github.com/ivanhxlabs/evalspan/internal/pi"
 	"github.com/ivanhxlabs/evalspan/internal/plan"
@@ -331,6 +332,7 @@ type Evaluation struct {
 	Adapter             string                      `json:"adapter"`
 	Model               string                      `json:"model"`
 	TurnLimit           string                      `json:"turnLimit,omitempty" added:"134"`
+	Baseline            *plan.TargetBaseline        `json:"baseline,omitempty" added:"163" nullable:"no"`
 	Counts              *Counts                     `json:"counts" group:"summary" nullable:"no"`
 	Categories          *CategorySummaries          `json:"categories" group:"summary" nullable:"no"`
 	AuthorizationFailed *bool                       `json:"authorizationFailed" group:"summary" nullable:"no"`
@@ -364,6 +366,7 @@ type Trial struct {
 	Effort             *string         `json:"effort" added:"122"`
 	EffortSource       *string         `json:"effortSource" added:"122"`
 	DeniedReads        *[]string       `json:"deniedReads" added:"125"`
+	LaunchCheckSkills  *[]string       `json:"launchCheckSkills,omitempty" added:"163" nullable:"no"`
 	OverlayRead        string          `json:"overlayRead,omitempty" added:"241"`
 	ProtectedReads     []ProtectedRead `json:"protectedReads,omitempty" added:"141"`
 	SignInWarning      string          `json:"signInWarning,omitempty" added:"141"`
@@ -550,14 +553,18 @@ func (r *Result) populateIDs() {
 	}
 }
 
-func (r *Result) summarize(evalSuites [][]SuitePlan, caseTags map[string][]string) {
+func (r *Result) summarize(evalSuites [][]SuitePlan, sp *savedPlan) {
+	var caseTags map[string][]string
+	if sp != nil {
+		caseTags = sp.tags
+	}
 	r.populateIDs()
 	var allTrials []Trial
 	planned := 0
 	for i := range r.Evaluations {
 		evalTotal := 0
-		for _, sp := range evalSuites[i] {
-			evalTotal += sp.PlannedTrials
+		for _, suitePlan := range evalSuites[i] {
+			evalTotal += suitePlan.PlannedTrials
 		}
 		planned += evalTotal
 		es := summarizeTrials(r.Evaluations[i].Trials, evalTotal)
@@ -575,15 +582,15 @@ func (r *Result) summarize(evalSuites [][]SuitePlan, caseTags map[string][]strin
 		}
 		evalStats := computeEvaluationStatistics(r.Evaluations[i].Trials, caseTags)
 		suites := make([]SuiteSummary, 0, len(evalSuites[i]))
-		for _, sp := range evalSuites[i] {
-			ss := summarizeTrials(bySuite[sp.Suite], sp.PlannedTrials)
+		for _, suitePlan := range evalSuites[i] {
+			ss := summarizeTrials(bySuite[suitePlan.Suite], suitePlan.PlannedTrials)
 			suiteStats := evalStats
 			if len(evalSuites[i]) > 1 {
-				suiteStats = computeEvaluationStatistics(bySuite[sp.Suite], caseTags)
+				suiteStats = computeEvaluationStatistics(bySuite[suitePlan.Suite], caseTags)
 			}
 			suites = append(suites, SuiteSummary{
 				Statistics:          suiteStats,
-				Suite:               sp.Suite,
+				Suite:               suitePlan.Suite,
 				Counts:              ss.counts,
 				Categories:          ss.categories,
 				AuthorizationFailed: ss.authFailed,
@@ -604,13 +611,51 @@ func (r *Result) summarize(evalSuites [][]SuitePlan, caseTags map[string][]strin
 		r.Activation = nil
 	}
 
-	failed := r.Counts.Failed > 0
-	incomplete := r.Counts.IncompleteTrials > 0 ||
-		r.Counts.SetAside > 0 ||
-		r.Counts.MissingTrials > 0 ||
-		r.Counts.Inconclusive > 0 ||
-		r.Counts.GraderErrors > 0 ||
-		r.Counts.Ungraded > 0
+	failed := false
+	incomplete := false
+	for _, e := range r.Evaluations {
+		if e.Baseline == nil {
+			if e.Counts.Failed > 0 {
+				failed = true
+			}
+			if e.Counts.IncompleteTrials > 0 ||
+				e.Counts.SetAside > 0 ||
+				e.Counts.MissingTrials > 0 ||
+				e.Counts.Inconclusive > 0 ||
+				e.Counts.GraderErrors > 0 ||
+				e.Counts.Ungraded > 0 {
+				incomplete = true
+			}
+			continue
+		}
+		if e.Counts.IncompleteTrials > 0 ||
+			e.Counts.SetAside > 0 ||
+			e.Counts.MissingTrials > 0 ||
+			e.Counts.GraderErrors > 0 ||
+			e.Counts.Ungraded > 0 {
+			incomplete = true
+		}
+		if !incomplete && e.Counts.Inconclusive > 0 {
+			for _, t := range e.Trials {
+				if t.Status == SetAside {
+					continue
+				}
+				for _, f := range t.Findings {
+					if f.Outcome != check.Inconclusive {
+						continue
+					}
+					if !findingAppliesWithoutSkill(sp, t.Case, f) {
+						continue
+					}
+					incomplete = true
+					break
+				}
+				if incomplete {
+					break
+				}
+			}
+		}
+	}
 	switch {
 	case failed && incomplete:
 		r.Outcome, r.ExitCode = "failed and incomplete", 4
@@ -621,6 +666,24 @@ func (r *Result) summarize(evalSuites [][]SuitePlan, caseTags map[string][]strin
 	default:
 		r.Outcome, r.ExitCode = "passed", 0
 	}
+}
+
+func findingAppliesWithoutSkill(sp *savedPlan, caseRef string, f Finding) bool {
+	if sp != nil {
+		if ch, ok := sp.checks[caseRef][f.Check]; ok {
+			return checkRuleForAvailability(ch).appliesWithoutSkill
+		}
+	}
+	if f.Arm == "with-only" {
+		return false
+	}
+	if f.Arm == "both" {
+		return true
+	}
+	if f.Type == "tool_used" && f.Activation != nil && *f.Activation == check.ActivationPositive {
+		return false
+	}
+	return true
 }
 
 func (t Trial) supports(f Finding) bool {
@@ -820,6 +883,18 @@ func (r *Result) validate(id string, loadPlan func() (*savedPlan, error)) error 
 				}
 			} else if t.SignInWarning != "" {
 				return fmt.Errorf("unexpected signInWarning without unstopped sign-in read at trial %d", recorded)
+			}
+			if t.LaunchCheckSkills != nil {
+				if e.Adapter != codexcli.Name || t.Status == SetupError {
+					return fmt.Errorf("unexpected launchCheckSkills at trial %d", recorded)
+				}
+				seenLaunchSkills := map[string]bool{}
+				for _, sk := range *t.LaunchCheckSkills {
+					if strings.TrimSpace(sk) == "" || strings.ContainsRune(sk, 0) || seenLaunchSkills[sk] {
+						return fmt.Errorf("invalid launchCheckSkills at trial %d", recorded)
+					}
+					seenLaunchSkills[sk] = true
+				}
 			}
 			if len(t.OriginalSkillReads) > 0 {
 				seenSkills := map[string]bool{}
@@ -1138,15 +1213,26 @@ func (r *Result) validate(id string, loadPlan func() (*savedPlan, error)) error 
 		savedEvalStats[i] = e.Statistics
 	}
 
-	var caseTags map[string][]string
 	sp, spErr := loadPlan()
 	if spErr != nil && !errors.Is(spErr, fs.ErrNotExist) {
 		return spErr
 	}
-	if sp != nil {
-		caseTags = sp.tags
+	for _, e := range r.Evaluations {
+		if sp == nil {
+			if e.Baseline != nil {
+				return fmt.Errorf("evaluation %q baseline requires plan.json", e.Target)
+			}
+			continue
+		}
+		if target, ok := sp.targetsByName[e.Target]; ok {
+			if !e.Baseline.Equal(target.Baseline) {
+				return fmt.Errorf("evaluation %q baseline does not match saved plan", e.Target)
+			}
+		} else if e.Baseline != nil {
+			return fmt.Errorf("evaluation %q baseline does not match saved plan", e.Target)
+		}
 	}
-	r.summarize(evalSuites, caseTags)
+	r.summarize(evalSuites, sp)
 	if savedOutcome != r.Outcome || savedExit != r.ExitCode {
 		return errors.New("summary doesn't match the saved trials")
 	}

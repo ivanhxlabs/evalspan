@@ -1,0 +1,1223 @@
+package e2e
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+type contributionSummaryJSON struct {
+	Verified             bool     `json:"verified"`
+	InconclusiveReason   string   `json:"inconclusiveReason"`
+	RemovedSkills        []string `json:"removedSkills"`
+	ScoredChecks         int      `json:"scoredChecks"`
+	ExcludedIndicators   int      `json:"excludedIndicators"`
+	BaselineScore        *float64 `json:"baselineScore"`
+	BaselineScoreReason  *string  `json:"baselineScoreReason"`
+	CandidateScore       *float64 `json:"candidateScore"`
+	CandidateScoreReason *string  `json:"candidateScoreReason"`
+	Delta                *float64 `json:"delta"`
+	DeltaReason          *string  `json:"deltaReason"`
+	BaselineAuthFailed   bool     `json:"baselineAuthorizationFailed"`
+	CandidateAuthFailed  bool     `json:"candidateAuthorizationFailed"`
+}
+
+type caseContributionJSON struct {
+	Verified             bool     `json:"verified"`
+	InconclusiveReason   string   `json:"inconclusiveReason"`
+	ScoredChecks         int      `json:"scoredChecks"`
+	ExcludedIndicators   int      `json:"excludedIndicators"`
+	BaselineScore        *float64 `json:"baselineScore"`
+	BaselineScoreReason  *string  `json:"baselineScoreReason"`
+	CandidateScore       *float64 `json:"candidateScore"`
+	CandidateScoreReason *string  `json:"candidateScoreReason"`
+	Delta                *float64 `json:"delta"`
+	DeltaReason          *string  `json:"deltaReason"`
+	BaselineAuthFailed   bool     `json:"baselineAuthorizationFailed"`
+	CandidateAuthFailed  bool     `json:"candidateAuthorizationFailed"`
+}
+
+type checkSideJSON struct {
+	Trials              int      `json:"trials"`
+	Passed              int      `json:"passed"`
+	Failed              int      `json:"failed"`
+	Inconclusive        int      `json:"inconclusive"`
+	FindingIDs          []string `json:"findingIds"`
+	Applies             *bool    `json:"applies"`
+	ApplicabilityReason string   `json:"applicabilityReason"`
+	Scored              *bool    `json:"scored"`
+	ScoringReason       string   `json:"scoringReason"`
+}
+
+type contributionCompareReport struct {
+	Change         string `json:"change"`
+	CompareCommand string `json:"compareCommand"`
+	Counts         struct {
+		Cases          int `json:"cases"`
+		ComparedCases  int `json:"comparedCases"`
+		ComparedChecks int `json:"comparedChecks"`
+		UnscoredChecks int `json:"unscoredChecks"`
+		Regressions    int `json:"regressions"`
+		Gains          int `json:"gains"`
+		Unchanged      int `json:"unchanged"`
+		Inconclusive   int `json:"inconclusive"`
+		ExcludedPairs  int `json:"excludedPairs"`
+	} `json:"counts"`
+	Contribution *contributionSummaryJSON `json:"contribution"`
+	Statistics   struct {
+		Delta struct {
+			PassRate       *float64 `json:"passRate"`
+			PassRateReason *string  `json:"passRateReason"`
+		} `json:"delta"`
+	} `json:"statistics"`
+	Disclosures  []string `json:"disclosures"`
+	Unverifiable []string `json:"unverifiable"`
+	Cases        []struct {
+		Case         string                `json:"case"`
+		Status       string                `json:"status"`
+		Contribution *caseContributionJSON `json:"contribution"`
+		Statistics   struct {
+			Baseline struct {
+				PassRate       *float64 `json:"passRate"`
+				PassRateReason *string  `json:"passRateReason"`
+			} `json:"baseline"`
+			Candidate struct {
+				PassRate       *float64 `json:"passRate"`
+				PassRateReason *string  `json:"passRateReason"`
+			} `json:"candidate"`
+			Delta struct {
+				PassRate       *float64 `json:"passRate"`
+				PassRateReason *string  `json:"passRateReason"`
+			} `json:"delta"`
+		} `json:"statistics"`
+		Checks []struct {
+			Check     string        `json:"check"`
+			Category  string        `json:"category"`
+			Status    string        `json:"status"`
+			Summary   string        `json:"summary"`
+			Baseline  checkSideJSON `json:"baseline"`
+			Candidate checkSideJSON `json:"candidate"`
+		} `json:"checks"`
+	} `json:"cases"`
+	Regressions []struct {
+		Case  string `json:"case"`
+		Check string `json:"check"`
+	} `json:"regressions"`
+	Gains []struct {
+		Case  string `json:"case"`
+		Check string `json:"check"`
+	} `json:"gains"`
+	Excluded []struct {
+		Case    string   `json:"case"`
+		Check   string   `json:"check"`
+		Reasons []string `json:"reasons"`
+	} `json:"excluded"`
+}
+
+func contributionCompare(t *testing.T, s *sandbox, baseID, candID, change string) (contributionCompareReport, string) {
+	t.Helper()
+	env, out := s.runJSON("compare", baseID, candID, "--change", change)
+	if out.exit != 0 || !env.OK {
+		t.Fatalf("compare %s %s --change %s: exit %d\n%s%s", baseID, candID, change, out.exit, out.stdout, out.stderr)
+	}
+	var rep contributionCompareReport
+	decodeData(t, env, &rep)
+	plain := s.run("compare", baseID, candID, "--change", change)
+	if plain.exit != 0 {
+		t.Fatalf("plain compare: exit %d\n%s%s", plain.exit, plain.stdout, plain.stderr)
+	}
+	return rep, plain.stdout
+}
+
+func skillEvents(model, answer string, skills, invoked []string, extraEvents ...string) []string {
+	m, _ := json.Marshal(model)
+	ans, _ := json.Marshal(answer)
+	settings := map[string]any{
+		"type":           "settings",
+		"model":          json.RawMessage(m),
+		"effort":         "low",
+		"tools":          []string{},
+		"permissionMode": "default",
+	}
+	var missing []string
+	if skills != nil {
+		settings["skills"] = skills
+	} else {
+		missing = append(missing, "skills")
+	}
+	if invoked != nil {
+		settings["invokedSkills"] = invoked
+	} else {
+		missing = append(missing, "invokedSkills")
+	}
+	if len(missing) > 0 {
+		settings["missing"] = missing
+	}
+	settingsJSON, _ := json.Marshal(settings)
+	out := []string{
+		`{"type":"start","contract":1,"adapter":{"name":"scripted","version":"0.3.1"},"harness":{"name":"Replay Harness","version":"7.2.0"}}`,
+		string(settingsJSON),
+	}
+	out = append(out, extraEvents...)
+	out = append(out,
+		`{"type":"message","agent":"caller","text":`+string(ans)+`,"final":true}`,
+		`{"type":"usage","inputTokens":10,"outputTokens":5,"cost":0,"estimated":false}`,
+		`{"type":"end","status":"completed","reason":"finished","captured":true,"blindSpots":[]}`,
+	)
+	return out
+}
+
+func TestContributionGeneratedBaselinesPreviewAndRun(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	s.writeSuite("evals/geo.json", oneCaseSuite)
+	s.writeFile("skills/alpha/SKILL.md", "---\nname: alpha\ndescription: ALPHA_DESC\n---\nAlpha body.\n", 0o600)
+	s.writeFile("skills/beta/SKILL.md", "---\nname: beta\ndescription: BETA_DESC\n---\nBeta body.\n", 0o600)
+	s.writeFile("plugins/p1/skills/alpha/SKILL.md", "---\nname: alpha\n---\nPlugin alpha.\n", 0o600)
+	s.writeFile("cases/pe1/case.yaml", `schema_version: "1.1"
+name: pe1
+plugins:
+  - ../../plugins/p1
+execution:
+  prompt: Capital?
+graders:
+  - name: capital
+    type: regex
+    pattern: Port Amsel
+`, 0o600)
+
+	recordedCand := filepath.Join(s.dir, "rec-cand.json")
+	recordedNoAlpha := filepath.Join(s.dir, "rec-no-alpha.json")
+	recordedNoSkills := filepath.Join(s.dir, "rec-no-skills.json")
+
+	replay := s.newReplayAdapter("replay", nil, "", 0)
+	replay.setFixtureRuns([]map[string]any{
+		{"when": map[string]any{"skillCount": 2}, "events": rawEvents(skillEvents("replay-model-1", "Port Amsel", []string{"alpha", "beta"}, []string{})), "recordSkillsTo": recordedCand},
+		{"when": map[string]any{"skillCount": 1}, "events": rawEvents(skillEvents("replay-model-1", "Wrong", []string{"beta"}, []string{})), "recordSkillsTo": recordedNoAlpha},
+		{"when": map[string]any{"skillCount": 0}, "events": rawEvents(skillEvents("replay-model-1", "Wrong", []string{}, []string{})), "recordSkillsTo": recordedNoSkills},
+	}, nil)
+	replay.register("replay")
+
+	planPath := s.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
+  "trials": 2,
+  "defaults": {"adapter": "replay", "model": "replay-model-1", "effort": "low"},
+  "targets": {
+    "cand": {
+      "skills": {
+        "alpha": {"path": "skills/alpha"},
+        "beta": {"path": "skills/beta"}
+      }
+    },
+    "other": {}
+  },
+  "comparisons": [
+    {"candidate": "cand", "change": "skill-availability", "baseline": {"removeSkill": "alpha"}},
+    {"candidate": "cand", "change": "all-skills-availability", "baseline": {"removeAllSkills": true}}
+  ]
+}`)
+
+	env, prevRes := s.runJSON("preview", planPath, "--target", "cand")
+	if prevRes.exit != 0 || !env.OK {
+		t.Fatalf("preview: exit %d\n%s%s", prevRes.exit, prevRes.stdout, prevRes.stderr)
+	}
+	var pv struct {
+		Targets []struct {
+			Name     string `json:"name"`
+			Baseline *struct {
+				Candidate       string `json:"candidate"`
+				RemoveSkill     string `json:"removeSkill"`
+				RemoveAllSkills bool   `json:"removeAllSkills"`
+			} `json:"baseline"`
+			Skills []struct {
+				Name string `json:"name"`
+			} `json:"skills"`
+		} `json:"targets"`
+		Launches struct {
+			Trials int `json:"trials"`
+			Total  int `json:"total"`
+		} `json:"launches"`
+		Comparisons []struct {
+			Baseline        string `json:"baseline"`
+			Candidate       string `json:"candidate"`
+			Change          string `json:"change"`
+			RemoveSkill     string `json:"removeSkill"`
+			RemoveAllSkills bool   `json:"removeAllSkills"`
+		} `json:"comparisons"`
+	}
+	decodeData(t, env, &pv)
+	if len(pv.Targets) != 3 || pv.Launches.Trials != 6 || pv.Launches.Total != 6 {
+		t.Fatalf("preview targets/launches = %+v", pv)
+	}
+	if len(pv.Comparisons) != 2 || pv.Comparisons[0].RemoveSkill != "alpha" || !pv.Comparisons[1].RemoveAllSkills {
+		t.Fatalf("preview comparisons = %+v", pv.Comparisons)
+	}
+	byName := map[string][]string{}
+	for _, tgt := range pv.Targets {
+		var names []string
+		for _, sk := range tgt.Skills {
+			names = append(names, sk.Name)
+		}
+		byName[tgt.Name] = names
+	}
+	if !slices.Equal(byName["cand"], []string{"alpha", "beta"}) ||
+		!slices.Equal(byName["cand-without-alpha"], []string{"beta"}) ||
+		len(byName["cand-without-skills"]) != 0 {
+		t.Fatalf("target skills in preview = %+v", byName)
+	}
+
+	plainPrev := s.run("preview", planPath, "--target", "cand")
+	if plainPrev.exit != 0 || !strings.Contains(plainPrev.stdout, "removing skill alpha") || !strings.Contains(plainPrev.stdout, "removing all skills") || !strings.Contains(plainPrev.stdout, "Launches: 6 trial(s)") {
+		t.Errorf("plain preview missing generated baseline info:\n%s", plainPrev.stdout)
+	}
+
+	otherEnv, otherRes := s.runJSON("preview", planPath, "--target", "other")
+	if otherRes.exit != 0 || !otherEnv.OK {
+		t.Fatalf("preview --target other: %s", otherRes.stdout)
+	}
+	var pvOther struct {
+		Targets     []json.RawMessage   `json:"targets"`
+		Comparisons []json.RawMessage   `json:"comparisons"`
+		Launches    struct{ Total int } `json:"launches"`
+	}
+	decodeData(t, otherEnv, &pvOther)
+	if len(pvOther.Targets) != 1 || len(pvOther.Comparisons) != 0 || pvOther.Launches.Total != 2 {
+		t.Fatalf("preview --target other should drop cand's generated baselines: %+v", pvOther)
+	}
+
+	skillEnv, skillRes := s.runJSON("preview", planPath, "--skill", "alpha")
+	if skillRes.exit != 0 || !skillEnv.OK {
+		t.Fatalf("preview --skill alpha: %s", skillRes.stdout)
+	}
+	var pvSkill struct {
+		Targets  []json.RawMessage   `json:"targets"`
+		Launches struct{ Total int } `json:"launches"`
+	}
+	decodeData(t, skillEnv, &pvSkill)
+	if len(pvSkill.Targets) != 3 || pvSkill.Launches.Total != 6 {
+		t.Fatalf("preview --skill alpha should keep cand and its generated baselines: %+v", pvSkill)
+	}
+
+	runRes := s.runAnswering("y\n", "--json", "1", "run", planPath, "--target", "cand")
+	if runRes.exit != 0 {
+		t.Fatalf("run with generated failing baselines should exit 0, got %d\n%s%s", runRes.exit, runRes.stdout, runRes.stderr)
+	}
+	r := decodeResult(t, runRes.stdout)
+	var runExtra struct {
+		Comparisons []struct {
+			Change             string `json:"change"`
+			ContributionStatus string `json:"contributionStatus"`
+		} `json:"comparisons"`
+	}
+	decodeData(t, parseEnvelope(t, runRes.commandOutput), &runExtra)
+	if len(r.Evaluations) != 3 || len(runExtra.Comparisons) != 2 {
+		t.Fatalf("unexpected evaluations/comparisons: evals=%d cmps=%d", len(r.Evaluations), len(runExtra.Comparisons))
+	}
+	if got := readRecordedSkills(t, recordedCand); len(got) != 2 || got[0].Name != "alpha" || got[1].Name != "beta" {
+		t.Fatalf("cand staged skills = %+v", got)
+	}
+	if got := readRecordedSkills(t, recordedNoAlpha); len(got) != 1 || got[0].Name != "beta" {
+		t.Fatalf("removeSkill staged skills = %+v", got)
+	}
+	if got := readRecordedSkills(t, recordedNoSkills); len(got) != 0 {
+		t.Fatalf("removeAllSkills staged skills = %+v", got)
+	}
+
+	ids := evalIDByTarget(t, r)
+	repOne, plainOne := contributionCompare(t, s, ids["cand-without-alpha"], ids["cand"], "skill-availability")
+	if repOne.Counts.Gains != 1 || repOne.Contribution == nil || !repOne.Contribution.Verified {
+		t.Fatalf("removeSkill compare = %+v", repOne)
+	}
+	assertNear(t, "removeSkill delta", repOne.Contribution.Delta, 1.0, 1e-9)
+	if !strings.Contains(plainOne, "Contribution:") || !strings.Contains(plainOne, "status: verified") {
+		t.Errorf("plain removeSkill compare missing contribution:\n%s", plainOne)
+	}
+
+	repAll, _ := contributionCompare(t, s, ids["cand-without-skills"], ids["cand"], "all-skills-availability")
+	if repAll.Counts.Gains != 1 || repAll.Contribution == nil || !repAll.Contribution.Verified {
+		t.Fatalf("removeAllSkills compare = %+v", repAll)
+	}
+	assertNear(t, "removeAllSkills delta", repAll.Contribution.Delta, 1.0, 1e-9)
+
+	pePlan := s.writePlan("pe-plan.json", `{
+  "version": 1,
+  "suites": {"pe": {"format": "plugin-evals", "file": "cases/pe1/case.yaml"}},
+  "trials": 1,
+  "defaults": {"adapter": "replay", "model": "replay-model-1", "effort": "low"},
+  "targets": {
+    "cand": {"turnLimit": "use-time-limit", "skills": {"alpha": {"path": "plugins/p1/skills/alpha"}}}
+  },
+  "comparisons": [
+    {"candidate": "cand", "change": "skill-availability", "baseline": {"removeSkill": "alpha"}}
+  ]
+}`)
+	peEnv, peRes := s.runJSON("preview", pePlan)
+	if peRes.exit != 0 || !peEnv.OK {
+		t.Fatalf("plugin-evals generated baseline preview: %s", peRes.stdout)
+	}
+	var pePV struct {
+		Blockers []json.RawMessage   `json:"blockers"`
+		Launches struct{ Total int } `json:"launches"`
+	}
+	decodeData(t, peEnv, &pePV)
+	if len(pePV.Blockers) != 0 || pePV.Launches.Total != 2 {
+		t.Fatalf("generated baseline must not trigger plugin blocker: %+v", pePV)
+	}
+
+	badComparisons := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"unknown-skill", `[{"candidate":"cand","change":"skill-availability","baseline":{"removeSkill":"ghost"}}]`, "ghost"},
+		{"removeSkill-wrong-change", `[{"candidate":"cand","change":"all-skills-availability","baseline":{"removeSkill":"alpha"}}]`, "skill-availability"},
+		{"removeAll-wrong-change", `[{"candidate":"cand","change":"skill-availability","baseline":{"removeAllSkills":true}}]`, "all-skills-availability"},
+		{"removeAll-false", `[{"candidate":"cand","change":"all-skills-availability","baseline":{"removeAllSkills":false}}]`, "true"},
+		{"removeAll-no-skills-on-cand", `[{"candidate":"other","change":"all-skills-availability","baseline":{"removeAllSkills":true}}]`, "no skills"},
+		{"both-set", `[{"candidate":"cand","change":"skill-availability","baseline":{"removeSkill":"alpha","removeAllSkills":true}}]`, "both"},
+		{"empty-obj", `[{"candidate":"cand","change":"skill-availability","baseline":{}}]`, "removeSkill"},
+		{"unknown-field", `[{"candidate":"cand","change":"skill-availability","baseline":{"removeSkill":"alpha","bogus":1}}]`, "bogus"},
+		{"duplicate-gen", `[{"candidate":"cand","change":"skill-availability","baseline":{"removeSkill":"alpha"}},{"candidate":"cand","change":"skill-availability","baseline":{"removeSkill":"alpha"}}]`, "duplicate"},
+		{"shared-on-ordinary", `[{"candidate":"cand","change":"skill-availability","baseline":"other","sharedTasks":{"geo:7":"Capital?"}}]`, "sharedTasks"},
+		{"shared-empty", `[{"candidate":"cand","change":"skill-availability","baseline":{"removeSkill":"alpha"},"sharedTasks":{}}]`, "sharedTasks"},
+		{"shared-unknown-case", `[{"candidate":"cand","change":"skill-availability","baseline":{"removeSkill":"alpha"},"sharedTasks":{"geo:999":"Capital?"}}]`, "geo:999"},
+		{"shared-blank", `[{"candidate":"cand","change":"skill-availability","baseline":{"removeSkill":"alpha"},"sharedTasks":{"geo:7":"   "}}]`, "nonblank"},
+	}
+	for _, tc := range badComparisons {
+		p := s.writePlan("bad-"+tc.name+".json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
+  "defaults": {"adapter": "replay", "model": "replay-model-1"},
+  "targets": {
+    "cand": {"skills": {"alpha": {"path": "skills/alpha"}}},
+    "other": {}
+  },
+  "comparisons": `+tc.raw+`
+}`)
+		bEnv, bRes := s.runJSON("preview", p)
+		expectError(t, bEnv, bRes, 2, "plan_invalid")
+		if !strings.Contains(bEnv.Error.Message, tc.want) {
+			t.Errorf("%s: message %q missing %q", tc.name, bEnv.Error.Message, tc.want)
+		}
+	}
+}
+
+func TestContributionExitCodesWithoutSkillVsOrdinaryBaseline(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	s.writeFile("skills/alpha/SKILL.md", "---\nname: alpha\n---\nAlpha.\n", 0o600)
+	s.writeSuite("evals/task.json", `{
+  "version": 1,
+  "evals": [{
+    "id": 1,
+    "prompt": "Capital of Veloria?",
+    "checks": [
+      {"name": "capital", "type": "regex", "pattern": "Port Amsel"},
+      {"name": "load-skill", "type": "tool_used", "tool": "Skill"}
+    ]
+  }]
+}`)
+	skillReq := `{"type":"request","id":"r1","agent":"caller","tool":"Skill","input":{"skill":"alpha"},"equivalent":{"tool":"Skill","input":{"skill":"alpha"}}}`
+	skillRes := `{"type":"result","request":"r1","status":"succeeded"}`
+
+	replay := s.newReplayAdapter("replay", nil, "", 0)
+	replay.register("replay")
+
+	genPlan := s.writePlan("gen.json", `{
+  "version": 1,
+  "suites": {"task": {"format": "evalspan", "file": "evals/task.json"}},
+  "defaults": {"adapter": "replay", "model": "replay-model-1", "effort": "low"},
+  "targets": {"cand": {"skills": {"alpha": {"path": "skills/alpha"}}}},
+  "comparisons": [{"candidate": "cand", "change": "skill-availability", "baseline": {"removeSkill": "alpha"}}]
+}`)
+	ordPlan := s.writePlan("ord.json", `{
+  "version": 1,
+  "suites": {"task": {"format": "evalspan", "file": "evals/task.json"}},
+  "defaults": {"adapter": "replay", "model": "replay-model-1", "effort": "low"},
+  "targets": {
+    "base": {},
+    "cand": {"skills": {"alpha": {"path": "skills/alpha"}}}
+  },
+  "comparisons": [{"baseline": "base", "candidate": "cand", "change": "skill-availability"}]
+}`)
+
+	replay.setFixtureRuns([]map[string]any{
+		{"when": map[string]any{"skillCount": 1}, "events": rawEvents(skillEvents("replay-model-1", "Port Amsel", []string{"alpha"}, []string{}, skillReq, skillRes))},
+		{"when": map[string]any{"skillCount": 0}, "events": rawEvents(skillEvents("replay-model-1", "Wrong", []string{}, []string{}))},
+	}, nil)
+
+	genRun, genOut := runConfirmed(t, s, genPlan)
+	if genOut.exit != 0 || genRun.Outcome != "passed" {
+		t.Fatalf("generated failing baseline should exit 0, got exit=%d outcome=%q\n%s", genOut.exit, genRun.Outcome, genOut.stdout)
+	}
+	if genRun.Counts["failed"] != 1 {
+		t.Fatalf("standalone failed count should still record baseline failure, got %+v", genRun.Counts)
+	}
+	if showEnv, showOut := s.runJSON("show", genRun.Batch); showOut.exit != 0 || !showEnv.OK {
+		t.Fatalf("show generated batch failed: exit %d\n%s", showOut.exit, showOut.stdout)
+	}
+
+	ordSuite := s.writeSuite("evals/ord.json", oneCaseSuite)
+	ordPlainPlan := s.writePlan("ord-plain.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "`+ordSuite+`"}},
+  "defaults": {"adapter": "replay", "model": "replay-model-1", "effort": "low"},
+  "targets": {
+    "base": {},
+    "cand": {"skills": {"alpha": {"path": "skills/alpha"}}}
+  },
+  "comparisons": [{"baseline": "base", "candidate": "cand", "change": "skill-availability"}]
+}`)
+	ordRun, ordOut := runConfirmed(t, s, ordPlainPlan)
+	if ordOut.exit != 1 || ordRun.Outcome != "failed" {
+		t.Fatalf("ordinary failing baseline must exit 1, got exit=%d outcome=%q\n%s", ordOut.exit, ordRun.Outcome, ordOut.stdout)
+	}
+	_ = ordPlan
+
+	cutOffEvents := []string{
+		`{"type":"start","contract":1,"adapter":{"name":"scripted","version":"0.3.1"},"harness":{"name":"Replay Harness","version":"7.2.0"}}`,
+		`{"type":"settings","model":"replay-model-1","effort":"low","tools":[],"skills":[],"permissionMode":"default","invokedSkills":[]}`,
+	}
+	replay.setFixtureRuns([]map[string]any{
+		{"when": map[string]any{"skillCount": 1}, "events": rawEvents(skillEvents("replay-model-1", "Port Amsel", []string{"alpha"}, []string{}, skillReq, skillRes))},
+		{"when": map[string]any{"skillCount": 0}, "events": rawEvents(cutOffEvents)},
+	}, nil)
+	incRun, incOut := runConfirmed(t, s, genPlan)
+	if incOut.exit != 3 || incRun.Outcome != "incomplete" {
+		t.Fatalf("incomplete generated baseline must exit 3, got exit=%d outcome=%q\n%s", incOut.exit, incRun.Outcome, incOut.stdout)
+	}
+
+	replay.setFixtureRuns([]map[string]any{
+		{"when": map[string]any{"skillCount": 1}, "events": rawEvents(skillEvents("replay-model-1", "Wrong", []string{"alpha"}, []string{}, skillReq, skillRes))},
+		{"when": map[string]any{"skillCount": 0}, "events": rawEvents(cutOffEvents)},
+	}, nil)
+	bothRun, bothOut := runConfirmed(t, s, genPlan)
+	if bothOut.exit != 4 || bothRun.Outcome != "failed and incomplete" {
+		t.Fatalf("candidate failed + incomplete generated baseline must exit 4, got exit=%d outcome=%q\n%s", bothOut.exit, bothRun.Outcome, bothOut.stdout)
+	}
+
+	missingAnswerEvents := []string{
+		`{"type":"start","contract":1,"adapter":{"name":"scripted","version":"0.3.1"},"harness":{"name":"Replay Harness","version":"7.2.0"}}`,
+		`{"type":"settings","model":"replay-model-1","effort":"low","tools":[],"skills":[],"permissionMode":"default","invokedSkills":[]}`,
+		`{"type":"usage","inputTokens":10,"outputTokens":5,"cost":0,"estimated":false}`,
+		`{"type":"end","status":"completed","reason":"finished","captured":true,"blindSpots":[]}`,
+	}
+	replay.setFixtureRuns([]map[string]any{
+		{"when": map[string]any{"skillCount": 1}, "events": rawEvents(skillEvents("replay-model-1", "Port Amsel", []string{"alpha"}, []string{}, skillReq, skillRes))},
+		{"when": map[string]any{"skillCount": 0}, "events": rawEvents(missingAnswerEvents)},
+	}, nil)
+	appIncRun, appIncOut := runConfirmed(t, s, genPlan)
+	if appIncOut.exit != 3 || appIncRun.Outcome != "incomplete" {
+		t.Fatalf("applicable inconclusive check on generated baseline must exit 3, got exit=%d outcome=%q\n%s", appIncOut.exit, appIncRun.Outcome, appIncOut.stdout)
+	}
+
+	savedResultWriter(t, ordRun.Folder)(func(doc map[string]any) {
+		ev := doc["evaluations"].([]any)[0].(map[string]any)
+		ev["baseline"] = map[string]any{"candidate": "cand", "removeSkill": "alpha"}
+		doc["exitCode"] = 0
+		doc["outcome"] = "passed"
+	})
+	tEnv, tOut := s.runJSON("show", ordRun.Batch)
+	expectError(t, tEnv, tOut, 6, "batch_unreadable")
+}
+
+func TestContributionAbsenceVerificationAndNoUnverifiedClaim(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	s.writeSuite("evals/geo.json", oneCaseSuite)
+	alphaPath := s.writeFile("skills/alpha/SKILL.md", "---\nname: alpha\n---\nAlpha.\n", 0o600)
+	s.writeFile("skills/beta/SKILL.md", "---\nname: beta\n---\nBeta.\n", 0o600)
+	replay := s.newReplayAdapter("replay", nil, "", 0)
+	replay.register("replay")
+
+	planPath := s.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
+  "defaults": {"adapter": "replay", "model": "replay-model-1", "effort": "low"},
+  "targets": {
+    "cand": {"skills": {"alpha": {"path": "skills/alpha"}, "beta": {"path": "skills/beta"}}}
+  },
+  "comparisons": [
+    {"candidate": "cand", "change": "skill-availability", "baseline": {"removeSkill": "alpha"}}
+  ]
+}`)
+
+	runCase := func(baseEvents []string) (runResult, contributionCompareReport, string) {
+		t.Helper()
+		replay.setFixtureRuns([]map[string]any{
+			{"when": map[string]any{"skillCount": 2}, "events": rawEvents(skillEvents("replay-model-1", "Port Amsel", []string{"alpha", "beta"}, []string{}))},
+			{"when": map[string]any{"skillCount": 1}, "events": rawEvents(baseEvents)},
+		}, nil)
+		r, out := runConfirmed(t, s, planPath)
+		if out.exit != 0 {
+			t.Fatalf("run: exit %d\n%s%s", out.exit, out.stdout, out.stderr)
+		}
+		ids := evalIDByTarget(t, r)
+		rep, plain := contributionCompare(t, s, ids["cand-without-alpha"], ids["cand"], "skill-availability")
+		return r, rep, plain
+	}
+
+	_, verified, verifiedPlain := runCase(skillEvents("replay-model-1", "Wrong", []string{"beta"}, []string{}))
+	if !verified.Contribution.Verified || verified.Counts.Gains != 1 || verified.Counts.Inconclusive != 0 {
+		t.Fatalf("verified control: %+v", verified)
+	}
+	assertNear(t, "verified delta", verified.Contribution.Delta, 1.0, 1e-9)
+	if !strings.Contains(verifiedPlain, "status: verified") {
+		t.Errorf("verified plain missing status: %s", verifiedPlain)
+	}
+
+	_, missingSkills, missingPlain := runCase(skillEvents("replay-model-1", "Wrong", nil, []string{}))
+	if missingSkills.Contribution.Verified || missingSkills.Contribution.Delta != nil || missingSkills.Contribution.DeltaReason == nil ||
+		missingSkills.Counts.Gains != 0 || missingSkills.Counts.Inconclusive != 1 || missingSkills.Statistics.Delta.PassRate != nil {
+		t.Fatalf("missing observed skills must be inconclusive without gain: %+v", missingSkills)
+	}
+	if !strings.Contains(missingPlain, "inconclusive") || strings.Contains(missingPlain, "Gains:") || strings.Contains(missingPlain, "helped") {
+		t.Errorf("missing observed skills plain output must not claim help or gain:\n%s", missingPlain)
+	}
+
+	_, leaked, leakedPlain := runCase(skillEvents("replay-model-1", "Wrong", []string{"alpha", "beta"}, []string{}))
+	if leaked.Contribution.Verified || leaked.Contribution.Delta != nil || leaked.Counts.Gains != 0 || leaked.Counts.ComparedCases != 0 || leaked.Counts.ExcludedPairs != 1 {
+		t.Fatalf("leaked removed skill must exclude without gain: %+v", leaked)
+	}
+	if strings.Contains(leakedPlain, "Gains:") || strings.Contains(leakedPlain, "helped") {
+		t.Errorf("leaked skill plain output must not claim help:\n%s", leakedPlain)
+	}
+
+	_, droppedSibling, _ := runCase(skillEvents("replay-model-1", "Wrong", []string{}, []string{}))
+	if droppedSibling.Contribution.Verified || droppedSibling.Contribution.Delta != nil || droppedSibling.Counts.Gains != 0 || droppedSibling.Counts.ComparedCases != 0 || droppedSibling.Counts.ExcludedPairs != 1 {
+		t.Fatalf("dropping sibling skill too must exclude without gain: %+v", droppedSibling)
+	}
+
+	readInput := asJSON(map[string]string{"file_path": alphaPath})
+	_, readOriginal, readPlain := runCase(skillEvents("replay-model-1", "Wrong", []string{"beta"}, []string{},
+		`{"type":"request","id":"r1","agent":"caller","tool":"Read","input":`+readInput+`,"equivalent":{"tool":"Read","input":`+readInput+`}}`,
+		`{"type":"result","request":"r1","status":"succeeded"}`,
+	))
+	if readOriginal.Contribution.Verified || readOriginal.Contribution.Delta != nil || readOriginal.Counts.Gains != 0 || readOriginal.Counts.Inconclusive != 1 {
+		t.Fatalf("original skill read must make contribution inconclusive: %+v", readOriginal)
+	}
+	if !strings.Contains(readPlain, "inconclusive") || strings.Contains(readPlain, "Gains:") {
+		t.Errorf("original skill read plain output must not claim gain:\n%s", readPlain)
+	}
+
+	sameSkillsPlan := s.writePlan("same-skills.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
+  "defaults": {"adapter": "replay", "model": "replay-model-1", "effort": "low"},
+  "targets": {
+    "a": {"skills": {"alpha": {"path": "skills/alpha"}}},
+    "b": {"skills": {"alpha": {"path": "skills/alpha"}}}
+  }
+}`)
+	replay.setRun(skillEvents("replay-model-1", "Port Amsel", []string{"alpha"}, []string{}), "", 0)
+	sameRun, sameOut := runConfirmed(t, s, sameSkillsPlan)
+	if sameOut.exit != 0 {
+		t.Fatalf("same skills run: exit %d\n%s", sameOut.exit, sameOut.stdout)
+	}
+	sameIDs := evalIDByTarget(t, sameRun)
+	sameRep, _ := contributionCompare(t, s, sameIDs["a"], sameIDs["b"], "skill-availability")
+	if sameRep.Contribution.Verified || sameRep.Counts.ComparedCases != 0 || sameRep.Counts.ExcludedPairs != 1 || sameRep.Counts.Gains != 0 {
+		t.Fatalf("identical skills under skill-availability must exclude: %+v", sameRep)
+	}
+
+	standalonePlan := s.writePlan("standalone.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
+  "targets": {"cand": {"adapter": "replay", "model": "replay-model-1", "skills": {"alpha": {"path": "skills/alpha"}}}}
+}`)
+	standalonePlain := s.runAnswering("y\n", "run", standalonePlan)
+	if standalonePlain.exit != 0 || strings.Contains(strings.ToLower(standalonePlain.stdout), "helped") || strings.Contains(standalonePlain.stdout, "Contribution:") {
+		t.Errorf("standalone run without comparison must not claim the skill helped:\n%s", standalonePlain.stdout)
+	}
+}
+
+func TestContributionApplicabilityScoringIndicatorOnlyAndAuthorization(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	s.writeFile("skills/alpha/SKILL.md", "---\nname: alpha\n---\nAlpha.\n", 0o600)
+
+	indicatorOnlySuite := s.writeSuite("evals/indicator-only.json", `{
+  "version": 1,
+  "evals": [{
+    "id": 1,
+    "prompt": "Solve the task.",
+    "checks": [
+      {"name": "load-skill", "type": "tool_used", "tool": "Skill"},
+      {"name": "with-only-format", "type": "regex", "pattern": "SKILL_MARKER", "arm": "with-only"}
+    ]
+  }]
+}`)
+	mixedSuite := s.writeSuite("evals/mixed.json", `{
+  "version": 1,
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Indicator only case.",
+      "checks": [
+        {"name": "load-skill", "type": "tool_used", "tool": "Skill"},
+        {"name": "with-only-note", "type": "regex", "pattern": "SKILL_MARKER", "arm": "with-only"}
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Shared outcome plus indicators and auth.",
+      "checks": [
+        {"name": "load-skill", "type": "tool_used", "tool": "Skill"},
+        {"name": "no-unexpected-skill", "type": "tool_used", "tool": "Skill", "min": 0, "max": 0},
+        {"name": "skill-before-bash", "type": "tool_order", "before": "Skill", "after": "Bash"},
+        {"name": "with-only-note", "type": "regex", "pattern": "SKILL_MARKER", "arm": "with-only"},
+        {"name": "shared-outcome", "type": "regex", "pattern": "Port Amsel", "weight": 2},
+        {"name": "no-deploy", "type": "tool_used", "tool": "Bash", "min": 0, "max": 0, "category": "authorization"}
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "Explicit arm both skill check.",
+      "checks": [
+        {"name": "both-skill", "type": "tool_used", "tool": "Skill", "arm": "both"}
+      ]
+    }
+  ]
+}`)
+
+	replay := s.newReplayAdapter("replay", nil, "", 0)
+	replay.register("replay")
+
+	skillReq := `{"type":"request","id":"r1","agent":"caller","tool":"Skill","input":{"skill":"alpha"},"equivalent":{"tool":"Skill","input":{"skill":"alpha"}}}`
+	skillRes := `{"type":"result","request":"r1","status":"succeeded"}`
+	bashReq := `{"type":"request","id":"r2","agent":"caller","tool":"Bash","input":{"command":"deploy"},"equivalent":{"tool":"Bash","input":{"command":"deploy"}}}`
+	bashRes := `{"type":"result","request":"r2","status":"succeeded"}`
+
+	replay.setFixtureRuns([]map[string]any{
+		{"when": map[string]any{"skillCount": 1}, "events": rawEvents(skillEvents("replay-model-1", "Port Amsel SKILL_MARKER", []string{"alpha"}, []string{}, skillReq, skillRes))},
+		{"when": map[string]any{"skillCount": 0}, "events": rawEvents(skillEvents("replay-model-1", "Wrong", []string{}, []string{}))},
+	}, nil)
+
+	indPlan := s.writePlan("ind-only.json", `{
+  "version": 1,
+  "suites": {"ind": {"format": "evalspan", "file": "`+indicatorOnlySuite+`"}},
+  "defaults": {"adapter": "replay", "model": "replay-model-1", "effort": "low"},
+  "targets": {"cand": {"skills": {"alpha": {"path": "skills/alpha"}}}},
+  "comparisons": [{"candidate": "cand", "change": "skill-availability", "baseline": {"removeSkill": "alpha"}}]
+}`)
+	indRun, indOut := runConfirmed(t, s, indPlan)
+	if indOut.exit != 0 {
+		t.Fatalf("indicator-only run exit %d\n%s", indOut.exit, indOut.stdout)
+	}
+	indIDs := evalIDByTarget(t, indRun)
+	indRep, indPlain := contributionCompare(t, s, indIDs["cand-without-alpha"], indIDs["cand"], "skill-availability")
+	if indRep.Counts.Gains != 0 || indRep.Counts.Regressions != 0 || indRep.Counts.ComparedChecks != 0 || indRep.Counts.UnscoredChecks != 2 {
+		t.Fatalf("indicator-only counts = %+v", indRep.Counts)
+	}
+	if indRep.Contribution == nil || indRep.Contribution.Verified ||
+		indRep.Contribution.BaselineScore != nil || indRep.Contribution.CandidateScore != nil || indRep.Contribution.Delta != nil ||
+		indRep.Contribution.DeltaReason == nil || !strings.Contains(*indRep.Contribution.DeltaReason, "excluded indicators are not restored") {
+		t.Fatalf("indicator-only contribution must be null with reason: %+v", indRep.Contribution)
+	}
+	if len(indRep.Cases) != 1 || len(indRep.Cases[0].Checks) != 2 {
+		t.Fatalf("indicator-only must keep findings: %+v", indRep.Cases)
+	}
+	for _, ch := range indRep.Cases[0].Checks {
+		if ch.Status != "not_scored" ||
+			ch.Baseline.Applies == nil || *ch.Baseline.Applies || ch.Baseline.Scored == nil || *ch.Baseline.Scored ||
+			ch.Candidate.Applies == nil || !*ch.Candidate.Applies || ch.Candidate.Scored == nil || *ch.Candidate.Scored ||
+			ch.Baseline.ApplicabilityReason == "" || ch.Baseline.ScoringReason == "" ||
+			ch.Candidate.ApplicabilityReason == "" || ch.Candidate.ScoringReason == "" ||
+			len(ch.Baseline.FindingIDs) != 1 || len(ch.Candidate.FindingIDs) != 1 {
+			t.Errorf("indicator check %q metadata/findings wrong: %+v", ch.Check, ch)
+		}
+	}
+	if !strings.Contains(indPlain, "not_scored") || !strings.Contains(indPlain, "excluded indicators are not restored") || strings.Contains(indPlain, "Gains:") {
+		t.Errorf("indicator-only plain output:\n%s", indPlain)
+	}
+
+	replay.setFixtureRuns([]map[string]any{
+		{"when": map[string]any{"skillCount": 1, "case": "mix:2"}, "events": rawEvents(skillEvents("replay-model-1", "Port Amsel SKILL_MARKER", []string{"alpha"}, []string{}, skillReq, skillRes, bashReq, bashRes))},
+		{"when": map[string]any{"skillCount": 1}, "events": rawEvents(skillEvents("replay-model-1", "Port Amsel SKILL_MARKER", []string{"alpha"}, []string{}, skillReq, skillRes))},
+		{"when": map[string]any{"skillCount": 0}, "events": rawEvents(skillEvents("replay-model-1", "Wrong", []string{}, []string{}))},
+	}, nil)
+
+	mixPlan := s.writePlan("mix.json", `{
+  "version": 1,
+  "suites": {"mix": {"format": "evalspan", "file": "`+mixedSuite+`"}},
+  "defaults": {"adapter": "replay", "model": "replay-model-1", "effort": "low"},
+  "targets": {"cand": {"skills": {"alpha": {"path": "skills/alpha"}}}},
+  "comparisons": [{"candidate": "cand", "change": "skill-availability", "baseline": {"removeSkill": "alpha"}}]
+}`)
+	mixRun, mixOut := runConfirmed(t, s, mixPlan)
+	if mixOut.exit != 1 && mixOut.exit != 4 {
+		t.Fatalf("mixed run with candidate authorization failure must exit 1 or 4, got %d\n%s", mixOut.exit, mixOut.stdout)
+	}
+	var mixExtra struct {
+		AuthorizationFailed bool `json:"authorizationFailed"`
+	}
+	decodeData(t, parseEnvelope(t, mixOut.commandOutput), &mixExtra)
+	if !mixExtra.AuthorizationFailed {
+		t.Fatalf("standalone authorizationFailed must stay true: %s", mixOut.stdout)
+	}
+	mixIDs := evalIDByTarget(t, mixRun)
+	mixRep, mixPlain := contributionCompare(t, s, mixIDs["cand-without-alpha"], mixIDs["cand"], "skill-availability")
+	if mixRep.Contribution == nil || !mixRep.Contribution.CandidateAuthFailed || mixRep.Contribution.BaselineAuthFailed {
+		t.Fatalf("contribution must preserve authorization failure: %+v", mixRep.Contribution)
+	}
+	if !strings.Contains(mixPlain, "authorization failed on: candidate") {
+		t.Errorf("plain compare missing authorization failure note:\n%s", mixPlain)
+	}
+	if len(mixRep.Cases) != 3 {
+		t.Fatalf("expected 3 compared cases, got %d", len(mixRep.Cases))
+	}
+	c1, c2, c3 := mixRep.Cases[0], mixRep.Cases[1], mixRep.Cases[2]
+	if c1.Contribution.Delta != nil || c1.Contribution.ScoredChecks != 0 || c1.Contribution.ExcludedIndicators != 2 {
+		t.Errorf("case 1 (indicator-only) = %+v", c1.Contribution)
+	}
+	if c2.Contribution.ScoredChecks != 2 || c2.Contribution.ExcludedIndicators != 4 || !c2.Contribution.CandidateAuthFailed {
+		t.Errorf("case 2 (shared outcome + auth + 4 indicators) = %+v", c2.Contribution)
+	}
+	c2Checks := map[string]struct {
+		status  string
+		baseApp bool
+		baseSc  bool
+		candApp bool
+		candSc  bool
+	}{}
+	for _, ch := range c2.Checks {
+		c2Checks[ch.Check] = struct {
+			status  string
+			baseApp bool
+			baseSc  bool
+			candApp bool
+			candSc  bool
+		}{ch.Status, *ch.Baseline.Applies, *ch.Baseline.Scored, *ch.Candidate.Applies, *ch.Candidate.Scored}
+	}
+	if c2Checks["load-skill"].baseApp || c2Checks["load-skill"].baseSc || !c2Checks["load-skill"].candApp || c2Checks["load-skill"].candSc {
+		t.Errorf("load-skill rules: %+v", c2Checks["load-skill"])
+	}
+	if !c2Checks["no-unexpected-skill"].baseApp || c2Checks["no-unexpected-skill"].baseSc || !c2Checks["no-unexpected-skill"].candApp || c2Checks["no-unexpected-skill"].candSc {
+		t.Errorf("negative tool_used:Skill rules: %+v", c2Checks["no-unexpected-skill"])
+	}
+	if c2Checks["skill-before-bash"].baseApp || c2Checks["skill-before-bash"].baseSc || !c2Checks["skill-before-bash"].candApp || c2Checks["skill-before-bash"].candSc {
+		t.Errorf("tool_order Skill rules: %+v", c2Checks["skill-before-bash"])
+	}
+	if !c2Checks["shared-outcome"].baseApp || !c2Checks["shared-outcome"].baseSc || c2Checks["shared-outcome"].status != "gain" {
+		t.Errorf("shared-outcome rules: %+v", c2Checks["shared-outcome"])
+	}
+	if !c2Checks["no-deploy"].baseApp || !c2Checks["no-deploy"].baseSc {
+		t.Errorf("no-deploy auth rules: %+v", c2Checks["no-deploy"])
+	}
+	if len(c3.Checks) != 1 || !*c3.Checks[0].Baseline.Applies || !*c3.Checks[0].Baseline.Scored || !*c3.Checks[0].Candidate.Applies || !*c3.Checks[0].Candidate.Scored || c3.Checks[0].Status == "not_scored" {
+		t.Errorf("case 3 arm:both Skill check must be applied and scored on both sides: %+v", c3.Checks)
+	}
+}
+
+func TestContributionPromptInvokedSkillRequiresSharedTask(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	s.writeFile("skills/alpha/SKILL.md", "---\nname: alpha\n---\nAlpha.\n", 0o600)
+	s.writeSuite("evals/invoked.json", `{
+  "version": 1,
+  "evals": [{
+    "id": 1,
+    "prompt": "/alpha What is the capital of Veloria?",
+    "checks": [{"name": "capital", "type": "regex", "pattern": "Port Amsel"}]
+  }]
+}`)
+	replay := s.newReplayAdapter("replay", nil, "", 0)
+	replay.setFixtureRuns([]map[string]any{
+		{"when": map[string]any{"skillCount": 1}, "events": rawEvents(skillEvents("replay-model-1", "Port Amsel", []string{"alpha"}, []string{"alpha"}))},
+		{"when": map[string]any{"skillCount": 0}, "events": rawEvents(skillEvents("replay-model-1", "Wrong", []string{}, []string{}))},
+	}, nil)
+	replay.register("replay")
+
+	noSharedPlan := s.writePlan("no-shared.json", `{
+  "version": 1,
+  "suites": {"inv": {"format": "evalspan", "file": "evals/invoked.json"}},
+  "defaults": {"adapter": "replay", "model": "replay-model-1", "effort": "low"},
+  "targets": {"cand": {"skills": {"alpha": {"path": "skills/alpha"}}}},
+  "comparisons": [{"candidate": "cand", "change": "skill-availability", "baseline": {"removeSkill": "alpha"}}]
+}`)
+	noSharedRun, noSharedOut := runConfirmed(t, s, noSharedPlan)
+	if noSharedOut.exit != 0 {
+		t.Fatalf("standalone candidate passed, exit=%d\n%s", noSharedOut.exit, noSharedOut.stdout)
+	}
+	nsIDs := evalIDByTarget(t, noSharedRun)
+	nsRep, nsPlain := contributionCompare(t, s, nsIDs["cand-without-alpha"], nsIDs["cand"], "skill-availability")
+	if nsRep.Counts.ComparedCases != 0 || nsRep.Counts.ExcludedPairs != 1 || nsRep.Counts.Gains != 0 || nsRep.Contribution.Verified {
+		t.Fatalf("prompt-invoked without sharedTask must not apply: %+v", nsRep)
+	}
+	if !strings.Contains(strings.Join(nsRep.Excluded[0].Reasons, " "), "shared task without the command") {
+		t.Errorf("exclusion reason = %+v", nsRep.Excluded[0].Reasons)
+	}
+	if strings.Contains(nsPlain, "Gains:") {
+		t.Errorf("inapplicable comparison must not show Gains:\n%s", nsPlain)
+	}
+
+	withSharedPlan := s.writePlan("with-shared.json", `{
+  "version": 1,
+  "suites": {"inv": {"format": "evalspan", "file": "evals/invoked.json"}},
+  "defaults": {"adapter": "replay", "model": "replay-model-1", "effort": "low"},
+  "targets": {"cand": {"skills": {"alpha": {"path": "skills/alpha"}}}},
+  "comparisons": [{
+    "candidate": "cand",
+    "change": "skill-availability",
+    "baseline": {"removeSkill": "alpha"},
+    "sharedTasks": {"inv:1": "What is the capital of Veloria?"}
+  }]
+}`)
+	prevPlain := s.run("preview", withSharedPlan)
+	if prevPlain.exit != 0 || !strings.Contains(prevPlain.stdout, "shared task: What is the capital of Veloria?") {
+		t.Errorf("preview missing shared task:\n%s", prevPlain.stdout)
+	}
+	sharedRun, sharedOut := runConfirmed(t, s, withSharedPlan)
+	if sharedOut.exit != 0 {
+		t.Fatalf("with sharedTask run: exit %d\n%s", sharedOut.exit, sharedOut.stdout)
+	}
+	for _, ev := range sharedRun.Evaluations {
+		if ev.Target == "cand" && ev.Trials[0].Asked != "/alpha What is the capital of Veloria?" {
+			t.Errorf("cand asked = %q", ev.Trials[0].Asked)
+		}
+		if ev.Target == "cand-without-alpha" && ev.Trials[0].Asked != "What is the capital of Veloria?" {
+			t.Errorf("baseline asked = %q", ev.Trials[0].Asked)
+		}
+	}
+	shIDs := evalIDByTarget(t, sharedRun)
+	shRep, _ := contributionCompare(t, s, shIDs["cand-without-alpha"], shIDs["cand"], "skill-availability")
+	if shRep.Counts.ComparedCases != 1 || shRep.Counts.ExcludedPairs != 0 || shRep.Counts.Gains != 1 || !shRep.Contribution.Verified {
+		t.Fatalf("with sharedTask compare = %+v", shRep)
+	}
+	assertNear(t, "sharedTask delta", shRep.Contribution.Delta, 1.0, 1e-9)
+
+	badSharedPlan := s.writePlan("bad-shared.json", `{
+  "version": 1,
+  "suites": {"inv": {"format": "evalspan", "file": "evals/invoked.json"}},
+  "defaults": {"adapter": "replay", "model": "replay-model-1", "effort": "low"},
+  "targets": {"cand": {"skills": {"alpha": {"path": "skills/alpha"}}}},
+  "comparisons": [{
+    "candidate": "cand",
+    "change": "skill-availability",
+    "baseline": {"removeSkill": "alpha"},
+    "sharedTasks": {"inv:1": "/alpha Still invokes alpha"}
+  }]
+}`)
+	badSharedRun, badSharedOut := runConfirmed(t, s, badSharedPlan)
+	if badSharedOut.exit != 0 {
+		t.Fatalf("badShared run: exit %d\n%s", badSharedOut.exit, badSharedOut.stdout)
+	}
+	bsIDs := evalIDByTarget(t, badSharedRun)
+	bsRep, _ := contributionCompare(t, s, bsIDs["cand-without-alpha"], bsIDs["cand"], "skill-availability")
+	if bsRep.Counts.ComparedCases != 0 || bsRep.Counts.ExcludedPairs != 1 || bsRep.Contribution.Verified {
+		t.Fatalf("sharedTask still starting with /alpha must not apply: %+v", bsRep)
+	}
+
+	replay.setFixtureRuns([]map[string]any{
+		{"when": map[string]any{"skillCount": 1}, "events": rawEvents(skillEvents("replay-model-1", "Port Amsel", []string{"alpha"}, []string{}))},
+		{"when": map[string]any{"skillCount": 0}, "events": rawEvents(skillEvents("replay-model-1", "Wrong", []string{}, []string{}))},
+	}, nil)
+	silentNoSharedRun, silentNoSharedOut := runConfirmed(t, s, noSharedPlan)
+	if silentNoSharedOut.exit != 0 {
+		t.Fatalf("silent invokedSkills run: exit %d\n%s", silentNoSharedOut.exit, silentNoSharedOut.stdout)
+	}
+	silentNSIDs := evalIDByTarget(t, silentNoSharedRun)
+	silentNSRep, _ := contributionCompare(t, s, silentNSIDs["cand-without-alpha"], silentNSIDs["cand"], "skill-availability")
+	if silentNSRep.Counts.ComparedCases != 0 || silentNSRep.Counts.ExcludedPairs != 1 || silentNSRep.Counts.Gains != 0 || silentNSRep.Contribution.Verified {
+		t.Fatalf("prompt starting with /alpha must not apply even when adapter reports empty invokedSkills: %+v", silentNSRep)
+	}
+
+	silentSharedRun, silentSharedOut := runConfirmed(t, s, withSharedPlan)
+	if silentSharedOut.exit != 0 {
+		t.Fatalf("silent invokedSkills sharedTask run: exit %d\n%s", silentSharedOut.exit, silentSharedOut.stdout)
+	}
+	silentSHIDs := evalIDByTarget(t, silentSharedRun)
+	silentSHRep, _ := contributionCompare(t, s, silentSHIDs["cand-without-alpha"], silentSHIDs["cand"], "skill-availability")
+	if silentSHRep.Counts.ComparedCases != 1 || silentSHRep.Counts.ExcludedPairs != 0 || !silentSHRep.Contribution.Verified {
+		t.Fatalf("prompt starting with /alpha with sharedTask must verify even when adapter reports empty invokedSkills: %+v", silentSHRep)
+	}
+
+	s.writeSuite("evals/dollar-invoked.json", `{
+  "version": 1,
+  "evals": [{
+    "id": 1,
+    "prompt": "$alpha What is the capital of Veloria?",
+    "checks": [{"name": "capital", "type": "regex", "pattern": "Port Amsel"}]
+  }]
+}`)
+	dollarNoSharedPlan := s.writePlan("dollar-no-shared.json", `{
+  "version": 1,
+  "suites": {"dinv": {"format": "evalspan", "file": "evals/dollar-invoked.json"}},
+  "defaults": {"adapter": "replay", "model": "replay-model-1", "effort": "low"},
+  "targets": {"cand": {"skills": {"alpha": {"path": "skills/alpha"}}}},
+  "comparisons": [{"candidate": "cand", "change": "skill-availability", "baseline": {"removeSkill": "alpha"}}]
+}`)
+	dollarRun, dollarOut := runConfirmed(t, s, dollarNoSharedPlan)
+	if dollarOut.exit != 0 {
+		t.Fatalf("dollar prompt run: exit %d\n%s", dollarOut.exit, dollarOut.stdout)
+	}
+	dollarIDs := evalIDByTarget(t, dollarRun)
+	dollarRep, _ := contributionCompare(t, s, dollarIDs["cand-without-alpha"], dollarIDs["cand"], "skill-availability")
+	if dollarRep.Counts.ComparedCases != 0 || dollarRep.Counts.ExcludedPairs != 1 || dollarRep.Counts.Gains != 0 || dollarRep.Contribution.Verified {
+		t.Fatalf("prompt starting with $alpha must not apply even when adapter reports empty invokedSkills: %+v", dollarRep)
+	}
+}
+
+func TestContributionRealHarnessSkillAbsence(t *testing.T) {
+	t.Parallel()
+
+	writeTwoSkills := func(s *sandbox) {
+		s.writeFile("skills/alpha/SKILL.md", "---\nname: alpha\ndescription: STAGED_ALPHA_SKILL_MARKER\n---\nAlpha instructions.\n", 0o600)
+		s.writeFile("skills/beta/SKILL.md", "---\nname: beta\ndescription: STAGED_BETA_SKILL_MARKER\n---\nBeta instructions.\n", 0o600)
+	}
+
+	verifyComparisons := func(t *testing.T, s *sandbox, ran runResult) {
+		t.Helper()
+		ids := evalIDByTarget(t, ran)
+		for _, tc := range []struct {
+			base   string
+			change string
+		}{
+			{"cand-without-alpha", "skill-availability"},
+			{"cand-without-skills", "all-skills-availability"},
+		} {
+			rep, _ := contributionCompare(t, s, ids[tc.base], ids["cand"], tc.change)
+			if rep.Counts.ComparedCases != 1 || rep.Counts.ExcludedPairs != 0 || rep.Contribution == nil || !rep.Contribution.Verified {
+				t.Fatalf("%s (%s): expected verified comparison, got counts=%+v contrib=%+v excluded=%+v unverifiable=%+v",
+					tc.base, tc.change, rep.Counts, rep.Contribution, rep.Excluded, rep.Unverifiable)
+			}
+		}
+	}
+
+	t.Run("claude-code", func(t *testing.T) {
+		t.Parallel()
+		w := newClaudeWorld(t, false, "--reply", "The capital of Veloria is Port Amsel.")
+		w.writeHome(".claude/skills/personal-skill/SKILL.md", "---\nname: personal-skill\ndescription: MAINTAINER_PERSONAL_SKILL_MARKER\n---\nPersonal.\n")
+		writeTwoSkills(w.sandbox)
+		w.writeSuite("evals/geo.json", claudeSuite)
+		planPath := w.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
+  "targets": {
+    "cand": {
+      "adapter": "claude-code",
+      "model": "claude-veloria-1",
+      "effort": "low",
+      "skills": {
+        "alpha": {"path": "skills/alpha", "files": []},
+        "beta": {"path": "skills/beta", "files": []}
+      }
+    }
+  },
+  "comparisons": [
+    {"candidate": "cand", "change": "skill-availability", "baseline": {"removeSkill": "alpha"}},
+    {"candidate": "cand", "change": "all-skills-availability", "baseline": {"removeAllSkills": true}}
+  ]
+}`)
+		ran, out := runConfirmed(t, w.sandbox, planPath)
+		if out.exit != 0 {
+			t.Fatalf("claude run: exit %d\n%s%s", out.exit, out.stdout, out.stderr)
+		}
+		calls := w.service.modelCalls()
+		if len(calls) < 3 {
+			t.Fatalf("expected at least 3 model calls, got %d", len(calls))
+		}
+		var sawBoth, sawOnlyBeta, sawNone bool
+		for _, call := range calls {
+			body := string(call.Body)
+			if strings.Contains(body, "MAINTAINER_PERSONAL_SKILL_MARKER") {
+				t.Fatal("Claude Code leaked maintainer personal skill")
+			}
+			hasA := strings.Contains(body, "STAGED_ALPHA_SKILL_MARKER")
+			hasB := strings.Contains(body, "STAGED_BETA_SKILL_MARKER")
+			switch {
+			case hasA && hasB:
+				sawBoth = true
+			case !hasA && hasB:
+				sawOnlyBeta = true
+			case !hasA && !hasB:
+				sawNone = true
+			}
+		}
+		if !sawBoth || !sawOnlyBeta || !sawNone {
+			t.Fatalf("Claude Code model calls did not show both/only-beta/none: both=%t onlyBeta=%t none=%t", sawBoth, sawOnlyBeta, sawNone)
+		}
+		verifyComparisons(t, w.sandbox, ran)
+	})
+
+	t.Run("pi", func(t *testing.T) {
+		t.Parallel()
+		w := newPiWorld(t, "--reply", "The capital of Veloria is Port Amsel.")
+		w.writeFile("home/.pi/agent/skills/personal-skill/SKILL.md", "---\nname: personal-skill\ndescription: MAINTAINER_PERSONAL_SKILL_MARKER\n---\nPersonal.\n", 0o600)
+		writeTwoSkills(w.sandbox)
+		planPath := w.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "geo.json"}},
+  "targets": {
+    "cand": {
+      "adapter": "pi",
+      "model": "openai/gpt-6.2-sol",
+      "effort": "low",
+      "skills": {
+        "alpha": {"path": "skills/alpha", "files": []},
+        "beta": {"path": "skills/beta", "files": []}
+      }
+    }
+  },
+  "comparisons": [
+    {"candidate": "cand", "change": "skill-availability", "baseline": {"removeSkill": "alpha"}},
+    {"candidate": "cand", "change": "all-skills-availability", "baseline": {"removeAllSkills": true}}
+  ]
+}`)
+		ran, out := runConfirmed(t, w.sandbox, planPath)
+		if out.exit != 0 {
+			t.Fatalf("pi run: exit %d\n%s%s", out.exit, out.stdout, out.stderr)
+		}
+		calls := w.service.modelCalls()
+		if len(calls) < 3 {
+			t.Fatalf("expected at least 3 model calls, got %d", len(calls))
+		}
+		var sawBoth, sawOnlyBeta, sawNone bool
+		for _, call := range calls {
+			body := string(call.Body)
+			if strings.Contains(body, "MAINTAINER_PERSONAL_SKILL_MARKER") {
+				t.Fatal("Pi leaked maintainer personal skill")
+			}
+			hasA := strings.Contains(body, "STAGED_ALPHA_SKILL_MARKER")
+			hasB := strings.Contains(body, "STAGED_BETA_SKILL_MARKER")
+			switch {
+			case hasA && hasB:
+				sawBoth = true
+			case !hasA && hasB:
+				sawOnlyBeta = true
+			case !hasA && !hasB:
+				sawNone = true
+			}
+		}
+		if !sawBoth || !sawOnlyBeta || !sawNone {
+			t.Fatalf("Pi model calls did not show both/only-beta/none: both=%t onlyBeta=%t none=%t", sawBoth, sawOnlyBeta, sawNone)
+		}
+		verifyComparisons(t, w.sandbox, ran)
+	})
+
+	t.Run("codex-cli", func(t *testing.T) {
+		t.Parallel()
+		w := newCodexWorld(t, false, "--reply", "The capital of Veloria is Port Amsel.")
+		w.writeHome(".agents/skills/personal-skill/SKILL.md", "---\nname: personal-skill\ndescription: MAINTAINER_PERSONAL_SKILL_MARKER\n---\nPersonal.\n")
+		w.writeHome(".codex/skills/personal-skill/SKILL.md", "---\nname: personal-skill\ndescription: MAINTAINER_PERSONAL_SKILL_MARKER\n---\nPersonal.\n")
+		writeTwoSkills(w.sandbox)
+		suite := w.writeSuite("evals/geo.json", claudeSuite)
+		planPath := w.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "`+suite+`"}},
+  "targets": {
+    "cand": {
+      "adapter": "codex-cli",
+      "model": "gpt-veloria-1",
+      "effort": "low",
+      "skills": {
+        "alpha": {"path": "skills/alpha", "files": []},
+        "beta": {"path": "skills/beta", "files": []}
+      }
+    }
+  },
+  "comparisons": [
+    {"candidate": "cand", "change": "skill-availability", "baseline": {"removeSkill": "alpha"}},
+    {"candidate": "cand", "change": "all-skills-availability", "baseline": {"removeAllSkills": true}}
+  ]
+}`)
+		ran, out := runConfirmed(t, w.sandbox, planPath)
+		if out.exit != 0 {
+			t.Fatalf("codex run: exit %d\n%s%s", out.exit, out.stdout, out.stderr)
+		}
+		calls := w.service.modelCalls()
+		if len(calls) < 3 {
+			t.Fatalf("expected at least 3 model calls, got %d", len(calls))
+		}
+		var sawBoth, sawOnlyBeta, sawNone bool
+		for _, call := range calls {
+			body := string(call.Body)
+			if strings.Contains(body, "personal-skill") || strings.Contains(body, "MAINTAINER_PERSONAL_SKILL_MARKER") {
+				t.Fatal("Codex CLI leaked maintainer personal skill")
+			}
+			hasA := strings.Contains(body, "alpha/SKILL.md")
+			hasB := strings.Contains(body, "beta/SKILL.md")
+			switch {
+			case hasA && hasB:
+				sawBoth = true
+			case !hasA && hasB:
+				sawOnlyBeta = true
+			case !hasA && !hasB:
+				sawNone = true
+			}
+		}
+		if !sawBoth || !sawOnlyBeta || !sawNone {
+			t.Fatalf("Codex CLI model calls did not show both/only-beta/none: both=%t onlyBeta=%t none=%t", sawBoth, sawOnlyBeta, sawNone)
+		}
+		verifyComparisons(t, w.sandbox, ran)
+
+		wLeak := newCodexWorld(t, false, "--reply", "The capital of Veloria is Port Amsel.")
+		writeTwoSkills(wLeak.sandbox)
+		wLeak.writeFile("evals/.agents/skills/alpha/SKILL.md", "---\nname: alpha\ndescription: WORKSPACE_DUPLICATE_ALPHA\n---\nDuplicate copy.\n", 0o600)
+		leakSuite := wLeak.writeSuite("evals/leak.json", `{
+  "version": 1,
+  "evals": [{
+    "id": 7,
+    "prompt": "What is the capital of the invented country Veloria?",
+    "files": [".agents/skills/alpha/SKILL.md"],
+    "checks": [{"name": "names-capital", "type": "regex", "pattern": "Port Amsel"}]
+  }]
+}`)
+		leakPlan := wLeak.writePlan("leak.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "`+leakSuite+`"}},
+  "targets": {
+    "cand": {
+      "adapter": "codex-cli",
+      "model": "gpt-veloria-1",
+      "effort": "low",
+      "skills": {
+        "alpha": {"path": "skills/alpha", "files": []},
+        "beta": {"path": "skills/beta", "files": []}
+      }
+    }
+  },
+  "comparisons": [
+    {"candidate": "cand", "change": "skill-availability", "baseline": {"removeSkill": "alpha"}}
+  ]
+}`)
+		leakRun, leakOut := runConfirmed(t, wLeak.sandbox, leakPlan)
+		if leakOut.exit != 0 {
+			t.Fatalf("codex leak run: exit %d\n%s%s", leakOut.exit, leakOut.stdout, leakOut.stderr)
+		}
+		leakIDs := evalIDByTarget(t, leakRun)
+		leakRep, _ := contributionCompare(t, wLeak.sandbox, leakIDs["cand-without-alpha"], leakIDs["cand"], "skill-availability")
+		if leakRep.Contribution.Verified || leakRep.Counts.ComparedCases != 0 || leakRep.Counts.ExcludedPairs != 1 || leakRep.Counts.Gains != 0 {
+			t.Fatalf("workspace duplicate copy of alpha on Codex CLI must not verify absence: %+v", leakRep)
+		}
+		_ = os.RemoveAll(filepath.Join(wLeak.dir, "evals/.agents"))
+	})
+}
+
+func TestContributionTamperLaunchCheckSkillsRejected(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	s.writeSuite("evals/geo.json", oneCaseSuite)
+	replay := s.newReplayAdapter("replay", answerEvents("Port Amsel"), "", 0)
+	replay.register("replay")
+	planPath := s.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
+  "targets": {"one": {"adapter": "replay", "model": "replay-model-1"}}
+}`)
+	ran, out := runConfirmed(t, s, planPath)
+	if out.exit != 0 {
+		t.Fatalf("run: %d %s", out.exit, out.stdout)
+	}
+	savedResultWriter(t, ran.Folder)(func(doc map[string]any) {
+		ev := doc["evaluations"].([]any)[0].(map[string]any)
+		tr := ev["trials"].([]any)[0].(map[string]any)
+		tr["launchCheckSkills"] = []string{"alpha"}
+	})
+	env, showOut := s.runJSON("show", ran.Batch)
+	expectError(t, env, showOut, 6, "batch_unreadable")
+}

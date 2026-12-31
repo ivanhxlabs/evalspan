@@ -313,7 +313,7 @@ func (o *Owner) Finish(evals []Evaluation, evalPlanned [][]SuitePlan) (Result, e
 	if err != nil {
 		return r, err
 	}
-	r.summarize(evalPlanned, sp.tags)
+	r.summarize(evalPlanned, sp)
 	if len(sp.comparisons) > 0 {
 		grades, _, _, err := readGrades(o.folder, r)
 		if err != nil {

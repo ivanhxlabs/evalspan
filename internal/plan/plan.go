@@ -180,6 +180,16 @@ type Target struct {
 	Skills    []Skill           `json:"skills,omitempty"`
 	Agents    []Agent           `json:"agents,omitempty"`
 	Sources   map[string]Source `json:"sources"`
+	Baseline  *TargetBaseline   `json:"baseline,omitempty"`
+}
+
+func (t Target) PromptFor(caseRef, defaultPrompt string) string {
+	if t.Baseline != nil {
+		if shared, ok := t.Baseline.SharedTasks[caseRef]; ok {
+			return shared
+		}
+	}
+	return defaultPrompt
 }
 
 func (p *Plan) TrialsFor(c Case) int {
@@ -234,6 +244,16 @@ func (p *Plan) TimeoutSource(c Case) Source {
 }
 
 func (p *Plan) Select(cases, targets, skills, agents, tags []string) error {
+	var ordinary []Target
+	generatedByName := map[string]Target{}
+	for _, t := range p.Targets {
+		if t.Baseline != nil {
+			generatedByName[t.Name] = t
+			continue
+		}
+		ordinary = append(ordinary, t)
+	}
+	p.Targets = ordinary
 	hasTargetSkills := false
 	hasTargetAgents := false
 	for _, t := range p.Targets {
@@ -380,8 +400,38 @@ func (p *Plan) Select(cases, targets, skills, agents, tags []string) error {
 		for _, t := range p.Targets {
 			keptTargets[t.Name] = true
 		}
+		keptCases := make(map[string]bool, len(p.Cases))
+		for _, c := range p.Cases {
+			keptCases[c.Ref()] = true
+		}
 		var keptComparisons []Comparison
 		for _, cmp := range p.Comparisons {
+			if cmp.GeneratedBaseline() {
+				if !keptTargets[cmp.Candidate] {
+					continue
+				}
+				if gen, ok := generatedByName[cmp.Baseline]; ok {
+					if len(gen.Baseline.SharedTasks) > 0 {
+						pruned := map[string]string{}
+						for ref, task := range gen.Baseline.SharedTasks {
+							if keptCases[ref] {
+								pruned[ref] = task
+							}
+						}
+						bCopy := *gen.Baseline
+						if len(pruned) > 0 {
+							bCopy.SharedTasks = pruned
+						} else {
+							bCopy.SharedTasks = nil
+						}
+						gen.Baseline = &bCopy
+						cmp.SharedTasks = maps.Clone(bCopy.SharedTasks)
+					}
+					p.Targets = append(p.Targets, gen)
+				}
+				keptComparisons = append(keptComparisons, cmp)
+				continue
+			}
 			if keptTargets[cmp.Baseline] && keptTargets[cmp.Candidate] {
 				keptComparisons = append(keptComparisons, cmp)
 			}
@@ -1020,11 +1070,12 @@ func Read(path string, getenv func(string) string) (*Plan, error) {
 		p.Targets = append(p.Targets, target)
 	}
 	if f.Comparisons != nil {
-		comparisons, err := resolveComparisons(path, f.Comparisons, p.Targets)
+		comparisons, generatedTargets, err := resolveComparisons(path, f.Comparisons, p.Targets, p.Cases)
 		if err != nil {
 			return nil, err
 		}
 		p.Comparisons = comparisons
+		p.Targets = append(p.Targets, generatedTargets...)
 	}
 	recordSkillPath := func(skills []Skill) {
 		for _, s := range skills {

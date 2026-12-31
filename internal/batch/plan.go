@@ -137,6 +137,7 @@ type savedTarget struct {
 	Agents       []savedAgent           `json:"agents,omitempty" added:"140"`
 	ContextFiles json.RawMessage        `json:"contextFiles,omitempty" added:"243"`
 	Sources      map[string]plan.Source `json:"sources" added:"131"`
+	Baseline     *plan.TargetBaseline   `json:"baseline,omitempty" added:"163" nullable:"no"`
 }
 
 type savedAgent struct {
@@ -561,8 +562,16 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 	for name := range targetsByName {
 		knownTargets[name] = true
 	}
+	if err := validateSavedBaselines(saved.Targets, targetsByName, casesByRef); err != nil {
+		return nil, fmt.Errorf("saved plan: %w", err)
+	}
 	if err := plan.ValidateComparisons(saved.Comparisons, knownTargets); err != nil {
 		return nil, fmt.Errorf("saved plan: %w", err)
+	}
+	for i, cmp := range saved.Comparisons {
+		if err := validateSavedComparisonBaseline(i, cmp, targetsByName, casesByRef); err != nil {
+			return nil, fmt.Errorf("saved plan: %w", err)
+		}
 	}
 	savedFakes, err := validateSavedFakes(saved.Fakes, casesByRef)
 	if err != nil {
@@ -704,4 +713,107 @@ func validateSavedFakes(fakes []savedFake, casesByRef map[string]savedCase) ([]p
 		return nil, err
 	}
 	return resolved, nil
+}
+
+func validateSavedBaselines(targets []savedTarget, byName map[string]savedTarget, casesByRef map[string]savedCase) error {
+	for _, t := range targets {
+		if t.Baseline == nil {
+			continue
+		}
+		b := t.Baseline
+		if b.Candidate == "" || b.Candidate == t.Name {
+			return fmt.Errorf("target %q baseline has invalid candidate %q", t.Name, b.Candidate)
+		}
+		cand, ok := byName[b.Candidate]
+		if !ok {
+			return fmt.Errorf("target %q baseline names unknown candidate %q", t.Name, b.Candidate)
+		}
+		if cand.Baseline != nil {
+			return fmt.Errorf("target %q baseline candidate %q cannot itself be a generated baseline", t.Name, b.Candidate)
+		}
+		hasRemoveSkill := b.RemoveSkill != ""
+		if hasRemoveSkill == b.RemoveAllSkills {
+			return fmt.Errorf("target %q baseline must set either removeSkill or removeAllSkills", t.Name)
+		}
+		if t.Adapter != cand.Adapter || t.Model != cand.Model || t.Effort != cand.Effort || !equalPtr(t.TurnLimit, cand.TurnLimit) {
+			return fmt.Errorf("target %q baseline settings do not match candidate %q", t.Name, cand.Name)
+		}
+		if !slices.EqualFunc(t.Agents, cand.Agents, func(a, c savedAgent) bool {
+			return a.Name == c.Name && a.FrontmatterName == c.FrontmatterName && a.Definition == c.Definition &&
+				a.RealPath == c.RealPath && a.SHA256 == c.SHA256 && a.PinnedSHA256 == c.PinnedSHA256 && slices.Equal(a.Allow, c.Allow)
+		}) {
+			return fmt.Errorf("target %q baseline agents do not match candidate %q", t.Name, cand.Name)
+		}
+		if hasRemoveSkill {
+			if strings.TrimSpace(b.RemoveSkill) == "" || strings.ContainsRune(b.RemoveSkill, 0) {
+				return fmt.Errorf("target %q baseline has invalid removeSkill %q", t.Name, b.RemoveSkill)
+			}
+			var want []savedSkill
+			found := false
+			for _, sk := range cand.Skills {
+				if sk.Name == b.RemoveSkill {
+					found = true
+					continue
+				}
+				want = append(want, sk)
+			}
+			if !found {
+				return fmt.Errorf("target %q baseline removeSkill %q not found on candidate %q", t.Name, b.RemoveSkill, cand.Name)
+			}
+			if !savedSkillsEqual(t.Skills, want) {
+				return fmt.Errorf("target %q baseline skills do not match candidate %q without %q", t.Name, cand.Name, b.RemoveSkill)
+			}
+		} else {
+			if len(cand.Skills) == 0 {
+				return fmt.Errorf("target %q baseline removeAllSkills candidate %q has no skills", t.Name, cand.Name)
+			}
+			if len(t.Skills) != 0 {
+				return fmt.Errorf("target %q baseline removeAllSkills target must have no skills", t.Name)
+			}
+		}
+		for ref, task := range b.SharedTasks {
+			if _, ok := casesByRef[ref]; !ok {
+				return fmt.Errorf("target %q baseline sharedTasks references unknown case %q", t.Name, ref)
+			}
+			if strings.TrimSpace(task) == "" || strings.ContainsRune(task, 0) {
+				return fmt.Errorf("target %q baseline sharedTasks[%q] must be nonblank", t.Name, ref)
+			}
+		}
+	}
+	return nil
+}
+
+func savedSkillsEqual(a, b []savedSkill) bool {
+	return slices.EqualFunc(a, b, func(x, y savedSkill) bool {
+		return x.Name == y.Name && x.FrontmatterName == y.FrontmatterName && x.Path == y.Path &&
+			x.RealPath == y.RealPath && x.Use == y.Use && x.SHA256 == y.SHA256 && x.PinnedSHA256 == y.PinnedSHA256 &&
+			slices.Equal(x.Included, y.Included) && slices.Equal(x.LeftOut, y.LeftOut)
+	})
+}
+
+func validateSavedComparisonBaseline(i int, cmp plan.Comparison, byName map[string]savedTarget, casesByRef map[string]savedCase) error {
+	base := byName[cmp.Baseline]
+	if cmp.GeneratedBaseline() {
+		if base.Baseline == nil {
+			return fmt.Errorf("comparisons[%d]: generated baseline target %q is missing baseline metadata", i, cmp.Baseline)
+		}
+		want := &plan.TargetBaseline{
+			Candidate:       cmp.Candidate,
+			RemoveSkill:     cmp.RemoveSkill,
+			RemoveAllSkills: cmp.RemoveAllSkills,
+			SharedTasks:     cmp.SharedTasks,
+		}
+		if !base.Baseline.Equal(want) {
+			return fmt.Errorf("comparisons[%d]: baseline metadata does not match target %q", i, cmp.Baseline)
+		}
+		for ref, task := range cmp.SharedTasks {
+			if _, ok := casesByRef[ref]; !ok {
+				return fmt.Errorf("comparisons[%d]: sharedTasks references unknown case %q", i, ref)
+			}
+			if strings.TrimSpace(task) == "" || strings.ContainsRune(task, 0) {
+				return fmt.Errorf("comparisons[%d]: sharedTasks[%q] must be nonblank", i, ref)
+			}
+		}
+	}
+	return nil
 }

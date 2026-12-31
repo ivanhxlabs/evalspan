@@ -102,7 +102,7 @@ func TestPlanComparisonsValidationAndPreview(t *testing.T) {
 	checkBad("bad-change", `[{"baseline":"alpha","candidate":"beta","change":"magic"}]`, "plan_invalid", "magic")
 	checkBad("duplicate", `[{"baseline":"alpha","candidate":"beta","change":"model"},{"baseline":"alpha","candidate":"beta","change":"model"}]`, "plan_invalid", "duplicate")
 	checkBad("unknown-field", `[{"baseline":"alpha","candidate":"beta","change":"model","winner":"beta"}]`, "plan_invalid", "winner")
-	checkBad("remove-skill-object", `[{"baseline":{"removeSkill":"helper"},"candidate":"beta","change":"skill-availability"}]`, "plan_setting_not_built", "baseline")
+	checkBad("remove-skill-missing", `[{"baseline":{"removeSkill":"helper"},"candidate":"beta","change":"skill-availability"}]`, "plan_invalid", "helper")
 }
 
 type compareReport struct {
