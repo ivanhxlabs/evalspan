@@ -560,6 +560,17 @@ func (r sourceReader) evalspanFolderHolding(realPath string) (string, error) {
 	}
 }
 
+func (r sourceReader) evalspanFolderOverlapping(in *Input) (string, error) {
+	for _, folder := range r.evalspanFolders {
+		for _, info := range in.previewed {
+			if os.SameFile(info, folder.info) {
+				return folder.path, nil
+			}
+		}
+	}
+	return r.evalspanFolderHolding(in.From)
+}
+
 func signInFiles(getenv func(string) string) ([]os.FileInfo, error) {
 	home := getenv("HOME")
 	var files []os.FileInfo
@@ -760,11 +771,17 @@ func Read(path string, getenv func(string) string) (*Plan, error) {
 	if err != nil {
 		return fail("can't inspect policy.privateFiles: %v", err)
 	}
-	if f.Policy != nil && f.Policy.Fakes != nil {
+	hasFakes := f.Policy != nil && f.Policy.Fakes != nil
+	if hasFakes || slices.ContainsFunc(p.Cases, func(c Case) bool { return len(c.AddDirInputs) > 0 }) {
 		reader.evalspanFolders, err = evalspanFolders(getenv)
 		if err != nil {
-			return fail("can't inspect policy.fakes: %v", err)
+			if hasFakes {
+				return fail("can't inspect policy.fakes: %v", err)
+			}
+			return fail("can't inspect add_dirs: %v", err)
 		}
+	}
+	if hasFakes {
 		fakes, err := reader.resolveFakes(path, dir, *f.Policy.Fakes, p.Cases, protected, p.PrivateFiles, privateFiles)
 		if err != nil {
 			return nil, err
@@ -803,14 +820,22 @@ func Read(path string, getenv func(string) string) (*Plan, error) {
 			}
 		}
 		for j := range c.AddDirInputs {
-			if err := c.AddDirInputs[j].protect(protected); err != nil {
+			in := &c.AddDirInputs[j]
+			folder, err := reader.evalspanFolderOverlapping(in)
+			if err != nil {
+				return fail("case %s: add_dirs %q can't be checked: %v", c.Ref(), in.Entry, err)
+			}
+			if folder != "" {
+				return fail("case %s: add_dirs %q overlaps EvalSpan's folder %s, which a trial must never see", c.Ref(), in.Entry, folder)
+			}
+			if err := in.protect(protected); err != nil {
 				return fail("case %s: %v", c.Ref(), err)
 			}
-			if private := c.AddDirInputs[j].touches(p.PrivateFiles, privateFiles); private != "" {
-				return nil, privateFileErr(c.Ref(), "add_dirs folder", c.AddDirInputs[j].Entry, private)
+			if private := in.touches(p.PrivateFiles, privateFiles); private != "" {
+				return nil, privateFileErr(c.Ref(), "add_dirs folder", in.Entry, private)
 			}
-			if err := c.AddDirInputs[j].fingerprint(); err != nil {
-				return fail("case %s: add_dirs %q: %v", c.Ref(), c.AddDirInputs[j].Entry, err)
+			if err := in.fingerprint(); err != nil {
+				return fail("case %s: add_dirs %q: %v", c.Ref(), in.Entry, err)
 			}
 		}
 	}
