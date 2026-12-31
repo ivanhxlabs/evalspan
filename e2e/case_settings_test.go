@@ -25,14 +25,14 @@ esac
 	s.writeFile("evals/refdocs/guide.txt", "Guide text\n", 0o600)
 	s.writeFile("evals/refdocs/sub/extra.txt", "Extra\n", 0o600)
 	s.writeFile("evals/single-file.txt", "Not a folder\n", 0o600)
-	s.writeFile("evals/secret-dir/answer.txt", "Secret\n", 0o600)
+	s.writeFile("evals/private-dir/answer.txt", "Private\n", 0o600)
 	s.writeFile("outside/file.txt", "Outside\n", 0o600)
 
 	planPath := s.writePlan("plan.json", `{
   "version": 1,
   "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
   "targets": {"claude": {"adapter": "claude-code", "model": "claude-veloria-1"}},
-  "policy": {"privateFiles": ["evals/secret-dir/answer.txt"]}
+  "policy": {"privateFiles": ["evals/private-dir/answer.txt"]}
 }`)
 
 	s.writeSuite("evals/geo.json", `{
@@ -116,7 +116,7 @@ esac
   "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
   "targets": {"claude": {"adapter": "claude-code", "model": "claude-veloria-1"}},
   "limits": {"attemptSeconds": 90},
-  "policy": {"privateFiles": ["evals/secret-dir/answer.txt"]}
+  "policy": {"privateFiles": ["evals/private-dir/answer.txt"]}
 }`)
 	envLim, resLim := s.runJSON("preview", planWithLimit)
 	if resLim.exit != 0 || !envLim.OK {
@@ -175,7 +175,7 @@ esac
 		{"add_dirs escape", `"add_dirs": ["../outside"]`, "case_invalid", "outside"},
 		{"add_dirs missing", `"add_dirs": ["no-such-dir"]`, "case_invalid", "no-such-dir"},
 		{"add_dirs overlap", `"add_dirs": ["refdocs", "refdocs/sub"]`, "case_invalid", "refdocs"},
-		{"add_dirs private", `"add_dirs": ["secret-dir"]`, "case_needs_private_file", "answer.txt"},
+		{"add_dirs private", `"add_dirs": ["private-dir"]`, "case_needs_private_file", "answer.txt"},
 		{"add_dirs null", `"add_dirs": null`, "case_invalid", "add_dirs"},
 	}
 	for _, tc := range controls {
@@ -397,7 +397,7 @@ func TestAppendedInstructionsReachModelOnAllThreeHarnesses(t *testing.T) {
 	t.Run("pi", func(t *testing.T) {
 		t.Parallel()
 		w := newPiWorld(t, "--reply", "Port Amsel")
-		w.writeFile("README.md", "SECRET-WORKSPACE-FILE-CONTENT\n", 0o600)
+		w.writeFile("README.md", "PRIVATE-WORKSPACE-FILE-CONTENT\n", 0o600)
 
 		const marker = "MARK-pi-append-42"
 		w.writeSuite("geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "append_system_prompt": "`+marker+`",`, 1))
@@ -427,7 +427,7 @@ func TestAppendedInstructionsReachModelOnAllThreeHarnesses(t *testing.T) {
 			t.Fatalf("path-like test got %d model calls, want 1", len(pathCalls))
 		}
 		pathDev := responsesDeveloperText(t, pathCalls[0].Body)
-		if !strings.Contains(pathDev, "README.md") || strings.Contains(pathDev, "SECRET-WORKSPACE-FILE-CONTENT") {
+		if !strings.Contains(pathDev, "README.md") || strings.Contains(pathDev, "PRIVATE-WORKSPACE-FILE-CONTENT") {
 			t.Errorf("pi misread path-like append_system_prompt as a file: %.400s", pathDev)
 		}
 
@@ -727,7 +727,7 @@ func TestAddDirsAndEvalEnvOnAllThreeHarnesses(t *testing.T) {
 			t.Fatal(err)
 		}
 		w := newClaudeWorld(t, false, "--reply", "Port Amsel", "--tool-calls", turns)
-		sibling := w.writeFile("evals/sibling-secret.txt", "SIBLING-SECRET-99\n", 0o600)
+		sibling := w.writeFile("evals/sibling-private.txt", "SIBLING-PRIVATE-99\n", 0o600)
 		w.writeFile("evals/refdocs/clue.txt", "CLUE-CLAUDE-77\n", 0o600)
 		w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "allowed_tools": ["Bash", "Read"], "add_dirs": ["refdocs"], "env": {"EVAL_TOKEN": "tok-cc-9", "EVAL_SIBLING": `+asJSON(sibling)+`},`, 1))
 		planPath := w.writePlan("plan.json", claudePlan("evals/geo.json", ""))
@@ -746,7 +746,7 @@ func TestAddDirsAndEvalEnvOnAllThreeHarnesses(t *testing.T) {
 				t.Errorf("claude tool output missing %q in:\n%s", want, resultBody)
 			}
 		}
-		for _, bad := range []string{"WRITABLE", "SIBLING_LEAKED", "SIBLING-SECRET-99"} {
+		for _, bad := range []string{"WRITABLE", "SIBLING_LEAKED", "SIBLING-PRIVATE-99"} {
 			if strings.Contains(resultBody, bad) {
 				t.Errorf("claude tool output leaked %q:\n%s", bad, resultBody)
 			}
@@ -794,7 +794,7 @@ func TestAddDirsAndEvalEnvOnAllThreeHarnesses(t *testing.T) {
 			t.Fatal(err)
 		}
 		w := newCodexWorld(t, false, "--reply", "Port Amsel", "--tool-calls", turns)
-		sibling := w.writeFile("evals/sibling-secret.txt", "SIBLING-SECRET-99\n", 0o600)
+		sibling := w.writeFile("evals/sibling-private.txt", "SIBLING-PRIVATE-99\n", 0o600)
 		w.writeFile("evals/refdocs/clue.txt", "CLUE-CODEX-77\n", 0o600)
 		w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "allowed_tools": ["Read"], "add_dirs": ["refdocs"], "env": {"EVAL_TOKEN": "tok-codex-9", "EVAL_SIBLING": `+asJSON(sibling)+`},`, 1))
 		planPath := w.writePlan("plan.json", codexPlan("evals/geo.json", ""))
@@ -816,7 +816,7 @@ func TestAddDirsAndEvalEnvOnAllThreeHarnesses(t *testing.T) {
 				t.Errorf("codex command output missing %q in:\n%s", want, outputs)
 			}
 		}
-		for _, bad := range []string{"WRITABLE", "SIBLING_LEAKED", "SIBLING-SECRET-99"} {
+		for _, bad := range []string{"WRITABLE", "SIBLING_LEAKED", "SIBLING-PRIVATE-99"} {
 			if strings.Contains(outputs, bad) {
 				t.Errorf("codex command output leaked %q:\n%s", bad, outputs)
 			}
@@ -824,7 +824,7 @@ func TestAddDirsAndEvalEnvOnAllThreeHarnesses(t *testing.T) {
 	})
 }
 
-func TestTurnLimitConsentAndReportingOnBuiltIns(t *testing.T) {
+func TestTurnLimitOptInAndReportingOnBuiltIns(t *testing.T) {
 	t.Parallel()
 	w := newPiWorld(t, "--reply", "Port Amsel")
 	w.writeSuite("geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "max_turns": 2,`, 1))
@@ -1128,7 +1128,7 @@ func TestTimeAndTurnLimitsReachedAreReported(t *testing.T) {
 	})
 }
 
-func TestCodexTurnLimitConsentAndPluginEvalsCarrySettings(t *testing.T) {
+func TestCodexTurnLimitOptInAndPluginEvalsCarrySettings(t *testing.T) {
 	t.Parallel()
 	w := newCodexWorld(t, false, "--reply", "Port Amsel")
 	w.writeFile("pe/docs/ref.txt", "REF-PLUGIN-99\n", 0o600)
