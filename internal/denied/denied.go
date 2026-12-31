@@ -105,6 +105,14 @@ func Paths(p *plan.Plan, getenv func(string) string) ([]string, error) {
 			return nil, err
 		}
 	}
+	for _, o := range p.OverlayPaths() {
+		if err := add(o); err != nil {
+			return nil, err
+		}
+		if err := addOverlayRepository(o, realHome, add); err != nil {
+			return nil, fmt.Errorf("command overlay %q repository: %w", o, err)
+		}
+	}
 	if err := add(filepath.Join(realHome, ".evalspan")); err != nil {
 		return nil, err
 	}

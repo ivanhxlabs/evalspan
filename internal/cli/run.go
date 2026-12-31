@@ -29,16 +29,31 @@ import (
 )
 
 type previewData struct {
-	Plan        string            `json:"plan"`
-	Cases       []previewCase     `json:"cases"`
-	Targets     []previewTarget   `json:"targets"`
-	Pairings    []previewPairing  `json:"pairings"`
-	Comparisons []plan.Comparison `json:"comparisons,omitempty"`
-	Launches    previewLaunches   `json:"launches"`
-	Denied      []string          `json:"denied"`
-	Fakes       []previewFake     `json:"fakes"`
-	FakesNote   string            `json:"fakesNote"`
-	Blockers    []previewBlocker  `json:"blockers,omitempty"`
+	Plan          string                `json:"plan"`
+	Cases         []previewCase         `json:"cases"`
+	Targets       []previewTarget       `json:"targets"`
+	Pairings      []previewPairing      `json:"pairings"`
+	Comparisons   []plan.Comparison     `json:"comparisons,omitempty"`
+	Launches      previewLaunches       `json:"launches"`
+	Denied        []string              `json:"denied"`
+	Fakes         []previewFake         `json:"fakes"`
+	FakesNote     string                `json:"fakesNote"`
+	CommandChecks []previewCommandCheck `json:"commandChecks,omitempty"`
+	Blockers      []previewBlocker      `json:"blockers,omitempty"`
+}
+
+const commandCheckWarning = "runs as you, outside any sandbox, on a scratch copy of the post-trial workspace after the harness exits. Changing argv or overlay requires a new run; regrade cannot apply those changes"
+
+type previewCommandCheck struct {
+	Case           string                 `json:"case"`
+	Check          string                 `json:"check"`
+	Argv           []string               `json:"argv"`
+	TimeoutSeconds int                    `json:"timeoutSeconds"`
+	Overlay        []check.CommandOverlay `json:"overlay,omitempty"`
+	OverlaySHA256  string                 `json:"overlaySha256,omitempty"`
+	Unchanged      []string               `json:"unchanged,omitempty"`
+	Env            []string               `json:"env,omitempty"`
+	Runs           string                 `json:"runs"`
 }
 
 const fakesScopeNote = "EvalSpan checks only the fakes this plan declares."
@@ -131,6 +146,7 @@ type previewCase struct {
 	AddDirs            []string           `json:"addDirs,omitempty"`
 	EnvNames           []string           `json:"env,omitempty"`
 	HistoryFile        string             `json:"historyFile,omitempty"`
+	SanitizeGitHistory bool               `json:"sanitizeGitHistory,omitempty"`
 	Blockers           []plan.CaseBlocker `json:"blockers,omitempty"`
 	Inputs             []previewInput     `json:"inputs"`
 	Setup              *previewSetup      `json:"setup"`
@@ -494,6 +510,7 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 			AddDirs:            slices.Clone(cs.AddDirs),
 			EnvNames:           slices.Clone(cs.EnvNames),
 			HistoryFile:        cs.HistoryFile,
+			SanitizeGitHistory: p.SanitizesGitHistory(cs.Ref()),
 			Blockers:           slices.Clone(cs.Blockers),
 			Inputs:             []previewInput{},
 			Checks:             cs.Checks,
@@ -513,6 +530,21 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 		}
 		if cs.Setup != nil {
 			previewed.Setup = &previewSetup{Script: cs.Setup.Entry, Path: cs.Setup.Path, SHA256: cs.Setup.SHA256, Runs: setupWarning, Seconds: int(plan.SetupLimit.Seconds())}
+		}
+		for _, chk := range cs.Checks {
+			if cmd, ok := chk.(check.Command); ok {
+				preview.CommandChecks = append(preview.CommandChecks, previewCommandCheck{
+					Case:           cs.Ref(),
+					Check:          cmd.Name,
+					Argv:           slices.Clone(cmd.Argv),
+					TimeoutSeconds: cmd.TimeoutSeconds,
+					Overlay:        slices.Clone(cmd.Overlay),
+					OverlaySHA256:  cmd.OverlaySHA256,
+					Unchanged:      slices.Clone(cmd.Unchanged),
+					Env:            slices.Clone(cmd.EnvNames),
+					Runs:           commandCheckWarning,
+				})
+			}
 		}
 		preview.Cases = append(preview.Cases, previewed)
 		if previewed.Trials > (math.MaxInt-preview.Launches.Trials)/len(p.Targets) {
@@ -862,8 +894,16 @@ func runCommand(c commandContext) int {
 	ctx, stop := trialContext()
 	defer stop()
 	plannedBySuite := make(map[string]int, len(pr.plan.Suites))
+	var overlays []string
 	for _, cs := range pr.plan.Cases {
 		plannedBySuite[cs.Suite] += pr.plan.TrialsFor(cs)
+		for _, inputs := range cs.CommandOverlays {
+			for _, in := range inputs {
+				if !slices.Contains(overlays, in.From) {
+					overlays = append(overlays, in.From)
+				}
+			}
+		}
 	}
 	suitePlans := make([]batch.SuitePlan, 0, len(pr.plan.Suites))
 	for _, s := range pr.plan.Suites {
@@ -883,8 +923,10 @@ func runCommand(c commandContext) int {
 					Capabilities:       pr.capabilities[t.Name],
 					Compat:             pr.compatChecks[t.Name],
 					Case:               cs,
+					OverlayPaths:       overlays,
 					PlanAttemptSeconds: pr.plan.AttemptSeconds,
 					Fakes:              pr.plan.FakesFor(cs.Ref()),
+					SanitizeGitHistory: pr.plan.SanitizesGitHistory(cs.Ref()),
 					BlockedReason:      strings.Join(blocked[pairing{t.Name, cs.Ref()}], "; "),
 					Trial:              i + 1,
 				}
@@ -1117,6 +1159,9 @@ func formatPreview(p previewData) string {
 		if cs.HistoryFile != "" {
 			fmt.Fprintf(&b, "  history file: %s\n", terminalText(cs.HistoryFile))
 		}
+		if cs.SanitizeGitHistory {
+			b.WriteString("  sanitize git history: enabled\n")
+		}
 		for _, in := range cs.Inputs {
 			fmt.Fprintf(&b, "  input %s: copied to %s in the workspace\n", terminalText(in.Entry), terminalText(in.Destination))
 			if in.SHA256 != "" {
@@ -1145,6 +1190,19 @@ func formatPreview(p previewData) string {
 				meta = append(meta, "arm "+info.Arm)
 			}
 			fmt.Fprintf(&b, "  check %s (%s): %s\n", terminalText(info.Name), strings.Join(meta, ", "), terminalText(info.Expected))
+			if cmd, ok := ch.(check.Command); ok {
+				fmt.Fprintf(&b, "    argv: %s\n", terminalText(strings.Join(quoteAll(cmd.Argv), " ")))
+				fmt.Fprintf(&b, "    timeout: %ds (%s)\n", cmd.TimeoutSeconds, commandCheckWarning)
+				if len(cmd.Overlay) > 0 {
+					fmt.Fprintf(&b, "    overlay: %s (sha256: %s)\n", terminalText(strings.Join(overlayEntries(cmd.Overlay), ", ")), cmd.OverlaySHA256)
+				}
+				if len(cmd.Unchanged) > 0 {
+					fmt.Fprintf(&b, "    unchanged: %s\n", terminalText(strings.Join(cmd.Unchanged, ", ")))
+				}
+				if len(cmd.EnvNames) > 0 {
+					fmt.Fprintf(&b, "    environment variables: %s\n", terminalText(strings.Join(cmd.EnvNames, ", ")))
+				}
+			}
 		}
 		for _, blk := range cs.Blockers {
 			fmt.Fprintf(&b, "  blocked: %s (%s)\n", terminalText(blk.Field), terminalText(blk.Reason))
@@ -1263,6 +1321,19 @@ func formatPreview(p previewData) string {
 	} else {
 		b.WriteString("Setup scripts: none\n")
 	}
+	if len(p.CommandChecks) > 0 {
+		fmt.Fprintf(&b, "Command checks: %d. Each %s. Only run suites you trust.\n", len(p.CommandChecks), commandCheckWarning)
+		for _, cc := range p.CommandChecks {
+			overlayText := "none"
+			if len(cc.Overlay) > 0 {
+				overlayText = strings.Join(overlayEntries(cc.Overlay), ", ")
+			}
+			fmt.Fprintf(&b, "  %s check %s: argv %s, timeout %ds, overlay %s\n",
+				terminalText(cc.Case), terminalText(cc.Check), terminalText(strings.Join(quoteAll(cc.Argv), " ")), cc.TimeoutSeconds, terminalText(overlayText))
+		}
+	} else {
+		b.WriteString("Command checks: none\n")
+	}
 	if len(p.Fakes) > 0 {
 		fmt.Fprintf(&b, "Declared fakes (%s):\n", terminalText(p.FakesNote))
 		for _, fk := range p.Fakes {
@@ -1282,6 +1353,14 @@ func formatPreview(p previewData) string {
 		fmt.Fprintf(&b, "Declared fakes: none (%s)\n", terminalText(p.FakesNote))
 	}
 	return b.String()
+}
+
+func overlayEntries(overlays []check.CommandOverlay) []string {
+	entries := make([]string, len(overlays))
+	for i, ov := range overlays {
+		entries[i] = ov.Entry
+	}
+	return entries
 }
 
 func formatLimitSource(src plan.Source) string {

@@ -351,6 +351,7 @@ type Trial struct {
 	Effort          *string        `json:"effort" added:"122"`
 	EffortSource    *string        `json:"effortSource" added:"122"`
 	DeniedReads     *[]string      `json:"deniedReads" added:"125"`
+	OverlayRead     string         `json:"overlayRead,omitempty" added:"241"`
 	Usage           *events.Usage  `json:"usage" added:"122"`
 	CostUnknown     *string        `json:"costUnknown" added:"122"`
 	Events          map[string]int `json:"events"`
@@ -397,6 +398,7 @@ type Finding struct {
 	Reason        string                    `json:"reason"`
 	Matches       *int                      `json:"matches,omitempty"`
 	Requests      []check.MatchedRequest    `json:"requests,omitempty" added:"140"`
+	Command       *check.CommandEvidence    `json:"command,omitempty" added:"241" nullable:"no"`
 	activationMin int
 }
 
@@ -610,6 +612,10 @@ func (t Trial) supports(f Finding) bool {
 		if f.Reads != check.Files || f.Matches != nil {
 			return false
 		}
+	case "command":
+		if f.Reads != check.Files || f.Matches != nil || f.Requests != nil || f.Actor != "" {
+			return false
+		}
 	case "tool_used":
 		if f.Reads != check.Requests {
 			return false
@@ -655,7 +661,7 @@ func (t Trial) supports(f Finding) bool {
 	case check.GraderError:
 		return f.Type != "file_exists"
 	case check.Inconclusive:
-		return t.Status == SetAside || f.Type != "file_exists"
+		return t.Status == SetAside || (f.Type != "file_exists" && f.Type != "command")
 	default:
 		return false
 	}
@@ -769,7 +775,7 @@ func (r *Result) validate(id string, loadPlan func() (*savedPlan, error)) error 
 				return fmt.Errorf("inconsistent adapter failure at trial %d", recorded)
 			}
 			wrongModel := t.ReportedModel != nil && *t.ReportedModel != e.Model
-			if wrongModel != (t.Status == SetAside) || (t.Status != Completed && t.Problem == "") {
+			if (wrongModel || t.OverlayRead != "") != (t.Status == SetAside) || (t.Status != Completed && t.Problem == "") {
 				return fmt.Errorf("inconsistent status at trial %d", recorded)
 			}
 			wantModelStatus := modelStatusFor(t.Status, t.ReportedModel, e.Model)
@@ -811,6 +817,9 @@ func (r *Result) validate(id string, loadPlan func() (*savedPlan, error)) error 
 			sp, err := loadPlan()
 			if err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return err
+			}
+			if t.OverlayRead != "" && (t.Events["request"] == 0 || sp == nil || !sp.hasOverlay(t.OverlayRead)) {
+				return fmt.Errorf("invalid overlayRead at trial %d", recorded)
 			}
 			if sp != nil {
 				if t.LimitReached == "turns" {
@@ -891,7 +900,7 @@ func (r *Result) validate(id string, loadPlan func() (*savedPlan, error)) error 
 				if f.ID != "" && f.ID != FindingID(id, e.Target, t.Case, t.Trial, f.Check) {
 					return fmt.Errorf("check %q at trial %d has tampered id %q", f.Check, recorded, f.ID)
 				}
-				validType := f.Type == "regex" || f.Type == "file_exists" || f.Type == "tool_used" || f.Type == "tool_order"
+				validType := f.Type == "regex" || f.Type == "file_exists" || f.Type == "tool_used" || f.Type == "tool_order" || f.Type == "command"
 				validReads := f.Reads == check.Answer || f.Reads == check.Files || f.Reads == check.Trace || f.Reads == check.Requests
 				if f.Check == "" || checks[f.Check] || f.Expected == "" || f.Seen == "" || f.Reason == "" ||
 					!validType || !check.ValidCategory(f.Category) || !validReads || f.Matches != nil && *f.Matches < 0 {
@@ -906,8 +915,10 @@ func (r *Result) validate(id string, loadPlan func() (*savedPlan, error)) error 
 				if f.Actor != "" && sp == nil {
 					return fmt.Errorf("actor check %q at trial %d requires a saved plan", f.Check, recorded)
 				}
+				var savedCh savedCheck
 				if sp != nil {
-					savedCh, ok := sp.checks[t.Case][f.Check]
+					var ok bool
+					savedCh, ok = sp.checks[t.Case][f.Check]
 					if !ok {
 						return fmt.Errorf("check %q at trial %d is not in the saved plan for case %q", f.Check, recorded, t.Case)
 					}
@@ -935,8 +946,25 @@ func (r *Result) validate(id string, loadPlan func() (*savedPlan, error)) error 
 						}
 					}
 				}
-				if f.Actor != "" && (f.Type == "file_exists" || f.Reads == check.Files || f.Reads == check.Trace) {
+				if f.Actor != "" && (f.Type == "file_exists" || f.Type == "command" || f.Reads == check.Files || f.Reads == check.Trace) {
 					return fmt.Errorf("invalid actor on check %q at trial %d", f.Check, recorded)
+				}
+				if f.Command != nil && f.Type != "command" {
+					return fmt.Errorf("unexpected command evidence on check %q at trial %d", f.Check, recorded)
+				}
+				if f.Type == "command" && (f.Outcome == check.Passed || f.Outcome == check.Failed) && f.Command == nil {
+					return fmt.Errorf("missing command evidence on %s check %q at trial %d", f.Outcome, f.Check, recorded)
+				}
+				if f.Command != nil {
+					if f.Command.OverlaySHA256 != "" && !plan.IsValidSHA256(f.Command.OverlaySHA256) {
+						return fmt.Errorf("invalid command overlaySha256 on check %q at trial %d", f.Check, recorded)
+					}
+					if sp != nil && f.Command.OverlaySHA256 != savedCh.OverlaySHA256 {
+						return fmt.Errorf("command overlaySha256 on check %q at trial %d does not match saved plan", f.Check, recorded)
+					}
+					if !f.validCommandOutcome(savedCh.Unchanged) {
+						return fmt.Errorf("command evidence contradicts %s finding on check %q at trial %d", f.Outcome, f.Check, recorded)
+					}
 				}
 				if f.Actor != "" && f.Actor != events.Caller && !plan.ValidName(f.Actor) {
 					return fmt.Errorf("invalid actor %q on check %q at trial %d", f.Actor, f.Check, recorded)
@@ -1213,6 +1241,28 @@ func validateAgentActor(agent, actor *string, agentEvents int) error {
 		return errors.New("delegated actor without agent events")
 	}
 	return nil
+}
+
+func (f Finding) validCommandOutcome(unchanged []string) bool {
+	c := f.Command
+	switch {
+	case len(c.Tampered) > 0:
+		return f.Outcome == check.Failed && c.ExitCode == nil && !c.TimedOut && c.LaunchError == "" &&
+			!c.StdoutTruncated && !c.StderrTruncated && validPathList(c.Tampered) &&
+			!slices.ContainsFunc(c.Tampered, func(p string) bool {
+				return strings.ContainsRune(p, 0) || !matchesUnchanged(unchanged, p)
+			})
+	case c.LaunchError != "":
+		return f.Outcome == check.GraderError && c.ExitCode == nil && !c.TimedOut && strings.TrimSpace(c.LaunchError) != ""
+	case c.TimedOut:
+		return f.Outcome == check.GraderError && c.ExitCode == nil
+	case c.ExitCode == nil:
+		return f.Outcome == check.GraderError
+	case *c.ExitCode == 0:
+		return f.Outcome == check.Passed
+	default:
+		return f.Outcome == check.Failed && *c.ExitCode > 0 && *c.ExitCode <= 255
+	}
 }
 
 func validPathList(names []string) bool {

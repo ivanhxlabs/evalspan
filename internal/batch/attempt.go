@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -50,8 +51,10 @@ type Launch struct {
 	Capabilities       []string
 	Compat             *compat.Record
 	Case               plan.Case
+	OverlayPaths       []string
 	PlanAttemptSeconds *int
 	Fakes              []plan.Fake
+	SanitizeGitHistory bool
 	BlockedReason      string
 	Trial              int
 }
@@ -179,6 +182,9 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		}
 		if setupErr == nil {
 			setupOutput, setupErr = folders.RunSetup(parent, l.Case.Setup, o.getenv)
+		}
+		if setupErr == nil && l.SanitizeGitHistory {
+			setupErr = folders.SanitizeGitHistory(parent, o.getenv)
 		}
 		if setupErr == nil && len(l.Case.AddDirInputs) > 0 {
 			stagedAddDirs, setupErr = folders.StageAddDirs(l.Case.AddDirInputs)
@@ -434,6 +440,17 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		t.Status = SetAside
 		problems = append(problems, fmt.Sprintf("the trial ran on model %s, and the plan named %s", summary.Model, l.Target.Model))
 	}
+	if len(l.OverlayPaths) > 0 {
+		overlay, err := l.overlayRead(summary, folders.Workspace)
+		if err != nil {
+			return t, err
+		}
+		if overlay != "" {
+			t.Status = SetAside
+			t.OverlayRead = overlay
+			problems = append(problems, fmt.Sprintf("the trial may have read protected command overlay %q", overlay))
+		}
+	}
 	t.ModelStatus = modelStatusFor(t.Status, t.ReportedModel, l.Target.Model)
 	if reportedUsage.MayBeIncomplete {
 		problems = append(problems, usage.Incomplete)
@@ -500,6 +517,11 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 			for _, p := range changes.NotSaved {
 				problems = append(problems, fmt.Sprintf("changed file %s not saved: over %d MiB", p, fileio.MaxWorkspaceFileSize>>20))
 			}
+			if !t.AdapterFailed {
+				if err := runCommandChecks(parent, attempt, folders, l, changes, &evidence, o.getenv); err != nil {
+					return t, err
+				}
+			}
 		}
 	}
 	if listErr != nil {
@@ -523,6 +545,79 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 			return c.Decide(evidence)
 		}
 	})
+}
+
+func (l Launch) overlayRead(summary events.Summary, workspace string) (string, error) {
+	checked := l.Target.Adapter == claudecode.Name || l.Target.Adapter == codexcli.Name
+	succeeded := make(map[string]bool)
+	for _, res := range summary.Results {
+		if res.Request != nil && res.Status != nil && *res.Status == check.ResultSucceeded {
+			succeeded[*res.Request] = true
+		}
+	}
+	for _, req := range summary.Requests {
+		if checked && (req.ID == nil || !succeeded[*req.ID]) {
+			continue
+		}
+		for _, input := range []struct {
+			tool *string
+			raw  json.RawMessage
+		}{{req.Tool, req.Input}, {req.EquivalentTool, req.EquivalentInput}} {
+			if input.tool == nil || len(input.raw) == 0 {
+				continue
+			}
+			var keys []string
+			switch strings.ToLower(*input.tool) {
+			case "read", "read_file", "grep", "skill":
+				keys = []string{"file_path", "path"}
+			case "bash", "shell", "exec_command":
+				keys = []string{"command", "cmd"}
+			default:
+				continue
+			}
+			var fields map[string]any
+			if err := strictjson.Decode(input.raw, &fields); err != nil {
+				return "", fmt.Errorf("checking overlay access at request %d: %w", req.Seq, err)
+			}
+			for _, key := range keys {
+				value, ok := fields[key].(string)
+				if !ok || value == "" {
+					continue
+				}
+				if key == "command" || key == "cmd" {
+					for _, overlay := range l.OverlayPaths {
+						if namesOverlay(value, overlay) {
+							return overlay, nil
+						}
+					}
+					continue
+				}
+				if !filepath.IsAbs(value) {
+					value = filepath.Join(workspace, value)
+				}
+				path := filepath.Clean(value)
+				for _, overlay := range l.OverlayPaths {
+					if path == overlay || strings.HasPrefix(path, overlay+"/") {
+						return overlay, nil
+					}
+				}
+			}
+		}
+	}
+	return "", nil
+}
+
+func namesOverlay(command, overlay string) bool {
+	for {
+		_, rest, found := strings.Cut(command, overlay)
+		if !found {
+			return false
+		}
+		if rest == "" || strings.ContainsAny(rest[:1], "/ \t\r\n\"';&|)<>") {
+			return true
+		}
+		command = rest
+	}
 }
 
 func (l Launch) tools() []string {
@@ -558,7 +653,7 @@ func (o *Owner) decideAll(t Trial, l Launch, decide func(check.Check) check.Deci
 		info := c.Info()
 		d := decide(c)
 		f := Finding{Check: info.Name, Type: info.Type, Category: info.Category, Actor: info.Actor, Weight: &info.Weight, Arm: info.Arm, Expected: info.Expected, Reads: c.Reads(),
-			Outcome: d.Outcome, Reason: d.Reason, Matches: d.Matches, Seen: d.Seen, Requests: d.Requests}
+			Outcome: d.Outcome, Reason: d.Reason, Matches: d.Matches, Seen: d.Seen, Requests: d.Requests, Command: d.Command}
 		if tool, ok := c.(check.ToolUsed); ok {
 			f.setActivation(tool.Tool, tool.Min, tool.Max)
 		}
@@ -648,6 +743,48 @@ func collectRefusals(summary events.Summary, agents check.AgentIndex) []Refusal 
 		out = append(out, Refusal{Request: ref.Request, Tool: tool, Agent: agent, Actor: actor, Enforcement: "refused by harness"})
 	}
 	return out
+}
+
+func matchesUnchanged(globs []string, path string) bool {
+	return slices.ContainsFunc(globs, func(g string) bool { return check.MatchGlob(g, path) })
+}
+
+func findTampered(globs []string, changes trial.Changes) []string {
+	if len(globs) == 0 {
+		return nil
+	}
+	var tampered []string
+	for _, paths := range [][]string{changes.Touched, changes.Deleted} {
+		for _, p := range paths {
+			if matchesUnchanged(globs, p) {
+				tampered = append(tampered, p)
+			}
+		}
+	}
+	slices.Sort(tampered)
+	return tampered
+}
+
+func runCommandChecks(parent context.Context, attempt *home.Folder, folders *trial.Folders, l Launch, changes trial.Changes, ev *check.Evidence, getenv func(string) string) error {
+	for _, c := range l.Case.Checks {
+		cmdCheck, ok := c.(check.Command)
+		if !ok {
+			continue
+		}
+		tampered := findTampered(cmdCheck.Unchanged, changes)
+		run, err := folders.RunCommandCheck(parent, cmdCheck, l.Case.CommandOverlays[cmdCheck.Name], tampered, getenv)
+		if err != nil {
+			return err
+		}
+		if err := saveCommandEvidence(attempt, cmdCheck.Name, run); err != nil {
+			return fmt.Errorf("can't save command check %q evidence: %w", cmdCheck.Name, err)
+		}
+		if ev.Commands == nil {
+			ev.Commands = map[string]check.CommandResult{}
+		}
+		ev.Commands[cmdCheck.Name] = check.NewCommandResult(run.Evidence, run.Stdout, run.Stderr)
+	}
+	return nil
 }
 
 func needsTrace(checks []check.Check) bool {

@@ -27,26 +27,32 @@ func (f *Finding) setActivation(tool string, min int, max *int) {
 }
 
 type savedCheck struct {
-	Name       string            `json:"name"`
-	Type       string            `json:"type"`
-	Category   string            `json:"category"`
-	Actor      string            `json:"actor,omitempty" added:"140"`
-	Expected   string            `json:"expected" added:"129"`
-	Weight     float64           `json:"weight,omitempty"`
-	Arm        string            `json:"arm,omitempty" added:"132"`
-	Tool       string            `json:"tool,omitempty"`
-	Min        *int              `json:"min,omitempty" nullable:"no"`
-	Max        *int              `json:"max,omitempty" nullable:"no"`
-	InputMatch *string           `json:"input_match,omitempty" nullable:"no"`
-	Result     string            `json:"result,omitempty"`
-	Before     check.ToolMatcher `json:"before,omitempty"`
-	After      check.ToolMatcher `json:"after,omitempty"`
-	Pattern    string            `json:"pattern,omitempty"`
-	Flags      string            `json:"flags,omitempty"`
-	Match      string            `json:"match,omitempty"`
-	Target     json.RawMessage   `json:"target,omitempty"`
-	Path       string            `json:"path,omitempty"`
-	Exists     bool              `json:"exists,omitempty"`
+	Name           string                 `json:"name"`
+	Type           string                 `json:"type"`
+	Category       string                 `json:"category"`
+	Actor          string                 `json:"actor,omitempty" added:"140"`
+	Expected       string                 `json:"expected" added:"129"`
+	Weight         float64                `json:"weight,omitempty"`
+	Arm            string                 `json:"arm,omitempty" added:"132"`
+	Tool           string                 `json:"tool,omitempty"`
+	Min            *int                   `json:"min,omitempty" nullable:"no"`
+	Max            *int                   `json:"max,omitempty" nullable:"no"`
+	InputMatch     *string                `json:"input_match,omitempty" nullable:"no"`
+	Result         string                 `json:"result,omitempty"`
+	Before         check.ToolMatcher      `json:"before,omitempty"`
+	After          check.ToolMatcher      `json:"after,omitempty"`
+	Pattern        string                 `json:"pattern,omitempty"`
+	Flags          string                 `json:"flags,omitempty"`
+	Match          string                 `json:"match,omitempty"`
+	Target         json.RawMessage        `json:"target,omitempty"`
+	Path           string                 `json:"path,omitempty"`
+	Exists         bool                   `json:"exists,omitempty"`
+	Argv           []string               `json:"argv,omitempty" added:"241"`
+	TimeoutSeconds *int                   `json:"timeoutSeconds,omitempty" added:"241" nullable:"no"`
+	Overlay        []check.CommandOverlay `json:"overlay,omitempty" added:"241"`
+	OverlaySHA256  string                 `json:"overlaySha256,omitempty" added:"241"`
+	Unchanged      []string               `json:"unchanged,omitempty" added:"241"`
+	EnvNames       []string               `json:"env,omitempty" added:"241"`
 }
 
 func (ch savedCheck) matchesInRange(n int) bool {
