@@ -1210,3 +1210,65 @@ func TestExternalAdapterCannotSpoofLimitReachedAndReportsOwnTimeout(t *testing.T
 		t.Fatalf("show slow external batch failed: exit %d\n%s%s", showRes.exit, showRes.stdout, showRes.stderr)
 	}
 }
+
+func TestCodexSingleWriteDisallowReadOnlyAndPreviewDisclosures(t *testing.T) {
+	t.Parallel()
+
+	t.Run("codex-disallow-write-enforces-readonly", func(t *testing.T) {
+		t.Parallel()
+		w := newCodexWorld(t, false, "--reply", "Port Amsel", "--command", "(echo X > probe.txt) 2>/dev/null && echo WRITE_OK || echo WRITE_BLOCKED")
+		planPath := w.writePlan("plan.json", codexPlan("evals/geo.json", ""))
+
+		w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "disallowed_tools": ["Write"],`, 1))
+		var pv struct {
+			Pairings []struct {
+				ToolsGranted string `json:"toolsGranted"`
+			} `json:"pairings"`
+		}
+		decodeData(t, mustPreview(t, w.sandbox, planPath), &pv)
+		if !strings.Contains(pv.Pairings[0].ToolsGranted, "read-only") {
+			t.Fatalf("codex disallowed_tools=[Write] preview = %q, want read-only", pv.Pairings[0].ToolsGranted)
+		}
+		res := w.runAnswering("y\n", "--json", "1", "run", planPath)
+		if res.exit != 0 {
+			t.Fatalf("codex disallowed_tools=[Write] run: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
+		}
+		outs := strings.Join(w.commandOutputs(), "\n")
+		if !strings.Contains(outs, "WRITE_BLOCKED") || strings.Contains(outs, "WRITE_OK") {
+			t.Fatalf("codex disallowed_tools=[Write] allowed workspace write:\n%s", outs)
+		}
+
+		w.writeSuite("evals/geo.json", claudeSuite)
+		ctrl := w.runAnswering("y\n", "--json", "1", "run", planPath)
+		if ctrl.exit != 0 {
+			t.Fatalf("codex writable control run: exit %d\n%s%s", ctrl.exit, ctrl.stdout, ctrl.stderr)
+		}
+		allOuts := w.commandOutputs()
+		if len(allOuts) < 2 || !strings.Contains(allOuts[len(allOuts)-1], "WRITE_OK") {
+			t.Fatalf("codex writable control did not write:\n%v", allOuts)
+		}
+
+		w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "allowed_tools": ["Bash(git *)", "WebFetch"], "disallowed_tools": ["Bash(rm *)"],`, 1))
+		decodeData(t, mustPreview(t, w.sandbox, planPath), &pv)
+		got := pv.Pairings[0].ToolsGranted
+		if !strings.Contains(got, "command-pattern") || !strings.Contains(got, "WebFetch") {
+			t.Fatalf("codex scoped/unmapped preview = %q, want command-pattern and WebFetch disclosure", got)
+		}
+	})
+
+	t.Run("pi-scoped-and-unmapped-disclosures", func(t *testing.T) {
+		t.Parallel()
+		w := newPiWorld(t, "--reply", "Port Amsel")
+		w.writeSuite("geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "allowed_tools": ["Read", "WebFetch"], "disallowed_tools": ["Bash(rm *)"],`, 1))
+		var pv struct {
+			Pairings []struct {
+				ToolsGranted string `json:"toolsGranted"`
+			} `json:"pairings"`
+		}
+		decodeData(t, mustPreview(t, w.sandbox, w.plan), &pv)
+		got := pv.Pairings[0].ToolsGranted
+		if !strings.Contains(got, "WebFetch") || !strings.Contains(got, "whole tool") {
+			t.Fatalf("pi scoped/unmapped preview = %q, want WebFetch and whole tool disclosure", got)
+		}
+	})
+}

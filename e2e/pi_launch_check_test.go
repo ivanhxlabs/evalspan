@@ -315,7 +315,7 @@ func TestPiAllowedToolsEmptyBlockedAndCombinedWithStagedSkills(t *testing.T) {
 		} `json:"targets"`
 	}
 	decodeData(t, env, &p)
-	wantGrant := "bash and read in Pi (no sandbox)"
+	wantGrant := "bash and read in Pi (no sandbox; read added for staged skills)"
 	if len(p.Targets) != 1 || p.Targets[0].ToolsGranted != wantGrant {
 		t.Fatalf("preview toolsGranted = %+v, want %q", p.Targets, wantGrant)
 	}

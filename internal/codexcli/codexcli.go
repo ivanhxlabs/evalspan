@@ -92,16 +92,27 @@ func describeTools(req harness.Request) string {
 	if !req.ToolsRestricted && len(req.DisallowedTools) == 0 {
 		return "shell commands in the Codex CLI sandbox; separate file writes via apply_patch when offered by the model"
 	}
+	notes := []string{"Codex CLI has no tool allowlist"}
+	var base string
 	switch {
 	case policy.disableShell && policy.readOnly:
-		return "read-only Codex CLI sandbox with shell disabled (Codex CLI has no tool allowlist; apply_patch and view_image cannot be removed by allowlist, writes blocked by sandbox)"
+		base = "read-only Codex CLI sandbox with shell disabled"
+		notes = append(notes, "apply_patch and view_image cannot be removed by allowlist, writes blocked by sandbox")
 	case policy.disableShell:
-		return "file writes via apply_patch when offered by the model; shell disabled (Codex CLI has no tool allowlist)"
+		base = "file writes via apply_patch when offered by the model; shell disabled"
 	case policy.readOnly:
-		return "shell commands in a read-only Codex CLI sandbox (Codex CLI has no tool allowlist; writes disabled)"
+		base = "shell commands in a read-only Codex CLI sandbox"
+		notes = append(notes, "writes disabled")
 	default:
-		return "shell commands in the Codex CLI sandbox; separate file writes via apply_patch when offered by the model (Codex CLI has no tool allowlist)"
+		base = "shell commands in the Codex CLI sandbox; separate file writes via apply_patch when offered by the model"
 	}
+	if policy.hasScopedRule {
+		notes = append(notes, "command-pattern rules are not enforced")
+	}
+	if len(policy.unmappedTools) > 0 {
+		notes = append(notes, "unmapped tools omitted: "+strings.Join(policy.unmappedTools, ", "))
+	}
+	return base + " (" + strings.Join(notes, "; ") + ")"
 }
 
 func args(req harness.Request) ([]string, string) {

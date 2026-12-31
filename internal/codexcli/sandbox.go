@@ -40,30 +40,40 @@ func DeniedReads(req harness.Request) []string {
 }
 
 type codexPolicy struct {
-	disableShell bool
-	readOnly     bool
+	disableShell  bool
+	readOnly      bool
+	hasScopedRule bool
+	unmappedTools []string
 }
 
 func toolPolicy(req harness.Request) codexPolicy {
 	disallowed := map[string]bool{}
+	hasScoped := false
 	for _, raw := range req.DisallowedTools {
 		ds := harness.ParseToolSpec(raw)
-		if !ds.Scoped {
-			disallowed[ds.Name] = true
+		if ds.Scoped {
+			hasScoped = true
+			continue
 		}
+		disallowed[ds.Name] = true
 	}
 	bashDenied := disallowed["Bash"]
-	writesDenied := disallowed["Write"] && disallowed["Edit"]
+	writesDenied := disallowed["Write"] || disallowed["Edit"]
 	if !req.ToolsRestricted {
 		return codexPolicy{
-			disableShell: bashDenied,
-			readOnly:     writesDenied,
+			disableShell:  bashDenied,
+			readOnly:      writesDenied,
+			hasScopedRule: hasScoped,
 		}
 	}
 	needsShell := false
 	allowsWrite := false
+	var unmapped []string
 	for _, raw := range req.Tools {
 		ts := harness.ParseToolSpec(raw)
+		if ts.Scoped {
+			hasScoped = true
+		}
 		if disallowed[ts.Name] {
 			continue
 		}
@@ -77,11 +87,17 @@ func toolPolicy(req harness.Request) codexPolicy {
 			needsShell = true
 		case "Write", "Edit", "MultiEdit", "NotebookEdit":
 			allowsWrite = true
+		default:
+			if !slices.Contains(unmapped, ts.Name) {
+				unmapped = append(unmapped, ts.Name)
+			}
 		}
 	}
 	return codexPolicy{
-		disableShell: bashDenied || !needsShell,
-		readOnly:     !allowsWrite,
+		disableShell:  bashDenied || !needsShell,
+		readOnly:      !allowsWrite,
+		hasScopedRule: hasScoped,
+		unmappedTools: unmapped,
 	}
 }
 

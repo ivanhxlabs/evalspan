@@ -168,24 +168,59 @@ func prelaunch(req harness.Request, _ harness.Stream) ([]string, func() error, e
 
 func describeTools(req harness.Request) string {
 	tools, _, offerSkills := effectiveTools(req, false)
-	if len(tools) == 0 {
-		return ""
-	}
-	if !req.ToolsRestricted && offerSkills && slices.Equal(tools, []string{"read"}) {
-		return "read in Pi (no sandbox; required by Pi to offer staged skills)"
-	}
-	hasScoped := false
+	var notes []string
+	hasScopedAllow := false
+	hasScopedDeny := false
+	explicitRead := false
+	var unmapped []string
 	for _, raw := range req.Tools {
 		ts := harness.ParseToolSpec(raw)
-		if ts.Scoped && mapToolToPi(ts.Name) != "" && slices.Contains(tools, mapToolToPi(ts.Name)) {
-			hasScoped = true
-			break
+		piName := mapToolToPi(ts.Name)
+		if piName == "" {
+			if !slices.Contains(unmapped, ts.Name) {
+				unmapped = append(unmapped, ts.Name)
+			}
+			continue
+		}
+		if piName == "read" {
+			explicitRead = true
+		}
+		if ts.Scoped && slices.Contains(tools, piName) {
+			hasScopedAllow = true
 		}
 	}
-	if hasScoped {
-		return harness.JoinWords(tools) + " in Pi (no sandbox; Pi has no command-pattern allowlist)"
+	for _, raw := range req.DisallowedTools {
+		ds := harness.ParseToolSpec(raw)
+		if ds.Scoped && mapToolToPi(ds.Name) != "" && ds.Name != "Skill" {
+			hasScopedDeny = true
+		}
 	}
-	return harness.JoinWords(tools) + " in Pi (no sandbox)"
+	if len(tools) == 0 {
+		if hasScopedDeny {
+			notes = append(notes, "scoped disallowed tools exclude the whole tool on Pi")
+		}
+		if len(unmapped) > 0 {
+			notes = append(notes, "unmapped tools omitted: "+strings.Join(unmapped, ", "))
+		}
+		if len(notes) == 0 {
+			return ""
+		}
+		return "none (" + strings.Join(notes, "; ") + ")"
+	}
+	notes = append(notes, "no sandbox")
+	if offerSkills && !explicitRead {
+		notes = append(notes, "read added for staged skills")
+	}
+	if hasScopedAllow {
+		notes = append(notes, "Pi has no command-pattern allowlist")
+	}
+	if hasScopedDeny {
+		notes = append(notes, "scoped disallowed tools exclude the whole tool on Pi")
+	}
+	if len(unmapped) > 0 {
+		notes = append(notes, "unmapped tools omitted: "+strings.Join(unmapped, ", "))
+	}
+	return harness.JoinWords(tools) + " in Pi (" + strings.Join(notes, "; ") + ")"
 }
 
 func args(req harness.Request) ([]string, string) {
