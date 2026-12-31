@@ -35,6 +35,7 @@ Recipes:
 
 ## Gotchas
 
-- `git -C <home> ...` against a home-as-repo names `$HOME` (not `$HOME/.git`); EvalSpan detects `git` commands targeting a folder whose `.git` is protected so the attempt is still caught and set aside without denying `$HOME`.
-- On Claude Code, reading the trial's own saved long output under `.claude/projects/<workspace-dashed>/.../tool-results/` is explicitly allowed by the sandbox and must not trigger a sign-in warning.
+- `git -C <home> ...` (and `git -C <home>/sub ...`) against a home-as-repo names `$HOME` or a subdirectory (not `$HOME/.git`); EvalSpan walks ancestors for `git` commands to detect protected `.git` directories so the attempt is still caught and set aside without denying `$HOME`.
+- On Claude Code, reading the trial's own saved long output under `.claude/projects/<workspace-dashed>/.../tool-results/` is explicitly allowed by the sandbox and must not trigger a sign-in warning, while traversal or arbitrary `$(...)` under `.claude/projects/` still triggers sign-in read detection.
+- Unreadable/oversized protected files or malformed/capped evidence fail closed (`stopped: false`) rather than claiming a read was stopped, and oversized Git `config` files (>64 KiB) or `privateFiles` resolving to `$HOME` fail cleanly on both denying and non-denying targets.
 - Tampering a saved `result.json` to forge `protectedReads[].stopped: true` on a non-denying adapter (like `pi` or `replay`) or to drop `signInWarning` is rejected by `show` with exit `6`.
