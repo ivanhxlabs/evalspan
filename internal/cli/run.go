@@ -1345,6 +1345,9 @@ func formatResultWithTrials(r batch.Result, shownEvals []batch.Evaluation, showI
 		fmt.Fprintf(&b, "  activation metrics: unknown: %s\n", r.ActivationUnknown)
 	}
 	if len(r.Evaluations) == 1 {
+		if r.Evaluations[0].TurnLimit != "" {
+			b.WriteString("  turnLimit: use-time-limit (wall time only; turn limits are not enforced)\n")
+		}
 		writeSuiteSummaries(&b, r.Evaluations[0].Suites)
 		writeEvaluationStatistics(&b, r.Evaluations[0].Statistics, "  ", false)
 	}

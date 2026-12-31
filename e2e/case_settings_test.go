@@ -863,6 +863,10 @@ func TestTurnLimitConsentAndReportingOnBuiltIns(t *testing.T) {
 	if runData.Evaluations[0].TurnLimit != "use-time-limit" || !strings.Contains(runData.Evaluations[0].Trials[0].TurnLimitNote, "max_turns (2)") {
 		t.Fatalf("run report missing turnLimit difference: %+v", runData)
 	}
+	plainRun := w.runAnswering("y\n", "run", optInPlan)
+	if plainRun.exit != 0 || !strings.Contains(plainRun.stdout, "turnLimit: use-time-limit") {
+		t.Fatalf("single-target plain run missing evaluation-level turnLimit line (exit %d):\n%s%s", plainRun.exit, plainRun.stdout, plainRun.stderr)
+	}
 	plainShow := w.run("show", runData.Evaluations[0].ID)
 	if plainShow.exit != 0 || !strings.Contains(plainShow.stdout, "use-time-limit") || !strings.Contains(plainShow.stdout, "max_turns (2)") {
 		t.Errorf("show evaluation missing turnLimit difference:\n%s%s", plainShow.stdout, plainShow.stderr)
