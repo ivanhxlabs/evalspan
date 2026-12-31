@@ -9,7 +9,10 @@ import (
 	"strings"
 )
 
-const DefaultCommandTimeoutSeconds = 120
+const (
+	DefaultCommandTimeoutSeconds = 120
+	MaxCommandTimeoutSeconds     = 3600
+)
 
 type CommandOverlay struct {
 	Entry  string `json:"entry"`
@@ -78,34 +81,41 @@ func ComputeOverlayFingerprint(overlays []CommandOverlay) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-func NewCommand(opts CommandOptions) (Command, error) {
-	if len(opts.Argv) == 0 {
-		return Command{}, errors.New(`"argv" must be a nonempty list of strings`)
+func ValidateCommandFields(argv []string, timeoutSeconds int, unchanged []string) error {
+	if len(argv) == 0 {
+		return errors.New(`"argv" must be a nonempty list of strings`)
 	}
-	if strings.TrimSpace(opts.Argv[0]) == "" {
-		return Command{}, errors.New(`"argv"[0] must be nonblank`)
+	if strings.TrimSpace(argv[0]) == "" {
+		return errors.New(`"argv"[0] must be nonblank`)
 	}
-	for i, arg := range opts.Argv {
+	for i, arg := range argv {
 		if strings.ContainsRune(arg, 0) {
-			return Command{}, fmt.Errorf(`"argv"[%d] contains a NUL character`, i)
+			return fmt.Errorf(`"argv"[%d] contains a NUL character`, i)
 		}
 	}
+	if timeoutSeconds < 1 || timeoutSeconds > MaxCommandTimeoutSeconds {
+		return fmt.Errorf(`"timeout_seconds" must be between 1 and %d`, MaxCommandTimeoutSeconds)
+	}
+	seenUnchanged := make(map[string]bool, len(unchanged))
+	for _, pattern := range unchanged {
+		if err := CheckRelative(pattern, true); err != nil {
+			return fmt.Errorf("unchanged %w", err)
+		}
+		if seenUnchanged[pattern] {
+			return fmt.Errorf("unchanged lists %q more than once", pattern)
+		}
+		seenUnchanged[pattern] = true
+	}
+	return nil
+}
+
+func NewCommand(opts CommandOptions) (Command, error) {
 	timeout := opts.TimeoutSeconds
 	if timeout == 0 {
 		timeout = DefaultCommandTimeoutSeconds
 	}
-	if timeout < 1 || timeout > 3600 {
-		return Command{}, errors.New(`"timeout_seconds" must be between 1 and 3600`)
-	}
-	seenUnchanged := make(map[string]bool, len(opts.Unchanged))
-	for _, pattern := range opts.Unchanged {
-		if err := CheckRelative(pattern, true); err != nil {
-			return Command{}, fmt.Errorf("unchanged %w", err)
-		}
-		if seenUnchanged[pattern] {
-			return Command{}, fmt.Errorf("unchanged lists %q more than once", pattern)
-		}
-		seenUnchanged[pattern] = true
+	if err := ValidateCommandFields(opts.Argv, timeout, opts.Unchanged); err != nil {
+		return Command{}, err
 	}
 	c := Command{
 		Base: Base{

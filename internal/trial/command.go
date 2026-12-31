@@ -31,8 +31,8 @@ type CommandRun struct {
 	Stderr   []byte
 }
 
-func (f *Folders) RunCommandCheck(parent context.Context, cmdCheck check.Command, overlays []plan.Input, tampered []string, getenv func(string) string) (CommandRun, error) {
-	run := CommandRun{
+func (f *Folders) RunCommandCheck(parent context.Context, cmdCheck check.Command, overlays []plan.Input, tampered []string, getenv func(string) string) (run CommandRun, err error) {
+	run = CommandRun{
 		Evidence: check.CommandEvidence{
 			OverlaySHA256: cmdCheck.OverlaySHA256,
 		},
@@ -59,19 +59,22 @@ func (f *Folders) RunCommandCheck(parent context.Context, cmdCheck check.Command
 	}
 	scratchRoot, err := f.root.OpenRoot(scratchName)
 	if err != nil {
-		_ = f.root.RemoveAll(scratchName)
-		return CommandRun{}, fmt.Errorf("open command scratch folder: %w", err)
+		return CommandRun{}, errors.Join(fmt.Errorf("open command scratch folder: %w", err), f.root.RemoveAll(scratchName))
 	}
+	cleaned := false
 	cleanup := func() error {
+		if cleaned {
+			return nil
+		}
+		cleaned = true
 		chmodErr := chmodDirsOwnerRWX(scratchRoot)
 		closeErr := scratchRoot.Close()
 		removeErr := f.root.RemoveAll(scratchName)
 		return errors.Join(chmodErr, closeErr, removeErr)
 	}
-	var cleanupErr error
 	defer func() {
-		if cleanupErr == nil {
-			_ = cleanup()
+		if cerr := cleanup(); cerr != nil {
+			err = errors.Join(err, fmt.Errorf("clean up command scratch folder: %w", cerr))
 		}
 	}()
 
@@ -96,12 +99,10 @@ func (f *Folders) RunCommandCheck(parent context.Context, cmdCheck check.Command
 	closeWorkErr := scratchWork.Close()
 	if copyErr != nil {
 		run.Evidence.LaunchError = copyErr.Error()
-		cleanupErr = cleanup()
-		return run, errors.Join(closeWorkErr, cleanupErr)
+		return run, closeWorkErr
 	}
 	if closeWorkErr != nil {
-		cleanupErr = cleanup()
-		return CommandRun{}, errors.Join(closeWorkErr, cleanupErr)
+		return CommandRun{}, closeWorkErr
 	}
 
 	scratchBase := filepath.Join(f.Root, scratchName)
@@ -122,12 +123,11 @@ func (f *Folders) RunCommandCheck(parent context.Context, cmdCheck check.Command
 	run.Evidence.StdoutTruncated = stdoutBuf.Truncated
 	run.Evidence.StderrTruncated = stderrBuf.Truncated
 
-	cleanupErr = cleanup()
 	if execErr != nil {
-		return CommandRun{}, errors.Join(execErr, cleanupErr)
+		return CommandRun{}, execErr
 	}
-	if cleanupErr != nil {
-		return CommandRun{}, cleanupErr
+	if err := cleanup(); err != nil {
+		return CommandRun{}, fmt.Errorf("clean up command scratch folder: %w", err)
 	}
 	switch {
 	case execRes.startErr != nil:

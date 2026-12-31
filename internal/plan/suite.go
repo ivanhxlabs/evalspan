@@ -501,8 +501,8 @@ func readCheck(rc rawCheck, at, suiteDir string, allowResult bool) (check.Check,
 		}
 		timeout := check.DefaultCommandTimeoutSeconds
 		if rc.TimeoutSeconds != nil {
-			if *rc.TimeoutSeconds < 1 || *rc.TimeoutSeconds > 3600 {
-				return fail(`"timeout_seconds" must be between 1 and 3600`)
+			if *rc.TimeoutSeconds < 1 || *rc.TimeoutSeconds > check.MaxCommandTimeoutSeconds {
+				return fail(`"timeout_seconds" must be between 1 and %d`, check.MaxCommandTimeoutSeconds)
 			}
 			timeout = *rc.TimeoutSeconds
 		}

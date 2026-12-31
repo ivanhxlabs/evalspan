@@ -1208,35 +1208,42 @@ func resolveSanitizeGitHistory(raw json.RawMessage, cases []Case) (*GitHistoryPo
 	if trimmed == "" || trimmed == "null" {
 		return nil, errors.New("must be a boolean or a list of case IDs, not null")
 	}
-	var all bool
-	if err := strictjson.Decode(raw, &all); err == nil {
+	switch trimmed[0] {
+	case 't', 'f':
+		var all bool
+		if err := strictjson.Decode(raw, &all); err != nil {
+			return nil, err
+		}
 		if !all {
 			return nil, nil
 		}
 		return &GitHistoryPolicy{All: true}, nil
-	}
-	var refs []string
-	if err := strictjson.Decode(raw, &refs); err != nil {
+	case '[':
+		var refs []string
+		if err := strictjson.Decode(raw, &refs); err != nil {
+			return nil, err
+		}
+		if len(refs) == 0 {
+			return nil, errors.New("lists no case; omit it or set false instead")
+		}
+		known := make(map[string]bool, len(cases))
+		for _, c := range cases {
+			known[c.Ref()] = true
+		}
+		seen := make(map[string]bool, len(refs))
+		for _, ref := range refs {
+			if !known[ref] {
+				return nil, fmt.Errorf("names unknown case %q", ref)
+			}
+			if seen[ref] {
+				return nil, fmt.Errorf("lists case %q more than once", ref)
+			}
+			seen[ref] = true
+		}
+		return &GitHistoryPolicy{Cases: slices.Clone(refs)}, nil
+	default:
 		return nil, errors.New("must be a boolean or a list of case IDs")
 	}
-	if len(refs) == 0 {
-		return nil, errors.New("lists no case; omit it or set false instead")
-	}
-	known := make(map[string]bool, len(cases))
-	for _, c := range cases {
-		known[c.Ref()] = true
-	}
-	seen := make(map[string]bool, len(refs))
-	for _, ref := range refs {
-		if !known[ref] {
-			return nil, fmt.Errorf("names unknown case %q", ref)
-		}
-		if seen[ref] {
-			return nil, fmt.Errorf("lists case %q more than once", ref)
-		}
-		seen[ref] = true
-	}
-	return &GitHistoryPolicy{Cases: slices.Clone(refs)}, nil
 }
 
 func ValidName(s string) bool {

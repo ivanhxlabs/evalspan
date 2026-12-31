@@ -450,19 +450,14 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 				return nil, fmt.Errorf("saved plan case %q check %q has missing or invalid tool bounds", ref, ch.Name)
 			}
 			if ch.Type == "command" {
-				if len(ch.Argv) == 0 || strings.TrimSpace(ch.Argv[0]) == "" {
-					return nil, fmt.Errorf("saved plan case %q check %q has missing or invalid argv", ref, ch.Name)
+				if ch.TimeoutSeconds == nil {
+					return nil, fmt.Errorf("saved plan case %q check %q is missing timeoutSeconds", ref, ch.Name)
 				}
-				if ch.TimeoutSeconds == nil || *ch.TimeoutSeconds < 1 || *ch.TimeoutSeconds > 3600 {
-					return nil, fmt.Errorf("saved plan case %q check %q has invalid timeoutSeconds", ref, ch.Name)
+				if err := check.ValidateCommandFields(ch.Argv, *ch.TimeoutSeconds, ch.Unchanged); err != nil {
+					return nil, fmt.Errorf("saved plan case %q check %q: %w", ref, ch.Name, err)
 				}
 				if ch.OverlaySHA256 != "" && !plan.IsValidSHA256(ch.OverlaySHA256) {
 					return nil, fmt.Errorf("saved plan case %q check %q has invalid overlaySha256", ref, ch.Name)
-				}
-				for _, g := range ch.Unchanged {
-					if err := check.CheckRelative(g, true); err != nil {
-						return nil, fmt.Errorf("saved plan case %q check %q has invalid unchanged glob %q", ref, ch.Name, g)
-					}
 				}
 			}
 			if err := validateSavedCheckActor(ref, ch, saved.Targets, targetAgents); err != nil {

@@ -8,15 +8,20 @@ import (
 	"io"
 	"strings"
 
-	"github.com/ivanhxlabs/evalspan/internal/check"
 	"github.com/ivanhxlabs/evalspan/internal/fileio"
 	"github.com/ivanhxlabs/evalspan/internal/home"
 	"github.com/ivanhxlabs/evalspan/internal/trial"
 )
 
 type savedCommandRecord struct {
-	Check string `json:"check"`
-	check.CommandEvidence
+	Check           string   `json:"check"`
+	ExitCode        *int     `json:"exitCode"`
+	TimedOut        bool     `json:"timedOut"`
+	LaunchError     string   `json:"launchError"`
+	Tampered        []string `json:"tampered"`
+	OverlaySHA256   string   `json:"overlaySha256"`
+	StdoutTruncated bool     `json:"stdoutTruncated"`
+	StderrTruncated bool     `json:"stderrTruncated"`
 }
 
 func commandEvidenceKey(checkName string) string {
@@ -35,7 +40,20 @@ func saveCommandEvidence(attempt *home.Folder, checkName string, run trial.Comma
 		return err
 	}
 	defer func() { err = errors.Join(err, sub.Close()) }()
-	rec := savedCommandRecord{Check: checkName, CommandEvidence: run.Evidence}
+	tampered := run.Evidence.Tampered
+	if tampered == nil {
+		tampered = []string{}
+	}
+	rec := savedCommandRecord{
+		Check:           checkName,
+		ExitCode:        run.Evidence.ExitCode,
+		TimedOut:        run.Evidence.TimedOut,
+		LaunchError:     run.Evidence.LaunchError,
+		Tampered:        tampered,
+		OverlaySHA256:   run.Evidence.OverlaySHA256,
+		StdoutTruncated: run.Evidence.StdoutTruncated,
+		StderrTruncated: run.Evidence.StderrTruncated,
+	}
 	data, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {
 		return err

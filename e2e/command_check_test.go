@@ -370,6 +370,16 @@ func TestCommandCheckOutcomesAndNoImplicitShell(t *testing.T) {
 				t.Errorf("stderr evidence = %q, want %q", detail.Content, "err:diag\n")
 			}
 		case "command-result":
+			var rawMap map[string]json.RawMessage
+			if err := json.Unmarshal([]byte(detail.Content), &rawMap); err != nil {
+				t.Errorf("unmarshal result evidence map: %v\n%s", err, detail.Content)
+			} else {
+				for _, key := range []string{"check", "exitCode", "timedOut", "launchError", "tampered", "overlaySha256", "stdoutTruncated", "stderrTruncated"} {
+					if _, ok := rawMap[key]; !ok {
+						t.Errorf("saved command-result missing required key %q: %s", key, detail.Content)
+					}
+				}
+			}
 			var rec struct {
 				Check    string `json:"check"`
 				ExitCode *int   `json:"exitCode"`
@@ -403,6 +413,7 @@ func TestCommandCheckScratchIsolationAndOverlay(t *testing.T) {
 	})
 	adapter.register("replay")
 
+	s.writeFile("hidden/verify.sh", "#!/bin/sh\nexit 99\n", 0o700)
 	s.writeFile("evals/input.txt", "seed\n", 0o600)
 	s.writeFile("evals/hidden/verify.sh", "#!/bin/sh\nset -e\necho build-junk > verifier-artifact.txt\ncmp -s harness-out.txt hidden-data/want.txt\n", 0o700)
 	s.writeFile("evals/hidden-data/want.txt", "expected-answer\n", 0o600)
@@ -418,7 +429,7 @@ func TestCommandCheckScratchIsolationAndOverlay(t *testing.T) {
         {
           "name": "overlay-verifies",
           "type": "command",
-          "argv": ["/bin/sh", "hidden/verify.sh"],
+          "argv": ["./hidden/verify.sh"],
           "overlay": ["hidden/verify.sh", "hidden-data"]
         },
         {

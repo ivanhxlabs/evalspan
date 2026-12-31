@@ -195,6 +195,16 @@ git rev-parse --verify solution >/dev/null
 				t.Errorf("sanitizeGitHistory=%s: expected exit 2 error, got exit %d\n%s", raw, res.exit, res.stdout)
 			}
 		}
+		nullElemPlan := s.writePlan("plan-bad-elem-git.json", `{
+  "version": 1,
+  "suites": {"repo": {"format": "evalspan", "file": "`+suite+`"}},
+  "targets": {"main": {"adapter": "replay", "model": "replay-model-1"}},
+  "policy": {"sanitizeGitHistory": ["repo:1", null]}
+}`)
+		env, res := s.runJSON("preview", nullElemPlan)
+		if res.exit != 2 || env.OK || env.Error == nil || !strings.Contains(env.Error.Message, "null") {
+			t.Errorf("sanitizeGitHistory with null element: expected exit 2 naming null, got exit %d\n%s", res.exit, res.stdout)
+		}
 	})
 }
 
