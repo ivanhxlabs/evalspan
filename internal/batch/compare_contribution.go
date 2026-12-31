@@ -400,6 +400,14 @@ type weightedTotals struct {
 	passedChecks    int
 }
 
+func (w *weightedTotals) add(other weightedTotals) {
+	w.passedWeight += other.passedWeight
+	w.decidedWeight += other.decidedWeight
+	w.undecidedWeight += other.undecidedWeight
+	w.failedChecks += other.failedChecks
+	w.passedChecks += other.passedChecks
+}
+
 func (w weightedTotals) score() (*float64, *string) {
 	if w.decidedWeight <= 0 {
 		reason := NoDecidedScoredChecksReason
@@ -531,9 +539,9 @@ func computeReportContribution(
 		return summary
 	}
 
-	var aggBase, aggCand weightedTotals
 	var verBase, verCand weightedTotals
 	verifiedCases := 0
+	unverifiedCases := 0
 	var firstInconclusive string
 	for i, cs := range cases {
 		if cs.Contribution == nil {
@@ -544,28 +552,15 @@ func computeReportContribution(
 		if cs.Contribution.ScoredChecks == 0 {
 			continue
 		}
-		aggBase.passedWeight += baseTotals[i].passedWeight
-		aggBase.decidedWeight += baseTotals[i].decidedWeight
-		aggBase.undecidedWeight += baseTotals[i].undecidedWeight
-		aggBase.failedChecks += baseTotals[i].failedChecks
-		aggBase.passedChecks += baseTotals[i].passedChecks
-		aggCand.passedWeight += candTotals[i].passedWeight
-		aggCand.decidedWeight += candTotals[i].decidedWeight
-		aggCand.undecidedWeight += candTotals[i].undecidedWeight
-		aggCand.failedChecks += candTotals[i].failedChecks
-		aggCand.passedChecks += candTotals[i].passedChecks
 		if cs.Contribution.Verified {
 			verifiedCases++
-			verBase.passedWeight += baseTotals[i].passedWeight
-			verBase.decidedWeight += baseTotals[i].decidedWeight
-			verBase.failedChecks += baseTotals[i].failedChecks
-			verBase.passedChecks += baseTotals[i].passedChecks
-			verCand.passedWeight += candTotals[i].passedWeight
-			verCand.decidedWeight += candTotals[i].decidedWeight
-			verCand.failedChecks += candTotals[i].failedChecks
-			verCand.passedChecks += candTotals[i].passedChecks
-		} else if firstInconclusive == "" && cs.Contribution.InconclusiveReason != "" {
-			firstInconclusive = cs.Contribution.InconclusiveReason
+			verBase.add(baseTotals[i])
+			verCand.add(candTotals[i])
+		} else {
+			unverifiedCases++
+			if firstInconclusive == "" && cs.Contribution.InconclusiveReason != "" {
+				firstInconclusive = cs.Contribution.InconclusiveReason
+			}
 		}
 	}
 
@@ -579,23 +574,23 @@ func computeReportContribution(
 		return summary
 	}
 
-	summary.BaselineScore, summary.BaselineScoreReason = aggBase.score()
-	summary.CandidateScore, summary.CandidateScoreReason = aggCand.score()
-	if verifiedCases == 0 {
+	if verifiedCases == 0 || unverifiedCases > 0 {
 		reason := firstInconclusive
 		if reason == "" {
 			reason = NoVerifiedComparedCasesReason
 		}
 		summary.Verified = false
 		summary.InconclusiveReason = reason
+		summary.BaselineScoreReason = &reason
+		summary.CandidateScoreReason = &reason
 		summary.DeltaReason = &reason
 		return summary
 	}
-	if firstInconclusive != "" {
-		summary.InconclusiveReason = firstInconclusive
-	}
-	bScore, _ := verBase.score()
-	cScore, _ := verCand.score()
+
+	bScore, bReason := verBase.score()
+	cScore, cReason := verCand.score()
+	summary.BaselineScore, summary.BaselineScoreReason = bScore, bReason
+	summary.CandidateScore, summary.CandidateScoreReason = cScore, cReason
 	if bScore != nil && cScore != nil {
 		summary.Verified = true
 		d := stats.NormalizeZero(*cScore - *bScore)
@@ -603,6 +598,7 @@ func computeReportContribution(
 	} else {
 		reason := NoDecidedScoredChecksReason
 		summary.Verified = false
+		summary.InconclusiveReason = reason
 		summary.DeltaReason = &reason
 	}
 	return summary
@@ -613,9 +609,6 @@ func contributionStatusForSummary(r ComparisonReport) (status, reason string) {
 		return "", ""
 	}
 	if r.Contribution.Verified {
-		if r.Contribution.InconclusiveReason != "" {
-			return "partial", r.Contribution.InconclusiveReason
-		}
 		return "verified", ""
 	}
 	if r.Contribution.InconclusiveReason == NoComparableScoredChecksReason {

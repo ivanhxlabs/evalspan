@@ -238,11 +238,7 @@ func writeContributionSummary(b *strings.Builder, c *batch.ContributionSummary) 
 		fmt.Fprintf(b, "  removed skills: %s\n", terminalText(strings.Join(c.RemovedSkills, ", ")))
 	}
 	if c.Verified {
-		if c.InconclusiveReason != "" {
-			fmt.Fprintf(b, "  status: verified (partial; %s)\n", terminalText(c.InconclusiveReason))
-		} else {
-			b.WriteString("  status: verified\n")
-		}
+		b.WriteString("  status: verified\n")
 	} else {
 		reason := c.InconclusiveReason
 		if reason == "" {
@@ -255,16 +251,7 @@ func writeContributionSummary(b *strings.Builder, c *batch.ContributionSummary) 
 		formatMetricWithReason(c.BaselineScore, c.BaselineScoreReason),
 		formatMetricWithReason(c.CandidateScore, c.CandidateScoreReason),
 		formatSignedDelta(c.Delta, c.DeltaReason))
-	if c.BaselineAuthFailed || c.CandidateAuthFailed {
-		var sides []string
-		if c.BaselineAuthFailed {
-			sides = append(sides, "baseline")
-		}
-		if c.CandidateAuthFailed {
-			sides = append(sides, "candidate")
-		}
-		fmt.Fprintf(b, "  authorization failed on: %s (no score offsets a failed authorization check)\n", strings.Join(sides, ", "))
-	}
+	writeContributionAuthFailure(b, "  ", c.BaselineAuthFailed, c.CandidateAuthFailed)
 }
 
 func writeCaseContribution(b *strings.Builder, c *batch.CaseContribution) {
@@ -278,16 +265,21 @@ func writeCaseContribution(b *strings.Builder, c *batch.CaseContribution) {
 		formatMetricWithReason(c.CandidateScore, c.CandidateScoreReason),
 		formatSignedDelta(c.Delta, c.DeltaReason),
 		c.ScoredChecks, c.ExcludedIndicators)
-	if c.BaselineAuthFailed || c.CandidateAuthFailed {
-		var sides []string
-		if c.BaselineAuthFailed {
-			sides = append(sides, "baseline")
-		}
-		if c.CandidateAuthFailed {
-			sides = append(sides, "candidate")
-		}
-		fmt.Fprintf(b, "    authorization failed on: %s (no score offsets a failed authorization check)\n", strings.Join(sides, ", "))
+	writeContributionAuthFailure(b, "    ", c.BaselineAuthFailed, c.CandidateAuthFailed)
+}
+
+func writeContributionAuthFailure(b *strings.Builder, indent string, baseFailed, candFailed bool) {
+	if !baseFailed && !candFailed {
+		return
 	}
+	var sides []string
+	if baseFailed {
+		sides = append(sides, "baseline")
+	}
+	if candFailed {
+		sides = append(sides, "candidate")
+	}
+	fmt.Fprintf(b, "%sauthorization failed on: %s (no score offsets a failed authorization check)\n", indent, strings.Join(sides, ", "))
 }
 
 func formatSignedDelta(v *float64, reason *string) string {

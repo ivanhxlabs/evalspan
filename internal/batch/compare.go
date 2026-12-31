@@ -3029,7 +3029,6 @@ func validateResultComparisonsSummary(batchID string, r Result, sp *savedPlan) e
 		c := got.Counts
 		validContribStatus := got.ContributionStatus == "" ||
 			got.ContributionStatus == "verified" ||
-			got.ContributionStatus == "partial" ||
 			got.ContributionStatus == "inconclusive" ||
 			got.ContributionStatus == "no_scored_checks" ||
 			got.ContributionStatus == "excluded"

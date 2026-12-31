@@ -1337,3 +1337,74 @@ func TestContributionPiEmptySkillsEscapedAndConflictingContent(t *testing.T) {
 		t.Fatalf("later system message with available_skills must fail rather than preserve empty skills:\n%s\n%s", laterSkills.stdout, laterSkills.stderr)
 	}
 }
+
+func TestContributionMixedVerifiedAndInconclusiveSummaryConsistent(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	s.writeSuite("evals/two.json", `{
+  "version": 1,
+  "evals": [
+    {"id": 1, "prompt": "Task one", "checks": [{"name": "c1", "type": "regex", "pattern": "PASS_ONE"}]},
+    {"id": 2, "prompt": "Task two", "checks": [{"name": "c2", "type": "regex", "pattern": "PASS_TWO"}]}
+  ]
+}`)
+	alphaPath := s.writeFile("skills/alpha/SKILL.md", "---\nname: alpha\n---\nAlpha.\n", 0o600)
+	replay := s.newReplayAdapter("replay", nil, "", 0)
+	readInput := asJSON(map[string]string{"file_path": alphaPath})
+	replay.setFixtureRuns([]map[string]any{
+		{"when": map[string]any{"case": "two:1", "skillCount": 1}, "events": rawEvents(skillEvents("replay-model-1", "PASS_ONE", []string{"alpha"}, []string{}))},
+		{"when": map[string]any{"case": "two:1", "skillCount": 0}, "events": rawEvents(skillEvents("replay-model-1", "FAIL_ONE", []string{}, []string{}))},
+		{"when": map[string]any{"case": "two:2", "skillCount": 1}, "events": rawEvents(skillEvents("replay-model-1", "FAIL_TWO", []string{"alpha"}, []string{}))},
+		{"when": map[string]any{"case": "two:2", "skillCount": 0}, "events": rawEvents(skillEvents("replay-model-1", "PASS_TWO", []string{}, []string{},
+			`{"type":"request","id":"r1","agent":"caller","tool":"Read","input":`+readInput+`,"equivalent":{"tool":"Read","input":`+readInput+`}}`,
+			`{"type":"result","request":"r1","status":"succeeded"}`,
+		))},
+	}, nil)
+	replay.register("replay")
+
+	planPath := s.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {"two": {"format": "evalspan", "file": "evals/two.json"}},
+  "defaults": {"adapter": "replay", "model": "replay-model-1", "effort": "low"},
+  "targets": {"cand": {"skills": {"alpha": {"path": "skills/alpha"}}}},
+  "comparisons": [{"candidate": "cand", "change": "skill-availability", "baseline": {"removeSkill": "alpha"}}]
+}`)
+	ran, out := runConfirmed(t, s, planPath)
+	if out.exit != 1 {
+		t.Fatalf("mixed run expected exit 1 (cand failed case 2), got %d\n%s", out.exit, out.stdout)
+	}
+	ids := evalIDByTarget(t, ran)
+	rep, plain := contributionCompare(t, s, ids["cand-without-alpha"], ids["cand"], "skill-availability")
+	if rep.Contribution.Verified || rep.Contribution.Delta != nil || rep.Contribution.BaselineScore != nil || rep.Contribution.CandidateScore != nil || rep.Contribution.InconclusiveReason == "" {
+		t.Fatalf("mixed verified+inconclusive summary must stay unverified with null scores/delta: %+v", rep.Contribution)
+	}
+	if strings.Contains(plain, "status: verified") {
+		t.Errorf("mixed summary plain text must not claim verified:\n%s", plain)
+	}
+	byCase := map[string]*caseContributionJSON{}
+	for _, cs := range rep.Cases {
+		byCase[cs.Case] = cs.Contribution
+	}
+	if !byCase["two:1"].Verified || byCase["two:2"].Verified {
+		t.Fatalf("per-case verification mismatch: c1=%+v c2=%+v", byCase["two:1"], byCase["two:2"])
+	}
+
+	replay.setFixtureRuns([]map[string]any{
+		{"when": map[string]any{"case": "two:1", "skillCount": 1}, "events": rawEvents(skillEvents("replay-model-1", "PASS_ONE", []string{"alpha"}, []string{}))},
+		{"when": map[string]any{"case": "two:1", "skillCount": 0}, "events": rawEvents(skillEvents("replay-model-1", "FAIL_ONE", []string{}, []string{}))},
+		{"when": map[string]any{"case": "two:2", "skillCount": 1}, "events": rawEvents(skillEvents("replay-model-1", "PASS_TWO", []string{"alpha"}, []string{}))},
+		{"when": map[string]any{"case": "two:2", "skillCount": 0}, "events": rawEvents(skillEvents("replay-model-1", "PASS_TWO", []string{}, []string{}))},
+	}, nil)
+	cleanRun, cleanOut := runConfirmed(t, s, planPath)
+	if cleanOut.exit != 0 {
+		t.Fatalf("clean control run: %d %s", cleanOut.exit, cleanOut.stdout)
+	}
+	cleanIDs := evalIDByTarget(t, cleanRun)
+	cleanRep, _ := contributionCompare(t, s, cleanIDs["cand-without-alpha"], cleanIDs["cand"], "skill-availability")
+	if !cleanRep.Contribution.Verified || cleanRep.Contribution.InconclusiveReason != "" {
+		t.Fatalf("clean control must be verified with empty inconclusiveReason: %+v", cleanRep.Contribution)
+	}
+	assertNear(t, "clean baseline", cleanRep.Contribution.BaselineScore, 0.5, 1e-9)
+	assertNear(t, "clean candidate", cleanRep.Contribution.CandidateScore, 1.0, 1e-9)
+	assertNear(t, "clean delta", cleanRep.Contribution.Delta, 0.5, 1e-9)
+}
