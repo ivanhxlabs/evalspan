@@ -390,28 +390,23 @@ func checkPromptAndSharedTask(
 		return
 	}
 
-	if !isSkillAvailabilityChange(change) {
-		if bPrompt != cPrompt {
-			res.changed = append(res.changed, ComparisonFact{
-				Field:   "prompt",
-				Summary: fmt.Sprintf("case %s prompt changed between baseline and candidate", caseRef),
-				Case:    caseRef,
-			})
-			exclude(fmt.Sprintf("case %s prompt changed between baseline and candidate", caseRef))
+	excludePromptChanged := func() {
+		if bPrompt == cPrompt {
+			return
 		}
+		msg := fmt.Sprintf("case %s prompt changed between baseline and candidate", caseRef)
+		res.changed = append(res.changed, ComparisonFact{Field: "prompt", Summary: msg, Case: caseRef})
+		exclude(msg)
+	}
+
+	if !isSkillAvailabilityChange(change) {
+		excludePromptChanged()
 		return
 	}
 
 	orient, ok := resolveAvailabilityOrientation(change, bSide.target.Skills, cSide.target.Skills)
 	if !ok {
-		if bPrompt != cPrompt {
-			res.changed = append(res.changed, ComparisonFact{
-				Field:   "prompt",
-				Summary: fmt.Sprintf("case %s prompt changed between baseline and candidate", caseRef),
-				Case:    caseRef,
-			})
-			exclude(fmt.Sprintf("case %s prompt changed between baseline and candidate", caseRef))
-		}
+		excludePromptChanged()
 		return
 	}
 
@@ -467,14 +462,7 @@ func checkPromptAndSharedTask(
 		return
 	}
 
-	if bPrompt != cPrompt {
-		res.changed = append(res.changed, ComparisonFact{
-			Field:   "prompt",
-			Summary: fmt.Sprintf("case %s prompt changed between baseline and candidate", caseRef),
-			Case:    caseRef,
-		})
-		exclude(fmt.Sprintf("case %s prompt changed between baseline and candidate", caseRef))
-	}
+	excludePromptChanged()
 }
 
 type weightedTotals struct {

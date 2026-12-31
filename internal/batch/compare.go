@@ -1585,28 +1585,7 @@ func checkSkills(caseRef, change string, controlled bool, baseAdapter, candAdapt
 		if len(removed) == 1 && cObs.known && skillObservedForAdapter(cObs.values, bSide.target.Skills, removed[0], candAdapter) {
 			exclude(fmt.Sprintf("%s; skill %q was still observed on candidate", summary, removed[0]))
 		}
-		if orient, ok := resolveAvailabilityOrientation(change, bSide.target.Skills, cSide.target.Skills); ok {
-			res.availability = &orient
-			withoutObs, withoutLabel := bObs, "baseline"
-			withObs, withLabel := cObs, "candidate"
-			if !orient.withoutIsBaseline {
-				withoutObs, withoutLabel = cObs, "candidate"
-				withObs, withLabel = bObs, "baseline"
-			}
-			if !withoutObs.known {
-				note := fmt.Sprintf("contribution is inconclusive for %s: skill absence could not be verified on %s because observed skills were not reported", caseRef, withoutLabel)
-				res.absenceUnverifiedNote = note
-				res.unverifiable = append(res.unverifiable, note)
-				res.disclosures = append(res.disclosures, note)
-				res.caseDisclosures = append(res.caseDisclosures, note)
-			} else if !withObs.known {
-				note := fmt.Sprintf("contribution is inconclusive for %s: skill availability could not be verified on %s because observed skills were not reported", caseRef, withLabel)
-				res.absenceUnverifiedNote = note
-				res.unverifiable = append(res.unverifiable, note)
-				res.disclosures = append(res.disclosures, note)
-				res.caseDisclosures = append(res.caseDisclosures, note)
-			}
-		}
+		checkAvailabilityObservedSkills(caseRef, change, bSide.target.Skills, cSide.target.Skills, bObs, cObs, res)
 	case "all-skills-availability":
 		if len(bMap) > 0 && len(cMap) > 0 {
 			exclude(fmt.Sprintf("%s; %q requires all skills on one side and none on the other", summary, change))
@@ -1658,33 +1637,39 @@ func checkSkills(caseRef, change string, controlled bool, baseAdapter, candAdapt
 		} else if bObs.known && cObs.known && len(bObs.values) > 0 && len(cObs.values) > 0 {
 			exclude(fmt.Sprintf("%s; %q requires all skills on one side and none on the other", summary, change))
 		}
-		if orient, ok := resolveAvailabilityOrientation(change, bSide.target.Skills, cSide.target.Skills); ok {
-			res.availability = &orient
-			withoutObs, withoutLabel := bObs, "baseline"
-			withObs, withLabel := cObs, "candidate"
-			if !orient.withoutIsBaseline {
-				withoutObs, withoutLabel = cObs, "candidate"
-				withObs, withLabel = bObs, "baseline"
-			}
-			if !withoutObs.known {
-				note := fmt.Sprintf("contribution is inconclusive for %s: skill absence could not be verified on %s because observed skills were not reported", caseRef, withoutLabel)
-				res.absenceUnverifiedNote = note
-				res.unverifiable = append(res.unverifiable, note)
-				res.disclosures = append(res.disclosures, note)
-				res.caseDisclosures = append(res.caseDisclosures, note)
-			} else if !withObs.known {
-				note := fmt.Sprintf("contribution is inconclusive for %s: skill availability could not be verified on %s because observed skills were not reported", caseRef, withLabel)
-				res.absenceUnverifiedNote = note
-				res.unverifiable = append(res.unverifiable, note)
-				res.disclosures = append(res.disclosures, note)
-				res.caseDisclosures = append(res.caseDisclosures, note)
-			}
-		}
+		checkAvailabilityObservedSkills(caseRef, change, bSide.target.Skills, cSide.target.Skills, bObs, cObs, res)
 	default:
 		if controlled {
 			exclude(fmt.Sprintf("%s, which isn't allowed by %q", summary, change))
 		}
 	}
+}
+
+func checkAvailabilityObservedSkills(caseRef, change string, bSkills, cSkills []savedSkill, bObs, cObs observedSet, res *casePairCheck) {
+	orient, ok := resolveAvailabilityOrientation(change, bSkills, cSkills)
+	if !ok {
+		return
+	}
+	res.availability = &orient
+	withoutObs, withoutLabel := bObs, "baseline"
+	withObs, withLabel := cObs, "candidate"
+	if !orient.withoutIsBaseline {
+		withoutObs, withoutLabel = cObs, "candidate"
+		withObs, withLabel = bObs, "baseline"
+	}
+	var note string
+	switch {
+	case !withoutObs.known:
+		note = fmt.Sprintf("contribution is inconclusive for %s: skill absence could not be verified on %s because observed skills were not reported", caseRef, withoutLabel)
+	case !withObs.known:
+		note = fmt.Sprintf("contribution is inconclusive for %s: skill availability could not be verified on %s because observed skills were not reported", caseRef, withLabel)
+	default:
+		return
+	}
+	res.absenceUnverifiedNote = note
+	res.unverifiable = append(res.unverifiable, note)
+	res.disclosures = append(res.disclosures, note)
+	res.caseDisclosures = append(res.caseDisclosures, note)
 }
 
 func sortedSkillSnapshots(m map[string]skillSnapshot) []skillSnapshot {
