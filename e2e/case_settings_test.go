@@ -616,6 +616,16 @@ func TestToolAllowlistAndDisallowedToolsOnAllThreeHarnesses(t *testing.T) {
 		t.Parallel()
 		w := newPiWorld(t, "--reply", "Port Amsel")
 
+		w.writeSuite("geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "allowed_tools": ["Read", "Edit"],`, 1))
+		resAllow := w.runAnswering("y\n", "--json", "1", "run", w.plan)
+		if resAllow.exit != 0 {
+			t.Fatalf("pi Read+Edit control run: exit %d\n%s%s", resAllow.exit, resAllow.stdout, resAllow.stderr)
+		}
+		allowCalls := w.service.modelCalls()
+		if got := responsesRequestTools(t, allowCalls[0].Body); !slices.Equal(got, []string{"read", "edit"}) {
+			t.Errorf("pi Read+Edit control offered tools = %v, want [read edit]", got)
+		}
+
 		w.writeSuite("geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "allowed_tools": ["Read", "Edit"], "disallowed_tools": ["Edit"],`, 1))
 		pv := mustPreview(t, w.sandbox, w.plan)
 		var preview struct {
@@ -631,7 +641,7 @@ func TestToolAllowlistAndDisallowedToolsOnAllThreeHarnesses(t *testing.T) {
 		if res.exit != 0 {
 			t.Fatalf("pi Read-only run: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
 		}
-		calls := w.service.modelCalls()
+		calls := w.service.modelCalls()[len(allowCalls):]
 		if got := responsesRequestTools(t, calls[0].Body); !slices.Equal(got, []string{"read"}) {
 			t.Errorf("pi offered tools = %v, want [read]", got)
 		}
@@ -641,7 +651,7 @@ func TestToolAllowlistAndDisallowedToolsOnAllThreeHarnesses(t *testing.T) {
 		if resEmpty.exit != 0 {
 			t.Fatalf("pi empty allowed_tools run: exit %d\n%s%s", resEmpty.exit, resEmpty.stdout, resEmpty.stderr)
 		}
-		emptyCalls := w.service.modelCalls()[len(calls):]
+		emptyCalls := w.service.modelCalls()[len(allowCalls)+len(calls):]
 		if got := responsesRequestTools(t, emptyCalls[0].Body); len(got) != 0 {
 			t.Errorf("pi empty allowed_tools offered %v, want []", got)
 		}
@@ -649,7 +659,7 @@ func TestToolAllowlistAndDisallowedToolsOnAllThreeHarnesses(t *testing.T) {
 
 	t.Run("codex-cli", func(t *testing.T) {
 		t.Parallel()
-		w := newCodexWorld(t, false, "--reply", "Port Amsel")
+		w := newCodexWorld(t, false, "--reply", "Port Amsel", "--command", "(echo X > ro-probe.txt) 2>/dev/null && echo WRITE_OK || echo WRITE_BLOCKED")
 		planPath := w.writePlan("plan.json", codexPlan("evals/geo.json", ""))
 
 		w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "allowed_tools": ["Read"],`, 1))
@@ -672,6 +682,21 @@ func TestToolAllowlistAndDisallowedToolsOnAllThreeHarnesses(t *testing.T) {
 		if !slices.Contains(roTools, "exec_command") && !slices.Contains(roTools, "shell_command") {
 			t.Errorf("codex Read-only expected shell tool in read-only sandbox, got %v", roTools)
 		}
+		outsRO := w.commandOutputs()
+		if len(outsRO) == 0 || !strings.Contains(outsRO[len(outsRO)-1], "WRITE_BLOCKED") || strings.Contains(outsRO[len(outsRO)-1], "WRITE_OK") {
+			t.Errorf("codex Read-only did not block workspace write: %v", outsRO)
+		}
+
+		w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "allowed_tools": ["Read", "Write"],`, 1))
+		resRW := w.runAnswering("y\n", "--json", "1", "run", planPath)
+		if resRW.exit != 0 {
+			t.Fatalf("codex Read+Write control run: exit %d\n%s%s", resRW.exit, resRW.stdout, resRW.stderr)
+		}
+		callsRW := w.service.modelCalls()[len(callsRO):]
+		outsRW := w.commandOutputs()
+		if len(outsRW) <= len(outsRO) || !strings.Contains(outsRW[len(outsRW)-1], "WRITE_OK") {
+			t.Errorf("codex Read+Write control could not write workspace: %v", outsRW)
+		}
 
 		w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "disallowed_tools": ["Bash"],`, 1))
 		pvNoShell := mustPreview(t, w.sandbox, planPath)
@@ -683,7 +708,7 @@ func TestToolAllowlistAndDisallowedToolsOnAllThreeHarnesses(t *testing.T) {
 		if resNoShell.exit != 0 {
 			t.Fatalf("codex disallowed Bash run: exit %d\n%s%s", resNoShell.exit, resNoShell.stdout, resNoShell.stderr)
 		}
-		callsNoShell := w.service.modelCalls()[len(callsRO):]
+		callsNoShell := w.service.modelCalls()[len(callsRO)+len(callsRW):]
 		noShellTools := responsesRequestTools(t, callsNoShell[0].Body)
 		if slices.Contains(noShellTools, "exec_command") || slices.Contains(noShellTools, "shell_command") {
 			t.Errorf("codex disallowed Bash still offered shell tool: %v", noShellTools)
@@ -1018,6 +1043,24 @@ func TestTimeAndTurnLimitsReachedAreReported(t *testing.T) {
 		if tr.Status != "incomplete" || tr.LimitReached != "time" || !strings.Contains(tr.Problem, "time limit") {
 			t.Fatalf("pi timeout trial = %+v", tr)
 		}
+
+		w.writeSuite("geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "allowed_tools": [], "timeout_seconds": 30,`, 1))
+		ctrl := w.runAnswering("y\n", "--json", "1", "run", w.plan)
+		if ctrl.exit != 0 {
+			t.Fatalf("pi fast control: exit %d\n%s%s", ctrl.exit, ctrl.stdout, ctrl.stderr)
+		}
+		var ctrlRes struct {
+			Evaluations []struct {
+				Trials []struct {
+					Status       string `json:"status"`
+					LimitReached string `json:"limitReached"`
+				} `json:"trials"`
+			} `json:"evaluations"`
+		}
+		decodeData(t, parseEnvelope(t, ctrl.commandOutput), &ctrlRes)
+		if ctrlRes.Evaluations[0].Trials[0].Status != "completed" || ctrlRes.Evaluations[0].Trials[0].LimitReached != "" {
+			t.Fatalf("pi fast control trial = %+v", ctrlRes.Evaluations[0].Trials[0])
+		}
 	})
 
 	t.Run("codex-cli-time-limit", func(t *testing.T) {
@@ -1063,6 +1106,24 @@ func TestTimeAndTurnLimitsReachedAreReported(t *testing.T) {
 		ptr := planRes.Evaluations[0].Trials[0]
 		if ptr.Status != "incomplete" || ptr.LimitReached != "time" || !strings.Contains(ptr.Problem, "time limit") {
 			t.Fatalf("codex plan attemptSeconds=1 trial = %+v", ptr)
+		}
+
+		w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "disallowed_tools": ["Bash"], "timeout_seconds": 30,`, 1))
+		ctrl := w.runAnswering("y\n", "--json", "1", "run", planPath)
+		if ctrl.exit != 0 {
+			t.Fatalf("codex fast control: exit %d\n%s%s", ctrl.exit, ctrl.stdout, ctrl.stderr)
+		}
+		var ctrlRes struct {
+			Evaluations []struct {
+				Trials []struct {
+					Status       string `json:"status"`
+					LimitReached string `json:"limitReached"`
+				} `json:"trials"`
+			} `json:"evaluations"`
+		}
+		decodeData(t, parseEnvelope(t, ctrl.commandOutput), &ctrlRes)
+		if ctrlRes.Evaluations[0].Trials[0].Status != "completed" || ctrlRes.Evaluations[0].Trials[0].LimitReached != "" {
+			t.Fatalf("codex fast control trial = %+v", ctrlRes.Evaluations[0].Trials[0])
 		}
 	})
 }
