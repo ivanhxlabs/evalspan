@@ -342,9 +342,15 @@ func promptStartsWithSkillCommand(prompt string, targetSkills []savedSkill, remo
 	if cmd == "" {
 		return ""
 	}
+	suffix := ""
+	if strings.HasPrefix(token, "/") && !strings.HasPrefix(token, "/skill:") {
+		if idx := strings.LastIndex(cmd, ":"); idx > 0 && idx < len(cmd)-1 {
+			suffix = cmd[idx+1:]
+		}
+	}
 	for _, skill := range removedSkills {
 		for _, name := range skillNamesFor(targetSkills, skill, adapterName) {
-			if cmd == name {
+			if cmd == name || (suffix != "" && suffix == name) {
 				return skill
 			}
 		}

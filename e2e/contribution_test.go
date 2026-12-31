@@ -960,6 +960,31 @@ func TestContributionPromptInvokedSkillRequiresSharedTask(t *testing.T) {
 	if dollarRep.Counts.ComparedCases != 0 || dollarRep.Counts.ExcludedPairs != 1 || dollarRep.Counts.Gains != 0 || dollarRep.Contribution.Verified {
 		t.Fatalf("prompt starting with $alpha must not apply even when adapter reports empty invokedSkills: %+v", dollarRep)
 	}
+
+	s.writeSuite("evals/plugin-invoked.json", `{
+  "version": 1,
+  "evals": [{
+    "id": 1,
+    "prompt": "/myplugin:alpha What is the capital of Veloria?",
+    "checks": [{"name": "capital", "type": "regex", "pattern": "Port Amsel"}]
+  }]
+}`)
+	pluginNoSharedPlan := s.writePlan("plugin-no-shared.json", `{
+  "version": 1,
+  "suites": {"pinv": {"format": "evalspan", "file": "evals/plugin-invoked.json"}},
+  "defaults": {"adapter": "replay", "model": "replay-model-1", "effort": "low"},
+  "targets": {"cand": {"skills": {"alpha": {"path": "skills/alpha"}}}},
+  "comparisons": [{"candidate": "cand", "change": "skill-availability", "baseline": {"removeSkill": "alpha"}}]
+}`)
+	pluginRun, pluginOut := runConfirmed(t, s, pluginNoSharedPlan)
+	if pluginOut.exit != 0 {
+		t.Fatalf("plugin prompt run: exit %d\n%s", pluginOut.exit, pluginOut.stdout)
+	}
+	pluginIDs := evalIDByTarget(t, pluginRun)
+	pluginRep, _ := contributionCompare(t, s, pluginIDs["cand-without-alpha"], pluginIDs["cand"], "skill-availability")
+	if pluginRep.Counts.ComparedCases != 0 || pluginRep.Counts.ExcludedPairs != 1 || pluginRep.Counts.Gains != 0 || pluginRep.Contribution.Verified {
+		t.Fatalf("prompt starting with /myplugin:alpha must not apply even when adapter reports empty invokedSkills: %+v", pluginRep)
+	}
 }
 
 func TestContributionRealHarnessSkillAbsence(t *testing.T) {
