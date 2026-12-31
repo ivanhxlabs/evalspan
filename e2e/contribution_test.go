@@ -461,6 +461,11 @@ func TestContributionExitCodesWithoutSkillVsOrdinaryBaseline(t *testing.T) {
 		t.Fatalf("show generated batch failed: exit %d\n%s", showOut.exit, showOut.stdout)
 	}
 
+	ordSameRun, ordSameOut := runConfirmed(t, s, ordPlan)
+	if ordSameOut.exit != 4 || ordSameRun.Outcome != "failed and incomplete" {
+		t.Fatalf("ordinary failing baseline on same suite must exit 4, got exit=%d outcome=%q\n%s", ordSameOut.exit, ordSameRun.Outcome, ordSameOut.stdout)
+	}
+
 	ordSuite := s.writeSuite("evals/ord.json", oneCaseSuite)
 	ordPlainPlan := s.writePlan("ord-plain.json", `{
   "version": 1,
@@ -476,7 +481,6 @@ func TestContributionExitCodesWithoutSkillVsOrdinaryBaseline(t *testing.T) {
 	if ordOut.exit != 1 || ordRun.Outcome != "failed" {
 		t.Fatalf("ordinary failing baseline must exit 1, got exit=%d outcome=%q\n%s", ordOut.exit, ordRun.Outcome, ordOut.stdout)
 	}
-	_ = ordPlan
 
 	cutOffEvents := []string{
 		`{"type":"start","contract":1,"adapter":{"name":"scripted","version":"0.3.1"},"harness":{"name":"Replay Harness","version":"7.2.0"}}`,
@@ -1013,12 +1017,50 @@ func TestContributionRealHarnessSkillAbsence(t *testing.T) {
 		}
 	}
 
+	assertModelCallSkillSets := func(t *testing.T, harness string, calls []serviceEntry, forbidden []string, alphaMarker, betaMarker string) {
+		t.Helper()
+		if len(calls) < 3 {
+			t.Fatalf("%s: expected at least 3 model calls, got %d", harness, len(calls))
+		}
+		var sawBoth, sawOnlyBeta, sawNone bool
+		for _, call := range calls {
+			body := string(call.Body)
+			for _, bad := range forbidden {
+				if strings.Contains(body, bad) {
+					t.Fatalf("%s leaked forbidden skill marker %q", harness, bad)
+				}
+			}
+			hasA := strings.Contains(body, alphaMarker)
+			hasB := strings.Contains(body, betaMarker)
+			switch {
+			case hasA && hasB:
+				sawBoth = true
+			case !hasA && hasB:
+				sawOnlyBeta = true
+			case !hasA && !hasB:
+				sawNone = true
+			}
+		}
+		if !sawBoth || !sawOnlyBeta || !sawNone {
+			t.Fatalf("%s model calls did not show both/only-beta/none: both=%t onlyBeta=%t none=%t", harness, sawBoth, sawOnlyBeta, sawNone)
+		}
+	}
+
 	t.Run("claude-code", func(t *testing.T) {
 		t.Parallel()
 		w := newClaudeWorld(t, false, "--reply", "The capital of Veloria is Port Amsel.")
 		w.writeHome(".claude/skills/personal-skill/SKILL.md", "---\nname: personal-skill\ndescription: MAINTAINER_PERSONAL_SKILL_MARKER\n---\nPersonal.\n")
 		writeTwoSkills(w.sandbox)
-		w.writeSuite("evals/geo.json", claudeSuite)
+		w.writeFile("evals/.claude/skills/alpha/SKILL.md", "---\nname: alpha\ndescription: WORKSPACE_DUPLICATE_ALPHA\n---\nDuplicate copy.\n", 0o600)
+		w.writeSuite("evals/geo.json", `{
+  "version": 1,
+  "evals": [{
+    "id": 7,
+    "prompt": "What is the capital of the invented country Veloria?",
+    "files": [".claude/skills/alpha/SKILL.md"],
+    "checks": [{"name": "names-capital", "type": "regex", "pattern": "Port Amsel"}]
+  }]
+}`)
 		planPath := w.writePlan("plan.json", `{
   "version": 1,
   "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
@@ -1042,30 +1084,9 @@ func TestContributionRealHarnessSkillAbsence(t *testing.T) {
 		if out.exit != 0 {
 			t.Fatalf("claude run: exit %d\n%s%s", out.exit, out.stdout, out.stderr)
 		}
-		calls := w.service.modelCalls()
-		if len(calls) < 3 {
-			t.Fatalf("expected at least 3 model calls, got %d", len(calls))
-		}
-		var sawBoth, sawOnlyBeta, sawNone bool
-		for _, call := range calls {
-			body := string(call.Body)
-			if strings.Contains(body, "MAINTAINER_PERSONAL_SKILL_MARKER") {
-				t.Fatal("Claude Code leaked maintainer personal skill")
-			}
-			hasA := strings.Contains(body, "STAGED_ALPHA_SKILL_MARKER")
-			hasB := strings.Contains(body, "STAGED_BETA_SKILL_MARKER")
-			switch {
-			case hasA && hasB:
-				sawBoth = true
-			case !hasA && hasB:
-				sawOnlyBeta = true
-			case !hasA && !hasB:
-				sawNone = true
-			}
-		}
-		if !sawBoth || !sawOnlyBeta || !sawNone {
-			t.Fatalf("Claude Code model calls did not show both/only-beta/none: both=%t onlyBeta=%t none=%t", sawBoth, sawOnlyBeta, sawNone)
-		}
+		assertModelCallSkillSets(t, "Claude Code", w.service.modelCalls(),
+			[]string{"MAINTAINER_PERSONAL_SKILL_MARKER", "WORKSPACE_DUPLICATE_ALPHA"},
+			"STAGED_ALPHA_SKILL_MARKER", "STAGED_BETA_SKILL_MARKER")
 		verifyComparisons(t, w.sandbox, ran)
 	})
 
@@ -1074,9 +1095,19 @@ func TestContributionRealHarnessSkillAbsence(t *testing.T) {
 		w := newPiWorld(t, "--reply", "The capital of Veloria is Port Amsel.")
 		w.writeFile("home/.pi/agent/skills/personal-skill/SKILL.md", "---\nname: personal-skill\ndescription: MAINTAINER_PERSONAL_SKILL_MARKER\n---\nPersonal.\n", 0o600)
 		writeTwoSkills(w.sandbox)
+		w.writeFile("evals/.pi/skills/alpha/SKILL.md", "---\nname: alpha\ndescription: WORKSPACE_DUPLICATE_ALPHA\n---\nDuplicate copy.\n", 0o600)
+		w.writeSuite("evals/geo.json", `{
+  "version": 1,
+  "evals": [{
+    "id": 7,
+    "prompt": "What is the capital of the invented country Veloria?",
+    "files": [".pi/skills/alpha/SKILL.md"],
+    "checks": [{"name": "names-capital", "type": "regex", "pattern": "Port Amsel"}]
+  }]
+}`)
 		planPath := w.writePlan("plan.json", `{
   "version": 1,
-  "suites": {"geo": {"format": "evalspan", "file": "geo.json"}},
+  "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
   "targets": {
     "cand": {
       "adapter": "pi",
@@ -1097,30 +1128,9 @@ func TestContributionRealHarnessSkillAbsence(t *testing.T) {
 		if out.exit != 0 {
 			t.Fatalf("pi run: exit %d\n%s%s", out.exit, out.stdout, out.stderr)
 		}
-		calls := w.service.modelCalls()
-		if len(calls) < 3 {
-			t.Fatalf("expected at least 3 model calls, got %d", len(calls))
-		}
-		var sawBoth, sawOnlyBeta, sawNone bool
-		for _, call := range calls {
-			body := string(call.Body)
-			if strings.Contains(body, "MAINTAINER_PERSONAL_SKILL_MARKER") {
-				t.Fatal("Pi leaked maintainer personal skill")
-			}
-			hasA := strings.Contains(body, "STAGED_ALPHA_SKILL_MARKER")
-			hasB := strings.Contains(body, "STAGED_BETA_SKILL_MARKER")
-			switch {
-			case hasA && hasB:
-				sawBoth = true
-			case !hasA && hasB:
-				sawOnlyBeta = true
-			case !hasA && !hasB:
-				sawNone = true
-			}
-		}
-		if !sawBoth || !sawOnlyBeta || !sawNone {
-			t.Fatalf("Pi model calls did not show both/only-beta/none: both=%t onlyBeta=%t none=%t", sawBoth, sawOnlyBeta, sawNone)
-		}
+		assertModelCallSkillSets(t, "Pi", w.service.modelCalls(),
+			[]string{"MAINTAINER_PERSONAL_SKILL_MARKER", "WORKSPACE_DUPLICATE_ALPHA"},
+			"STAGED_ALPHA_SKILL_MARKER", "STAGED_BETA_SKILL_MARKER")
 		verifyComparisons(t, w.sandbox, ran)
 	})
 
@@ -1154,30 +1164,9 @@ func TestContributionRealHarnessSkillAbsence(t *testing.T) {
 		if out.exit != 0 {
 			t.Fatalf("codex run: exit %d\n%s%s", out.exit, out.stdout, out.stderr)
 		}
-		calls := w.service.modelCalls()
-		if len(calls) < 3 {
-			t.Fatalf("expected at least 3 model calls, got %d", len(calls))
-		}
-		var sawBoth, sawOnlyBeta, sawNone bool
-		for _, call := range calls {
-			body := string(call.Body)
-			if strings.Contains(body, "personal-skill") || strings.Contains(body, "MAINTAINER_PERSONAL_SKILL_MARKER") {
-				t.Fatal("Codex CLI leaked maintainer personal skill")
-			}
-			hasA := strings.Contains(body, "alpha/SKILL.md")
-			hasB := strings.Contains(body, "beta/SKILL.md")
-			switch {
-			case hasA && hasB:
-				sawBoth = true
-			case !hasA && hasB:
-				sawOnlyBeta = true
-			case !hasA && !hasB:
-				sawNone = true
-			}
-		}
-		if !sawBoth || !sawOnlyBeta || !sawNone {
-			t.Fatalf("Codex CLI model calls did not show both/only-beta/none: both=%t onlyBeta=%t none=%t", sawBoth, sawOnlyBeta, sawNone)
-		}
+		assertModelCallSkillSets(t, "Codex CLI", w.service.modelCalls(),
+			[]string{"personal-skill", "MAINTAINER_PERSONAL_SKILL_MARKER"},
+			"alpha/SKILL.md", "beta/SKILL.md")
 		verifyComparisons(t, w.sandbox, ran)
 
 		wLeak := newCodexWorld(t, false, "--reply", "The capital of Veloria is Port Amsel.")
