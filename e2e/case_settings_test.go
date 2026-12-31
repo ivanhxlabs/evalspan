@@ -580,6 +580,38 @@ func TestToolAllowlistAndDisallowedToolsOnAllThreeHarnesses(t *testing.T) {
 		}
 	})
 
+	t.Run("claude-code-scoped-file-tool-confined", func(t *testing.T) {
+		t.Parallel()
+		outsideDir := t.TempDir()
+		outsideFile := filepath.Join(outsideDir, "outside-note.txt")
+		if err := os.WriteFile(outsideFile, []byte("OUTSIDE-MARKER-8811\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		turns := filepath.Join(t.TempDir(), "turns.json")
+		if err := os.WriteFile(turns, []byte(`[[{"id":"toolu_out","name":"Read","input":{"file_path":`+asJSON(outsideFile)+`}},{"id":"toolu_in","name":"Read","input":{"file_path":"in-work.txt"}}]]`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		w := newClaudeWorld(t, false, "--reply", "Port Amsel", "--tool-calls", turns)
+		w.writeFile("evals/in-work.txt", "INSIDE-MARKER-7722\n", 0o600)
+		planPath := w.writePlan("plan.json", claudePlan("evals/geo.json", ""))
+		w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "files": ["in-work.txt"], "allowed_tools": [`+asJSON("Read(/"+outsideDir+"/**)")+`],`, 1))
+		res := w.runAnswering("y\n", "--json", "1", "run", planPath)
+		if res.exit != 0 {
+			t.Fatalf("claude scoped Read run: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
+		}
+		calls := w.service.modelCalls()
+		if len(calls) < 2 {
+			t.Fatalf("expected 2 model calls, got %d", len(calls))
+		}
+		results := claudeToolResults(t, calls[1].Body)
+		if strings.Contains(results, "OUTSIDE-MARKER-8811") {
+			t.Errorf("scoped Read rule bypassed trial-folder confinement:\n%s", results)
+		}
+		if !strings.Contains(results, "INSIDE-MARKER-7722") {
+			t.Errorf("workspace Read control did not succeed:\n%s", results)
+		}
+	})
+
 	t.Run("pi", func(t *testing.T) {
 		t.Parallel()
 		w := newPiWorld(t, "--reply", "Port Amsel")

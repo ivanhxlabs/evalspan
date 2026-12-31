@@ -122,10 +122,6 @@ func settings(req harness.Request) string {
 		if refuse(ts.Name) {
 			continue
 		}
-		if ts.Scoped {
-			addAllow(ts.Raw)
-			continue
-		}
 		switch ts.Name {
 		case "Read", "Grep", "Glob":
 			if !refuse("Read") && !refuse("Grep") {
@@ -136,7 +132,11 @@ func settings(req harness.Request) string {
 				addAllow("Edit(/" + workspace + "/**)")
 			}
 		default:
-			addAllow(ts.Name)
+			if ts.Scoped {
+				addAllow(ts.Raw)
+			} else {
+				addAllow(ts.Name)
+			}
 		}
 	}
 	var deny []string
