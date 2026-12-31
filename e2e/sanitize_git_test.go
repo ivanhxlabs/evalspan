@@ -257,3 +257,82 @@ func TestSanitizeGitHistoryDetachedHeadDropsFutureMainBranch(t *testing.T) {
 		t.Fatalf("original detached repo main branch changed: got %q, want %q", got, futureSHA)
 	}
 }
+
+func TestSanitizeGitHistoryUnbornPushRemoteAndSubmodules(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	adapter := s.newReplayAdapter("replay", answerEvents("ok"), "raw", 0)
+	adapter.register("replay")
+
+	unbornDir := filepath.Join(s.dir, "evals", "unborn-repo")
+	if err := os.MkdirAll(unbornDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, unbornDir, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(unbornDir, "secret.txt"), []byte("packed-secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, unbornDir, "add", "secret.txt")
+	runGit(t, unbornDir, "commit", "-m", "packed secret")
+	unbornSecretSHA := runGit(t, unbornDir, "rev-parse", "HEAD")
+	runGit(t, unbornDir, "gc")
+	runGit(t, unbornDir, "checkout", "--orphan", "fresh")
+	runGit(t, unbornDir, "rm", "-rf", "--quiet", ".")
+	runGit(t, unbornDir, "config", "--local", "remote.pushDefault", "https://example.invalid/push.git")
+
+	parentDir := filepath.Join(s.dir, "evals", "parent-repo")
+	baseSHA, futureSHA := makeRepoWithFutureCommit(t, parentDir)
+	runGit(t, parentDir, "config", "--local", "branch.main.pushRemote", "https://example.invalid/push-branch.git")
+	runGit(t, parentDir, "config", "--local", "remote.pushDefault", "https://example.invalid/push-default.git")
+	subRepoTmp := filepath.Join(s.dir, "sub-source")
+	subBaseSHA, subFutureSHA := makeRepoWithFutureCommit(t, subRepoTmp)
+	subModuleGitDir := filepath.Join(parentDir, ".git", "modules", "sub")
+	if err := os.MkdirAll(filepath.Dir(subModuleGitDir), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(subRepoTmp, ".git"), subModuleGitDir); err != nil {
+		t.Fatal(err)
+	}
+	subWorkDir := filepath.Join(parentDir, "sub")
+	if err := os.MkdirAll(subWorkDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subWorkDir, ".git"), []byte("gitdir: ../.git/modules/sub\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	suite := s.writeSuite("evals/suite.json", `{
+  "version": 1,
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Check unborn and nested module sanitization.",
+      "files": ["unborn-repo", "parent-repo"],
+      "checks": [
+        {
+          "name": "unborn-packed-pruned",
+          "type": "command",
+          "argv": ["/bin/sh", "-c", "cd unborn-repo && ! git cat-file -e \"$EVAL_SECRET_SHA\" 2>/dev/null && ! git config --local --get remote.pushDefault >/dev/null 2>&1"],
+          "env": {"EVAL_SECRET_SHA": "`+unbornSecretSHA+`"}
+        },
+        {
+          "name": "push-remotes-and-submodule-sanitized",
+          "type": "command",
+          "argv": ["/bin/sh", "-c", "cd parent-repo && test \"$(git rev-parse HEAD)\" = \"$EVAL_BASE_SHA\" && ! git cat-file -e \"$EVAL_FUTURE_SHA\" 2>/dev/null && ! git config --local --get branch.main.pushRemote >/dev/null 2>&1 && ! git config --local --get remote.pushDefault >/dev/null 2>&1 && cd sub && test -z \"$(git remote)\" && test \"$(git rev-parse HEAD)\" = \"$EVAL_SUB_BASE\" && ! git cat-file -e \"$EVAL_SUB_FUTURE\" 2>/dev/null"],
+          "env": {"EVAL_BASE_SHA": "`+baseSHA+`", "EVAL_FUTURE_SHA": "`+futureSHA+`", "EVAL_SUB_BASE": "`+subBaseSHA+`", "EVAL_SUB_FUTURE": "`+subFutureSHA+`"}
+        }
+      ]
+    }
+  ]
+}`)
+	planPath := s.writePlan("plan-hardened.json", `{
+  "version": 1,
+  "suites": {"repo": {"format": "evalspan", "file": "`+suite+`"}},
+  "targets": {"main": {"adapter": "replay", "model": "replay-model-1"}},
+  "policy": {"sanitizeGitHistory": true}
+}`)
+	res := s.runAnswering("y\n", "--json", "1", "run", planPath)
+	if res.exit != 0 {
+		t.Fatalf("expected exit 0, got %d\nstdout: %s\nstderr: %s", res.exit, res.stdout, res.stderr)
+	}
+}

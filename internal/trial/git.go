@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +13,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/ivanhxlabs/evalspan/internal/fileio"
 )
 
 const gitSanitizeTimeout = 60 * time.Second
@@ -24,6 +27,12 @@ func (f *Folders) SanitizeGitHistory(parent context.Context, getenv func(string)
 		return err
 	}
 	var gitDirs []string
+	addGitDir := func(rel string) {
+		rel = filepath.ToSlash(filepath.Clean(rel))
+		if !slices.Contains(gitDirs, rel) {
+			gitDirs = append(gitDirs, rel)
+		}
+	}
 	err := fs.WalkDir(f.work.FS(), ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -31,9 +40,20 @@ func (f *Folders) SanitizeGitHistory(parent context.Context, getenv func(string)
 		if d.Type()&fs.ModeSymlink != 0 {
 			return nil
 		}
-		if d.IsDir() && filepath.Base(p) == ".git" {
-			gitDirs = append(gitDirs, p)
+		base := filepath.Base(p)
+		if d.IsDir() && base == ".git" {
+			addGitDir(p)
+			if err := f.collectModuleGitDirs(p, addGitDir); err != nil {
+				return err
+			}
 			return fs.SkipDir
+		}
+		if d.Type().IsRegular() && base == ".git" {
+			target, err := f.resolveGitDirFile(p)
+			if err != nil {
+				return err
+			}
+			addGitDir(target)
 		}
 		return nil
 	})
@@ -46,6 +66,78 @@ func (f *Folders) SanitizeGitHistory(parent context.Context, getenv func(string)
 		}
 	}
 	return nil
+}
+
+func (f *Folders) collectModuleGitDirs(relGit string, add func(string)) error {
+	modulesRel := relGit + "/modules"
+	info, err := f.work.Lstat(modulesRel)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return nil
+	}
+	return fs.WalkDir(f.work.FS(), modulesRel, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || !d.IsDir() {
+			return err
+		}
+		if p == modulesRel {
+			return nil
+		}
+		if f.looksLikeGitDir(p) {
+			add(p)
+			if err := f.collectModuleGitDirs(p, add); err != nil {
+				return err
+			}
+			return fs.SkipDir
+		}
+		return nil
+	})
+}
+
+func (f *Folders) looksLikeGitDir(rel string) bool {
+	headInfo, err := f.work.Lstat(rel + "/HEAD")
+	if err != nil || !headInfo.Mode().IsRegular() {
+		return false
+	}
+	objInfo, err := f.work.Lstat(rel + "/objects")
+	return err == nil && objInfo.IsDir()
+}
+
+func (f *Folders) resolveGitDirFile(rel string) (string, error) {
+	file, err := fileio.OpenRegular(f.work, rel)
+	if err != nil {
+		return "", err
+	}
+	data, readErr := io.ReadAll(io.LimitReader(file, 4096))
+	if err := errors.Join(readErr, file.Close()); err != nil {
+		return "", err
+	}
+	line := strings.TrimSpace(string(data))
+	rawTarget, ok := strings.CutPrefix(line, "gitdir:")
+	if !ok {
+		return "", fmt.Errorf("%q is a .git file without a gitdir: pointer", rel)
+	}
+	rawTarget = strings.TrimSpace(rawTarget)
+	if rawTarget == "" || filepath.IsAbs(rawTarget) {
+		return "", fmt.Errorf("%q points outside the workspace (%q)", rel, rawTarget)
+	}
+	joined := filepath.Clean(filepath.Join(filepath.Dir(filepath.FromSlash(rel)), filepath.FromSlash(rawTarget)))
+	if !filepath.IsLocal(joined) {
+		return "", fmt.Errorf("%q points outside the workspace (%q)", rel, rawTarget)
+	}
+	slash := filepath.ToSlash(joined)
+	info, err := f.work.Lstat(slash)
+	if err != nil {
+		return "", fmt.Errorf("%q gitdir target %q: %w", rel, slash, err)
+	}
+	if !info.IsDir() {
+		return "", fmt.Errorf("%q gitdir target %q is not a folder", rel, slash)
+	}
+	return slash, nil
 }
 
 func (f *Folders) sanitizeGitRepo(parent context.Context, relGit string, getenv func(string) string) error {
@@ -79,11 +171,11 @@ func (f *Folders) sanitizeGitRepo(parent context.Context, relGit string, getenv 
 		}
 	}
 
-	trackOut, trackErr := run("config", "--local", "--name-only", "--get-regexp", `^branch\..*\.(remote|merge)$`)
+	trackOut, trackErr := run("config", "--local", "--name-only", "--get-regexp", `^(branch\..*\.(remote|merge|pushremote)|remote\.pushdefault)$`)
 	if trackErr != nil {
 		var exitErr *exec.ExitError
 		if !errors.As(trackErr, &exitErr) || exitErr.ExitCode() != 1 {
-			return fmt.Errorf("list branch tracking config: %w", trackErr)
+			return fmt.Errorf("list remote tracking config: %w", trackErr)
 		}
 	} else {
 		for _, key := range nonEmptyLines(trackOut) {
@@ -154,6 +246,10 @@ func (f *Folders) sanitizeGitRepo(parent context.Context, relGit string, getenv 
 		if _, err := run("repack", "-a", "-d", "-f"); err != nil {
 			return fmt.Errorf("repack reachable objects: %w", err)
 		}
+	} else {
+		if err := removeRel("objects/pack"); err != nil {
+			return err
+		}
 	}
 	if _, err := run("prune", "--expire=now"); err != nil {
 		return fmt.Errorf("prune unreachable objects: %w", err)
@@ -165,7 +261,7 @@ func runGitCommand(parent context.Context, gitDir, workTree, homeDir, tmpDir str
 	ctx, cancel := context.WithTimeout(parent, gitSanitizeTimeout)
 	defer cancel()
 	fullArgs := append([]string{"-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0"}, args...)
-	cmd := exec.CommandContext(ctx, "git", fullArgs...) //nolint:gosec // G204: fixed git subcommands on the trial's copied workspace.
+	cmd := exec.Command("git", fullArgs...) //nolint:gosec // G204: fixed git subcommands on the trial's copied workspace.
 	cmd.Dir = workTree
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	pathVal := getenv("PATH")
@@ -185,18 +281,22 @@ func runGitCommand(parent context.Context, gitDir, workTree, homeDir, tmpDir str
 		"GIT_CONFIG_NOSYSTEM=1",
 	}
 	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	err := cmd.Run()
-	if cmd.Process != nil {
-		_ = killGroup(cmd.Process.Pid, "git sanitize")
-	}
+	res, err := runCommandGroup(ctx, parent, cmd, &stdout, &stderr)
 	if err != nil {
+		return stdout.String(), err
+	}
+	if res.startErr != nil {
+		return stdout.String(), res.startErr
+	}
+	if res.timedOut {
+		return stdout.String(), fmt.Errorf("git didn't finish within %d seconds: %w", int(gitSanitizeTimeout.Seconds()), context.DeadlineExceeded)
+	}
+	if res.waitErr != nil {
 		msg := strings.TrimSpace(stderr.String())
 		if msg != "" {
-			return stdout.String(), fmt.Errorf("%w: %s", err, msg)
+			return stdout.String(), fmt.Errorf("%w: %s", res.waitErr, msg)
 		}
-		return stdout.String(), err
+		return stdout.String(), res.waitErr
 	}
 	return stdout.String(), nil
 }
