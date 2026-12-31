@@ -21,9 +21,7 @@ var Spec = harness.Spec{
 	Efforts: efforts, ShortModelNames: []string{},
 	Links:         []string{".pi/agent/auth.json"},
 	Environment:   []string{"PI_OFFLINE=1", "PI_SKIP_VERSION_CHECK=1", "NODE_USE_ENV_PROXY=1"},
-	Warning:       "Pi has no sandbox and can't deny reads. It can't prevent writes outside the workspace or network access. An undeclared command could push with your own login. Only a missing shell marker or an unverified declared fake blocks the launch check. A script that reads a protected file without naming it can go unnoticed and the trial still counts. Pi may repeat the requested model instead of identifying the model that answered. Prompts with leading whitespace appear in Pi's command line.",
-	CaseGrant:     &harness.ToolGrant{Tools: []string{"Bash"}, Description: "bash in Pi (no sandbox)"},
-	SkillGrant:    "read in Pi (no sandbox; required by Pi to offer staged skills)",
+	Warning:       "Pi has no sandbox and can't deny reads. It can't prevent writes outside the workspace or network access. An undeclared command could push with your own login. The launch check verifies the tool offer and, when bash is enabled, the shell marker. Verifying a declared fake requires bash. A script that reads a protected file without naming it can go unnoticed and the trial still counts. Pi may repeat the requested model instead of identifying the model that answered. Prompts with leading whitespace appear in Pi's command line.",
 	DescribeTools: describeTools,
 	ValidateModel: validateModel, CheckModel: checkModel, StatusArgs: statusArgs, ParseStatus: parseStatus,
 	Args: args, NewStream: newTranslator, Prelaunch: prelaunch, LaunchCheck: launchCheck,
@@ -91,7 +89,7 @@ func mapToolToPi(name string) string {
 	}
 }
 
-func effectiveTools(req harness.Request, forceShell bool) (tools, excluded []string, offerSkills bool) {
+func effectiveTools(req harness.Request) (tools, excluded []string, offerSkills bool) {
 	disallowedNames := map[string]bool{}
 	deniedPi := map[string]bool{}
 	for _, raw := range req.DisallowedTools {
@@ -110,9 +108,6 @@ func effectiveTools(req harness.Request, forceShell bool) (tools, excluded []str
 		if name != "" && !deniedPi[name] && !slices.Contains(tools, name) {
 			tools = append(tools, name)
 		}
-	}
-	if forceShell {
-		tools = append(tools, "bash")
 	}
 	if req.ToolsRestricted {
 		addedFromAllowed := false
@@ -158,8 +153,7 @@ func prelaunch(req harness.Request, _ harness.Stream) ([]string, func() error, e
 	path := f.Name()
 	_, writeErr := f.WriteString(strings.Join(parts, "\n\n"))
 	if err := errors.Join(writeErr, f.Close()); err != nil {
-		_ = os.Remove(path)
-		return nil, nil, fmt.Errorf("write Pi appended system prompt file: %w", err)
+		return nil, nil, errors.Join(fmt.Errorf("write Pi appended system prompt file: %w", err), os.Remove(path))
 	}
 	stop := func() error {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -171,7 +165,7 @@ func prelaunch(req harness.Request, _ harness.Stream) ([]string, func() error, e
 }
 
 func describeTools(req harness.Request) string {
-	tools, _, offerSkills := effectiveTools(req, false)
+	tools, _, offerSkills := effectiveTools(req)
 	var notes []string
 	hasScopedAllow := false
 	hasScopedDeny := false
@@ -228,13 +222,9 @@ func describeTools(req harness.Request) string {
 }
 
 func args(req harness.Request) ([]string, string) {
-	return toolArgs(req, false)
-}
-
-func toolArgs(req harness.Request, forceShell bool) ([]string, string) {
 	provider, model, _ := strings.Cut(req.Model, "/")
 	args := []string{"-p", "--mode", "json", "--provider", provider, "--model", model}
-	tools, excluded, offerSkills := effectiveTools(req, forceShell)
+	tools, excluded, offerSkills := effectiveTools(req)
 	if len(tools) > 0 {
 		args = append(args, isolatedBase...)
 		args = append(args, "--tools", strings.Join(tools, ","))

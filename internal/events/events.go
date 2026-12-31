@@ -91,6 +91,7 @@ type Summary struct {
 	Ended            bool
 	EndStatus        string
 	EndReason        string
+	EndDetails       json.RawMessage
 	Captured         *bool
 }
 
@@ -383,6 +384,7 @@ func Read(r io.Reader) (Summary, error) {
 			summary.Ended = true
 			summary.EndStatus = event.Status
 			summary.EndReason = event.Reason
+			summary.EndDetails = fields["details"]
 			summary.Captured = event.Captured
 			summary.BlindSpots = event.BlindSpots
 		}

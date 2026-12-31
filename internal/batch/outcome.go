@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/ivanhxlabs/evalspan/internal/builtin"
 	"github.com/ivanhxlabs/evalspan/internal/check"
 	"github.com/ivanhxlabs/evalspan/internal/events"
 	"github.com/ivanhxlabs/evalspan/internal/plan"
@@ -794,8 +795,11 @@ func (r *Result) validate(id string, loadPlan func() (*savedPlan, error)) error 
 				if t.LimitReached != "time" && t.LimitReached != "turns" {
 					return fmt.Errorf("invalid limitReached %q at trial %d", t.LimitReached, recorded)
 				}
-				if t.LimitReached == "turns" && (t.Events["end"] != 1 || (t.Status != Incomplete && t.Status != SetAside)) {
-					return fmt.Errorf("inconsistent limitReached %q at trial %d", t.LimitReached, recorded)
+				if t.LimitReached == "turns" {
+					spec, ok := builtin.Lookup(e.Adapter)
+					if !ok || !spec.EnforcesTurnLimit || e.TurnLimit != "" || t.Events["end"] != 1 || (t.Status != Incomplete && t.Status != SetAside) {
+						return fmt.Errorf("inconsistent limitReached %q at trial %d", t.LimitReached, recorded)
+					}
 				}
 				if t.LimitReached == "time" && t.Status != Incomplete && t.Status != SetAside && t.Status != AdapterError {
 					return fmt.Errorf("inconsistent limitReached %q at trial %d", t.LimitReached, recorded)
@@ -809,6 +813,12 @@ func (r *Result) validate(id string, loadPlan func() (*savedPlan, error)) error 
 				return err
 			}
 			if sp != nil {
+				if t.LimitReached == "turns" {
+					target := sp.targetsByName[e.Target]
+					if target.Adapter != e.Adapter || target.TurnLimit != nil || sp.casesByRef[t.Case].MaxTurns == nil {
+						return fmt.Errorf("limitReached %q at trial %d does not match the saved plan", t.LimitReached, recorded)
+					}
+				}
 				if target, ok := sp.targetsByName[e.Target]; ok && e.TurnLimit != "" {
 					savedTL := ""
 					if target.TurnLimit != nil {

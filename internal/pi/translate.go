@@ -204,6 +204,7 @@ func (t *translator) Finish(ctxErr, scanErr, waitErr error) error {
 		end["status"], end["reason"] = "stopped", "the attempt was interrupted"
 	case ctxErr != nil:
 		end["status"], end["reason"] = "stopped", "the attempt reached its time limit"
+		end["details"] = harness.EndDetails{LimitReached: "time"}
 	case t.streamErr != nil || scanErr != nil || waitErr != nil:
 		end["reason"] = fmt.Sprintf("Pi output incomplete: %v", errors.Join(t.streamErr, scanErr, waitErr))
 	case last == nil:

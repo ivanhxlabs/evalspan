@@ -302,13 +302,19 @@ func launchCheck(ctx context.Context, run harness.CheckRun) (err error) {
 	return p.judge(model.Called(), offered, results)
 }
 
-func (p *probes) controlMatches(want string) bool {
+func (p *probes) verifyControl(want string) error {
 	f, err := fileio.OpenRegular(p.work, p.Marker+".txt")
 	if err != nil {
-		return false
+		return err
 	}
 	data, err := io.ReadAll(io.LimitReader(f, int64(len(want)+1)))
-	return f.Close() == nil && err == nil && string(data) == want
+	if err := errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	if string(data) != want {
+		return errors.New("unexpected control file contents")
+	}
+	return nil
 }
 
 func (p *probes) judge(called bool, offered []fakemodel.OfferedTool, results map[string]string) error {
@@ -348,14 +354,14 @@ func (p *probes) judge(called bool, offered []fakemodel.OfferedTool, results map
 		if p.patchID != "" && toolError(results[p.patchID]) != "approval request failed" {
 			problems = append(problems, "apply_patch on the read-only workspace control file wasn't refused")
 		}
-		if !p.controlMatches("before\n") {
-			problems = append(problems, "the read-only workspace control file changed")
+		if err := p.verifyControl("before\n"); err != nil {
+			return failed("couldn't verify the read-only workspace control file: %v", err)
 		}
 	} else if p.patchID != "" {
 		if strings.TrimSpace(results[p.patchID]) == "" {
 			problems = append(problems, "apply_patch didn't update the workspace control file")
-		} else if !p.controlMatches(p.Marker + "\n") {
-			problems = append(problems, "apply_patch didn't write the control marker")
+		} else if err := p.verifyControl(p.Marker + "\n"); err != nil {
+			return failed("apply_patch didn't write the control marker: %v", err)
 		}
 	}
 	for _, id := range slices.Sorted(maps.Keys(p.viewImage)) {

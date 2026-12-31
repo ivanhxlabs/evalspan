@@ -14,8 +14,8 @@ func TestCodexWriteDenialOverridesOtherWriteGrants(t *testing.T) {
 	}{
 		{"gpt-5.5", "Edit", "Write"},
 		{"gpt-6.2-sol", "Write", "Edit"},
-		{"gpt-5.5", "NotebookEdit", "MultiEdit"},
-		{"gpt-5.5", "MultiEdit", "NotebookEdit"},
+		{"gpt-5.5", "Edit", "MultiEdit"},
+		{"gpt-5.5", "MultiEdit", "Edit"},
 		{"gpt-5.5", "Edit", ""},
 		{"gpt-6.2-sol", "Write", ""},
 	} {
@@ -53,6 +53,35 @@ func TestCodexWriteDenialOverridesOtherWriteGrants(t *testing.T) {
 				}
 			} else if !strings.Contains(outs["command"], "WRITE_OK") || string(trial.Created) != `["patch.txt","shell.txt"]` {
 				t.Errorf("expected both writes: outputs=%q, created=%s", outs, trial.Created)
+			}
+		})
+	}
+}
+
+func TestCodexNotebookEditDoesNotGrantPatches(t *testing.T) {
+	t.Parallel()
+	for _, tool := range []string{"NotebookEdit", "Edit"} {
+		t.Run(tool, func(t *testing.T) {
+			t.Parallel()
+			turns := filepath.Join(t.TempDir(), "turns.json")
+			if err := os.WriteFile(turns, []byte(`[[{"id":"patch","name":"apply_patch","input":{"patch":"*** Begin Patch\n*** Add File: patch.txt\n+patch\n*** End Patch\n"}}]]`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			w := newCodexCheckWorld(t, "--tool-calls", turns)
+			w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "allowed_tools":["`+tool+`"],`, 1))
+			plan := w.writePlan("plan.json", strings.Replace(w.planText(), "gpt-veloria-1", "gpt-5.5", 1))
+			var preview struct {
+				Pairings []struct{ ToolsGranted string }
+			}
+			decodeData(t, mustPreview(t, w.sandbox, plan), &preview)
+			unmapped := tool == "NotebookEdit"
+			if grant := preview.Pairings[0].ToolsGranted; !strings.Contains(grant, "shell disabled") || strings.Contains(grant, "read-only") != unmapped || strings.Contains(grant, "unmapped tools omitted: NotebookEdit") != unmapped {
+				t.Errorf("unexpected grant for %s: %s", tool, grant)
+			}
+			res, trial := w.runBuiltIn(plan)
+			patch := w.codexToolOutputs()["patch"]
+			if res.exit != 0 || patch == "" || strings.Contains(patch, "approval request failed") != unmapped || strings.Contains(string(trial.Created), "patch.txt") == unmapped {
+				t.Fatalf("%s: exit %d, patch %q, created %s", tool, res.exit, patch, trial.Created)
 			}
 		})
 	}

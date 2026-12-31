@@ -73,7 +73,10 @@ func TestPiLaunchCheckRequiresEveryFakeInItsOwnShell(t *testing.T) {
 	t.Parallel()
 	w := newPiWorld(t, "--reply", "Port Amsel")
 	plan := w.writePlan("fake.json", piFakePlan)
-	w.writeSuite("geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "setup":"setup.sh",`, 1))
+	suite := strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "setup":"setup.sh", "allowed_tools":["Bash"],`, 1)
+	w.writeSuite("geo.json", strings.Replace(suite, `"id": 7,`, `"id": 7, "disallowed_tools":["Bash"],`, 1))
+	w.checkSetup(plan, piFakeSetup, "span-publish")
+	w.writeSuite("geo.json", suite)
 	for _, tc := range []struct{ name, change string }{
 		{"missing", `rm "$HOME/.pub/bin/span-publish"`},
 		{"shadowed in bash only", `mkdir "$HOME/other"
@@ -89,8 +92,8 @@ printf '%s\n' '{"shellCommandPrefix":"source $HOME/prefix"}' > "$HOME/.pi/agent/
 			continue
 		}
 		_, calls := w.checkSetup(plan, piFakeSetup, "")
-		if len(calls) != 1 || strings.Contains(string(calls[0].Body), `"name":"bash"`) {
-			t.Error("declaring a fake must not grant bash")
+		if len(calls) != 1 || !strings.Contains(string(calls[0].Body), `"name":"bash"`) {
+			t.Error("expected the same bash grant for the launch check and trial")
 		}
 	}
 }
@@ -98,7 +101,7 @@ printf '%s\n' '{"shellCommandPrefix":"source $HOME/prefix"}' > "$HOME/.pi/agent/
 func TestPiLaunchCheckRequiresShellMarker(t *testing.T) {
 	t.Parallel()
 	w := newPiWorld(t, "--reply", "Port Amsel")
-	w.writeSuite("geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "setup":"setup.sh",`, 1))
+	w.writeSuite("geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "setup":"setup.sh", "allowed_tools":["Bash"],`, 1))
 	for _, broken := range []bool{true, false} {
 		prefix := "printf banner;"
 		if broken {
@@ -265,6 +268,7 @@ fi
 		t.Fatal(err)
 	}
 
+	w.writeSuite("geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "allowed_tools":["Bash"],`, 1))
 	w.writeFile("no-bash-probe", "1", 0o600)
 	w.checkSetup(w.plan, "true", "didn't offer the bash tool")
 	if err := os.Remove(noBashFlag); err != nil {
@@ -274,6 +278,34 @@ fi
 	_, calls := w.checkSetup(w.plan, "true", "")
 	if len(calls) != 1 {
 		t.Fatalf("control: expected 1 model call, got %d", len(calls))
+	}
+}
+
+func TestPiLaunchCheckKeepsCaseRestrictions(t *testing.T) {
+	t.Parallel()
+	w := newPiWorld(t, "--reply", "Port Amsel")
+	orig, err := os.ReadFile(filepath.Join(w.dir, "bin/pi"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.writeFile("bin/pi", strings.Replace(string(orig), piCheckDispatch, `if [ "${5:-}" = launch-check ]; then
+ case " $* " in
+  *" --tools read --exclude-tools bash "*) ;;
+  *) exit 47 ;;
+ esac
+ if [ -e "$log.widen" ]; then exec installed-pi "$@" --tools read,write; fi
+ exec installed-pi "$@"
+fi
+`, 1), 0o700)
+	w.writeSuite("geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "allowed_tools":["Read","Bash"], "disallowed_tools":["Bash"],`, 1))
+	w.writeFile("spy.log.widen", "1", 0o600)
+	w.checkSetup(w.plan, "true", "unexpected tool")
+	if err := os.Remove(w.spy + ".widen"); err != nil {
+		t.Fatal(err)
+	}
+	_, calls := w.checkSetup(w.plan, "true", "")
+	if got := responsesRequestTools(t, calls[0].Body); len(got) != 1 || got[0] != "read" {
+		t.Fatalf("expected only read, got %v", got)
 	}
 }
 

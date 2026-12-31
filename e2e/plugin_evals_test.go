@@ -1433,8 +1433,13 @@ graders:
 			Blockers []struct {
 				Field string `json:"field"`
 			} `json:"blockers"`
+			Launches struct{ Trials, Total int }
+			Pairings []struct{ Trials int }
 		}
 		decodeData(t, env, &p)
+		if len(p.Pairings) != 1 || p.Pairings[0].Trials != 0 || p.Launches.Trials != 0 || p.Launches.Total != 0 {
+			t.Errorf("%s: blocked pairing counted as launchable: %+v", tc.field, p)
+		}
 		if len(p.Blockers) != 1 || p.Blockers[0].Field != tc.field {
 			t.Fatalf("%s preview blockers = %+v, want [%s]", tc.field, p.Blockers, tc.field)
 		}

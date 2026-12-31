@@ -31,8 +31,6 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/usage"
 )
 
-const DefaultAttemptTimeout = time.Duration(plan.DefaultAttemptSeconds) * time.Second
-
 func TurnLimitNoteFor(maxTurns int, adapterName string, timeoutSeconds int) string {
 	return fmt.Sprintf("case max_turns (%d) is not enforced on %s; using wall time limit (%ds) instead", maxTurns, adapterName, timeoutSeconds)
 }
@@ -293,13 +291,12 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	var runErr, closeErr error
 	var registeredTimedOut bool
 	var builtInTimedOut bool
-	var enforcesTurnLimit bool
+	enforcesTurns := prep != nil && prep.Spec.EnforcesTurnLimit && l.Case.MaxTurns != nil
 	timeout := time.Duration(plan.ResolveTimeoutSeconds(l.Case.TimeoutSeconds, l.PlanAttemptSeconds)) * time.Second
 	if l.Case.MaxTurns != nil && l.Target.TurnLimit == "use-time-limit" {
 		t.TurnLimitNote = TurnLimitNoteFor(*l.Case.MaxTurns, l.Target.Adapter, int(timeout.Seconds()))
 	}
 	if l.BuiltIn != nil {
-		enforcesTurnLimit = prep.Spec.EnforcesTurnLimit
 		output, _, startErr := o.startEvidence(attempt, l, folders, stagedSkills, stagedAgents, stagedAddDirs, n)
 		if startErr != nil {
 			runErr = startErr
@@ -343,6 +340,18 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	}
 
 	summary, readErr := events.Read(bytes.NewReader(captured.Bytes()))
+	var end harness.EndDetails
+	if l.BuiltIn != nil && summary.EndDetails != nil {
+		if err := strictjson.Decode(summary.EndDetails, &end); err != nil {
+			readErr = errors.Join(readErr, fmt.Errorf("invalid end details: %w", err))
+		} else {
+			timedOut := end.LimitReached == "time" && summary.EndStatus == "stopped"
+			outOfTurns := end.LimitReached == "turns" && enforcesTurns && (summary.EndStatus == "stopped" || summary.EndStatus == "failed")
+			if !timedOut && !outOfTurns {
+				readErr = errors.Join(readErr, fmt.Errorf("inconsistent limitReached %q in end details", end.LimitReached))
+			}
+		}
+	}
 	t.Events = summary.Counts
 	if summary.Model != "" {
 		model := summary.Model
@@ -411,16 +420,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		problems = append(problems, "the adapter's output ended without an end event")
 	case summary.EndStatus != "completed" || summary.Captured == nil || !*summary.Captured:
 		t.Status = Incomplete
-		if l.BuiltIn != nil {
-			switch {
-			case l.Case.MaxTurns != nil && enforcesTurnLimit &&
-				((summary.EndStatus == "stopped" && summary.EndReason == "the attempt reached its turn limit") ||
-					(summary.EndStatus == "failed" && strings.HasPrefix(summary.EndReason, "Claude Code exited with an error after reaching its turn limit:"))):
-				t.LimitReached = "turns"
-			case summary.EndStatus == "stopped" && summary.EndReason == "the attempt reached its time limit":
-				t.LimitReached = "time"
-			}
-		}
+		t.LimitReached = end.LimitReached
 		problems = append(problems, fmt.Sprintf("the harness ended %s (%s)", summary.EndStatus, summary.EndReason))
 		if summary.Captured == nil {
 			problems = append(problems, "the adapter didn't report whether output was captured to the end")

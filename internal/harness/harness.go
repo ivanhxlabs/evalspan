@@ -35,9 +35,6 @@ type Spec struct {
 	Warning                             string
 	DeniesReads                         bool
 	DeniedNote                          string
-	Shell                               *Shell
-	SkillGrant                          string
-	CaseGrant                           *ToolGrant
 	DescribeTools                       func(Request) string
 	ValidateModel                       func(string) error
 	CheckModel                          func(model string, probe func(...string) ([]byte, error)) error
@@ -60,23 +57,14 @@ type Spec struct {
 	AlsoDenied                          func() []string
 }
 
-type ToolGrant struct {
-	Tools       []string
-	Description string
-}
-
-func (s Spec) SupportsTools(tools []string) bool {
-	return len(tools) == 0 || s.CaseGrant != nil && slices.Equal(tools, s.CaseGrant.Tools)
-}
-
 type CheckRun struct {
 	Request Request
 	Zsh     string
 	Launch  func(ctx context.Context, exports map[string]string, args []string, stdin string) ([]byte, error)
 }
 
-type Shell struct {
-	Grant, Warning string
+type EndDetails struct {
+	LimitReached string `json:"limitReached"`
 }
 
 type Stream interface {

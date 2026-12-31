@@ -170,6 +170,7 @@ type resultTrial struct {
 	Attempt       json.RawMessage `json:"attempt"`
 	Status        string          `json:"status"`
 	Problem       string          `json:"problem"`
+	LimitReached  string          `json:"limitReached"`
 	Asked         string          `json:"asked"`
 	Answer        *string         `json:"answer"`
 	ReportedModel *string         `json:"reportedModel"`

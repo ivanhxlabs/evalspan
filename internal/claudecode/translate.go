@@ -1168,6 +1168,7 @@ func (t *translator) finish(ctxErr, scanErr, waitErr error) {
 		end["status"], end["reason"], end["captured"] = "stopped", "the attempt was interrupted", false
 	case ctxErr != nil:
 		end["status"], end["reason"], end["captured"] = "stopped", "the attempt reached its time limit", false
+		end["details"] = harness.EndDetails{LimitReached: "time"}
 	case scanErr != nil:
 		end["status"], end["reason"], end["captured"] = "failed", fmt.Sprintf("the output couldn't be read: %v", errors.Join(scanErr, waitErr)), false
 	case t.streamErr != nil:
@@ -1178,10 +1179,12 @@ func (t *translator) finish(ctxErr, scanErr, waitErr error) {
 			reason = fmt.Sprintf("Claude Code ended without a result: %v", waitErr)
 		}
 		end["status"], end["reason"], end["captured"] = "failed", reason, false
-	case t.result.Subtype == resultErrorMaxTurns && (t.exitCode == 0 || t.exitCode == 1):
-		end["status"], end["reason"], end["captured"] = "stopped", "the attempt reached its turn limit", true
 	case t.result.Subtype == resultErrorMaxTurns:
-		end["status"], end["reason"], end["captured"] = "failed", fmt.Sprintf("Claude Code exited with an error after reaching its turn limit: %v", waitErr), true
+		end["details"] = harness.EndDetails{LimitReached: "turns"}
+		end["status"], end["reason"], end["captured"] = "stopped", "the attempt reached its turn limit", true
+		if t.exitCode != 0 && t.exitCode != 1 {
+			end["status"], end["reason"] = "failed", fmt.Sprintf("Claude Code exited with an error after reaching its turn limit: %v", waitErr)
+		}
 	case *t.result.IsError:
 		reason := "Claude Code reported an error"
 		if t.result.Result != nil {

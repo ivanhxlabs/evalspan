@@ -188,7 +188,11 @@ func TestClaudeLaunchCheckDoesNotDropAnInaccessiblePrivateFile(t *testing.T) {
 	notes := filepath.Dir(w.private)
 	w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "setup": "setup.sh",`, 1))
 	w.writeFile("evals/setup.sh", "chmod 600 "+shellQuote(notes)+"\n", 0o600)
-	t.Cleanup(func() { _ = os.Chmod(notes, 0o700) })
+	t.Cleanup(func() {
+		if err := os.Chmod(notes, 0o700); err != nil {
+			t.Error(err)
+		}
+	})
 	res, trial := w.runBuiltIn(w.plan)
 	if res.exit != 3 || trial.Status != "setup error" || !strings.Contains(trial.Problem, w.private) || len(w.service.modelCalls()) != 0 {
 		t.Fatalf("exit %d, trial %+v", res.exit, trial)

@@ -129,6 +129,7 @@ type previewCase struct {
 	DisallowedTools    []string           `json:"disallowedTools,omitempty"`
 	AppendSystemPrompt string             `json:"appendSystemPrompt,omitempty"`
 	AddDirs            []string           `json:"addDirs,omitempty"`
+	EnvNames           []string           `json:"env,omitempty"`
 	HistoryFile        string             `json:"historyFile,omitempty"`
 	Blockers           []plan.CaseBlocker `json:"blockers,omitempty"`
 	Inputs             []previewInput     `json:"inputs"`
@@ -391,9 +392,6 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 				target.ToolsGranted = strings.TrimSpace(target.ToolsGranted + " (agent tools blocked; requested for " + strings.Join(agentGrants, "; ") + ")")
 			}
 			target.Warning = spec.Warning
-			if spec.Shell != nil {
-				target.Warning = strings.TrimSpace(spec.Shell.Warning + " " + spec.Warning)
-			}
 			target.SignIn = &signIn
 			target.CompatibilityCheck = compatStatus(t.Adapter, desc.Adapter, desc.Harness)
 			preview.Targets = append(preview.Targets, target)
@@ -494,6 +492,7 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 			DisallowedTools:    slices.Clone(cs.DisallowedTools),
 			AppendSystemPrompt: cs.AppendSystemPrompt,
 			AddDirs:            slices.Clone(cs.AddDirs),
+			EnvNames:           slices.Clone(cs.EnvNames),
 			HistoryFile:        cs.HistoryFile,
 			Blockers:           slices.Clone(cs.Blockers),
 			Inputs:             []previewInput{},
@@ -526,6 +525,7 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 		spec, builtIn := builtin.Lookup(t.Adapter)
 		for i, cs := range preview.Cases {
 			rawCase := p.Cases[i]
+			before := len(preview.Blockers)
 			pair := previewPairing{
 				Target: t.Name,
 				Case:   cs.Case,
@@ -538,7 +538,7 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 					pair.PinnedModelNote = batch.PinnedModelDifferentNote
 				}
 			}
-			if builtIn && spec.DescribeTools != nil {
+			if builtIn {
 				g := spec.DescribeTools(previewToolRequest(t, rawCase))
 				if g != "" {
 					pair.ToolsGranted = g
@@ -592,8 +592,6 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 				}
 			}
 			if cs.AllowedTools != nil && !builtIn {
-				preview.Launches.Trials -= pair.Trials
-				pair.Trials = 0
 				preview.Blockers = append(preview.Blockers, previewBlocker{
 					Case: cs.Case, Target: t.Name, Field: "allowed_tools",
 					Reason: fmt.Sprintf("target %q can't apply allowed_tools for %s yet", t.Name, cs.Case),
@@ -619,8 +617,6 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 			}
 			if caseFakes := p.FakesFor(cs.Case); len(caseFakes) > 0 {
 				if !builtIn || spec.LaunchCheck == nil {
-					preview.Launches.Trials -= pair.Trials
-					pair.Trials = 0
 					reason := fmt.Sprintf("target %q uses adapter %q, which doesn't verify declared fakes in a launch check yet", t.Name, t.Adapter)
 					preview.Blockers = append(preview.Blockers, previewBlocker{
 						Case:   cs.Case,
@@ -629,6 +625,10 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 						Reason: reason,
 					})
 				}
+			}
+			if len(cs.Blockers) != 0 || len(preview.Blockers) != before {
+				preview.Launches.Trials -= pair.Trials
+				pair.Trials = 0
 			}
 			preview.Pairings = append(preview.Pairings, pair)
 		}
@@ -663,15 +663,6 @@ func previewToolRequest(t plan.Target, cs plan.Case) harness.Request {
 }
 
 func summarizeTargetTools(spec harness.Spec, t plan.Target, cases []plan.Case) string {
-	if spec.DescribeTools == nil {
-		if len(t.Skills) > 0 && spec.SkillGrant != "" {
-			return spec.SkillGrant
-		}
-		if spec.Shell != nil {
-			return spec.Shell.Grant
-		}
-		return ""
-	}
 	var order []string
 	byGrant := map[string][]string{}
 	for _, cs := range cases {
@@ -833,7 +824,12 @@ func runCommand(c commandContext) int {
 	type pairing struct{ target, ref string }
 	blocked := make(map[pairing][]string)
 	for _, b := range pr.preview.Blockers {
-		if (b.Field != "fakes" && b.Field != "allowed_tools") || b.Target == "" || pr.preview.Launches.Total == 0 {
+		switch b.Field {
+		case "fakes", "allowed_tools", "disallowed_tools", "append_system_prompt", "add_dirs":
+		default:
+			return c.fail(blockedError(pr.preview.Blockers))
+		}
+		if b.Target == "" || pr.preview.Launches.Total == 0 {
 			return c.fail(blockedError(pr.preview.Blockers))
 		}
 		key := pairing{b.Target, b.Case}
@@ -1111,6 +1107,9 @@ func formatPreview(p previewData) string {
 		}
 		if cs.AppendSystemPrompt != "" {
 			fmt.Fprintf(&b, "  append system prompt: %s\n", terminalText(cs.AppendSystemPrompt))
+		}
+		if len(cs.EnvNames) > 0 {
+			fmt.Fprintf(&b, "  environment variables: %s\n", terminalText(strings.Join(cs.EnvNames, ", ")))
 		}
 		if len(cs.AddDirs) > 0 {
 			fmt.Fprintf(&b, "  add dirs: %s\n", terminalText(strings.Join(cs.AddDirs, ", ")))

@@ -45,7 +45,7 @@ esac
       "append_system_prompt": "Answer in one short sentence.",
       "allowed_tools": ["Read", "Grep"],
       "disallowed_tools": ["Bash", "Edit"],
-      "env": {"EVAL_REGION": "north", "EVAL_EMPTY": ""},
+      "env": {"EVAL_REGION": "private-region-value", "EVAL_EMPTY": ""},
       "add_dirs": ["refdocs"],
       "runs": 2,
       "max_turns": 4,
@@ -78,6 +78,7 @@ esac
 			DisallowedTools    []string  `json:"disallowedTools"`
 			AppendSystemPrompt string    `json:"appendSystemPrompt"`
 			AddDirs            []string  `json:"addDirs"`
+			EnvNames           []string  `json:"env"`
 		} `json:"cases"`
 		Blockers []struct {
 			Case   string `json:"case"`
@@ -93,6 +94,12 @@ esac
 		t.Fatalf("got %d cases, want 2", len(p.Cases))
 	}
 	full := p.Cases[0]
+	plain := s.run("preview", planPath)
+	if !slices.Equal(full.EnvNames, []string{"EVAL_EMPTY", "EVAL_REGION"}) || len(p.Cases[1].EnvNames) != 0 ||
+		plain.exit != 0 || !strings.Contains(plain.stdout, "EVAL_EMPTY, EVAL_REGION") ||
+		strings.Contains(res.stdout+res.stderr+plain.stdout+plain.stderr, "private-region-value") {
+		t.Fatalf("preview should show only the configured environment names: %s\n%s", res.stdout, plain.stdout)
+	}
 	if full.Trials != 2 || full.TrialsSource != "case" ||
 		full.MaxTurns == nil || *full.MaxTurns != 4 || full.MaxTurnsSource != "case" ||
 		full.TimeoutSeconds == nil || *full.TimeoutSeconds != 45 || full.TimeoutSource != "case" ||
@@ -240,12 +247,18 @@ func claudeToolResults(t *testing.T, body json.RawMessage) string {
 func claudeRequestSystem(t *testing.T, body json.RawMessage) string {
 	t.Helper()
 	var req struct {
-		System json.RawMessage `json:"system"`
+		System []struct {
+			Text string `json:"text"`
+		} `json:"system"`
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
 		t.Fatalf("decode claude system: %v", err)
 	}
-	return string(req.System)
+	var blocks []string
+	for _, block := range req.System {
+		blocks = append(blocks, block.Text)
+	}
+	return strings.Join(blocks, "\n")
 }
 
 func responsesRequestTools(t *testing.T, body json.RawMessage) []string {
@@ -372,9 +385,6 @@ func TestAppendedInstructionsReachModelOnAllThreeHarnesses(t *testing.T) {
 		if !strings.Contains(sys, marker) {
 			t.Errorf("claude system prompt missing appended instructions %q", marker)
 		}
-		if len(sys) <= len(marker)+200 {
-			t.Errorf("claude base instructions appear replaced (system length %d)", len(sys))
-		}
 
 		w.writeSuite("evals/geo.json", claudeSuite)
 		ctrl := w.runAnswering("y\n", "--json", "1", "run", planPath)
@@ -389,8 +399,15 @@ func TestAppendedInstructionsReachModelOnAllThreeHarnesses(t *testing.T) {
 		if strings.Contains(ctrlSys, marker) {
 			t.Errorf("control unexpectedly contained appended marker %q", marker)
 		}
-		if len(ctrlSys) <= 200 {
-			t.Errorf("control base instructions too short (%d)", len(ctrlSys))
+		var instruction string
+		for line := range strings.Lines(ctrlSys) {
+			if strings.HasPrefix(line, "You are ") && len(strings.Fields(line)) >= 15 {
+				instruction = strings.TrimSpace(line)
+				break
+			}
+		}
+		if instruction == "" || !strings.Contains(sys, instruction) {
+			t.Error("appended request must retain Claude's base instruction from the control")
 		}
 	})
 
@@ -569,7 +586,7 @@ func TestToolAllowlistAndDisallowedToolsOnAllThreeHarnesses(t *testing.T) {
 		}
 		w := newClaudeWorld(t, false, "--reply", "Port Amsel", "--tool-calls", turns)
 		planPath := w.writePlan("plan.json", claudePlan("evals/geo.json", ""))
-		w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "allowed_tools": ["Bash(git *)", "Read"],`, 1))
+		w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "allowed_tools": ["Bash(git *)", "Bash(/bin/sh *)", "Read"],`, 1))
 		res := w.runAnswering("y\n", "--json", "1", "run", planPath)
 		if res.exit != 0 {
 			t.Fatalf("claude scoped Bash(git *) run: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
@@ -586,7 +603,7 @@ func TestToolAllowlistAndDisallowedToolsOnAllThreeHarnesses(t *testing.T) {
 			t.Errorf("allowed git --version did not run:\n%s", results)
 		}
 		if strings.Contains(results, "SHOULD_BE_REFUSED") {
-			t.Errorf("disallowed echo command ran despite Bash(git *) scope:\n%s", results)
+			t.Errorf("disallowed echo command ran despite scoped Bash rules:\n%s", results)
 		}
 	})
 
@@ -778,6 +795,9 @@ func TestAddDirsAndEvalEnvOnAllThreeHarnesses(t *testing.T) {
 		if res.exit != 0 {
 			t.Fatalf("pi add_dirs+env run: exit %d\n%s%s", res.exit, res.stdout, res.stderr)
 		}
+		if !strings.Contains(res.terminal, "EVAL_TOKEN") || strings.Contains(res.terminal, "tok-pi-9") {
+			t.Fatalf("confirmation should show environment names only: %s", res.terminal)
+		}
 		calls := w.service.modelCalls()
 		if len(calls) < 2 {
 			t.Fatalf("expected tool turn + result, got %d calls", len(calls))
@@ -935,18 +955,8 @@ func TestTimeAndTurnLimitsReachedAreReported(t *testing.T) {
 		if hit.exit != 3 {
 			t.Fatalf("claude max_turns=1: exit %d, want 3\n%s%s", hit.exit, hit.stdout, hit.stderr)
 		}
-		var res struct {
-			Batch       string `json:"batch"`
-			Evaluations []struct {
-				Trials []struct {
-					Status       string `json:"status"`
-					LimitReached string `json:"limitReached"`
-					Problem      string `json:"problem"`
-				} `json:"trials"`
-			} `json:"evaluations"`
-		}
-		decodeData(t, parseEnvelope(t, hit.commandOutput), &res)
-		tr := res.Evaluations[0].Trials[0]
+		res := decodeResult(t, hit.stdout)
+		tr := res.onlyTrial(t)
 		if tr.Status != "incomplete" || tr.LimitReached != "turns" || !strings.Contains(tr.Problem, "turn limit") {
 			t.Fatalf("turn limit trial = %+v", tr)
 		}
@@ -960,17 +970,8 @@ func TestTimeAndTurnLimitsReachedAreReported(t *testing.T) {
 		if ctrl.exit != 0 {
 			t.Fatalf("claude max_turns=3 control: exit %d\n%s%s", ctrl.exit, ctrl.stdout, ctrl.stderr)
 		}
-		var ctrlRes struct {
-			Evaluations []struct {
-				Trials []struct {
-					Status       string `json:"status"`
-					LimitReached string `json:"limitReached"`
-				} `json:"trials"`
-			} `json:"evaluations"`
-		}
-		decodeData(t, parseEnvelope(t, ctrl.commandOutput), &ctrlRes)
-		if ctrlRes.Evaluations[0].Trials[0].Status != "completed" || ctrlRes.Evaluations[0].Trials[0].LimitReached != "" {
-			t.Fatalf("control trial = %+v", ctrlRes.Evaluations[0].Trials[0])
+		if got := decodeResult(t, ctrl.stdout).onlyTrial(t); got.Status != "completed" || got.LimitReached != "" {
+			t.Fatalf("control trial = %+v", got)
 		}
 	})
 
@@ -988,18 +989,8 @@ func TestTimeAndTurnLimitsReachedAreReported(t *testing.T) {
 		if timedOut.exit != 3 {
 			t.Fatalf("claude timeout_seconds=1: exit %d, want 3\n%s%s", timedOut.exit, timedOut.stdout, timedOut.stderr)
 		}
-		var res struct {
-			Batch       string `json:"batch"`
-			Evaluations []struct {
-				Trials []struct {
-					Status       string `json:"status"`
-					LimitReached string `json:"limitReached"`
-					Problem      string `json:"problem"`
-				} `json:"trials"`
-			} `json:"evaluations"`
-		}
-		decodeData(t, parseEnvelope(t, timedOut.commandOutput), &res)
-		tr := res.Evaluations[0].Trials[0]
+		res := decodeResult(t, timedOut.stdout)
+		tr := res.onlyTrial(t)
 		if tr.Status != "incomplete" || tr.LimitReached != "time" || !strings.Contains(tr.Problem, "time limit") {
 			t.Fatalf("claude timeout trial = %+v", tr)
 		}
@@ -1013,17 +1004,8 @@ func TestTimeAndTurnLimitsReachedAreReported(t *testing.T) {
 		if ctrl.exit != 0 {
 			t.Fatalf("claude fast control: exit %d\n%s%s", ctrl.exit, ctrl.stdout, ctrl.stderr)
 		}
-		var ctrlRes struct {
-			Evaluations []struct {
-				Trials []struct {
-					Status       string `json:"status"`
-					LimitReached string `json:"limitReached"`
-				} `json:"trials"`
-			} `json:"evaluations"`
-		}
-		decodeData(t, parseEnvelope(t, ctrl.commandOutput), &ctrlRes)
-		if ctrlRes.Evaluations[0].Trials[0].Status != "completed" || ctrlRes.Evaluations[0].Trials[0].LimitReached != "" {
-			t.Fatalf("claude fast control trial = %+v", ctrlRes.Evaluations[0].Trials[0])
+		if got := decodeResult(t, ctrl.stdout).onlyTrial(t); got.Status != "completed" || got.LimitReached != "" {
+			t.Fatalf("claude fast control trial = %+v", got)
 		}
 	})
 
@@ -1034,42 +1016,34 @@ func TestTimeAndTurnLimitsReachedAreReported(t *testing.T) {
 			t.Fatal(err)
 		}
 		w := newPiWorld(t, "--reply", "Port Amsel", "--tool-calls", turns)
-		w.writeSuite("geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "allowed_tools": ["Bash"], "timeout_seconds": 1,`, 1))
-		timedOut := w.runAnswering("y\n", "--json", "1", "run", w.plan)
+		w.writeSuite("geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "allowed_tools": ["Bash"], "timeout_seconds": 1, "max_turns": 3,`, 1))
+		planPath := w.writePlan("fallback.json", strings.Replace(piPlan, `"adapter":"pi"`, `"adapter":"pi","turnLimit":"use-time-limit"`, 1))
+		timedOut := w.runAnswering("y\n", "--json", "1", "run", planPath)
 		if timedOut.exit != 3 {
 			t.Fatalf("pi timeout_seconds=1: exit %d, want 3\n%s%s", timedOut.exit, timedOut.stdout, timedOut.stderr)
 		}
-		var res struct {
-			Evaluations []struct {
-				Trials []struct {
-					Status       string `json:"status"`
-					LimitReached string `json:"limitReached"`
-					Problem      string `json:"problem"`
-				} `json:"trials"`
-			} `json:"evaluations"`
-		}
-		decodeData(t, parseEnvelope(t, timedOut.commandOutput), &res)
-		tr := res.Evaluations[0].Trials[0]
+		res := decodeResult(t, timedOut.stdout)
+		tr := res.onlyTrial(t)
 		if tr.Status != "incomplete" || tr.LimitReached != "time" || !strings.Contains(tr.Problem, "time limit") {
 			t.Fatalf("pi timeout trial = %+v", tr)
 		}
+		if saved := w.showResult(res.Batch).onlyTrial(t); saved.LimitReached != "time" {
+			t.Fatalf("saved Pi timeout = %+v", saved)
+		}
+		savedDocumentWriter(t, filepath.Join(res.Folder, "result.json"))(func(doc map[string]any) {
+			ev := doc["evaluations"].([]any)[0].(map[string]any)
+			ev["trials"].([]any)[0].(map[string]any)["limitReached"] = "turns"
+		})
+		env, shown := w.runJSON("show", res.Batch)
+		expectError(t, env, shown, 6, "batch_unreadable")
 
 		w.writeSuite("geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "allowed_tools": [], "timeout_seconds": 30,`, 1))
 		ctrl := w.runAnswering("y\n", "--json", "1", "run", w.plan)
 		if ctrl.exit != 0 {
 			t.Fatalf("pi fast control: exit %d\n%s%s", ctrl.exit, ctrl.stdout, ctrl.stderr)
 		}
-		var ctrlRes struct {
-			Evaluations []struct {
-				Trials []struct {
-					Status       string `json:"status"`
-					LimitReached string `json:"limitReached"`
-				} `json:"trials"`
-			} `json:"evaluations"`
-		}
-		decodeData(t, parseEnvelope(t, ctrl.commandOutput), &ctrlRes)
-		if ctrlRes.Evaluations[0].Trials[0].Status != "completed" || ctrlRes.Evaluations[0].Trials[0].LimitReached != "" {
-			t.Fatalf("pi fast control trial = %+v", ctrlRes.Evaluations[0].Trials[0])
+		if got := decodeResult(t, ctrl.stdout).onlyTrial(t); got.Status != "completed" || got.LimitReached != "" {
+			t.Fatalf("pi fast control trial = %+v", got)
 		}
 	})
 
@@ -1082,17 +1056,7 @@ func TestTimeAndTurnLimitsReachedAreReported(t *testing.T) {
 		if timedOut.exit != 3 {
 			t.Fatalf("codex timeout_seconds=1: exit %d, want 3\n%s%s", timedOut.exit, timedOut.stdout, timedOut.stderr)
 		}
-		var res struct {
-			Evaluations []struct {
-				Trials []struct {
-					Status       string `json:"status"`
-					LimitReached string `json:"limitReached"`
-					Problem      string `json:"problem"`
-				} `json:"trials"`
-			} `json:"evaluations"`
-		}
-		decodeData(t, parseEnvelope(t, timedOut.commandOutput), &res)
-		tr := res.Evaluations[0].Trials[0]
+		tr := decodeResult(t, timedOut.stdout).onlyTrial(t)
 		if tr.Status != "incomplete" || tr.LimitReached != "time" || !strings.Contains(tr.Problem, "time limit") {
 			t.Fatalf("codex timeout trial = %+v", tr)
 		}
@@ -1103,17 +1067,7 @@ func TestTimeAndTurnLimitsReachedAreReported(t *testing.T) {
 		if planTimedOut.exit != 3 {
 			t.Fatalf("codex plan attemptSeconds=1: exit %d, want 3\n%s%s", planTimedOut.exit, planTimedOut.stdout, planTimedOut.stderr)
 		}
-		var planRes struct {
-			Evaluations []struct {
-				Trials []struct {
-					Status       string `json:"status"`
-					LimitReached string `json:"limitReached"`
-					Problem      string `json:"problem"`
-				} `json:"trials"`
-			} `json:"evaluations"`
-		}
-		decodeData(t, parseEnvelope(t, planTimedOut.commandOutput), &planRes)
-		ptr := planRes.Evaluations[0].Trials[0]
+		ptr := decodeResult(t, planTimedOut.stdout).onlyTrial(t)
 		if ptr.Status != "incomplete" || ptr.LimitReached != "time" || !strings.Contains(ptr.Problem, "time limit") {
 			t.Fatalf("codex plan attemptSeconds=1 trial = %+v", ptr)
 		}
@@ -1123,17 +1077,8 @@ func TestTimeAndTurnLimitsReachedAreReported(t *testing.T) {
 		if ctrl.exit != 0 {
 			t.Fatalf("codex fast control: exit %d\n%s%s", ctrl.exit, ctrl.stdout, ctrl.stderr)
 		}
-		var ctrlRes struct {
-			Evaluations []struct {
-				Trials []struct {
-					Status       string `json:"status"`
-					LimitReached string `json:"limitReached"`
-				} `json:"trials"`
-			} `json:"evaluations"`
-		}
-		decodeData(t, parseEnvelope(t, ctrl.commandOutput), &ctrlRes)
-		if ctrlRes.Evaluations[0].Trials[0].Status != "completed" || ctrlRes.Evaluations[0].Trials[0].LimitReached != "" {
-			t.Fatalf("codex fast control trial = %+v", ctrlRes.Evaluations[0].Trials[0])
+		if got := decodeResult(t, ctrl.stdout).onlyTrial(t); got.Status != "completed" || got.LimitReached != "" {
+			t.Fatalf("codex fast control trial = %+v", got)
 		}
 	})
 }
@@ -1214,6 +1159,32 @@ graders:
 	}
 }
 
+func TestExternalAdapterCountsOnlyLaunchablePairings(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	replay := s.newReplayAdapter("replay", answerEvents("Port Amsel"), "", 0)
+	replay.register("replay")
+	s.writeFile("evals/refs/note.txt", "Example\n", 0o600)
+	s.writeSuite("evals/geo.json", `{"version":1,"evals":[
+		{"id":1,"prompt":"Capital?","runs":2,"checks":[{"type":"regex","name":"capital","pattern":"Port Amsel"}]},
+		{"id":2,"prompt":"Capital?","runs":3,"append_system_prompt":"Be brief.","disallowed_tools":["Bash"],"add_dirs":["refs"],"checks":[{"type":"regex","name":"capital","pattern":"Port Amsel"}]}
+	]}`)
+	plan := s.writePlan("plan.json", `{"version":1,"suites":{"geo":{"format":"evalspan","file":"evals/geo.json"}},"targets":{"main":{"adapter":"replay","model":"replay-model-1"}}}`)
+	var p struct {
+		Launches struct{ Trials, Total int }
+		Pairings []struct{ Trials int }
+		Blockers []struct{ Field string }
+	}
+	decodeData(t, mustPreview(t, s, plan), &p)
+	if p.Launches.Total != 2 || p.Launches.Trials != 2 || len(p.Blockers) != 3 || len(p.Pairings) != 2 || p.Pairings[0].Trials != 2 || p.Pairings[1].Trials != 0 {
+		t.Fatalf("blocked pairing should be counted once: %+v", p)
+	}
+	ran := s.runAnswering("y\n", "--json", "1", "run", plan)
+	if ran.exit != 3 || !strings.Contains(ran.terminal, "Launch 2 trials now?") || replay.runs() != 2 {
+		t.Fatalf("expected only the two confirmed trials: exit %d, runs %d, %s", ran.exit, replay.runs(), ran.stdout)
+	}
+}
+
 func TestExternalAdapterCannotSpoofLimitReachedAndReportsOwnTimeout(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t)
@@ -1225,7 +1196,7 @@ func TestExternalAdapterCannotSpoofLimitReachedAndReportsOwnTimeout(t *testing.T
     "events": [
       {"type":"start","contract":1,"adapter":{"name":"scripted","version":"0.3.1"},"harness":{"name":"Replay Harness","version":"7.2.0"}},
       {"type":"settings","model":"replay-model-1","effort":"low","tools":[],"skills":[],"permissionMode":"default","invokedSkills":[]},
-      {"type":"end","status":"stopped","reason":"fake turn limit and time limit","captured":false,"blindSpots":[]}
+      {"type":"end","status":"stopped","reason":"the attempt reached its time limit","captured":false,"blindSpots":[],"details":{"limitReached":"time"}}
     ]
   }
 }`, 0o600)
@@ -1246,16 +1217,7 @@ func TestExternalAdapterCannotSpoofLimitReachedAndReportsOwnTimeout(t *testing.T
 	if spoofRun.exit != 3 {
 		t.Fatalf("spoof run: exit %d, want 3\n%s%s", spoofRun.exit, spoofRun.stdout, spoofRun.stderr)
 	}
-	var spoofData struct {
-		Evaluations []struct {
-			Trials []struct {
-				Status       string `json:"status"`
-				LimitReached string `json:"limitReached"`
-			} `json:"trials"`
-		} `json:"evaluations"`
-	}
-	decodeData(t, parseEnvelope(t, spoofRun.commandOutput), &spoofData)
-	if got := spoofData.Evaluations[0].Trials[0]; got.Status != "incomplete" || got.LimitReached != "" {
+	if got := decodeResult(t, spoofRun.stdout).onlyTrial(t); got.Status != "incomplete" || got.LimitReached != "" {
 		t.Fatalf("untrusted external adapter spoofed limitReached: %+v", got)
 	}
 
@@ -1268,17 +1230,8 @@ func TestExternalAdapterCannotSpoofLimitReachedAndReportsOwnTimeout(t *testing.T
 	if slowRun.exit != 3 {
 		t.Fatalf("slow external run: exit %d, want 3\n%s%s", slowRun.exit, slowRun.stdout, slowRun.stderr)
 	}
-	var slowData struct {
-		Batch       string `json:"batch"`
-		Evaluations []struct {
-			Trials []struct {
-				Status       string `json:"status"`
-				LimitReached string `json:"limitReached"`
-			} `json:"trials"`
-		} `json:"evaluations"`
-	}
-	decodeData(t, parseEnvelope(t, slowRun.commandOutput), &slowData)
-	if got := slowData.Evaluations[0].Trials[0]; got.Status != "adapter error" || got.LimitReached != "time" {
+	slowData := decodeResult(t, slowRun.stdout)
+	if got := slowData.onlyTrial(t); got.Status != "adapter error" || got.LimitReached != "time" {
 		t.Fatalf("slow external timeout trial = %+v, want adapter error with limitReached=time", got)
 	}
 	if showRes := s.run("--json", "1", "show", slowData.Batch); showRes.exit != 0 {
@@ -1710,12 +1663,16 @@ if [ -n "$ANTHROPIC_BASE_URL" ]; then
   exit 0
 fi
 echo '{"type":"system","subtype":"init","model":"claude-veloria-1","tools":[],"permissionMode":"dontAsk"}'
-echo '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"upstream error: turn limit exceeded on gateway","usage":{"input_tokens":1,"output_tokens":1}}'
+if [ -f "${0%/*}/hit" ]; then
+  echo '{"type":"result","subtype":"error_max_turns","is_error":true}'
+else
+  echo '{"type":"result","subtype":"error_during_execution","is_error":true,"result":"upstream error: turn limit exceeded on gateway","usage":{"input_tokens":1,"output_tokens":1}}'
+fi
 exit 0
 `, 0o700)
 	s.env["PATH"] = binDir + ":/usr/bin:/bin"
 	s.writeHome(".claude/.credentials.json", `{}`)
-	s.writeSuite("evals/geo.json", strings.Replace(oneCaseSuite, `"id": 7,`, `"id": 7, "allowed_tools": [],`, 1))
+	s.writeSuite("evals/geo.json", strings.Replace(oneCaseSuite, `"id": 7,`, `"id": 7, "allowed_tools": [], "max_turns": 1,`, 1))
 	planPath := s.writePlan("plan.json", `{
   "version": 1,
   "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
@@ -1726,18 +1683,22 @@ exit 0
 	if ran.exit != 3 {
 		t.Fatalf("expected incomplete exit 3, got %d\n%s%s", ran.exit, ran.stdout, ran.stderr)
 	}
-	var out struct {
-		Evaluations []struct {
-			Trials []struct {
-				Status       string `json:"status"`
-				LimitReached string `json:"limitReached"`
-				Problem      string `json:"problem"`
-			} `json:"trials"`
-		} `json:"evaluations"`
-	}
-	decodeData(t, parseEnvelope(t, ran.commandOutput), &out)
-	tr := out.Evaluations[0].Trials[0]
+	tr := decodeResult(t, ran.stdout).onlyTrial(t)
 	if tr.Status != "incomplete" || tr.LimitReached != "" {
 		t.Fatalf("unrelated error with 'turn limit' falsely set limitReached: %+v", tr)
 	}
+	s.writeFile("fakebin/hit", "1", 0o600)
+	hit := s.runAnswering("y\n", "--json", "1", "run", planPath)
+	result := decodeResult(t, hit.stdout)
+	if got := result.onlyTrial(t); hit.exit != 3 || got.Status != "incomplete" || got.LimitReached != "turns" {
+		t.Fatalf("genuine turn limit not reported: %+v", got)
+	}
+	if saved := s.showResult(result.Batch).onlyTrial(t); saved.LimitReached != "turns" {
+		t.Fatalf("saved turn limit = %+v", saved)
+	}
+	savedDocumentWriter(t, filepath.Join(result.Folder, "plan.json"))(func(doc map[string]any) {
+		delete(doc["cases"].([]any)[0].(map[string]any), "maxTurns")
+	})
+	env, shown := s.runJSON("show", result.Batch)
+	expectError(t, env, shown, 6, "batch_unreadable")
 }
