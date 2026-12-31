@@ -288,6 +288,25 @@ func (s *SavedBatch) TrialEvidence(e Evaluation, t Trial) ([]EvidenceRef, error)
 	return s.appendDynamicEvidence(attemptDir, e, t, refs)
 }
 
+type commandEvidenceSpec struct {
+	kind, suffix, file string
+}
+
+var commandEvidenceSpecs = []commandEvidenceSpec{
+	{"command-result", "result", "result.json"},
+	{"command-stdout", "stdout", "stdout"},
+	{"command-stderr", "stderr", "stderr"},
+}
+
+func commandEvidenceFileFor(kind string) (string, bool) {
+	for _, spec := range commandEvidenceSpecs {
+		if spec.kind == kind {
+			return spec.file, true
+		}
+	}
+	return "", false
+}
+
 func FindingEvidence(trialRefs []EvidenceRef, t Trial, f Finding) []EvidenceRef {
 	want := map[string]bool{}
 	switch f.Reads {
@@ -304,9 +323,9 @@ func FindingEvidence(trialRefs []EvidenceRef, t Trial, f Finding) []EvidenceRef 
 		want["changed-file"] = true
 		want["setup-output"] = true
 		if f.Type == "command" {
-			want["command-result"] = true
-			want["command-stdout"] = true
-			want["command-stderr"] = true
+			for _, spec := range commandEvidenceSpecs {
+				want[spec.kind] = true
+			}
 		}
 	}
 	if t.Status == SetupError {
@@ -322,7 +341,7 @@ func FindingEvidence(trialRefs []EvidenceRef, t Trial, f Finding) []EvidenceRef 
 		if !want[ref.EvidenceKind] {
 			continue
 		}
-		if (ref.EvidenceKind == "command-result" || ref.EvidenceKind == "command-stdout" || ref.EvidenceKind == "command-stderr") && ref.Path != f.Check {
+		if _, isCmd := commandEvidenceFileFor(ref.EvidenceKind); isCmd && ref.Path != f.Check {
 			continue
 		}
 		out = append(out, ref)
@@ -493,13 +512,8 @@ func (s *SavedBatch) readEvidenceBytes(t Trial, kind, file string) ([]byte, erro
 	if kind == "changed-file" {
 		return readChangedFile(attemptDir, file)
 	}
-	switch kind {
-	case "command-result":
-		return readCommandEvidenceFile(attemptDir, file, "result.json")
-	case "command-stdout":
-		return readCommandEvidenceFile(attemptDir, file, "stdout")
-	case "command-stderr":
-		return readCommandEvidenceFile(attemptDir, file, "stderr")
+	if cmdFile, ok := commandEvidenceFileFor(kind); ok {
+		return readCommandEvidenceFile(attemptDir, file, cmdFile)
 	}
 	return readEvidenceFile(attemptDir, file)
 }
@@ -675,11 +689,7 @@ func listCommandEvidence(attemptDir *home.Folder, batchID, target, caseRef strin
 			return nil, fmt.Errorf("command evidence %s has mismatched check name %q", key, rec.Check)
 		}
 		var refs []EvidenceRef
-		for _, item := range []struct{ kind, suffix, file string }{
-			{"command-result", "result", "result.json"},
-			{"command-stdout", "stdout", "stdout"},
-			{"command-stderr", "stderr", "stderr"},
-		} {
+		for _, item := range commandEvidenceSpecs {
 			size, ok, statErr := statRegularIn(sub, item.file)
 			if statErr != nil {
 				_ = sub.Close()

@@ -367,13 +367,8 @@ func readSuite(alias, where, dir string, data []byte) ([]Case, error) {
 			c.Setup = &Setup{Entry: *nc.Setup, Root: dir, Path: script, info: info}
 		}
 		if nc.Env != nil {
-			for name, value := range *nc.Env {
-				if !envName.MatchString(name) {
-					return fail(`%s: "env" can only name EVAL_ variables in capitals, digits and underscores, not %q`, at, name)
-				}
-				if strings.ContainsRune(value, 0) {
-					return fail(`%s: "env" variable %q contains a NUL byte`, at, name)
-				}
+			if err := validateEnvMap(nc.Env); err != nil {
+				return fail("%s: %v", at, err)
 			}
 			c.Env = *nc.Env
 			c.EnvNames = slices.Sorted(maps.Keys(c.Env))
@@ -530,13 +525,8 @@ func readCheck(rc rawCheck, at, suiteDir string, allowResult bool) (check.Check,
 		var env map[string]string
 		var envNames []string
 		if rc.Env != nil {
-			for name, value := range *rc.Env {
-				if !envName.MatchString(name) {
-					return fail(`"env" can only name EVAL_ variables in capitals, digits and underscores, not %q`, name)
-				}
-				if strings.ContainsRune(value, 0) {
-					return fail(`"env" variable %q contains a NUL byte`, name)
-				}
+			if err := validateEnvMap(rc.Env); err != nil {
+				return fail("%v", err)
 			}
 			env = maps.Clone(*rc.Env)
 			envNames = slices.Sorted(maps.Keys(env))

@@ -73,10 +73,6 @@ func TestCommandCheckValidationAndPreview(t *testing.T) {
 			Env           []string `json:"env"`
 			Runs          string   `json:"runs"`
 		} `json:"commandChecks"`
-		Cases []struct {
-			Case   string            `json:"case"`
-			Checks []json.RawMessage `json:"checks"`
-		} `json:"cases"`
 	}
 	decodeData(t, env, &data)
 	if len(data.CommandChecks) != 2 {
@@ -590,21 +586,19 @@ func TestCommandCheckUnchangedTamperProtection(t *testing.T) {
 		}
 	})
 
-	t.Run("modified unchanged file fails before argv", func(t *testing.T) {
+	assertTamperedBeforeArgv := func(t *testing.T, writeFiles map[string]string, label string) {
+		t.Helper()
 		_ = os.Remove(markerPath)
 		adapter.setRunWith(answerEvents("ok"), map[string]any{
 			"harnessOutput": "raw",
-			"writeFiles": map[string]string{
-				"src/app.txt":    "fixed\n",
-				"tests/spec.txt": "tampered\n",
-			},
+			"writeFiles":    writeFiles,
 		})
 		res := s.runAnswering("y\n", "--json", "1", "run", planPath)
 		if res.exit != 1 {
-			t.Fatalf("expected exit 1, got %d\n%s\n%s", res.exit, res.stdout, res.stderr)
+			t.Fatalf("%s: expected exit 1, got %d\n%s\n%s", label, res.exit, res.stdout, res.stderr)
 		}
 		if _, err := os.Stat(markerPath); err == nil {
-			t.Fatalf("argv ran even though unchanged file was modified")
+			t.Fatalf("%s: argv ran despite tampered unchanged file", label)
 		}
 		env := parseEnvelope(t, res.commandOutput)
 		var runData struct {
@@ -617,45 +611,25 @@ func TestCommandCheckUnchangedTamperProtection(t *testing.T) {
 		decodeData(t, env, &runData)
 		f := runData.Evaluations[0].Trials[0].Findings[0]
 		if f.Outcome != "failed" || !strings.Contains(f.Reason, "tests/spec.txt") {
-			t.Errorf("unexpected finding: %+v", f)
+			t.Errorf("%s: unexpected finding: %+v", label, f)
 		}
 		if f.Command == nil || f.Command.ExitCode != nil || !slices.Equal(f.Command.Tampered, []string{"tests/spec.txt"}) {
-			t.Errorf("unexpected command evidence: %+v", f.Command)
+			t.Errorf("%s: unexpected command evidence: %+v", label, f.Command)
 		}
+	}
+
+	t.Run("modified unchanged file fails before argv", func(t *testing.T) {
+		assertTamperedBeforeArgv(t, map[string]string{
+			"src/app.txt":    "fixed\n",
+			"tests/spec.txt": "tampered\n",
+		}, "modified")
 	})
 
 	t.Run("deleted unchanged file fails before argv", func(t *testing.T) {
-		_ = os.Remove(markerPath)
-		adapter.setRunWith(answerEvents("ok"), map[string]any{
-			"harnessOutput": "raw",
-			"writeFiles": map[string]string{
-				"src/app.txt":           "fixed\n",
-				"remove:tests/spec.txt": "",
-			},
-		})
-		res := s.runAnswering("y\n", "--json", "1", "run", planPath)
-		if res.exit != 1 {
-			t.Fatalf("expected exit 1, got %d\n%s\n%s", res.exit, res.stdout, res.stderr)
-		}
-		if _, err := os.Stat(markerPath); err == nil {
-			t.Fatalf("argv ran even though unchanged file was deleted")
-		}
-		env := parseEnvelope(t, res.commandOutput)
-		var runData struct {
-			Evaluations []struct {
-				Trials []struct {
-					Findings []commandRunFinding `json:"findings"`
-				} `json:"trials"`
-			} `json:"evaluations"`
-		}
-		decodeData(t, env, &runData)
-		f := runData.Evaluations[0].Trials[0].Findings[0]
-		if f.Outcome != "failed" || !strings.Contains(f.Reason, "tests/spec.txt") {
-			t.Errorf("unexpected finding: %+v", f)
-		}
-		if f.Command == nil || f.Command.ExitCode != nil || !slices.Equal(f.Command.Tampered, []string{"tests/spec.txt"}) {
-			t.Errorf("unexpected command evidence: %+v", f.Command)
-		}
+		assertTamperedBeforeArgv(t, map[string]string{
+			"src/app.txt":           "fixed\n",
+			"remove:tests/spec.txt": "",
+		}, "deleted")
 	})
 }
 
@@ -718,6 +692,25 @@ func TestCommandCheckOverlayInDeniedPaths(t *testing.T) {
 	}
 	if slices.Contains(homeDenied, w.home()) {
 		t.Errorf("home suite preview denied whole home %q: %v", w.home(), homeDenied)
+	}
+	runRes := w.runAnswering("y\n", "--json", "1", "run", homePlan)
+	if runRes.exit != 0 {
+		t.Fatalf("claude-code run with home overlay failed: exit %d\nstdout: %s\nstderr: %s", runRes.exit, runRes.stdout, runRes.stderr)
+	}
+	var runData struct {
+		Evaluations []struct {
+			Trials []struct {
+				DeniedReads []string `json:"deniedReads"`
+			} `json:"trials"`
+		} `json:"evaluations"`
+	}
+	decodeData(t, parseEnvelope(t, runRes.commandOutput), &runData)
+	gotDenied := runData.Evaluations[0].Trials[0].DeniedReads
+	if !slices.Contains(gotDenied, homeOverlay) {
+		t.Errorf("trial deniedReads missing overlay path %q: %v", homeOverlay, gotDenied)
+	}
+	if slices.Contains(gotDenied, w.home()) {
+		t.Errorf("trial deniedReads denied whole home %q: %v", w.home(), gotDenied)
 	}
 }
 
@@ -825,13 +818,20 @@ func TestCommandCheckCompareAndSanitizeDiff(t *testing.T) {
 	evalA := decodeResult(t, resA.stdout).Evaluations[0].ID
 	evalB := decodeResult(t, resB.stdout).Evaluations[0].ID
 
+	resA2 := s.runAnswering("y\n", "--json", "1", "run", planA)
+	if resA2.exit != 0 {
+		t.Fatalf("run A2 failed: %d\n%s", resA2.exit, resA2.stdout)
+	}
+	evalA2 := decodeResult(t, resA2.stdout).Evaluations[0].ID
+
 	cmpEnv, cmpRes := s.runJSON("compare", evalA, evalB, "--change", "model")
 	if cmpRes.exit != 0 || !cmpEnv.OK {
 		t.Fatalf("compare failed: %d\n%s\n%s", cmpRes.exit, cmpRes.stdout, cmpRes.stderr)
 	}
 	var report struct {
 		Counts struct {
-			ExcludedPairs int `json:"excludedPairs"`
+			ComparedChecks int `json:"comparedChecks"`
+			ExcludedPairs  int `json:"excludedPairs"`
 		} `json:"counts"`
 		Excluded []struct {
 			Reasons []string `json:"reasons"`
@@ -840,6 +840,21 @@ func TestCommandCheckCompareAndSanitizeDiff(t *testing.T) {
 	decodeData(t, cmpEnv, &report)
 	if report.Counts.ExcludedPairs != 1 || len(report.Excluded) != 1 || !strings.Contains(strings.Join(report.Excluded[0].Reasons, " "), "sanitizeGitHistory") {
 		t.Errorf("expected sanitizeGitHistory controlled exclusion, got %+v", report)
+	}
+
+	matchEnv, matchRes := s.runJSON("compare", evalA, evalA2, "--change", "model")
+	if matchRes.exit != 0 || !matchEnv.OK {
+		t.Fatalf("matching compare failed: %d\n%s\n%s", matchRes.exit, matchRes.stdout, matchRes.stderr)
+	}
+	var matchReport struct {
+		Counts struct {
+			ComparedChecks int `json:"comparedChecks"`
+			ExcludedPairs  int `json:"excludedPairs"`
+		} `json:"counts"`
+	}
+	decodeData(t, matchEnv, &matchReport)
+	if matchReport.Counts.ExcludedPairs != 0 || matchReport.Counts.ComparedChecks != 1 {
+		t.Errorf("matching sanitizeGitHistory control expected 0 excluded and 1 compared check, got %+v", matchReport)
 	}
 }
 

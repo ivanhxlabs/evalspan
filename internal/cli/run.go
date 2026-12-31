@@ -1185,11 +1185,7 @@ func formatPreview(p previewData) string {
 				fmt.Fprintf(&b, "    argv: %s\n", terminalText(strings.Join(quoteAll(cmd.Argv), " ")))
 				fmt.Fprintf(&b, "    timeout: %ds (%s)\n", cmd.TimeoutSeconds, commandCheckWarning)
 				if len(cmd.Overlay) > 0 {
-					var entries []string
-					for _, ov := range cmd.Overlay {
-						entries = append(entries, ov.Entry)
-					}
-					fmt.Fprintf(&b, "    overlay: %s (sha256: %s)\n", terminalText(strings.Join(entries, ", ")), cmd.OverlaySHA256)
+					fmt.Fprintf(&b, "    overlay: %s (sha256: %s)\n", terminalText(strings.Join(overlayEntries(cmd.Overlay), ", ")), cmd.OverlaySHA256)
 				}
 				if len(cmd.Unchanged) > 0 {
 					fmt.Fprintf(&b, "    unchanged: %s\n", terminalText(strings.Join(cmd.Unchanged, ", ")))
@@ -1321,11 +1317,7 @@ func formatPreview(p previewData) string {
 		for _, cc := range p.CommandChecks {
 			overlayText := "none"
 			if len(cc.Overlay) > 0 {
-				var entries []string
-				for _, ov := range cc.Overlay {
-					entries = append(entries, ov.Entry)
-				}
-				overlayText = strings.Join(entries, ", ")
+				overlayText = strings.Join(overlayEntries(cc.Overlay), ", ")
 			}
 			fmt.Fprintf(&b, "  %s check %s: argv %s, timeout %ds, overlay %s\n",
 				terminalText(cc.Case), terminalText(cc.Check), terminalText(strings.Join(quoteAll(cc.Argv), " ")), cc.TimeoutSeconds, terminalText(overlayText))
@@ -1352,6 +1344,14 @@ func formatPreview(p previewData) string {
 		fmt.Fprintf(&b, "Declared fakes: none (%s)\n", terminalText(p.FakesNote))
 	}
 	return b.String()
+}
+
+func overlayEntries(overlays []check.CommandOverlay) []string {
+	entries := make([]string, len(overlays))
+	for i, ov := range overlays {
+		entries[i] = ov.Entry
+	}
+	return entries
 }
 
 func formatLimitSource(src plan.Source) string {
