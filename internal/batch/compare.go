@@ -2266,13 +2266,14 @@ func checkVersionHash(ch savedCheck) (string, error) {
 		}
 	}
 	type overlayVersion struct {
-		Entry  string `json:"entry"`
-		Dir    bool   `json:"dir,omitempty"`
-		SHA256 string `json:"sha256,omitempty"`
+		Entry           string `json:"entry"`
+		Dir             bool   `json:"dir,omitempty"`
+		SHA256          string `json:"sha256,omitempty"`
+		OwnerExecutable *bool  `json:"ownerExecutable,omitempty"`
 	}
 	var overlays []overlayVersion
 	for _, ov := range ch.Overlay {
-		overlays = append(overlays, overlayVersion{Entry: ov.Entry, Dir: ov.Dir, SHA256: ov.SHA256})
+		overlays = append(overlays, overlayVersion{Entry: ov.Entry, Dir: ov.Dir, SHA256: ov.SHA256, OwnerExecutable: ov.OwnerExecutable})
 	}
 	payload := struct {
 		Name           string            `json:"name"`

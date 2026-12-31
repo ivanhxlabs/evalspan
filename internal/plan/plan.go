@@ -858,7 +858,7 @@ func Read(path string, getenv func(string) string) (*Plan, error) {
 				if err := in.fingerprint(); err != nil {
 					return fail("case %s: check %q overlay %q: %v", c.Ref(), cmd.Name, in.Entry, err)
 				}
-				meta[k] = check.CommandOverlay{Entry: in.Entry, Path: in.From, Dir: in.Dir, SHA256: in.SHA256}
+				meta[k] = check.CommandOverlay{Entry: in.Entry, Path: in.From, Dir: in.Dir, SHA256: in.SHA256, OwnerExecutable: in.OwnerExecutable}
 				if !slices.Contains(p.allOverlayPaths, in.From) {
 					p.allOverlayPaths = append(p.allOverlayPaths, in.From)
 				}

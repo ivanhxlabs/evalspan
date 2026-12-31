@@ -4,8 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/ivanhxlabs/evalspan/internal/fileio"
@@ -45,7 +48,14 @@ func (e *TempError) Error() string { return "the temporary folder can't be used:
 func (e *TempError) Unwrap() error { return e.Err }
 
 func CheckDestinations(c plan.Case, getenv func(string) string) (err error) {
-	if len(c.Inputs) < 2 && len(c.AddDirInputs) < 2 {
+	hasMultiOverlay := false
+	for _, overlays := range c.CommandOverlays {
+		if len(overlays) >= 2 {
+			hasMultiOverlay = true
+			break
+		}
+	}
+	if len(c.Inputs) < 2 && len(c.AddDirInputs) < 2 && !hasMultiOverlay {
 		return nil
 	}
 	base, err := tempBase(getenv)
@@ -99,7 +109,15 @@ func CheckDestinations(c plan.Case, getenv func(string) string) (err error) {
 	if err := checkGroup("inputs", "destination", c.Inputs); err != nil {
 		return err
 	}
-	return checkGroup("add_dirs", "add_dirs", c.AddDirInputs)
+	if err := checkGroup("add_dirs", "add_dirs", c.AddDirInputs); err != nil {
+		return err
+	}
+	for i, name := range slices.Sorted(maps.Keys(c.CommandOverlays)) {
+		if err := checkGroup("overlay-"+strconv.Itoa(i), "command "+name+" overlay", c.CommandOverlays[name]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func Build(c plan.Case, getenv func(string) string) (_ *Folders, err error) {

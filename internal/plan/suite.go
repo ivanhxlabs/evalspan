@@ -515,7 +515,7 @@ func readCheck(rc rawCheck, at, suiteDir string, allowResult bool) (check.Check,
 					}
 				}
 				overlays = append(overlays, in)
-				overlayMeta = append(overlayMeta, check.CommandOverlay{Entry: in.Entry, Path: in.From, Dir: in.Dir})
+				overlayMeta = append(overlayMeta, check.CommandOverlay{Entry: in.Entry, Path: in.From, Dir: in.Dir, OwnerExecutable: in.OwnerExecutable})
 			}
 		}
 		var unchanged []string

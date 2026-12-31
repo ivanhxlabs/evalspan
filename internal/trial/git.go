@@ -1,7 +1,6 @@
 package trial
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -14,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ivanhxlabs/evalspan/internal/capture"
 	"github.com/ivanhxlabs/evalspan/internal/fileio"
 )
 
@@ -54,6 +54,9 @@ func (f *Folders) SanitizeGitHistory(parent context.Context, getenv func(string)
 				return err
 			}
 			addGitDir(target)
+			if err := f.collectModuleGitDirs(target, addGitDir); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
@@ -140,7 +143,80 @@ func (f *Folders) resolveGitDirFile(rel string) (string, error) {
 	return slash, nil
 }
 
+func (f *Folders) validateGitDirContained(relGit string) error {
+	if _, err := f.work.Lstat(relGit + "/commondir"); err == nil {
+		return fmt.Errorf("git dir %q contains a commondir pointer, which isn't allowed", relGit)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	for _, sub := range []string{"objects", "refs", "config", "HEAD"} {
+		info, err := f.work.Lstat(relGit + "/" + sub)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if info.Mode()&fs.ModeSymlink != 0 {
+			return fmt.Errorf("git dir %q contains symlink %q, which isn't allowed", relGit, sub)
+		}
+	}
+	cfgFile, err := fileio.OpenRegular(f.work, relGit+"/config")
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read git config: %w", err)
+	}
+	data, readErr := io.ReadAll(io.LimitReader(cfgFile, MaxCommandOutput+1))
+	if err := errors.Join(readErr, cfgFile.Close()); err != nil {
+		return fmt.Errorf("read git config: %w", err)
+	}
+	if len(data) > MaxCommandOutput {
+		return fmt.Errorf("git config exceeds %d bytes", MaxCommandOutput)
+	}
+	if hasGitConfigInclude(string(data)) {
+		return errors.New("git config contains an [include] or [includeIf] directive, which isn't allowed")
+	}
+	return nil
+}
+
+func hasGitConfigInclude(cfg string) bool {
+	for line := range strings.SplitSeq(cfg, "\n") {
+		trimmed := strings.ToLower(strings.TrimSpace(line))
+		if strings.HasPrefix(trimmed, "[include]") ||
+			strings.HasPrefix(trimmed, "[include ") ||
+			strings.HasPrefix(trimmed, "[include\t") ||
+			strings.HasPrefix(trimmed, "[includeif") {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *Folders) removePackKeepFiles(relGit string) error {
+	packDir := relGit + "/objects/pack"
+	entries, err := fs.ReadDir(f.work.FS(), packDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".keep") {
+			if err := f.work.Remove(packDir + "/" + entry.Name()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func (f *Folders) sanitizeGitRepo(parent context.Context, relGit string, getenv func(string) string) error {
+	if err := f.validateGitDirContained(relGit); err != nil {
+		return err
+	}
 	gitDir := filepath.Join(f.Workspace, filepath.FromSlash(relGit))
 	workTree := filepath.Dir(gitDir)
 
@@ -153,8 +229,14 @@ func (f *Folders) sanitizeGitRepo(parent context.Context, relGit string, getenv 
 		return err
 	}
 
-	if err := removeRel("objects/info/alternates"); err != nil {
-		return err
+	for _, rel := range []string{
+		"objects/info/alternates",
+		"objects/info/http-alternates",
+		"worktrees",
+	} {
+		if err := removeRel(rel); err != nil {
+			return err
+		}
 	}
 
 	run := func(args ...string) (string, error) {
@@ -166,12 +248,12 @@ func (f *Folders) sanitizeGitRepo(parent context.Context, relGit string, getenv 
 		return fmt.Errorf("list remotes: %w", err)
 	}
 	for _, name := range nonEmptyLines(remotesOut) {
-		if _, err := run("remote", "remove", name); err != nil {
+		if _, err := run("remote", "remove", "--", name); err != nil {
 			return fmt.Errorf("remove remote %q: %w", name, err)
 		}
 	}
 
-	trackOut, trackErr := run("config", "--local", "--name-only", "--get-regexp", `^(branch\..*\.(remote|merge|pushremote)|remote\.pushdefault)$`)
+	trackOut, trackErr := run("config", "--local", "--name-only", "--get-regexp", `^(branch\..*\.(remote|merge|pushremote)|remote\.pushdefault|submodule\..*\.url|url\..*)$`)
 	if trackErr != nil {
 		var exitErr *exec.ExitError
 		if !errors.As(trackErr, &exitErr) || exitErr.ExitCode() != 1 {
@@ -215,7 +297,7 @@ func (f *Folders) sanitizeGitRepo(parent context.Context, relGit string, getenv 
 			}
 		}
 		if !keep {
-			if _, err := run("update-ref", "-d", ref); err != nil {
+			if _, err := run("update-ref", "--no-deref", "-d", ref); err != nil {
 				return fmt.Errorf("delete ref %q: %w", ref, err)
 			}
 		}
@@ -227,7 +309,11 @@ func (f *Folders) sanitizeGitRepo(parent context.Context, relGit string, getenv 
 		"MERGE_HEAD",
 		"CHERRY_PICK_HEAD",
 		"REVERT_HEAD",
+		"REBASE_HEAD",
 		"BISECT_START",
+		"rebase-merge",
+		"rebase-apply",
+		"sequencer",
 		"logs",
 		"info/refs",
 		"objects/info/commit-graph",
@@ -238,18 +324,15 @@ func (f *Folders) sanitizeGitRepo(parent context.Context, relGit string, getenv 
 			return err
 		}
 	}
+	if err := f.removePackKeepFiles(relGit); err != nil {
+		return err
+	}
 
 	if _, err := run("reflog", "expire", "--expire=now", "--expire-unreachable=now", "--all"); err != nil {
 		return fmt.Errorf("expire reflogs: %w", err)
 	}
-	if hasHead {
-		if _, err := run("repack", "-a", "-d", "-f"); err != nil {
-			return fmt.Errorf("repack reachable objects: %w", err)
-		}
-	} else {
-		if err := removeRel("objects/pack"); err != nil {
-			return err
-		}
+	if _, err := run("repack", "-a", "-d", "-f"); err != nil {
+		return fmt.Errorf("repack reachable objects: %w", err)
 	}
 	if _, err := run("prune", "--expire=now"); err != nil {
 		return fmt.Errorf("prune unreachable objects: %w", err)
@@ -260,7 +343,13 @@ func (f *Folders) sanitizeGitRepo(parent context.Context, relGit string, getenv 
 func runGitCommand(parent context.Context, gitDir, workTree, homeDir, tmpDir string, getenv func(string) string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(parent, gitSanitizeTimeout)
 	defer cancel()
-	fullArgs := append([]string{"-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0"}, args...)
+	fullArgs := append([]string{
+		"-c", "core.hooksPath=/dev/null",
+		"-c", "gc.auto=0",
+		"-c", "core.fsmonitor=false",
+		"-c", "core.alternateRefsCommand=",
+		"-c", "core.sshCommand=false",
+	}, args...)
 	cmd := exec.Command("git", fullArgs...) //nolint:gosec // G204: fixed git subcommands on the trial's copied workspace.
 	cmd.Dir = workTree
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -280,25 +369,29 @@ func runGitCommand(parent context.Context, gitDir, workTree, homeDir, tmpDir str
 		"GIT_CONFIG_SYSTEM=/dev/null",
 		"GIT_CONFIG_NOSYSTEM=1",
 	}
-	var stdout, stderr bytes.Buffer
-	res, err := runCommandGroup(ctx, parent, cmd, &stdout, &stderr)
+	stdout := &capture.Buffer{Limit: MaxCommandOutput}
+	stderr := &capture.Buffer{Limit: MaxCommandOutput}
+	res, err := runCommandGroup(ctx, parent, cmd, "git sanitize", stdout, stderr)
 	if err != nil {
-		return stdout.String(), err
+		return string(stdout.Bytes()), err
 	}
 	if res.startErr != nil {
-		return stdout.String(), res.startErr
+		return string(stdout.Bytes()), res.startErr
 	}
 	if res.timedOut {
-		return stdout.String(), fmt.Errorf("git didn't finish within %d seconds: %w", int(gitSanitizeTimeout.Seconds()), context.DeadlineExceeded)
+		return string(stdout.Bytes()), fmt.Errorf("git didn't finish within %d seconds: %w", int(gitSanitizeTimeout.Seconds()), context.DeadlineExceeded)
 	}
 	if res.waitErr != nil {
-		msg := strings.TrimSpace(stderr.String())
+		msg := strings.TrimSpace(string(stderr.Bytes()))
 		if msg != "" {
-			return stdout.String(), fmt.Errorf("%w: %s", res.waitErr, msg)
+			return string(stdout.Bytes()), fmt.Errorf("%w: %s", res.waitErr, msg)
 		}
-		return stdout.String(), res.waitErr
+		return string(stdout.Bytes()), res.waitErr
 	}
-	return stdout.String(), nil
+	if stdout.Truncated {
+		return "", fmt.Errorf("git output exceeded %d bytes", MaxCommandOutput)
+	}
+	return string(stdout.Bytes()), nil
 }
 
 func nonEmptyLines(s string) []string {

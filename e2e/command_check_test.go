@@ -896,3 +896,298 @@ func TestCommandCheckPrivateEvidenceAndMultiCheckScratchIsolation(t *testing.T) 
 	r := decodeResult(t, res.stdout)
 	assertPrivateTree(t, r.Folder)
 }
+
+func TestCommandCheckSymlinkEscapeBlockedAndIntraWorkspaceControl(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	hostSecret := filepath.Join(s.dir, "host-secret.txt")
+	if err := os.WriteFile(hostSecret, []byte("SECRET-OUTSIDE-42\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hostVictim := filepath.Join(s.dir, "host-victim.txt")
+	if err := os.WriteFile(hostVictim, []byte("untouched\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	adapter := s.newReplayAdapter("replay", answerEvents("done"), "raw", 0)
+	adapter.register("replay")
+
+	suite := s.writeSuite("evals/suite.json", `{
+  "version": 1,
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Produce answer.",
+      "checks": [
+        {
+          "name": "verify",
+          "type": "command",
+          "argv": ["/bin/sh", "-c", "echo OVERWRITTEN > report.txt; cat answer.txt"]
+        }
+      ]
+    }
+  ]
+}`)
+	planPath := s.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "`+suite+`"}},
+  "targets": {"main": {"adapter": "replay", "model": "replay-model-1"}},
+  "policy": {"privateFiles": ["`+filepath.ToSlash(hostSecret)+`"]}
+}`)
+
+	cases := []struct {
+		name  string
+		files map[string]string
+	}{
+		{
+			name: "absolute_symlink_to_private_and_host_victim",
+			files: map[string]string{
+				"link:answer.txt": hostSecret,
+				"link:report.txt": hostVictim,
+			},
+		},
+		{
+			name: "relative_symlink_escaping_workspace",
+			files: map[string]string{
+				"link:report.txt": "../../outside-victim.txt",
+			},
+		},
+		{
+			name: "lexical_collapse_symlink_chain",
+			files: map[string]string{
+				"link:sub/up":     "..",
+				"link:sub/escape": "up/..",
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			adapter.setRunWith(answerEvents("done"), map[string]any{
+				"harnessOutput": "raw",
+				"writeFiles":    tc.files,
+			})
+			res := s.runAnswering("y\n", "--json", "1", "run", planPath)
+			if res.exit != 3 {
+				t.Fatalf("expected exit 3 grader error, got %d\nstdout: %s\nstderr: %s", res.exit, res.stdout, res.stderr)
+			}
+			f := decodeResult(t, res.stdout).onlyTrial(t).Findings[0]
+			if f.Outcome != "grader error" || !strings.Contains(f.Reason, "points outside the workspace") {
+				t.Errorf("finding = %+v, want grader error naming symlink escape", f)
+			}
+			if strings.Contains(f.Seen, "SECRET-OUTSIDE-42") {
+				t.Errorf("private secret leaked into finding seen: %q", f.Seen)
+			}
+			gotVictim, err := os.ReadFile(hostVictim)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(gotVictim) != "untouched\n" {
+				t.Fatalf("host victim modified: got %q", string(gotVictim))
+			}
+		})
+	}
+
+	t.Run("benign_intra_workspace_relative_symlink_allowed", func(t *testing.T) {
+		adapter.setRunWith(answerEvents("done"), map[string]any{
+			"harnessOutput": "raw",
+			"writeFiles": map[string]string{
+				"scripts/ok.txt":  "benign-ok\n",
+				"link:bin/answer": "../scripts/ok.txt",
+			},
+		})
+		ctrlSuite := s.writeSuite("evals/ctrl-suite.json", `{
+  "version": 1,
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Produce benign relative symlink.",
+      "checks": [
+        {
+          "name": "verify",
+          "type": "command",
+          "argv": ["/bin/sh", "-c", "grep -q benign-ok bin/answer"]
+        }
+      ]
+    }
+  ]
+}`)
+		ctrlPlan := s.writePlan("ctrl-plan.json", planFor(ctrlSuite, "replay"))
+		res := s.runAnswering("y\n", "--json", "1", "run", ctrlPlan)
+		if res.exit != 0 {
+			t.Fatalf("benign intra-workspace symlink control failed: exit %d\n%s\n%s", res.exit, res.stdout, res.stderr)
+		}
+		if got := decodeResult(t, res.stdout).onlyTrial(t).Findings[0].Outcome; got != "passed" {
+			t.Errorf("control outcome = %q, want passed", got)
+		}
+	})
+}
+
+func TestCommandCheckOverlayModeChangeExcludedInCompare(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	adapter := s.newReplayAdapter("replay", answerEvents("ok"), "raw", 0)
+	adapter.register("replay")
+
+	overlayPath := s.writeFile("evals/hidden/verify.sh", "#!/bin/sh\nexit 0\n", 0o600)
+	suite := s.writeSuite("evals/suite.json", `{
+  "version": 1,
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Check overlay mode.",
+      "checks": [
+        {
+          "name": "exec-check",
+          "type": "command",
+          "argv": ["/bin/sh", "-c", "test -x hidden/verify.sh"],
+          "overlay": ["hidden/verify.sh"]
+        }
+      ]
+    }
+  ]
+}`)
+	planPath := s.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "`+suite+`"}},
+  "targets": {
+    "a": {"adapter": "replay", "model": "replay-model-1"},
+    "b": {"adapter": "replay", "model": "replay-model-1"}
+  }
+}`)
+
+	resNonExec := s.runAnswering("y\n", "--json", "1", "run", planPath, "--target", "a")
+	if resNonExec.exit != 1 {
+		t.Fatalf("non-executable overlay run: exit %d, want 1\n%s", resNonExec.exit, resNonExec.stdout)
+	}
+	evalNonExec := decodeResult(t, resNonExec.stdout).Evaluations[0].ID
+
+	if err := os.Chmod(overlayPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	resExec1 := s.runAnswering("y\n", "--json", "1", "run", planPath, "--target", "b")
+	if resExec1.exit != 0 {
+		t.Fatalf("executable overlay run 1: exit %d, want 0\n%s", resExec1.exit, resExec1.stdout)
+	}
+	evalExec1 := decodeResult(t, resExec1.stdout).Evaluations[0].ID
+
+	resExec2 := s.runAnswering("y\n", "--json", "1", "run", planPath, "--target", "a")
+	if resExec2.exit != 0 {
+		t.Fatalf("executable overlay run 2: exit %d, want 0\n%s", resExec2.exit, resExec2.stdout)
+	}
+	evalExec2 := decodeResult(t, resExec2.stdout).Evaluations[0].ID
+
+	cmpEnv, cmpRes := s.runJSON("compare", evalNonExec, evalExec1, "--change", "model")
+	if cmpRes.exit != 0 || !cmpEnv.OK {
+		t.Fatalf("compare failed: %d\n%s", cmpRes.exit, cmpRes.stdout)
+	}
+	var report struct {
+		Counts struct {
+			ComparedChecks int `json:"comparedChecks"`
+			ExcludedPairs  int `json:"excludedPairs"`
+		} `json:"counts"`
+	}
+	decodeData(t, cmpEnv, &report)
+	if report.Counts.ExcludedPairs != 1 || report.Counts.ComparedChecks != 0 {
+		t.Errorf("overlay mode change should exclude pair as different check version, got %+v", report.Counts)
+	}
+
+	matchEnv, matchRes := s.runJSON("compare", evalExec2, evalExec1, "--change", "model")
+	if matchRes.exit != 0 || !matchEnv.OK {
+		t.Fatalf("matching overlay mode compare failed: %d\n%s", matchRes.exit, matchRes.stdout)
+	}
+	var matchReport struct {
+		Counts struct {
+			ComparedChecks int `json:"comparedChecks"`
+			ExcludedPairs  int `json:"excludedPairs"`
+		} `json:"counts"`
+	}
+	decodeData(t, matchEnv, &matchReport)
+	if matchReport.Counts.ExcludedPairs != 0 || matchReport.Counts.ComparedChecks != 1 {
+		t.Errorf("matching overlay mode control expected 0 excluded and 1 compared, got %+v", matchReport.Counts)
+	}
+}
+
+func TestCommandCheckSavedRecordStrictValidation(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	adapter := s.newReplayAdapter("replay", answerEvents("ok"), "raw", 0)
+	adapter.register("replay")
+
+	s.writeFile("evals/hidden/check.sh", "#!/bin/sh\nexit 0\n", 0o700)
+	suite := s.writeSuite("evals/suite.json", `{
+  "version": 1,
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Validate saved command records.",
+      "checks": [
+        {"name": "pass-cmd", "type": "command", "argv": ["/bin/sh", "hidden/check.sh"], "overlay": ["hidden/check.sh"]},
+        {"name": "fail-cmd", "type": "command", "argv": ["/bin/sh", "-c", "exit 2"]}
+      ]
+    }
+  ]
+}`)
+	planPath := s.writePlan("plan.json", planFor(suite, "replay"))
+	res := s.runAnswering("y\n", "--json", "1", "run", planPath)
+	if res.exit != 1 {
+		t.Fatalf("expected exit 1, got %d\n%s", res.exit, res.stdout)
+	}
+	ran := decodeResult(t, res.stdout)
+	resultPath := filepath.Join(ran.Folder, "result.json")
+	origResult, err := os.ReadFile(resultPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restore := func() {
+		if err := os.WriteFile(resultPath, origResult, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if env, shown := s.runJSON("show", ran.Batch); shown.exit != 0 || !env.OK {
+		t.Fatalf("untampered show control failed: exit %d\n%s", shown.exit, shown.stdout)
+	}
+
+	tamperCases := []struct {
+		name   string
+		mutate func(doc map[string]any)
+	}{
+		{
+			name: "command_null_on_passed",
+			mutate: func(doc map[string]any) {
+				f := doc["evaluations"].([]any)[0].(map[string]any)["trials"].([]any)[0].(map[string]any)["findings"].([]any)[0].(map[string]any)
+				f["command"] = nil
+			},
+		},
+		{
+			name: "command_omitted_on_passed",
+			mutate: func(doc map[string]any) {
+				f := doc["evaluations"].([]any)[0].(map[string]any)["trials"].([]any)[0].(map[string]any)["findings"].([]any)[0].(map[string]any)
+				delete(f, "command")
+			},
+		},
+		{
+			name: "failed_with_timedOut_true",
+			mutate: func(doc map[string]any) {
+				f := doc["evaluations"].([]any)[0].(map[string]any)["trials"].([]any)[0].(map[string]any)["findings"].([]any)[1].(map[string]any)
+				f["command"].(map[string]any)["timedOut"] = true
+			},
+		},
+		{
+			name: "mismatched_overlay_sha256",
+			mutate: func(doc map[string]any) {
+				f := doc["evaluations"].([]any)[0].(map[string]any)["trials"].([]any)[0].(map[string]any)["findings"].([]any)[0].(map[string]any)
+				f["command"].(map[string]any)["overlaySha256"] = strings.Repeat("a", 64)
+			},
+		},
+	}
+	for _, tc := range tamperCases {
+		t.Run(tc.name, func(t *testing.T) {
+			restore()
+			savedDocumentWriter(t, resultPath)(tc.mutate)
+			env, shown := s.runJSON("show", ran.Batch)
+			expectError(t, env, shown, 6, "batch_unreadable")
+		})
+	}
+	restore()
+}

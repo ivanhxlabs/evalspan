@@ -96,6 +96,9 @@ func (f *Folders) RunCommandCheck(parent context.Context, cmdCheck check.Command
 			}
 		}
 	}
+	if copyErr == nil {
+		copyErr = validateScratchSymlinks(scratchWork)
+	}
 	closeWorkErr := scratchWork.Close()
 	if copyErr != nil {
 		run.Evidence.LaunchError = copyErr.Error()
@@ -117,7 +120,7 @@ func (f *Folders) RunCommandCheck(parent context.Context, cmdCheck check.Command
 
 	stdoutBuf := &capture.Buffer{Limit: MaxCommandOutput}
 	stderrBuf := &capture.Buffer{Limit: MaxCommandOutput}
-	execRes, execErr := runCommandGroup(ctx, parent, cmd, stdoutBuf, stderrBuf)
+	execRes, execErr := runCommandGroup(ctx, parent, cmd, "command check", stdoutBuf, stderrBuf)
 	run.Stdout = stdoutBuf.Bytes()
 	run.Stderr = stderrBuf.Bytes()
 	run.Evidence.StdoutTruncated = stdoutBuf.Truncated
@@ -171,7 +174,7 @@ type commandGroupResult struct {
 	timedOut bool
 }
 
-func runCommandGroup(ctx, parent context.Context, cmd *exec.Cmd, stdout, stderr io.Writer) (commandGroupResult, error) {
+func runCommandGroup(ctx, parent context.Context, cmd *exec.Cmd, label string, stdout, stderr io.Writer) (commandGroupResult, error) {
 	if err := parent.Err(); err != nil {
 		return commandGroupResult{}, err
 	}
@@ -216,9 +219,9 @@ func runCommandGroup(ctx, parent context.Context, cmd *exec.Cmd, stdout, stderr 
 	case res.waitErr = <-done:
 	case <-ctx.Done():
 		if parent.Err() != nil {
-			_ = killGroup(cmd.Process.Pid, "command check")
+			_ = killGroup(cmd.Process.Pid, label)
 			waitErr := <-done
-			killErr := killGroupUntilGone(cmd.Process.Pid, "command check", 5*time.Second)
+			killErr := killGroupUntilGone(cmd.Process.Pid, label, 5*time.Second)
 			closePipes(outR, errR, outDone, errDone)
 			var exitErr *exec.ExitError
 			if errors.As(waitErr, &exitErr) {
@@ -227,11 +230,11 @@ func runCommandGroup(ctx, parent context.Context, cmd *exec.Cmd, stdout, stderr 
 			return commandGroupResult{}, errors.Join(parent.Err(), waitErr, killErr)
 		}
 		res.timedOut = true
-		_ = killGroup(cmd.Process.Pid, "command check")
+		_ = killGroup(cmd.Process.Pid, label)
 		res.waitErr = <-done
 	}
 
-	killErr := killGroupUntilGone(cmd.Process.Pid, "command check", 5*time.Second)
+	killErr := killGroupUntilGone(cmd.Process.Pid, label, 5*time.Second)
 	closePipes(outR, errR, outDone, errDone)
 	if killErr != nil {
 		return commandGroupResult{}, killErr
@@ -310,6 +313,45 @@ func copyWorkspaceToScratch(src, dst *os.Root) error {
 			return fmt.Errorf("workspace contains unsupported non-regular entry %q", p)
 		}
 	})
+}
+
+func validateScratchSymlinks(root *os.Root) error {
+	return fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || p == "." || d.Type()&fs.ModeSymlink == 0 {
+			return err
+		}
+		target, err := root.Readlink(p)
+		if err != nil {
+			return err
+		}
+		return validateWorkspaceSymlink(p, target)
+	})
+}
+
+func validateWorkspaceSymlink(linkPath, target string) error {
+	if target == "" || strings.ContainsRune(target, 0) || strings.HasPrefix(target, "/") || filepath.IsAbs(target) {
+		return fmt.Errorf("workspace symlink %q points outside the workspace", linkPath)
+	}
+	dir := filepath.ToSlash(filepath.Dir(filepath.FromSlash(linkPath)))
+	depth := 0
+	if dir != "." && dir != "" {
+		depth = strings.Count(dir, "/") + 1
+	}
+	seenDown := false
+	for seg := range strings.SplitSeq(target, "/") {
+		switch seg {
+		case "", ".":
+			continue
+		case "..":
+			if seenDown || depth == 0 {
+				return fmt.Errorf("workspace symlink %q points outside the workspace", linkPath)
+			}
+			depth--
+		default:
+			seenDown = true
+		}
+	}
+	return nil
 }
 
 func ensureScratchDir(root *os.Root, rel string) error {

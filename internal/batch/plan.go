@@ -456,8 +456,30 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 				if err := check.ValidateCommandFields(ch.Argv, *ch.TimeoutSeconds, ch.Unchanged); err != nil {
 					return nil, fmt.Errorf("saved plan case %q check %q: %w", ref, ch.Name, err)
 				}
-				if ch.OverlaySHA256 != "" && !plan.IsValidSHA256(ch.OverlaySHA256) {
-					return nil, fmt.Errorf("saved plan case %q check %q has invalid overlaySha256", ref, ch.Name)
+				if len(ch.Overlay) == 0 {
+					if ch.OverlaySHA256 != "" {
+						return nil, fmt.Errorf("saved plan case %q check %q has unexpected overlaySha256 without overlay", ref, ch.Name)
+					}
+				} else {
+					seenOverlay := make(map[string]bool, len(ch.Overlay))
+					for _, ov := range ch.Overlay {
+						if err := check.CheckRelative(ov.Entry, false); err != nil {
+							return nil, fmt.Errorf("saved plan case %q check %q overlay %w", ref, ch.Name, err)
+						}
+						if seenOverlay[ov.Entry] {
+							return nil, fmt.Errorf("saved plan case %q check %q has duplicate overlay %q", ref, ch.Name, ov.Entry)
+						}
+						seenOverlay[ov.Entry] = true
+						if ov.Dir && ov.OwnerExecutable != nil {
+							return nil, fmt.Errorf("saved plan case %q check %q overlay folder %q has unexpected ownerExecutable", ref, ch.Name, ov.Entry)
+						}
+						if !plan.IsValidSHA256(ov.SHA256) {
+							return nil, fmt.Errorf("saved plan case %q check %q overlay %q has invalid sha256", ref, ch.Name, ov.Entry)
+						}
+					}
+					if !plan.IsValidSHA256(ch.OverlaySHA256) || ch.OverlaySHA256 != check.ComputeOverlayFingerprint(ch.Overlay) {
+						return nil, fmt.Errorf("saved plan case %q check %q has invalid overlaySha256", ref, ch.Name)
+					}
 				}
 			}
 			if err := validateSavedCheckActor(ref, ch, saved.Targets, targetAgents); err != nil {

@@ -346,3 +346,246 @@ func TestSanitizeGitHistoryUnbornPushRemoteAndSubmodules(t *testing.T) {
 		t.Fatalf("expected exit 0, got %d\nstdout: %s\nstderr: %s", res.exit, res.stdout, res.stderr)
 	}
 }
+
+func TestSanitizeGitHistoryHardeningAndControls(t *testing.T) {
+	t.Parallel()
+
+	t.Run("commondir_rejected_without_touching_host_repo", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		adapter := s.newReplayAdapter("replay", answerEvents("ok"), "raw", 0)
+		adapter.register("replay")
+
+		hostRepo := filepath.Join(s.dir, "host-repo")
+		baseSHA, futureSHA := makeRepoWithFutureCommit(t, hostRepo)
+
+		wsRepo := filepath.Join(s.dir, "evals", "commondir-repo")
+		if err := os.MkdirAll(filepath.Join(wsRepo, ".git", "objects"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		headData, err := os.ReadFile(filepath.Join(hostRepo, ".git", "HEAD"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(wsRepo, ".git", "HEAD"), headData, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(wsRepo, ".git", "commondir"), []byte(filepath.Join(hostRepo, ".git")+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		suite := s.writeSuite("evals/suite.json", `{
+  "version": 1,
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Inspect.",
+      "files": ["commondir-repo"],
+      "checks": [{"name": "ok", "type": "regex", "pattern": "ok"}]
+    }
+  ]
+}`)
+		planPath := s.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {"repo": {"format": "evalspan", "file": "`+suite+`"}},
+  "targets": {"main": {"adapter": "replay", "model": "replay-model-1"}},
+  "policy": {"sanitizeGitHistory": true}
+}`)
+		res := s.runAnswering("y\n", "--json", "1", "run", planPath)
+		if res.exit != 3 {
+			t.Fatalf("expected exit 3 setup error, got %d\n%s", res.exit, res.stdout)
+		}
+		tr := decodeResult(t, res.stdout).onlyTrial(t)
+		if tr.Status != "setup error" || !strings.Contains(tr.Problem, "commondir") {
+			t.Fatalf("expected commondir setup error, got %+v", tr)
+		}
+		if got := runGit(t, hostRepo, "remote"); got != "origin" {
+			t.Fatalf("host repo remote mutated: got %q, want origin", got)
+		}
+		if got := runGit(t, hostRepo, "rev-parse", "solution"); got != futureSHA {
+			t.Fatalf("host repo solution branch mutated: got %q, want %q", got, futureSHA)
+		}
+		if got := runGit(t, hostRepo, "rev-parse", "HEAD"); got != baseSHA {
+			t.Fatalf("host repo HEAD mutated: got %q, want %q", got, baseSHA)
+		}
+	})
+
+	t.Run("fsmonitor_disabled_and_include_rejected", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		adapter := s.newReplayAdapter("replay", answerEvents("ok"), "raw", 0)
+		adapter.register("replay")
+
+		marker := filepath.Join(s.dir, "fsmonitor-marker.txt")
+		fsmonRepo := filepath.Join(s.dir, "evals", "fsmon-repo")
+		makeRepoWithFutureCommit(t, fsmonRepo)
+		runGit(t, fsmonRepo, "config", "--local", "core.fsmonitor", "/bin/sh -c 'echo ran > "+marker+"'")
+
+		suite := s.writeSuite("evals/fsmon.json", `{
+  "version": 1,
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Inspect.",
+      "files": ["fsmon-repo"],
+      "checks": [{"name": "ok", "type": "regex", "pattern": "ok"}]
+    }
+  ]
+}`)
+		planPath := s.writePlan("fsmon-plan.json", `{
+  "version": 1,
+  "suites": {"repo": {"format": "evalspan", "file": "`+suite+`"}},
+  "targets": {"main": {"adapter": "replay", "model": "replay-model-1"}},
+  "policy": {"sanitizeGitHistory": true}
+}`)
+		res := s.runAnswering("y\n", "--json", "1", "run", planPath)
+		if res.exit != 0 {
+			t.Fatalf("fsmonitor repo failed: exit %d\n%s\n%s", res.exit, res.stdout, res.stderr)
+		}
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
+			t.Fatalf("core.fsmonitor executed during sanitization (marker exists)")
+		}
+
+		incRepo := filepath.Join(s.dir, "evals", "inc-repo")
+		makeRepoWithFutureCommit(t, incRepo)
+		cfgPath := filepath.Join(incRepo, ".git", "config")
+		cfgBytes, err := os.ReadFile(cfgPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cfgPath, append(cfgBytes, []byte("\n[include]\n\tpath = /nonexistent/extra.gitconfig\n")...), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		incSuite := s.writeSuite("evals/inc.json", `{
+  "version": 1,
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Inspect.",
+      "files": ["inc-repo"],
+      "checks": [{"name": "ok", "type": "regex", "pattern": "ok"}]
+    }
+  ]
+}`)
+		incPlan := s.writePlan("inc-plan.json", `{
+  "version": 1,
+  "suites": {"repo": {"format": "evalspan", "file": "`+incSuite+`"}},
+  "targets": {"main": {"adapter": "replay", "model": "replay-model-1"}},
+  "policy": {"sanitizeGitHistory": true}
+}`)
+		incRes := s.runAnswering("y\n", "--json", "1", "run", incPlan)
+		if incRes.exit != 3 {
+			t.Fatalf("expected exit 3 setup error for [include], got %d\n%s", incRes.exit, incRes.stdout)
+		}
+		if tr := decodeResult(t, incRes.stdout).onlyTrial(t); tr.Status != "setup error" || !strings.Contains(tr.Problem, "[include]") {
+			t.Fatalf("expected [include] setup error, got %+v", tr)
+		}
+	})
+
+	t.Run("keep_packs_worktrees_symref_dash_remote_and_unborn_staged_blob", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		adapter := s.newReplayAdapter("replay", answerEvents("ok"), "raw", 0)
+		adapter.register("replay")
+
+		repoDir := filepath.Join(s.dir, "evals", "hard-repo")
+		if err := os.MkdirAll(repoDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		runGit(t, repoDir, "init", "-b", "main")
+		if err := os.WriteFile(filepath.Join(repoDir, "base.txt"), []byte("base\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGit(t, repoDir, "add", "base.txt")
+		runGit(t, repoDir, "commit", "-m", "base")
+		baseSHA := runGit(t, repoDir, "rev-parse", "HEAD")
+
+		runGit(t, repoDir, "remote", "add", "--", "-weird", "https://example.invalid/weird.git")
+		runGit(t, repoDir, "config", "--local", "submodule.sub.url", "https://example.invalid/sub.git")
+		runGit(t, repoDir, "symbolic-ref", "refs/custom/current", "refs/heads/main")
+
+		runGit(t, repoDir, "checkout", "-b", "future-keep")
+		if err := os.WriteFile(filepath.Join(repoDir, "s1.txt"), []byte("keep-secret\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGit(t, repoDir, "add", "s1.txt")
+		runGit(t, repoDir, "commit", "-m", "keep secret")
+		keepSHA := runGit(t, repoDir, "rev-parse", "HEAD")
+		runGit(t, repoDir, "repack", "-a", "-d")
+		packDir := filepath.Join(repoDir, ".git", "objects", "pack")
+		packEntries, err := os.ReadDir(packDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, entry := range packEntries {
+			if strings.HasSuffix(entry.Name(), ".pack") {
+				keepFile := filepath.Join(packDir, strings.TrimSuffix(entry.Name(), ".pack")+".keep")
+				if err := os.WriteFile(keepFile, []byte("keep\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+
+		runGit(t, repoDir, "checkout", baseSHA)
+		runGit(t, repoDir, "checkout", "-b", "future-wt")
+		if err := os.WriteFile(filepath.Join(repoDir, "s2.txt"), []byte("wt-secret\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGit(t, repoDir, "add", "s2.txt")
+		runGit(t, repoDir, "commit", "-m", "wt secret")
+		wtSHA := runGit(t, repoDir, "rev-parse", "HEAD")
+		wtDir := filepath.Join(repoDir, ".git", "worktrees", "wt1")
+		if err := os.MkdirAll(wtDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(wtDir, "HEAD"), []byte(wtSHA+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGit(t, repoDir, "checkout", "main")
+
+		unbornDir := filepath.Join(s.dir, "evals", "unborn-staged")
+		if err := os.MkdirAll(unbornDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		runGit(t, unbornDir, "init", "-b", "main")
+		if err := os.WriteFile(filepath.Join(unbornDir, "staged.txt"), []byte("staged-blob\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		runGit(t, unbornDir, "add", "staged.txt")
+		runGit(t, unbornDir, "repack", "-a", "-d")
+
+		suite := s.writeSuite("evals/hard.json", `{
+  "version": 1,
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Verify hardened git sanitization.",
+      "files": ["hard-repo", "unborn-staged"],
+      "checks": [
+        {
+          "name": "hard-repo-sanitized",
+          "type": "command",
+          "argv": ["/bin/sh", "-c", "cd hard-repo && test \"$(git rev-parse HEAD)\" = \"$EVAL_BASE\" && test -z \"$(git remote)\" && ! git config --local --get submodule.sub.url >/dev/null 2>&1 && ! git show-ref --verify refs/custom/current >/dev/null 2>&1 && ! git cat-file -e \"$EVAL_KEEP\" 2>/dev/null && ! git cat-file -e \"$EVAL_WT\" 2>/dev/null"],
+          "env": {"EVAL_BASE": "`+baseSHA+`", "EVAL_KEEP": "`+keepSHA+`", "EVAL_WT": "`+wtSHA+`"}
+        },
+        {
+          "name": "unborn-staged-intact",
+          "type": "command",
+          "argv": ["/bin/sh", "-c", "cd unborn-staged && git fsck --full"]
+        }
+      ]
+    }
+  ]
+}`)
+		planPath := s.writePlan("hard-plan.json", `{
+  "version": 1,
+  "suites": {"repo": {"format": "evalspan", "file": "`+suite+`"}},
+  "targets": {"main": {"adapter": "replay", "model": "replay-model-1"}},
+  "policy": {"sanitizeGitHistory": true}
+}`)
+		res := s.runAnswering("y\n", "--json", "1", "run", planPath)
+		if res.exit != 0 {
+			t.Fatalf("hardened git sanitization failed: exit %d\nstdout: %s\nstderr: %s", res.exit, res.stdout, res.stderr)
+		}
+	})
+}

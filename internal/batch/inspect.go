@@ -688,6 +688,10 @@ func listCommandEvidence(attemptDir *home.Folder, batchID, target, caseRef strin
 			_ = sub.Close()
 			return nil, fmt.Errorf("command evidence %s has mismatched check name %q", key, rec.Check)
 		}
+		if rec.OverlaySHA256 != "" && !plan.IsValidSHA256(rec.OverlaySHA256) {
+			_ = sub.Close()
+			return nil, fmt.Errorf("command evidence %s has invalid overlaySha256", key)
+		}
 		var refs []EvidenceRef
 		for _, item := range commandEvidenceSpecs {
 			size, ok, statErr := statRegularIn(sub, item.file)

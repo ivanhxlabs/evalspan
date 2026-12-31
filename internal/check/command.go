@@ -15,10 +15,11 @@ const (
 )
 
 type CommandOverlay struct {
-	Entry  string `json:"entry"`
-	Path   string `json:"path,omitempty"`
-	Dir    bool   `json:"dir,omitempty"`
-	SHA256 string `json:"sha256,omitempty"`
+	Entry           string `json:"entry"`
+	Path            string `json:"path,omitempty"`
+	Dir             bool   `json:"dir,omitempty"`
+	SHA256          string `json:"sha256,omitempty"`
+	OwnerExecutable *bool  `json:"ownerExecutable,omitempty" nullable:"no"`
 }
 
 type CommandEvidence struct {
@@ -76,7 +77,15 @@ func ComputeOverlayFingerprint(overlays []CommandOverlay) string {
 		if ov.Dir {
 			kind = "dir"
 		}
-		_, _ = fmt.Fprintf(h, "%s\x00%s\x00%s\n", ov.Entry, kind, ov.SHA256)
+		execFlag := ""
+		if !ov.Dir && ov.OwnerExecutable != nil {
+			if *ov.OwnerExecutable {
+				execFlag = "x"
+			} else {
+				execFlag = "-"
+			}
+		}
+		_, _ = fmt.Fprintf(h, "%s\x00%s\x00%s\x00%s\n", ov.Entry, kind, execFlag, ov.SHA256)
 	}
 	return hex.EncodeToString(h.Sum(nil))
 }
