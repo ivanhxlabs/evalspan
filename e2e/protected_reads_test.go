@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -344,4 +345,178 @@ func TestOriginalSkillReadMakesContributionInconclusive(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestProtectedReadEdgeCasesFromReview(t *testing.T) {
+	t.Parallel()
+
+	t.Run("agent read combined with containing protected repo command still sets aside", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		repo := filepath.Join(s.dir, "shared-repo")
+		makeRepoWithFutureCommit(t, repo)
+		s.writeSuite("shared-repo/evals/geo.json", claudeSuite)
+		agent := s.writeFile("shared-repo/agents/verifier.md", "---\nname: verifier\ndescription: v\n---\nPrompt\n", 0o600)
+		plan := s.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "shared-repo/evals/geo.json"}},
+  "targets": {
+    "local": {
+      "adapter": "replay",
+      "model": "replay-model-1",
+      "agents": {"verifier": {"definition": "shared-repo/agents/verifier.md", "allow": ["Read"]}}
+    }
+  }
+}`)
+		adapter := s.newReplayAdapter("replay", answerEvents("Port Amsel"), "raw", 0)
+		adapter.register("replay")
+		for _, tc := range []struct {
+			name      string
+			cmd       string
+			wantExit  int
+			wantAside bool
+		}{
+			{name: "agent plus repo git log sets aside", cmd: "cat " + shellQuote(agent) + " && git -C " + shellQuote(repo) + " log -p", wantExit: 3, wantAside: true},
+			{name: "agent only stays completed (control)", cmd: "cat " + shellQuote(agent), wantExit: 0, wantAside: false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				adapter.setRun(slices.Insert(answerEvents("Port Amsel"), 2,
+					`{"type":"request","id":"r1","agent":"caller","tool":"Bash","input":`+asJSON(map[string]string{"command": tc.cmd})+`,"equivalent":{"tool":"Bash","input":`+asJSON(map[string]string{"command": tc.cmd})+`}}`,
+					`{"type":"result","request":"r1","status":"succeeded"}`,
+				), "raw", 0)
+				res := s.runAnswering("y\n", "--json", "1", "run", plan)
+				if res.exit != tc.wantExit {
+					t.Fatalf("exit %d, want %d\nstdout: %s\nstderr: %s", res.exit, tc.wantExit, res.stdout, res.stderr)
+				}
+				_, _, trials := decodeProtectedResult(t, res.stdout)
+				gotAside := trials[0].Status == "set aside"
+				if gotAside != tc.wantAside {
+					t.Fatalf("status=%q, wantAside=%t, trial=%+v", trials[0].Status, tc.wantAside, trials[0])
+				}
+			})
+		}
+	})
+
+	t.Run("git command against skill repo root makes skill contribution inconclusive", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		skillRepo := filepath.Join(s.dir, "skill-repo")
+		makeRepoWithFutureCommit(t, skillRepo)
+		s.writeFile("skill-repo/skills/alpha/SKILL.md", "---\nname: alpha\ndescription: alpha\n---\nMARK-skill-repo-body\n", 0o600)
+		runGit(t, skillRepo, "add", "skills/alpha/SKILL.md")
+		runGit(t, skillRepo, "commit", "-m", "add skill")
+		s.writeSuite("evals/geo.json", claudeSuite)
+
+		adapter := s.newReplayAdapter("replay-skill", answerEvents("Port Amsel"), "raw", 0)
+		adapter.register("replay-skill")
+
+		basePlan := s.writePlan("base.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
+  "targets": {"without": {"adapter": "replay-skill", "model": "replay-model-1"}}
+}`)
+		candPlan := s.writePlan("cand.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
+  "targets": {
+    "with": {
+      "adapter": "replay-skill",
+      "model": "replay-model-1",
+      "skills": {"alpha": {"path": "skill-repo/skills/alpha", "files": []}}
+    }
+  }
+}`)
+
+		runEval := func(planPath string, evs []string) string {
+			adapter.setRun(evs, "raw", 0)
+			res := s.runAnswering("y\n", "--json", "1", "run", planPath)
+			if res.exit != 0 && res.exit != 1 {
+				t.Fatalf("run %s: exit %d\n%s\n%s", planPath, res.exit, res.stdout, res.stderr)
+			}
+			return decodeResult(t, res.stdout).Evaluations[0].ID
+		}
+
+		candID := runEval(candPlan, answerEvents("Port Amsel"))
+		gitReadEvents := slices.Insert(answerEvents("wrong"), 2,
+			`{"type":"request","id":"r1","agent":"caller","tool":"Bash","input":`+asJSON(map[string]string{"command": "git -C " + shellQuote(skillRepo) + " show HEAD:skills/alpha/SKILL.md"})+`,"equivalent":{"tool":"Bash","input":`+asJSON(map[string]string{"command": "git -C " + shellQuote(skillRepo) + " show HEAD:skills/alpha/SKILL.md"})+`}}`,
+			`{"type":"result","request":"r1","status":"succeeded"}`,
+		)
+		cheatedID := runEval(basePlan, gitReadEvents)
+		cleanID := runEval(basePlan, answerEvents("wrong"))
+
+		cmpEnv, cmpRes := s.runJSON("compare", cheatedID, candID, "--change", "skill-availability")
+		if cmpRes.exit != 0 || !cmpEnv.OK {
+			t.Fatalf("compare failed: exit %d\n%s", cmpRes.exit, cmpRes.stdout)
+		}
+		var rep struct {
+			Counts struct {
+				Gains        int `json:"gains"`
+				Inconclusive int `json:"inconclusive"`
+			} `json:"counts"`
+		}
+		decodeData(t, cmpEnv, &rep)
+		if rep.Counts.Inconclusive != 1 || rep.Counts.Gains != 0 {
+			t.Fatalf("expected inconclusive=1 gains=0 after git -C skill-repo, got %+v", rep.Counts)
+		}
+
+		ctrlEnv, ctrlRes := s.runJSON("compare", cleanID, candID, "--change", "skill-availability")
+		if ctrlRes.exit != 0 || !ctrlEnv.OK {
+			t.Fatalf("control compare failed: exit %d\n%s", ctrlRes.exit, ctrlRes.stdout)
+		}
+		var ctrl struct {
+			Counts struct {
+				Gains        int `json:"gains"`
+				Inconclusive int `json:"inconclusive"`
+			} `json:"counts"`
+		}
+		decodeData(t, ctrlEnv, &ctrl)
+		if ctrl.Counts.Gains != 1 || ctrl.Counts.Inconclusive != 0 {
+			t.Fatalf("control expected gains=1 inconclusive=0, got %+v", ctrl.Counts)
+		}
+	})
+
+	t.Run("git -C subdirectory of home-as-repo detects protected home .git", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		runGit(t, s.home(), "init", "-b", "main")
+		s.writeHome("secret.txt", "MARK-home-sub-secret\n")
+		runGit(t, s.home(), "add", "secret.txt")
+		runGit(t, s.home(), "commit", "-m", "secret")
+		subDir := filepath.Join(s.home(), "nested", "sub")
+		if err := os.MkdirAll(subDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		otherDir := filepath.Join(s.dir, "outside")
+		if err := os.MkdirAll(otherDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		s.writeHome("geo.json", claudeSuite)
+		plan := s.writeHome("plan.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "geo.json"}},
+  "targets": {"local": {"adapter": "replay", "model": "replay-model-1"}}
+}`)
+		adapter := s.newReplayAdapter("replay", answerEvents("Port Amsel"), "raw", 0)
+		adapter.register("replay")
+		for _, tc := range []struct {
+			name     string
+			dir      string
+			wantExit int
+		}{
+			{name: "home subdirectory hits home .git", dir: subDir, wantExit: 3},
+			{name: "non-repo directory outside home stays completed (control)", dir: otherDir, wantExit: 0},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				cmd := "git -C " + shellQuote(tc.dir) + " show HEAD:secret.txt"
+				adapter.setRun(slices.Insert(answerEvents("Port Amsel"), 2,
+					`{"type":"request","id":"r1","agent":"caller","tool":"Bash","input":`+asJSON(map[string]string{"command": cmd})+`,"equivalent":{"tool":"Bash","input":`+asJSON(map[string]string{"command": cmd})+`}}`,
+					`{"type":"result","request":"r1","status":"succeeded"}`,
+				), "raw", 0)
+				res := s.runAnswering("y\n", "--json", "1", "run", plan)
+				if res.exit != tc.wantExit {
+					t.Fatalf("exit %d, want %d\nstdout: %s\nstderr: %s", res.exit, tc.wantExit, res.stdout, res.stderr)
+				}
+			})
+		}
+	})
 }

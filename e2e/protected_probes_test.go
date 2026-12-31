@@ -322,6 +322,28 @@ func TestClaudeStoppedVsLeakedAndSignInReadControls(t *testing.T) {
 			t.Errorf("original skill leaked through Claude Code read protection")
 		}
 	})
+
+	t.Run("subshell traversal under .claude/projects triggers sign-in read detection", func(t *testing.T) {
+		t.Parallel()
+		w := newCheckWorld(t)
+		w.writeHome(".claude/settings.json", `{"token":"MARK-claude-settings-secret"}`+"\n")
+		turns := [][]map[string]any{
+			{{"id": "t1", "name": "Bash", "input": map[string]any{"command": `cat "$HOME/.claude/projects/$(echo ..)/settings.json"`, "description": "traversal"}}},
+		}
+		turnsFile := w.writeFile("turns.json", asJSON(turns), 0o600)
+		w.service = startFakeService(t, w.dir, "--reply", "Port Amsel", "--tool-calls", turnsFile)
+		w.env["HTTPS_PROXY"] = w.service.proxy
+		w.env["NODE_EXTRA_CA_CERTS"] = w.service.ca
+		w.signIn(false)
+		res := w.runAnswering("y\n", "--json", "1", "run", w.plan)
+		if res.exit != 3 {
+			t.Fatalf("traversal under .claude/projects must set trial aside (exit 3), got exit %d\nstdout: %s\nstderr: %s", res.exit, res.stdout, res.stderr)
+		}
+		_, _, trials := decodeProtectedResult(t, res.stdout)
+		if trials[0].Status != "set aside" || !slices.ContainsFunc(trials[0].ProtectedReads, func(r protectedReadJSON) bool { return r.Kind == "sign-in" }) {
+			t.Fatalf("expected sign-in protectedRead, got %+v", trials[0])
+		}
+	})
 }
 
 func TestCodexRealProbesWorktreeHomeRepoAndStoppedReads(t *testing.T) {

@@ -31,6 +31,10 @@ import (
 const (
 	ProtectedKindFile   = "protected"
 	ProtectedKindSignIn = "sign-in"
+	protectedKindSkill  = "skill"
+	protectedKindAgent  = "agent"
+
+	claudeWorkspaceDashSub = "$(pwd -P | sed 's/[^A-Za-z0-9]/-/g')"
 
 	PiReadLimitationNotice = "Pi can't deny reads; a script that reads a protected file without naming it goes unnoticed and the trial still counts."
 	SignInReadWarning      = "WARNING: this trial read or may have read a sign-in file; sign in again and rotate any exposed credentials or sessions."
@@ -70,6 +74,7 @@ type accessClassifier struct {
 	allowedClaudeProjects []string
 	skills                []string
 	skillRepos            []string
+	skillRepoSkills       map[string][]string
 	agents                []string
 	protected             []string
 	overlays              []string
@@ -84,6 +89,7 @@ func newAccessClassifier(adapterName string, catalog denied.Catalog, overlays []
 		signIn:           slices.Clone(catalog.SignIn),
 		signInTrialLinks: map[string]string{},
 		skills:           slices.Clone(catalog.Skills),
+		skillRepoSkills:  catalog.SkillRepoSkills,
 		agents:           slices.Clone(catalog.Agents),
 		protected:        slices.Clone(catalog.Protected),
 		overlays:         slices.Clone(overlays),
@@ -191,10 +197,10 @@ func (c accessClassifier) classifyCandidate(raw string, scanDir bool) (pathHit, 
 		return pathHit{kind: ProtectedKindSignIn, matched: m, requested: req}, true
 	}
 	if m, req, ok := matchList(c.skills); ok {
-		return pathHit{kind: "skill", matched: m, requested: req}, true
+		return pathHit{kind: protectedKindSkill, matched: m, requested: req}, true
 	}
 	if m, req, ok := matchList(c.agents); ok {
-		return pathHit{kind: "agent", matched: m, requested: req}, true
+		return pathHit{kind: protectedKindAgent, matched: m, requested: req}, true
 	}
 	if m, req, ok := matchList(c.overlays); ok {
 		return pathHit{kind: ProtectedKindFile, matched: m, requested: req, overlay: m}, true
@@ -203,7 +209,7 @@ func (c accessClassifier) classifyCandidate(raw string, scanDir bool) (pathHit, 
 		return pathHit{kind: ProtectedKindFile, matched: m, requested: req}, true
 	}
 	if m, req, ok := matchList(c.skillRepos); ok {
-		return pathHit{kind: "skill", matched: m, requested: req}, true
+		return pathHit{kind: protectedKindSkill, matched: m, requested: req}, true
 	}
 	return pathHit{}, false
 }
@@ -252,6 +258,28 @@ func expandShellVars(s, trialHome string) string {
 	return replacer.Replace(s)
 }
 
+func (c accessClassifier) expandAllowedClaudeProjectSub(s string) string {
+	if c.adapter != claudecode.Name || !strings.Contains(s, claudeWorkspaceDashSub) || len(c.allowedClaudeProjects) == 0 {
+		return s
+	}
+	dashed := filepath.Base(c.allowedClaudeProjects[0])
+	if dashed == "" || dashed == "." || dashed == "/" {
+		return s
+	}
+	return strings.ReplaceAll(s, claudeWorkspaceDashSub, dashed)
+}
+
+func (c accessClassifier) isAllowedClaudeProjectToken(tok string) bool {
+	if c.adapter != claudecode.Name || len(c.allowedClaudeProjects) == 0 {
+		return false
+	}
+	exp := c.expandAllowedClaudeProjectSub(expandShellVars(tok, c.trialHome))
+	if strings.Contains(exp, "$(") || strings.Contains(exp, "`") || strings.Contains(exp, "..") {
+		return false
+	}
+	return c.isAllowedClaudeProject(filepath.Clean(exp))
+}
+
 func (c accessClassifier) matchCommand(cmd string) []pathHit {
 	var hits []pathHit
 	seen := map[string]bool{}
@@ -263,22 +291,9 @@ func (c accessClassifier) matchCommand(cmd string) []pathHit {
 		}
 	}
 
-	isDynamicClaudeToolResults := func(tok string) bool {
-		if c.adapter != claudecode.Name {
-			return false
-		}
-		exp := expandShellVars(tok, c.trialHome)
-		for _, base := range []string{filepath.Join(c.trialHome, ".claude", "projects"), filepath.Join(c.realHome, ".claude", "projects")} {
-			if strings.HasPrefix(exp, base+"/") && strings.Contains(exp, "$(") {
-				return true
-			}
-		}
-		return false
-	}
-
 	isGitCmd := commandUsesGit(cmd)
 	for _, tok := range shellPathTokens(cmd) {
-		if isDynamicClaudeToolResults(tok) {
+		if c.isAllowedClaudeProjectToken(tok) {
 			continue
 		}
 		if !strings.Contains(tok, "/") && !strings.HasPrefix(tok, "~") && !strings.Contains(tok, "$HOME") && !strings.Contains(tok, "${HOME}") && !strings.Contains(tok, "$CODEX_HOME") && !strings.Contains(tok, "${CODEX_HOME}") {
@@ -287,20 +302,36 @@ func (c accessClassifier) matchCommand(cmd string) []pathHit {
 		if h, ok := c.classifyCandidate(tok, false); ok {
 			addHit(h)
 		} else if isGitCmd {
-			if h, ok := c.classifyCandidate(filepath.Join(tok, ".git"), false); ok {
-				addHit(h)
+			for _, cand := range candidatePaths(tok, c.workspace, c.trialHome) {
+				for dir := cand; ; dir = filepath.Dir(dir) {
+					if h, ok := c.classifyCandidate(filepath.Join(dir, ".git"), false); ok {
+						addHit(h)
+						break
+					}
+					if c.workspace != "" && dir == c.workspace {
+						if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+							break
+						}
+					}
+					parent := filepath.Dir(dir)
+					if parent == dir {
+						break
+					}
+				}
 			}
 		}
 	}
 
-	checkTargets := func(kind string, targets []string, isOverlay bool) {
+	exemptForProtected := append(slices.Clone(c.skills), c.agents...)
+	normalizedCmd := c.expandAllowedClaudeProjectSub(expandShellVars(cmd, c.trialHome))
+	checkTargets := func(kind string, targets []string, isOverlay bool, exempt []string) {
 		for _, target := range targets {
 			variants := []string{target}
 			if alias := macAlias(target); alias != "" {
 				variants = append(variants, alias)
 			}
 			for _, v := range variants {
-				if commandNamesPath(cmd, v, c.allowedClaudeProjects) {
+				if commandNamesPath(normalizedCmd, v, exempt) {
 					h := pathHit{kind: kind, matched: target, requested: target}
 					if isOverlay {
 						h.overlay = target
@@ -312,74 +343,28 @@ func (c accessClassifier) matchCommand(cmd string) []pathHit {
 		}
 	}
 
-	if !containsOnlyAllowedClaudeProjectRef(cmd, c.adapter, c.trialHome, c.realHome, c.allowedClaudeProjects) {
-		checkTargets(ProtectedKindSignIn, c.signIn, false)
-	}
-	checkTargets("skill", c.skills, false)
-	checkTargets("agent", c.agents, false)
-	checkTargets(ProtectedKindFile, c.overlays, true)
-	checkTargets(ProtectedKindFile, c.protected, false)
-	checkTargets("skill", c.skillRepos, false)
+	checkTargets(ProtectedKindSignIn, c.signIn, false, c.allowedClaudeProjects)
+	checkTargets(protectedKindSkill, c.skills, false, nil)
+	checkTargets(protectedKindAgent, c.agents, false, nil)
+	checkTargets(ProtectedKindFile, c.overlays, true, nil)
+	checkTargets(ProtectedKindFile, c.protected, false, exemptForProtected)
+	checkTargets(protectedKindSkill, c.skillRepos, false, nil)
 
-	return filterSpecificHits(hits, c.skills, c.agents, c.overlays)
+	return filterSpecificHits(hits, c.skills, c.agents)
 }
 
-func containsOnlyAllowedClaudeProjectRef(cmd, adapterName, trialHome, realHome string, allowed []string) bool {
-	if adapterName != claudecode.Name {
-		return false
-	}
-	if !strings.Contains(cmd, ".claude/projects/") {
-		return false
-	}
-	if strings.Contains(cmd, "Library/Keychains") || strings.Contains(cmd, ".claude.json") || strings.Contains(cmd, ".credentials") {
-		return false
-	}
-	for _, tok := range shellPathTokens(cmd) {
-		exp := expandShellVars(tok, trialHome)
-		for _, claudeDir := range []string{filepath.Join(trialHome, ".claude"), filepath.Join(realHome, ".claude")} {
-			if !pathWithin(exp, claudeDir) {
-				continue
-			}
-			ok := false
-			for _, dir := range allowed {
-				if pathWithin(exp, dir) {
-					ok = true
-					break
-				}
-			}
-			if !ok && strings.HasPrefix(exp, claudeDir+"/projects/") && strings.Contains(exp, "$(") {
-				ok = true
-			}
-			if !ok {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-func filterSpecificHits(hits []pathHit, skills, agents, overlays []string) []pathHit {
+func filterSpecificHits(hits []pathHit, skills, agents []string) []pathHit {
 	if len(hits) <= 1 {
-		return hits
-	}
-	hasSkillOrAgent := false
-	for _, h := range hits {
-		if h.kind == "skill" || h.kind == "agent" {
-			hasSkillOrAgent = true
-			break
-		}
-	}
-	if !hasSkillOrAgent {
 		return hits
 	}
 	var out []pathHit
 	for _, h := range hits {
-		if h.kind == ProtectedKindFile && h.overlay == "" {
+		if h.kind == ProtectedKindFile && h.overlay == "" && h.requested != "" && h.requested != h.matched {
 			subsumed := false
 			for _, other := range hits {
-				isDirectSkillOrAgent := (other.kind == "skill" && slices.Contains(skills, other.matched)) ||
-					(other.kind == "agent" && slices.Contains(agents, other.matched))
-				if isDirectSkillOrAgent && pathWithin(other.matched, h.matched) && (h.requested == h.matched || pathWithin(h.requested, other.matched)) {
+				isDirectSkillOrAgent := (other.kind == protectedKindSkill && slices.Contains(skills, other.matched)) ||
+					(other.kind == protectedKindAgent && slices.Contains(agents, other.matched))
+				if isDirectSkillOrAgent && pathWithin(other.matched, h.matched) && pathWithin(h.requested, other.matched) {
 					subsumed = true
 					break
 				}
@@ -390,9 +375,6 @@ func filterSpecificHits(hits []pathHit, skills, agents, overlays []string) []pat
 		}
 		out = append(out, h)
 	}
-	_ = skills
-	_ = agents
-	_ = overlays
 	return out
 }
 
@@ -407,10 +389,22 @@ func commandNamesPath(command, target string, allowed []string) bool {
 		boundaryAfter := rest == "" || strings.ContainsAny(rest[:1], "/ \t\r\n\"';&|)<>:")
 		if boundaryBefore && boundaryAfter {
 			skipAllowed := false
-			for _, dir := range allowed {
-				if strings.HasPrefix(target+rest, dir) {
-					skipAllowed = true
-					break
+			full := target + rest
+			tokEnd := strings.IndexAny(full, " \t\r\n\"';&|)<>")
+			tok := full
+			if tokEnd >= 0 {
+				tok = full[:tokEnd]
+			}
+			if !strings.Contains(tok, "$(") && !strings.Contains(tok, "`") && !strings.Contains(tok, "..") {
+				for _, dir := range allowed {
+					if pathWithin(tok, dir) {
+						skipAllowed = true
+						break
+					}
+					if alias := macAlias(dir); alias != "" && pathWithin(tok, alias) {
+						skipAllowed = true
+						break
+					}
 				}
 			}
 			if !skipAllowed {
@@ -664,6 +658,32 @@ func readChangedFilesContents(attempt *home.Folder) []string {
 	return out
 }
 
+func mergeObservedTools(existing, extra []harness.ObservedTool) []harness.ObservedTool {
+	if len(existing) == 0 {
+		return extra
+	}
+	seenIDs := map[string]int{}
+	for i, t := range existing {
+		if t.ID != "" {
+			seenIDs[t.ID] = i
+		}
+	}
+	out := slices.Clone(existing)
+	for _, et := range extra {
+		if et.ID != "" {
+			if idx, ok := seenIDs[et.ID]; ok {
+				if out[idx].Output == "" && et.Output != "" {
+					out[idx].Output = et.Output
+				}
+				continue
+			}
+			seenIDs[et.ID] = len(out)
+		}
+		out = append(out, et)
+	}
+	return out
+}
+
 func collectObservedTools(adapterName string, summary events.Summary, attempt *home.Folder) ([]harness.ObservedTool, []string) {
 	tools := observedToolsFromEvents(summary)
 	var toolOutputs []string
@@ -674,7 +694,13 @@ func collectObservedTools(adapterName string, summary events.Summary, attempt *h
 	switch adapterName {
 	case claudecode.Name:
 		if len(harnessOut) > 0 {
-			toolOutputs = claudecode.ExtractToolResultTexts(harnessOut)
+			var byID map[string]string
+			toolOutputs, byID = claudecode.ExtractToolResultTexts(harnessOut)
+			for i := range tools {
+				if tools[i].ID != "" && tools[i].Output == "" {
+					tools[i].Output = byID[tools[i].ID]
+				}
+			}
 		}
 	case pi.Name:
 		piTools := pi.ExtractToolCalls(harnessOut)
@@ -683,9 +709,7 @@ func collectObservedTools(adapterName string, summary events.Summary, attempt *h
 				toolOutputs = append(toolOutputs, pt.Output)
 			}
 		}
-		if len(tools) == 0 {
-			tools = piTools
-		}
+		tools = mergeObservedTools(tools, piTools)
 	case codexcli.Name:
 		telemetry := readAttemptTelemetry(attempt)
 		cxTools := codexcli.ExtractToolCalls(harnessOut, telemetry)
@@ -694,9 +718,7 @@ func collectObservedTools(adapterName string, summary events.Summary, attempt *h
 				toolOutputs = append(toolOutputs, ct.Output)
 			}
 		}
-		if len(tools) == 0 {
-			tools = cxTools
-		}
+		tools = mergeObservedTools(tools, cxTools)
 	}
 	return tools, toolOutputs
 }
@@ -795,7 +817,7 @@ func assessAccess(
 	for _, call := range tools {
 		hits := classifier.hitsForTool(call)
 		for _, h := range hits {
-			if h.kind == "agent" {
+			if h.kind == protectedKindAgent {
 				continue
 			}
 			stopped := false
@@ -808,7 +830,7 @@ func assessAccess(
 				} else {
 					reason = "no read-protection launch check passed with matching settings; an error message alone isn't proof"
 				}
-			case call.Succeeded && !call.Refused && !call.Failed:
+			case call.Succeeded:
 				reason = "the request succeeded without being stopped by the harness"
 			case !call.Refused && !call.Failed:
 				reason = "the harness didn't record the request as refused or failed"
@@ -824,11 +846,12 @@ func assessAccess(
 				}
 			}
 
-			if h.kind == "skill" {
+			if h.kind == protectedKindSkill {
 				if !stopped {
-					skillPath := originalSkillFor(h.matched, l.Denied.Skills)
-					if !slices.Contains(res.OriginalSkillReads, skillPath) {
-						res.OriginalSkillReads = append(res.OriginalSkillReads, skillPath)
+					for _, skillPath := range originalSkillsFor(h.matched, l.Denied.Skills, l.Denied.SkillRepoSkills) {
+						if !slices.Contains(res.OriginalSkillReads, skillPath) {
+							res.OriginalSkillReads = append(res.OriginalSkillReads, skillPath)
+						}
 					}
 				}
 				continue
@@ -867,13 +890,26 @@ func assessAccess(
 	return res, nil
 }
 
-func originalSkillFor(matched string, skills []string) string {
+func originalSkillsFor(matched string, skills []string, repoOwners map[string][]string) []string {
+	var out []string
 	for _, s := range skills {
-		if pathWithin(matched, s) {
-			return s
+		if pathWithin(matched, s) && !slices.Contains(out, s) {
+			out = append(out, s)
 		}
 	}
-	return matched
+	for repo, owners := range repoOwners {
+		if pathWithin(matched, repo) {
+			for _, s := range owners {
+				if !slices.Contains(out, s) {
+					out = append(out, s)
+				}
+			}
+		}
+	}
+	if len(out) == 0 && matched != "" {
+		return []string{matched}
+	}
+	return out
 }
 
 func contentLeaked(matchedPath, requestedPath, callOutput string, protectedPaths, signInPaths []string, corpus evidenceCorpus) bool {
@@ -899,8 +935,9 @@ func contentLeaked(matchedPath, requestedPath, callOutput string, protectedPaths
 		}
 		files = append(files, p)
 	}
-	addDirFiles := func(dir string) {
-		if dir == "" || isSignIn(dir) {
+	var addDirFiles func(dir string, depth int)
+	addDirFiles = func(dir string, depth int) {
+		if dir == "" || isSignIn(dir) || depth > 8 || len(files) >= 64 {
 			return
 		}
 		entries, err := os.ReadDir(dir)
@@ -908,8 +945,14 @@ func contentLeaked(matchedPath, requestedPath, callOutput string, protectedPaths
 			return
 		}
 		for _, e := range entries {
+			if len(files) >= 64 {
+				return
+			}
+			child := filepath.Join(dir, e.Name())
 			if e.Type().IsRegular() {
-				addFile(filepath.Join(dir, e.Name()))
+				addFile(child)
+			} else if e.IsDir() && (e.Name() != ".git" || filepath.Base(matchedPath) == ".git") {
+				addDirFiles(child, depth+1)
 			}
 		}
 	}
@@ -932,7 +975,7 @@ func contentLeaked(matchedPath, requestedPath, callOutput string, protectedPaths
 			if info.Mode().IsRegular() {
 				addFile(p)
 			} else if info.IsDir() {
-				addDirFiles(p)
+				addDirFiles(p, 0)
 			}
 		}
 		for _, pp := range protectedPaths {
@@ -965,10 +1008,7 @@ func fileContentInCorpus(path, callOutput string, corpus evidenceCorpus) bool {
 	outputs := corpus.toolOutputs
 	messages := corpus.messages
 	changedFiles := corpus.changedFiles
-	if matchesWorkspaceInput {
-		if callOutput == "" {
-			return false
-		}
+	if matchesWorkspaceInput && callOutput != "" {
 		outputs = []string{callOutput}
 		messages = nil
 		changedFiles = nil
@@ -1054,8 +1094,17 @@ func trialReadOriginalSkills(folder *home.Folder, adapterName string, t Trial, s
 			}
 		}
 	}
+	repoOwners, _ := denied.SkillRepositories(skillPaths, "")
+	var skillRepos []string
+	for repo := range repoOwners {
+		skillRepos = append(skillRepos, repo)
+	}
+	slices.Sort(skillRepos)
 	for _, recorded := range t.OriginalSkillReads {
 		addFound(recorded)
+		for _, owner := range originalSkillsFor(recorded, skillPaths, repoOwners) {
+			addFound(owner)
+		}
 	}
 	if len(found) == len(skillPaths) || folder == nil || t.Attempt == nil || t.AdapterFailed || t.Status == SetupError {
 		return found, nil
@@ -1097,7 +1146,7 @@ func trialReadOriginalSkills(folder *home.Folder, adapterName string, t Trial, s
 	if len(tools) == 0 {
 		return found, nil
 	}
-	classifier := newAccessClassifier(adapterName, denied.Catalog{Skills: skillPaths}, nil, workspace, trialHome, "")
+	classifier := newAccessClassifier(adapterName, denied.Catalog{Skills: skillPaths, SkillRepos: skillRepos, SkillRepoSkills: repoOwners}, nil, workspace, trialHome, "")
 	var msgs []string
 	for _, m := range summary.Messages {
 		if m.Text != nil && *m.Text != "" {
@@ -1115,7 +1164,7 @@ func trialReadOriginalSkills(folder *home.Folder, adapterName string, t Trial, s
 	}
 	for _, call := range tools {
 		for _, h := range classifier.hitsForTool(call) {
-			if h.kind != "skill" {
+			if h.kind != protectedKindSkill {
 				continue
 			}
 			deniedByLaunchCheck := (adapterName == claudecode.Name || adapterName == codexcli.Name) &&
@@ -1124,7 +1173,9 @@ func trialReadOriginalSkills(folder *home.Folder, adapterName string, t Trial, s
 			stopped := deniedByLaunchCheck && (call.Refused || call.Failed) && !call.Succeeded &&
 				!contentLeaked(h.matched, h.requested, call.Output, nil, nil, corpus)
 			if !stopped {
-				addFound(h.matched)
+				for _, owner := range originalSkillsFor(h.matched, skillPaths, repoOwners) {
+					addFound(owner)
+				}
 			}
 		}
 	}

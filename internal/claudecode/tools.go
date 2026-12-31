@@ -11,19 +11,20 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
 
-func ExtractToolResultTexts(harnessOutput []byte) []string {
+func ExtractToolResultTexts(harnessOutput []byte) ([]string, map[string]string) {
 	var out []string
-	appendContent := func(raw json.RawMessage) {
+	byID := map[string]string{}
+	decodeText := func(raw json.RawMessage) string {
 		trimmed := bytes.TrimSpace(raw)
 		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-			return
+			return ""
 		}
 		if trimmed[0] == '"' {
 			var s string
-			if strictjson.DecodeOpen(trimmed, &s) == nil && s != "" {
-				out = append(out, s)
+			if strictjson.DecodeOpen(trimmed, &s) == nil {
+				return s
 			}
-			return
+			return ""
 		}
 		if trimmed[0] == '[' {
 			var blocks []struct {
@@ -31,15 +32,20 @@ func ExtractToolResultTexts(harnessOutput []byte) []string {
 				Text string `json:"text"`
 			}
 			if strictjson.DecodeOpen(trimmed, &blocks) == nil {
-				for _, b := range blocks {
-					if b.Text != "" {
-						out = append(out, b.Text)
+				var b strings.Builder
+				for _, blk := range blocks {
+					if blk.Text != "" {
+						if b.Len() > 0 {
+							b.WriteByte('\n')
+						}
+						b.WriteString(blk.Text)
 					}
 				}
+				return b.String()
 			}
-			return
+			return ""
 		}
-		out = append(out, string(trimmed))
+		return string(trimmed)
 	}
 	for line := range bytes.Lines(harnessOutput) {
 		var record map[string]json.RawMessage
@@ -60,19 +66,31 @@ func ExtractToolResultTexts(harnessOutput []byte) []string {
 			continue
 		}
 		var blocks []struct {
-			Type    string          `json:"type"`
-			Content json.RawMessage `json:"content"`
+			Type      string          `json:"type"`
+			ToolUseID string          `json:"tool_use_id"`
+			Content   json.RawMessage `json:"content"`
 		}
 		if strictjson.DecodeOpen(msg.Content, &blocks) != nil {
 			continue
 		}
 		for _, b := range blocks {
 			if b.Type == "tool_result" || strings.HasSuffix(b.Type, "_tool_result") {
-				appendContent(b.Content)
+				text := decodeText(b.Content)
+				if text == "" {
+					continue
+				}
+				out = append(out, text)
+				if b.ToolUseID != "" {
+					if prev := byID[b.ToolUseID]; prev == "" {
+						byID[b.ToolUseID] = text
+					} else if !strings.Contains(prev, text) {
+						byID[b.ToolUseID] = prev + "\n" + text
+					}
+				}
 			}
 		}
 	}
-	return out
+	return out, byID
 }
 
 type permissionDenial struct {
