@@ -9,10 +9,11 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
 
-func ExtractToolCalls(harnessOutput []byte) []harness.ObservedTool {
+func ExtractToolCalls(harnessOutput []byte) ([]harness.ObservedTool, bool) {
 	var order []string
 	byID := map[string]*harness.ObservedTool{}
 	var anon []harness.ObservedTool
+	malformed := false
 
 	upsert := func(id, name string, input json.RawMessage) *harness.ObservedTool {
 		if id == "" {
@@ -54,6 +55,26 @@ func ExtractToolCalls(harnessOutput []byte) []harness.ObservedTool {
 		}
 	}
 
+	decodeTextParts := func(raw json.RawMessage) (string, bool) {
+		var parts []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		if err := strictjson.DecodeOpen(raw, &parts); err != nil {
+			return "", false
+		}
+		var b strings.Builder
+		for _, p := range parts {
+			if p.Text != "" {
+				if b.Len() > 0 {
+					b.WriteByte('\n')
+				}
+				b.WriteString(p.Text)
+			}
+		}
+		return b.String(), true
+	}
+
 	extractText := func(raw json.RawMessage) string {
 		trimmed := bytes.TrimSpace(raw)
 		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
@@ -61,54 +82,37 @@ func ExtractToolCalls(harnessOutput []byte) []harness.ObservedTool {
 		}
 		if trimmed[0] == '"' {
 			var s string
-			if strictjson.DecodeOpen(trimmed, &s) == nil {
-				return s
+			if err := strictjson.DecodeOpen(trimmed, &s); err != nil {
+				malformed = true
+				return ""
 			}
-			return ""
+			return s
 		}
 		if trimmed[0] == '[' {
-			var parts []struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
+			if s, ok := decodeTextParts(trimmed); ok {
+				return s
 			}
-			if strictjson.DecodeOpen(trimmed, &parts) == nil {
-				var b strings.Builder
-				for _, p := range parts {
-					if p.Text != "" {
-						if b.Len() > 0 {
-							b.WriteByte('\n')
-						}
-						b.WriteString(p.Text)
-					}
-				}
-				return b.String()
-			}
+			malformed = true
+			return string(trimmed)
 		}
 		var obj struct {
 			Content json.RawMessage `json:"content"`
 		}
-		if strictjson.DecodeOpen(trimmed, &obj) == nil && len(obj.Content) > 0 {
-			var parts []struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
+		if err := strictjson.DecodeOpen(trimmed, &obj); err == nil && len(obj.Content) > 0 {
+			if s, ok := decodeTextParts(obj.Content); ok {
+				return s
 			}
-			if strictjson.DecodeOpen(obj.Content, &parts) == nil {
-				var b strings.Builder
-				for _, p := range parts {
-					if p.Text != "" {
-						if b.Len() > 0 {
-							b.WriteByte('\n')
-						}
-						b.WriteString(p.Text)
-					}
-				}
-				return b.String()
-			}
+			malformed = true
+		} else if err != nil {
+			malformed = true
 		}
 		return string(trimmed)
 	}
 
 	inspectMessage := func(raw json.RawMessage) {
+		if len(bytes.TrimSpace(raw)) == 0 {
+			return
+		}
 		var m struct {
 			Role       string          `json:"role"`
 			ToolCallID string          `json:"toolCallId"`
@@ -116,18 +120,24 @@ func ExtractToolCalls(harnessOutput []byte) []harness.ObservedTool {
 			IsError    bool            `json:"isError"`
 			Content    json.RawMessage `json:"content"`
 		}
-		if strictjson.DecodeOpen(raw, &m) != nil {
+		if err := strictjson.DecodeOpen(raw, &m); err != nil {
+			malformed = true
 			return
 		}
 		switch m.Role {
 		case "assistant":
+			trimmedContent := bytes.TrimSpace(m.Content)
+			if len(trimmedContent) == 0 || trimmedContent[0] != '[' {
+				return
+			}
 			var parts []struct {
 				Type      string          `json:"type"`
 				ID        string          `json:"id"`
 				Name      string          `json:"name"`
 				Arguments json.RawMessage `json:"arguments"`
 			}
-			if strictjson.DecodeOpen(m.Content, &parts) != nil {
+			if err := strictjson.DecodeOpen(trimmedContent, &parts); err != nil {
+				malformed = true
 				return
 			}
 			for _, p := range parts {
@@ -141,6 +151,9 @@ func ExtractToolCalls(harnessOutput []byte) []harness.ObservedTool {
 	}
 
 	for line := range bytes.Lines(harnessOutput) {
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
 		var rec struct {
 			Type       string            `json:"type"`
 			ToolCallID string            `json:"toolCallId"`
@@ -151,7 +164,8 @@ func ExtractToolCalls(harnessOutput []byte) []harness.ObservedTool {
 			Message    json.RawMessage   `json:"message"`
 			Messages   []json.RawMessage `json:"messages"`
 		}
-		if strictjson.DecodeOpen(line, &rec) != nil {
+		if err := strictjson.DecodeOpen(line, &rec); err != nil {
+			malformed = true
 			continue
 		}
 		switch rec.Type {
@@ -175,5 +189,5 @@ func ExtractToolCalls(harnessOutput []byte) []harness.ObservedTool {
 		out = append(out, *byID[id])
 	}
 	out = append(out, anon...)
-	return out
+	return out, malformed
 }

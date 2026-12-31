@@ -519,4 +519,113 @@ func TestProtectedReadEdgeCasesFromReview(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("oversized git config fails preview instead of silently dropping core.worktree", func(t *testing.T) {
+		t.Parallel()
+		for _, oversized := range []bool{true, false} {
+			name := "normal config denies core.worktree (control)"
+			if oversized {
+				name = "oversized config fails preview"
+			}
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+				s := previewClaudeSandbox(t)
+				wt := filepath.Join(s.dir, "sep-wt")
+				gitDir := filepath.Join(s.dir, "sep-git")
+				if err := os.MkdirAll(wt, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				runGit(t, wt, "init", "--separate-git-dir", gitDir, "-b", "main")
+				if oversized {
+					cfgPath := filepath.Join(gitDir, "config")
+					existing, err := os.ReadFile(cfgPath)
+					if err != nil {
+						t.Fatal(err)
+					}
+					padded := append([]byte("# "+strings.Repeat("x", 70<<10)+"\n"), existing...)
+					if err := os.WriteFile(cfgPath, padded, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				s.writeSuite("sep-wt/evals/geo.json", claudeSuite)
+				plan := s.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "sep-wt/evals/geo.json"}},
+  "targets": {"local": {"adapter": "claude-code", "model": "claude-veloria-1"}}
+}`)
+				env, res := s.runJSON("preview", plan)
+				if oversized {
+					if res.exit == 0 || env.OK {
+						t.Fatalf("expected error on oversized git config, got exit %d\n%s", res.exit, res.stdout)
+					}
+					return
+				}
+				if res.exit != 0 || !env.OK {
+					t.Fatalf("control preview failed: exit %d\n%s", res.exit, res.stdout)
+				}
+			})
+		}
+	})
+
+	t.Run("non-denying target rejects home privateFile instead of disabling detection", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		s.writeSuite("evals/geo.json", claudeSuite)
+		s.writeFile("notes/answers.md", "MARK-priv\n", 0o600)
+		adapter := s.newReplayAdapter("replay", answerEvents("Port Amsel"), "raw", 0)
+		adapter.register("replay")
+
+		badPlan := s.writePlan("bad.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
+  "targets": {"local": {"adapter": "replay", "model": "replay-model-1"}},
+  "policy": {"privateFiles": ["home"]}
+}`)
+		goodPlan := s.writePlan("good.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
+  "targets": {"local": {"adapter": "replay", "model": "replay-model-1"}},
+  "policy": {"privateFiles": ["notes/answers.md"]}
+}`)
+		badRes := s.runAnswering("y\n", "--json", "1", "run", badPlan)
+		if badRes.exit == 0 {
+			t.Fatalf("expected error when privateFiles resolves to HOME on non-denying target, got exit 0\n%s", badRes.stdout)
+		}
+		goodRes := s.runAnswering("y\n", "--json", "1", "run", goodPlan)
+		if goodRes.exit != 0 {
+			t.Fatalf("control failed: exit %d\n%s\n%s", goodRes.exit, goodRes.stdout, goodRes.stderr)
+		}
+	})
+
+	t.Run("plain show does not double-prefix sign-in WARNING", func(t *testing.T) {
+		t.Parallel()
+		s := newSandbox(t)
+		s.writeSuite("evals/geo.json", claudeSuite)
+		signInFile := s.writeHome(".claude/.credentials.json", `{"token":"MARK-secret"}`)
+		plan := s.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
+  "targets": {"local": {"adapter": "replay", "model": "replay-model-1"}}
+}`)
+		adapter := s.newReplayAdapter("replay", slices.Insert(answerEvents("Port Amsel"), 2,
+			`{"type":"request","id":"r1","agent":"caller","tool":"Read","input":`+asJSON(map[string]string{"file_path": signInFile})+`,"equivalent":{"tool":"Read","input":`+asJSON(map[string]string{"file_path": signInFile})+`}}`,
+			`{"type":"result","request":"r1","status":"succeeded"}`,
+		), "raw", 0)
+		adapter.register("replay")
+		res := s.runAnswering("y\n", "--json", "1", "run", plan)
+		if res.exit != 3 {
+			t.Fatalf("exit %d, want 3\n%s", res.exit, res.stdout)
+		}
+		batchID, _, _ := decodeProtectedResult(t, res.stdout)
+		plain := s.run("show", batchID)
+		if plain.exit != 0 {
+			t.Fatalf("show failed: exit %d\n%s", plain.exit, plain.stderr)
+		}
+		if strings.Contains(plain.stdout, "Warning: WARNING:") {
+			t.Fatalf("plain show double-prefixed sign-in warning:\n%s", plain.stdout)
+		}
+		if !strings.Contains(plain.stdout, "WARNING: this trial read or may have read a sign-in file") {
+			t.Fatalf("plain show missing sign-in warning:\n%s", plain.stdout)
+		}
+	})
 }

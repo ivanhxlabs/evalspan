@@ -62,6 +62,7 @@ type evidenceCorpus struct {
 	changedFiles []string
 	exclusions   string
 	inputSHA256s map[string]bool
+	incomplete   bool
 }
 
 type accessClassifier struct {
@@ -496,7 +497,7 @@ func extractPatchPaths(patch string) []string {
 	return paths
 }
 
-func (c accessClassifier) hitsForTool(call harness.ObservedTool) []pathHit {
+func (c accessClassifier) hitsForTool(call harness.ObservedTool) ([]pathHit, error) {
 	var hits []pathHit
 	name := strings.ToLower(strings.TrimSpace(call.Name))
 	scanDir := name == "grep" || name == "glob" || name == "find" || name == "ls"
@@ -510,12 +511,13 @@ func (c accessClassifier) hitsForTool(call harness.ObservedTool) []pathHit {
 	if name == "apply_patch" {
 		if len(call.Input) > 0 {
 			var fields map[string]any
-			if strictjson.DecodeOpen(call.Input, &fields) == nil {
-				for _, k := range []string{"input", "patch"} {
-					if s, ok := fields[k].(string); ok {
-						for _, p := range extractPatchPaths(s) {
-							addPath(p)
-						}
+			if err := strictjson.DecodeOpen(call.Input, &fields); err != nil {
+				return nil, fmt.Errorf("malformed %s tool input: %w", call.Name, err)
+			}
+			for _, k := range []string{"input", "patch"} {
+				if s, ok := fields[k].(string); ok {
+					for _, p := range extractPatchPaths(s) {
+						addPath(p)
 					}
 				}
 			}
@@ -525,12 +527,14 @@ func (c accessClassifier) hitsForTool(call harness.ObservedTool) []pathHit {
 				addPath(p)
 			}
 		}
-		return hits
+		return hits, nil
 	}
 
 	var fields map[string]any
 	if len(call.Input) > 0 {
-		_ = strictjson.DecodeOpen(call.Input, &fields)
+		if err := strictjson.DecodeOpen(call.Input, &fields); err != nil {
+			return nil, fmt.Errorf("malformed %s tool input: %w", call.Name, err)
+		}
 	}
 
 	switch name {
@@ -564,7 +568,7 @@ func (c accessClassifier) hitsForTool(call harness.ObservedTool) []pathHit {
 			}
 		}
 	}
-	return hits
+	return hits, nil
 }
 
 func observedToolsFromEvents(summary events.Summary) []harness.ObservedTool {
@@ -613,13 +617,13 @@ func observedToolsFromEvents(summary events.Summary) []harness.ObservedTool {
 	return out
 }
 
-func readAttemptTelemetry(attempt *home.Folder) [][]byte {
+func readAttemptTelemetry(attempt *home.Folder) ([][]byte, error) {
 	if attempt == nil {
-		return nil
+		return nil, nil
 	}
 	names, err := attempt.ReadDirNames()
 	if err != nil {
-		return nil
+		return nil, err
 	}
 	slices.Sort(names)
 	var blobs [][]byte
@@ -628,34 +632,40 @@ func readAttemptTelemetry(attempt *home.Folder) [][]byte {
 			continue
 		}
 		data, err := readEvidenceFile(attempt, name)
-		if err == nil {
-			blobs = append(blobs, data)
+		if err != nil {
+			return nil, err
 		}
+		blobs = append(blobs, data)
 	}
-	return blobs
+	return blobs, nil
 }
 
-func readChangedFilesContents(attempt *home.Folder) []string {
+func readChangedFilesContents(attempt *home.Folder) ([]string, bool, error) {
 	if attempt == nil {
-		return nil
+		return nil, false, nil
 	}
 	files, err := listChangedFiles(attempt)
 	if err != nil {
-		return nil
+		return nil, false, err
 	}
 	const maxFiles = 64
 	const maxBytes = 1 << 20
 	var out []string
+	capped := false
 	for i, cf := range files {
 		if i >= maxFiles || cf.size > maxBytes {
+			capped = true
 			continue
 		}
 		data, err := readChangedFile(attempt, cf.rel)
-		if err == nil && len(data) > 0 {
+		if err != nil {
+			return nil, true, err
+		}
+		if len(data) > 0 {
 			out = append(out, string(data))
 		}
 	}
-	return out
+	return out, capped, nil
 }
 
 func mergeObservedTools(existing, extra []harness.ObservedTool) []harness.ObservedTool {
@@ -684,18 +694,23 @@ func mergeObservedTools(existing, extra []harness.ObservedTool) []harness.Observ
 	return out
 }
 
-func collectObservedTools(adapterName string, summary events.Summary, attempt *home.Folder) ([]harness.ObservedTool, []string) {
+func collectObservedTools(adapterName string, summary events.Summary, attempt *home.Folder) ([]harness.ObservedTool, []string, bool, error) {
 	tools := observedToolsFromEvents(summary)
 	var toolOutputs []string
 	var harnessOut []byte
+	malformed := false
 	if attempt != nil {
-		harnessOut, _ = readEvidenceFile(attempt, "harness-output")
+		var err error
+		harnessOut, err = readEvidenceFile(attempt, "harness-output")
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return nil, nil, true, err
+		}
 	}
 	switch adapterName {
 	case claudecode.Name:
 		if len(harnessOut) > 0 {
 			var byID map[string]string
-			toolOutputs, byID = claudecode.ExtractToolResultTexts(harnessOut)
+			toolOutputs, byID, malformed = claudecode.ExtractToolResultTexts(harnessOut)
 			for i := range tools {
 				if tools[i].ID != "" && tools[i].Output == "" {
 					tools[i].Output = byID[tools[i].ID]
@@ -703,7 +718,8 @@ func collectObservedTools(adapterName string, summary events.Summary, attempt *h
 			}
 		}
 	case pi.Name:
-		piTools := pi.ExtractToolCalls(harnessOut)
+		piTools, piBad := pi.ExtractToolCalls(harnessOut)
+		malformed = malformed || piBad
 		for _, pt := range piTools {
 			if pt.Output != "" {
 				toolOutputs = append(toolOutputs, pt.Output)
@@ -711,8 +727,12 @@ func collectObservedTools(adapterName string, summary events.Summary, attempt *h
 		}
 		tools = mergeObservedTools(tools, piTools)
 	case codexcli.Name:
-		telemetry := readAttemptTelemetry(attempt)
-		cxTools := codexcli.ExtractToolCalls(harnessOut, telemetry)
+		telemetry, err := readAttemptTelemetry(attempt)
+		if err != nil {
+			return nil, nil, true, err
+		}
+		cxTools, cxBad := codexcli.ExtractToolCalls(harnessOut, telemetry)
+		malformed = malformed || cxBad
 		for _, ct := range cxTools {
 			if ct.Output != "" {
 				toolOutputs = append(toolOutputs, ct.Output)
@@ -720,7 +740,7 @@ func collectObservedTools(adapterName string, summary events.Summary, attempt *h
 		}
 		tools = mergeObservedTools(tools, cxTools)
 	}
-	return tools, toolOutputs
+	return tools, toolOutputs, malformed, nil
 }
 
 type launchCheckProof struct {
@@ -741,7 +761,10 @@ func assessAccess(
 		return res, nil
 	}
 	classifier := newAccessClassifier(l.Target.Adapter, l.Denied, l.OverlayPaths, workspace, trialHome, realHome)
-	tools, toolOutputs := collectObservedTools(l.Target.Adapter, summary, attempt)
+	tools, toolOutputs, evidenceMalformed, err := collectObservedTools(l.Target.Adapter, summary, attempt)
+	if err != nil {
+		return res, err
+	}
 	if len(tools) == 0 {
 		return res, nil
 	}
@@ -776,9 +799,13 @@ func assessAccess(
 	}
 
 	var corpus *evidenceCorpus
-	getCorpus := func() evidenceCorpus {
+	getCorpus := func() (evidenceCorpus, error) {
 		if corpus != nil {
-			return *corpus
+			return *corpus, nil
+		}
+		changed, changedCapped, err := readChangedFilesContents(attempt)
+		if err != nil {
+			return evidenceCorpus{}, err
 		}
 		var msgs []string
 		for _, m := range summary.Messages {
@@ -798,12 +825,13 @@ func assessAccess(
 		c := evidenceCorpus{
 			toolOutputs:  toolOutputs,
 			messages:     msgs,
-			changedFiles: readChangedFilesContents(attempt),
+			changedFiles: changed,
 			exclusions:   l.Case.Prompt + "\n" + l.Case.AppendSystemPrompt,
 			inputSHA256s: inputHashes,
+			incomplete:   evidenceMalformed || changedCapped || (t.NotSaved != nil && len(*t.NotSaved) > 0),
 		}
 		corpus = &c
-		return c
+		return c, nil
 	}
 
 	label := l.Target.Adapter
@@ -815,7 +843,10 @@ func assessAccess(
 	idxByKey := map[readKey]int{}
 
 	for _, call := range tools {
-		hits := classifier.hitsForTool(call)
+		hits, err := classifier.hitsForTool(call)
+		if err != nil {
+			return res, err
+		}
 		for _, h := range hits {
 			if h.kind == protectedKindAgent {
 				continue
@@ -835,12 +866,24 @@ func assessAccess(
 			case !call.Refused && !call.Failed:
 				reason = "the harness didn't record the request as refused or failed"
 			case h.kind == ProtectedKindSignIn:
-				stopped = true
-				reason = fmt.Sprintf("stopped by %s (launch check passed with the same settings)", label)
-			default:
-				if contentLeaked(h.matched, h.requested, call.Output, l.Denied.Protected, l.Denied.SignIn, getCorpus()) {
-					reason = "protected file contents appeared in the trial evidence"
+				if evidenceMalformed {
+					reason = "harness output was malformed; can't prove the sign-in read was stopped"
 				} else {
+					stopped = true
+					reason = fmt.Sprintf("stopped by %s (launch check passed with the same settings)", label)
+				}
+			default:
+				c, err := getCorpus()
+				if err != nil {
+					return res, err
+				}
+				leaked, unverified := contentLeaked(h.matched, h.requested, call.Output, l.Denied.Protected, l.Denied.SignIn, c)
+				switch {
+				case leaked:
+					reason = "protected file contents appeared in the trial evidence"
+				case unverified:
+					reason = "couldn't verify protected file contents aren't in the trial evidence"
+				default:
 					stopped = true
 					reason = fmt.Sprintf("stopped by %s (launch check passed with the same settings and contents did not appear in the evidence)", label)
 				}
@@ -912,10 +955,7 @@ func originalSkillsFor(matched string, skills []string, repoOwners map[string][]
 	return out
 }
 
-func contentLeaked(matchedPath, requestedPath, callOutput string, protectedPaths, signInPaths []string, corpus evidenceCorpus) bool {
-	if callOutput == "" && len(corpus.toolOutputs) == 0 && len(corpus.messages) == 0 && len(corpus.changedFiles) == 0 {
-		return false
-	}
+func contentLeaked(matchedPath, requestedPath, callOutput string, protectedPaths, signInPaths []string, corpus evidenceCorpus) (leaked bool, unverified bool) {
 	isSignIn := func(p string) bool {
 		for _, s := range signInPaths {
 			if pathWithin(p, s) {
@@ -926,26 +966,46 @@ func contentLeaked(matchedPath, requestedPath, callOutput string, protectedPaths
 	}
 	var files []string
 	addFile := func(p string) {
-		if p == "" || isSignIn(p) || slices.Contains(files, p) || len(files) >= 64 {
+		if p == "" || isSignIn(p) || slices.Contains(files, p) {
+			return
+		}
+		if len(files) >= 64 {
+			unverified = true
 			return
 		}
 		info, err := os.Lstat(p)
-		if err != nil || !info.Mode().IsRegular() {
+		if errors.Is(err, os.ErrNotExist) {
+			return
+		}
+		if err != nil {
+			unverified = true
+			return
+		}
+		if !info.Mode().IsRegular() {
 			return
 		}
 		files = append(files, p)
 	}
 	var addDirFiles func(dir string, depth int)
 	addDirFiles = func(dir string, depth int) {
-		if dir == "" || isSignIn(dir) || depth > 8 || len(files) >= 64 {
+		if dir == "" || isSignIn(dir) {
+			return
+		}
+		if depth > 8 || len(files) >= 64 {
+			unverified = true
 			return
 		}
 		entries, err := os.ReadDir(dir)
+		if errors.Is(err, os.ErrNotExist) {
+			return
+		}
 		if err != nil {
+			unverified = true
 			return
 		}
 		for _, e := range entries {
 			if len(files) >= 64 {
+				unverified = true
 				return
 			}
 			child := filepath.Join(dir, e.Name())
@@ -958,9 +1018,12 @@ func contentLeaked(matchedPath, requestedPath, callOutput string, protectedPaths
 	}
 	specificRegular := false
 	if requestedPath != "" && !isSignIn(requestedPath) {
-		if info, err := os.Lstat(requestedPath); err == nil && info.Mode().IsRegular() {
+		info, err := os.Lstat(requestedPath)
+		if err == nil && info.Mode().IsRegular() {
 			addFile(requestedPath)
 			specificRegular = true
+		} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+			unverified = true
 		}
 	}
 	if !specificRegular {
@@ -969,7 +1032,11 @@ func contentLeaked(matchedPath, requestedPath, callOutput string, protectedPaths
 				continue
 			}
 			info, err := os.Lstat(p)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
 			if err != nil {
+				unverified = true
 				continue
 			}
 			if info.Mode().IsRegular() {
@@ -985,23 +1052,45 @@ func contentLeaked(matchedPath, requestedPath, callOutput string, protectedPaths
 		}
 	}
 	for _, f := range files {
-		if fileContentInCorpus(f, callOutput, corpus) {
+		fileLeaked, fileUnverified := fileContentInCorpus(f, callOutput, corpus)
+		if fileLeaked {
+			return true, false
+		}
+		if fileUnverified {
+			unverified = true
+		}
+	}
+	if corpus.incomplete {
+		unverified = true
+	}
+	return false, unverified
+}
+
+func containsAny(haystacks []string, needle string) bool {
+	for _, h := range haystacks {
+		if strings.Contains(h, needle) {
 			return true
 		}
 	}
 	return false
 }
 
-func fileContentInCorpus(path, callOutput string, corpus evidenceCorpus) bool {
+func fileContentInCorpus(path, callOutput string, corpus evidenceCorpus) (leaked bool, unverified bool) {
 	f, err := fileio.OpenRegularPath(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, false
+	}
 	if err != nil {
-		return false
+		return false, true
 	}
 	const maxBytes = 1 << 20
 	data, err := io.ReadAll(io.LimitReader(f, maxBytes+1))
 	_ = f.Close()
-	if err != nil || len(data) == 0 || len(data) > maxBytes {
-		return false
+	if err != nil || len(data) > maxBytes {
+		return false, true
+	}
+	if len(data) == 0 {
+		return false, false
 	}
 	sum := sha256.Sum256(data)
 	matchesWorkspaceInput := corpus.inputSHA256s[hex.EncodeToString(sum[:])]
@@ -1016,34 +1105,19 @@ func fileContentInCorpus(path, callOutput string, corpus evidenceCorpus) bool {
 		outputs = append(slices.Clone(outputs), callOutput)
 	}
 	if !utf8.Valid(data) {
-		if len(data) <= 64<<10 {
-			encoded := base64.StdEncoding.EncodeToString(data)
-			for _, out := range outputs {
-				if strings.Contains(out, encoded) {
-					return true
-				}
-			}
+		if len(data) > 64<<10 {
+			return false, true
 		}
-		return false
+		encoded := base64.StdEncoding.EncodeToString(data)
+		return containsAny(outputs, encoded), false
 	}
 	trimmedAll := strings.TrimSpace(string(data))
 	if len(trimmedAll) >= 4 && !isBoilerplateNeedle(trimmedAll) {
-		for _, out := range outputs {
-			if strings.Contains(out, trimmedAll) {
-				return true
-			}
+		if containsAny(outputs, trimmedAll) || containsAny(changedFiles, trimmedAll) {
+			return true, false
 		}
-		for _, cf := range changedFiles {
-			if strings.Contains(cf, trimmedAll) {
-				return true
-			}
-		}
-		if len(trimmedAll) >= 6 && !strings.Contains(corpus.exclusions, trimmedAll) {
-			for _, msg := range messages {
-				if strings.Contains(msg, trimmedAll) {
-					return true
-				}
-			}
+		if len(trimmedAll) >= 6 && !strings.Contains(corpus.exclusions, trimmedAll) && containsAny(messages, trimmedAll) {
+			return true, false
 		}
 	}
 	for line := range strings.Lines(string(data)) {
@@ -1051,23 +1125,11 @@ func fileContentInCorpus(path, callOutput string, corpus evidenceCorpus) bool {
 		if len(needle) < 6 || isBoilerplateNeedle(needle) || strings.Contains(corpus.exclusions, needle) {
 			continue
 		}
-		for _, out := range outputs {
-			if strings.Contains(out, needle) {
-				return true
-			}
-		}
-		for _, cf := range changedFiles {
-			if strings.Contains(cf, needle) {
-				return true
-			}
-		}
-		for _, msg := range messages {
-			if strings.Contains(msg, needle) {
-				return true
-			}
+		if containsAny(outputs, needle) || containsAny(changedFiles, needle) || containsAny(messages, needle) {
+			return true, false
 		}
 	}
-	return false
+	return false, false
 }
 
 func isBoilerplateNeedle(s string) bool {
@@ -1094,7 +1156,10 @@ func trialReadOriginalSkills(folder *home.Folder, adapterName string, t Trial, s
 			}
 		}
 	}
-	repoOwners, _ := denied.SkillRepositories(skillPaths, "")
+	repoOwners, err := denied.SkillRepositories(skillPaths, "")
+	if err != nil {
+		return nil, err
+	}
 	var skillRepos []string
 	for repo := range repoOwners {
 		skillRepos = append(skillRepos, repo)
@@ -1128,9 +1193,13 @@ func trialReadOriginalSkills(folder *home.Folder, adapterName string, t Trial, s
 
 	var summary events.Summary
 	if evData, err := readEvidenceFile(attemptDir, "events.jsonl"); err == nil {
-		if s, err := events.Read(bytes.NewReader(evData)); err == nil {
-			summary = s
+		s, err := events.Read(bytes.NewReader(evData))
+		if err != nil {
+			return nil, err
 		}
+		summary = s
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
 	}
 	var workspace, trialHome string
 	if reqData, err := readEvidenceFile(attemptDir, "request.json"); err == nil {
@@ -1138,13 +1207,23 @@ func trialReadOriginalSkills(folder *home.Folder, adapterName string, t Trial, s
 			Workspace string `json:"workspace"`
 			Home      string `json:"home"`
 		}
-		if strictjson.DecodeOpen(reqData, &savedReq) == nil {
-			workspace, trialHome = savedReq.Workspace, savedReq.Home
+		if err := strictjson.DecodeOpen(reqData, &savedReq); err != nil {
+			return nil, err
 		}
+		workspace, trialHome = savedReq.Workspace, savedReq.Home
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
 	}
-	tools, toolOutputs := collectObservedTools(adapterName, summary, attemptDir)
+	tools, toolOutputs, evidenceMalformed, err := collectObservedTools(adapterName, summary, attemptDir)
+	if err != nil {
+		return nil, err
+	}
 	if len(tools) == 0 {
 		return found, nil
+	}
+	changed, changedCapped, err := readChangedFilesContents(attemptDir)
+	if err != nil {
+		return nil, err
 	}
 	classifier := newAccessClassifier(adapterName, denied.Catalog{Skills: skillPaths, SkillRepos: skillRepos, SkillRepoSkills: repoOwners}, nil, workspace, trialHome, "")
 	var msgs []string
@@ -1159,19 +1238,24 @@ func trialReadOriginalSkills(folder *home.Folder, adapterName string, t Trial, s
 	corpus := evidenceCorpus{
 		toolOutputs:  toolOutputs,
 		messages:     msgs,
-		changedFiles: readChangedFilesContents(attemptDir),
+		changedFiles: changed,
 		exclusions:   t.Asked,
+		incomplete:   evidenceMalformed || changedCapped || (t.NotSaved != nil && len(*t.NotSaved) > 0),
 	}
 	for _, call := range tools {
-		for _, h := range classifier.hitsForTool(call) {
+		hits, err := classifier.hitsForTool(call)
+		if err != nil {
+			return nil, err
+		}
+		for _, h := range hits {
 			if h.kind != protectedKindSkill {
 				continue
 			}
 			deniedByLaunchCheck := (adapterName == claudecode.Name || adapterName == codexcli.Name) &&
 				t.DeniedReads != nil && summary.Ended && summary.Captured != nil && *summary.Captured &&
 				slices.ContainsFunc(*t.DeniedReads, func(d string) bool { return pathWithin(h.matched, d) })
-			stopped := deniedByLaunchCheck && (call.Refused || call.Failed) && !call.Succeeded &&
-				!contentLeaked(h.matched, h.requested, call.Output, nil, nil, corpus)
+			leaked, unverified := contentLeaked(h.matched, h.requested, call.Output, nil, nil, corpus)
+			stopped := deniedByLaunchCheck && (call.Refused || call.Failed) && !call.Succeeded && !leaked && !unverified
 			if !stopped {
 				for _, owner := range originalSkillsFor(h.matched, skillPaths, repoOwners) {
 					addFound(owner)

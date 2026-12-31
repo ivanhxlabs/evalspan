@@ -12,9 +12,10 @@ import (
 
 var codexExitCodePattern = regexp.MustCompile(`(?m)(?:Process )?[Ee]xited with code (\d+)`)
 
-func ExtractToolCalls(harnessOutput []byte, telemetry [][]byte) []harness.ObservedTool {
+func ExtractToolCalls(harnessOutput []byte, telemetry [][]byte) ([]harness.ObservedTool, bool) {
 	var out []harness.ObservedTool
 	seenCmds := map[string]bool{}
+	malformed := false
 
 	for _, blob := range telemetry {
 		var batch struct {
@@ -32,7 +33,8 @@ func ExtractToolCalls(harnessOutput []byte, telemetry [][]byte) []harness.Observ
 				} `json:"scopeLogs"`
 			} `json:"resourceLogs"`
 		}
-		if strictjson.DecodeOpen(blob, &batch) != nil {
+		if err := strictjson.DecodeOpen(blob, &batch); err != nil {
+			malformed = true
 			continue
 		}
 		for _, rl := range batch.ResourceLogs {
@@ -119,6 +121,9 @@ func ExtractToolCalls(harnessOutput []byte, telemetry [][]byte) []harness.Observ
 	}
 
 	for line := range bytes.Lines(harnessOutput) {
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
 		var ev struct {
 			Type string `json:"type"`
 			Item *struct {
@@ -133,7 +138,11 @@ func ExtractToolCalls(harnessOutput []byte, telemetry [][]byte) []harness.Observ
 				} `json:"changes"`
 			} `json:"item"`
 		}
-		if strictjson.DecodeOpen(line, &ev) != nil || ev.Item == nil {
+		if err := strictjson.DecodeOpen(line, &ev); err != nil {
+			malformed = true
+			continue
+		}
+		if ev.Item == nil {
 			continue
 		}
 		if ev.Type != "item.completed" {
@@ -186,5 +195,5 @@ func ExtractToolCalls(harnessOutput []byte, telemetry [][]byte) []harness.Observ
 			}
 		}
 	}
-	return out
+	return out, malformed
 }

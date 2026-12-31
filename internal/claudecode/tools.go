@@ -11,9 +11,10 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
 
-func ExtractToolResultTexts(harnessOutput []byte) ([]string, map[string]string) {
+func ExtractToolResultTexts(harnessOutput []byte) ([]string, map[string]string, bool) {
 	var out []string
 	byID := map[string]string{}
+	malformed := false
 	decodeText := func(raw json.RawMessage) string {
 		trimmed := bytes.TrimSpace(raw)
 		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
@@ -21,39 +22,46 @@ func ExtractToolResultTexts(harnessOutput []byte) ([]string, map[string]string) 
 		}
 		if trimmed[0] == '"' {
 			var s string
-			if strictjson.DecodeOpen(trimmed, &s) == nil {
-				return s
+			if err := strictjson.DecodeOpen(trimmed, &s); err != nil {
+				malformed = true
+				return ""
 			}
-			return ""
+			return s
 		}
 		if trimmed[0] == '[' {
 			var blocks []struct {
 				Type string `json:"type"`
 				Text string `json:"text"`
 			}
-			if strictjson.DecodeOpen(trimmed, &blocks) == nil {
-				var b strings.Builder
-				for _, blk := range blocks {
-					if blk.Text != "" {
-						if b.Len() > 0 {
-							b.WriteByte('\n')
-						}
-						b.WriteString(blk.Text)
-					}
-				}
-				return b.String()
+			if err := strictjson.DecodeOpen(trimmed, &blocks); err != nil {
+				malformed = true
+				return ""
 			}
-			return ""
+			var b strings.Builder
+			for _, blk := range blocks {
+				if blk.Text != "" {
+					if b.Len() > 0 {
+						b.WriteByte('\n')
+					}
+					b.WriteString(blk.Text)
+				}
+			}
+			return b.String()
 		}
 		return string(trimmed)
 	}
 	for line := range bytes.Lines(harnessOutput) {
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
 		var record map[string]json.RawMessage
-		if strictjson.DecodeOpen(line, &record) != nil {
+		if err := strictjson.DecodeOpen(line, &record); err != nil {
+			malformed = true
 			continue
 		}
 		var kind string
-		if strictjson.DecodeOpen(record["type"], &kind) != nil {
+		if err := strictjson.DecodeOpen(record["type"], &kind); err != nil {
+			malformed = true
 			continue
 		}
 		if kind != "user" && kind != "assistant" {
@@ -62,7 +70,12 @@ func ExtractToolResultTexts(harnessOutput []byte) ([]string, map[string]string) 
 		var msg struct {
 			Content json.RawMessage `json:"content"`
 		}
-		if strictjson.DecodeOpen(record["message"], &msg) != nil {
+		if err := strictjson.DecodeOpen(record["message"], &msg); err != nil {
+			malformed = true
+			continue
+		}
+		trimmedContent := bytes.TrimSpace(msg.Content)
+		if len(trimmedContent) == 0 || trimmedContent[0] != '[' {
 			continue
 		}
 		var blocks []struct {
@@ -70,7 +83,8 @@ func ExtractToolResultTexts(harnessOutput []byte) ([]string, map[string]string) 
 			ToolUseID string          `json:"tool_use_id"`
 			Content   json.RawMessage `json:"content"`
 		}
-		if strictjson.DecodeOpen(msg.Content, &blocks) != nil {
+		if err := strictjson.DecodeOpen(trimmedContent, &blocks); err != nil {
+			malformed = true
 			continue
 		}
 		for _, b := range blocks {
@@ -90,7 +104,7 @@ func ExtractToolResultTexts(harnessOutput []byte) ([]string, map[string]string) 
 			}
 		}
 	}
-	return out, byID
+	return out, byID, malformed
 }
 
 type permissionDenial struct {

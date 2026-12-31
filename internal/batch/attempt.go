@@ -530,9 +530,11 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	}
 	realHome := prepRealHome
 	if realHome == "" {
-		if rh, err := home.RealPath(o.getenv("HOME")); err == nil {
-			realHome = rh
+		rh, err := home.RealPath(o.getenv("HOME"))
+		if err != nil {
+			return t, fmt.Errorf("can't resolve HOME for protected-read detection: %w", err)
 		}
+		realHome = rh
 	}
 	var launchCheckInfo *launchCheckProof
 	if prepRan {

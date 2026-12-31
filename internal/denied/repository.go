@@ -170,7 +170,7 @@ func gitConfigWorktree(configPath string) (string, error) {
 		return "", err
 	}
 	if len(data) > limit {
-		return "", nil
+		return "", fmt.Errorf("Git config %q exceeds %d bytes", configPath, limit)
 	}
 	inCore := false
 	for line := range strings.Lines(string(data)) {

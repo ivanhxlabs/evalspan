@@ -296,12 +296,9 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 	var deniedPaths []string
 	for _, t := range p.Targets {
 		if spec, ok := builtin.Lookup(t.Adapter); ok && spec.DeniesReads {
-			cat, err := denied.Resolve(p, c.env.Getenv)
-			if err != nil {
-				if homeErr, ok := errors.AsType[*denied.HomeError](err); ok {
-					return nil, invalid("denied_path_is_home", "%v", homeErr)
-				}
-				return nil, internal("denied_paths_unresolved", "can't work out the real paths a trial must not read: %v", err)
+			cat, cerr := c.resolveDenied(p)
+			if cerr != nil {
+				return nil, cerr
 			}
 			prep.denied = cat
 			prep.hasDenied = true
@@ -875,6 +872,14 @@ func runCommand(c commandContext) int {
 			blocked[key] = append(blocked[key], b.Reason)
 		}
 	}
+	deniedCatalog := pr.denied
+	if !pr.hasDenied {
+		cat, cerr := c.resolveDenied(pr.plan)
+		if cerr != nil {
+			return c.fail(cerr)
+		}
+		deniedCatalog = cat
+	}
 	text := formatPreview(pr.preview)
 	question := fmt.Sprintf("Launch %d trials now?", pr.preview.Launches.Total)
 	if e := confirm(c.env.LookupEnv, text, question); e != nil {
@@ -899,12 +904,6 @@ func runCommand(c commandContext) int {
 
 	ctx, stop := trialContext()
 	defer stop()
-	deniedCatalog := pr.denied
-	if !pr.hasDenied {
-		if cat, err := denied.ResolveForDetection(pr.plan, c.env.Getenv); err == nil {
-			deniedCatalog = cat
-		}
-	}
 	plannedBySuite := make(map[string]int, len(pr.plan.Suites))
 	var overlays []string
 	for _, cs := range pr.plan.Cases {
@@ -1693,6 +1692,17 @@ func formatCategorySummary(s batch.CategorySummary) string {
 	return fmt.Sprintf("score %s (%s/%s decided weight; %s total weight), %d passed, %d failed, %d inconclusive, %d grader errors, %d ungraded, %d set aside",
 		score, formatFloat(s.PassedWeight), formatFloat(s.DecidedWeight), formatFloat(s.TotalWeight),
 		s.Passed, s.Failed, s.Inconclusive, s.GraderErrors, s.Ungraded, s.SetAside)
+}
+
+func (c commandContext) resolveDenied(p *plan.Plan) (denied.Catalog, *Error) {
+	cat, err := denied.Resolve(p, c.env.Getenv)
+	if err != nil {
+		if homeErr, ok := errors.AsType[*denied.HomeError](err); ok {
+			return denied.Catalog{}, invalid("denied_path_is_home", "%v", homeErr)
+		}
+		return denied.Catalog{}, internal("denied_paths_unresolved", "can't work out the real paths a trial must not read: %v", err)
+	}
+	return cat, nil
 }
 
 func formatFloat(v float64) string {

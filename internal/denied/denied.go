@@ -70,14 +70,6 @@ func Paths(p *plan.Plan, getenv func(string) string) ([]string, error) {
 }
 
 func Resolve(p *plan.Plan, getenv func(string) string) (Catalog, error) {
-	return resolve(p, getenv, true)
-}
-
-func ResolveForDetection(p *plan.Plan, getenv func(string) string) (Catalog, error) {
-	return resolve(p, getenv, false)
-}
-
-func resolve(p *plan.Plan, getenv func(string) string, strictSignIn bool) (Catalog, error) {
 	realHome, err := home.RealPath(getenv("HOME"))
 	if err != nil {
 		return Catalog{}, err
@@ -223,13 +215,13 @@ func resolve(p *plan.Plan, getenv func(string) string, strictSignIn bool) (Catal
 		folders = append(folders, "Library/Keychains")
 	}
 	for _, rel := range folders {
-		if err := addExisting(addSignIn, filepath.Join(realHome, rel)); err != nil && strictSignIn {
+		if err := addExisting(addSignIn, filepath.Join(realHome, rel)); err != nil {
 			return Catalog{}, err
 		}
 	}
 	for _, name := range harnessHomes {
 		if dir := getenv(name); filepath.IsAbs(dir) {
-			if err := addExisting(addSignIn, dir); err != nil && strictSignIn {
+			if err := addExisting(addSignIn, dir); err != nil {
 				return Catalog{}, err
 			}
 		}
