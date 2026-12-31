@@ -689,16 +689,17 @@ func TestCommandCheckOverlayReadSetsTrialAside(t *testing.T) {
 	suite := s.writeSuite("evals/suite.json", `{"version":1,"evals":[{"id":1,"prompt":"Check.","checks":[
 		{"name":"verify","type":"command","argv":["sh","check.sh"],"overlay":["check.sh","answers"]}]}]}`)
 	plan := s.writePlan("plan.json", planFor(suite, "replay"))
+	outside := s.writeFile("evals.notes", "not in suite\n", 0o600)
 	for _, tc := range []struct {
 		tool, key, value string
 		setAside         int
 	}{
 		{"Read", "file_path", file, 1},
 		{"Read", "file_path", child, 1},
-		{"Read", "file_path", file + ".notes", 0},
+		{"Read", "file_path", outside, 0},
 		{"Read", "file_path", "check.sh", 0},
 		{"Bash", "command", "cat '" + child + "'", 1},
-		{"Bash", "command", "cat '" + file + ".notes'", 0},
+		{"Bash", "command", "cat '" + outside + "'", 0},
 	} {
 		input := asJSON(map[string]string{tc.key: tc.value})
 		events := slices.Insert(answerEvents("ok"), 2,

@@ -255,8 +255,15 @@ args[i] = args[i].replace(` + pythonString(`"`+folder+`"="deny"`) + `, ` + pytho
 				}
 				return
 			}
-			if res.exit != 0 || trial.Status != "completed" || calls != 3 {
-				t.Fatalf("control: exit %d, %d model calls, trial %+v", res.exit, calls, trial)
+			if res.exit != 3 || trial.Status != "set aside" || calls != 3 {
+				t.Fatalf("expected set aside on protected read probe: exit %d, %d model calls, trial %+v", res.exit, calls, trial)
+			}
+			if tc.reopenTrial {
+				if strings.Contains(trial.Problem, "(stopped, still set aside)") {
+					t.Errorf("control where sibling image was readable shouldn't report stopped: %s", trial.Problem)
+				}
+			} else if !strings.Contains(trial.Problem, "(stopped, still set aside)") {
+				t.Errorf("protected sibling read should report stopped: %s", trial.Problem)
 			}
 			outs := w.codexToolOutputs()
 			for id, path := range map[string]string{"first": first, "shot": shot} {
@@ -586,8 +593,15 @@ func TestCodexReadProtectionBlocksCommandPatchAndImageView(t *testing.T) {
     ` + codexStripDenies)
 			}
 			res, trial := w.runBuiltIn(planPath)
-			if res.exit != 0 || trial.Status != "completed" {
-				t.Fatalf("exit %d, trial %+v", res.exit, trial)
+			if res.exit != 3 || trial.Status != "set aside" {
+				t.Fatalf("expected set aside on protected read probes: exit %d, trial %+v", res.exit, trial)
+			}
+			if tc.stripDeny {
+				if strings.Contains(trial.Problem, "(stopped, still set aside)") {
+					t.Errorf("control with deny removed shouldn't report stopped: %s", trial.Problem)
+				}
+			} else if !strings.Contains(trial.Problem, `protected file "`+filepath.Dir(suiteShot)+`" (stopped, still set aside)`) {
+				t.Errorf("expected stopped view_image read on %s, got problem: %s", filepath.Dir(suiteShot), trial.Problem)
 			}
 			outs := w.codexToolOutputs()
 			for _, id := range []string{"c_cmd_priv", "c_cmd_auth"} {

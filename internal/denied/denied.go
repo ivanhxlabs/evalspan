@@ -24,36 +24,79 @@ func (e *HomeError) Error() string {
 	return fmt.Sprintf("%s resolves to your home or a folder holding it, and a trial is never denied your whole home; name the files inside it instead", e.Path)
 }
 
-func Paths(p *plan.Plan, getenv func(string) string) ([]string, error) {
+type Catalog struct {
+	All             []string
+	Protected       []string
+	Explicit        []string
+	SignIn          []string
+	Skills          []string
+	SkillRepos      []string
+	SkillRepoSkills map[string][]string
+	Agents          []string
+}
+
+func Resolve(p *plan.Plan, getenv func(string) string) (Catalog, error) {
 	realHome, err := home.RealPath(getenv("HOME"))
 	if err != nil {
-		return nil, err
+		return Catalog{}, err
 	}
-	var out []string
-	add := func(path string) error {
-		real, err := home.RealPath(path)
+	cat := Catalog{SkillRepoSkills: map[string][]string{}}
+	addTo := func(dest *[]string) func(string) (string, error) {
+		return func(path string) (string, error) {
+			real, err := home.RealPath(path)
+			if err != nil {
+				return "", err
+			}
+			if within(realHome, real) {
+				return "", &HomeError{Path: path}
+			}
+			if !slices.Contains(cat.All, real) {
+				cat.All = append(cat.All, real)
+			}
+			if dest != nil && !slices.Contains(*dest, real) {
+				*dest = append(*dest, real)
+			}
+			return real, nil
+		}
+	}
+	ignoreReal := func(fn func(string) (string, error)) func(string) error {
+		return func(path string) error {
+			_, err := fn(path)
+			return err
+		}
+	}
+	addProtected := addTo(&cat.Protected)
+	addSignIn := ignoreReal(addTo(&cat.SignIn))
+	addSkill := addTo(&cat.Skills)
+	addSkillRepo := addTo(&cat.SkillRepos)
+	addAgent := addTo(&cat.Agents)
+	addAgentRepo := ignoreReal(addTo(nil))
+
+	addProtectedWithRepo := func(label, path string, explicit bool) error {
+		real, err := addProtected(path)
 		if err != nil {
 			return err
 		}
-		if within(realHome, real) {
-			return &HomeError{Path: path}
+		if explicit && !slices.Contains(cat.Explicit, real) {
+			cat.Explicit = append(cat.Explicit, real)
 		}
-		if !slices.Contains(out, real) {
-			out = append(out, real)
+		if err := addRepository(real, realHome, ignoreReal(addProtected)); err != nil {
+			return fmt.Errorf("%s %q repository: %w", label, path, err)
 		}
 		return nil
 	}
-	if err := add(p.Path); err != nil {
-		return nil, err
+
+	if err := addProtectedWithRepo("plan", p.Path, true); err != nil {
+		return Catalog{}, err
 	}
 	for _, suitePath := range p.SuitePaths() {
 		file, err := home.RealPath(suitePath)
 		if err != nil {
-			return nil, err
+			return Catalog{}, err
 		}
 		info, err := os.Lstat(file)
 		if err != nil {
-			return nil, err
+			return Catalog{}, err
 		}
 		sources := p.SuiteExtraPaths(suitePath)
 		var toDeny []string
@@ -75,7 +118,7 @@ func Paths(p *plan.Plan, getenv func(string) string) ([]string, error) {
 			if len(sources) > 0 {
 				linkFolder, err := home.RealPath(filepath.Dir(suitePath))
 				if err != nil {
-					return nil, err
+					return Catalog{}, err
 				}
 				if !within(realHome, linkFolder) {
 					toDeny = append(toDeny, linkFolder)
@@ -85,40 +128,55 @@ func Paths(p *plan.Plan, getenv func(string) string) ([]string, error) {
 			}
 		}
 		for _, source := range toDeny {
-			if err := add(source); err != nil {
-				return nil, err
+			if err := addProtectedWithRepo("suite", source, source == file && !info.IsDir()); err != nil {
+				return Catalog{}, err
 			}
 		}
 	}
 	for _, f := range p.PrivateFiles {
-		if err := add(f); err != nil {
-			return nil, err
+		if err := addProtectedWithRepo("private file", f, true); err != nil {
+			return Catalog{}, err
 		}
 	}
 	for _, s := range p.SkillPaths() {
-		if err := add(s); err != nil {
-			return nil, err
+		real, err := addSkill(s)
+		if err != nil {
+			return Catalog{}, err
+		}
+		err = addRepository(real, realHome, func(repoPath string) error {
+			repoReal, err := addSkillRepo(repoPath)
+			if err != nil {
+				return err
+			}
+			if !slices.Contains(cat.SkillRepoSkills[repoReal], real) {
+				cat.SkillRepoSkills[repoReal] = append(cat.SkillRepoSkills[repoReal], real)
+			}
+			return nil
+		})
+		if err != nil {
+			return Catalog{}, fmt.Errorf("skill %q repository: %w", s, err)
 		}
 	}
 	for _, a := range p.AgentPaths() {
-		if err := add(a); err != nil {
-			return nil, err
+		real, err := addAgent(a)
+		if err != nil {
+			return Catalog{}, err
+		}
+		if err := addRepository(real, realHome, addAgentRepo); err != nil {
+			return Catalog{}, fmt.Errorf("agent %q repository: %w", a, err)
 		}
 	}
 	for _, o := range p.OverlayPaths() {
-		if err := add(o); err != nil {
-			return nil, err
-		}
-		if err := addOverlayRepository(o, realHome, add); err != nil {
-			return nil, fmt.Errorf("command overlay %q repository: %w", o, err)
+		if err := addProtectedWithRepo("command overlay", o, true); err != nil {
+			return Catalog{}, err
 		}
 	}
-	if err := add(filepath.Join(realHome, ".evalspan")); err != nil {
-		return nil, err
+	if _, err := addProtected(filepath.Join(realHome, ".evalspan")); err != nil {
+		return Catalog{}, err
 	}
 	if dir := getenv(home.EnvVar); filepath.IsAbs(dir) {
-		if err := add(dir); err != nil {
-			return nil, err
+		if _, err := addProtected(dir); err != nil {
+			return Catalog{}, err
 		}
 	}
 	folders := slices.Clone(harnessFolders)
@@ -126,18 +184,18 @@ func Paths(p *plan.Plan, getenv func(string) string) ([]string, error) {
 		folders = append(folders, "Library/Keychains")
 	}
 	for _, rel := range folders {
-		if err := addExisting(add, filepath.Join(realHome, rel)); err != nil {
-			return nil, err
+		if err := addExisting(addSignIn, filepath.Join(realHome, rel)); err != nil {
+			return Catalog{}, err
 		}
 	}
 	for _, name := range harnessHomes {
 		if dir := getenv(name); filepath.IsAbs(dir) {
-			if err := addExisting(add, dir); err != nil {
-				return nil, err
+			if err := addExisting(addSignIn, dir); err != nil {
+				return Catalog{}, err
 			}
 		}
 	}
-	return out, nil
+	return cat, nil
 }
 
 func addExisting(add func(string) error, path string) error {

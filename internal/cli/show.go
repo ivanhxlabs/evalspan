@@ -277,6 +277,9 @@ func showWarnings(saved *batch.SavedBatch) []string {
 	if saved != nil && saved.GradesWarning != "" {
 		w = append(w, saved.GradesWarning)
 	}
+	if saved != nil {
+		w = append(w, saved.Result.SignInWarnings()...)
+	}
 	return w
 }
 
@@ -727,7 +730,11 @@ func sliceEvaluationFindings(trials []batch.Trial, offset, limit int) ([]batch.T
 
 func formatWarnings(b *strings.Builder, warnings []string) {
 	for _, w := range warnings {
-		fmt.Fprintf(b, "\nWarning: %s\n", terminalText(w))
+		if strings.HasPrefix(w, "WARNING:") {
+			fmt.Fprintf(b, "\n%s\n", terminalText(w))
+		} else {
+			fmt.Fprintf(b, "\nWarning: %s\n", terminalText(w))
+		}
 	}
 }
 

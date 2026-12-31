@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -86,6 +87,18 @@ func compareCommand(c commandContext) int {
 	}
 	if candSaved != baseSaved && candSaved.GradesWarning != "" {
 		warnings = append(warnings, candSaved.GradesWarning)
+	}
+	for _, w := range baseSaved.Result.SignInWarnings() {
+		if !slices.Contains(warnings, w) {
+			warnings = append(warnings, w)
+		}
+	}
+	if candSaved != baseSaved {
+		for _, w := range candSaved.Result.SignInWarnings() {
+			if !slices.Contains(warnings, w) {
+				warnings = append(warnings, w)
+			}
+		}
 	}
 	warnings = append(warnings, report.Warnings...)
 

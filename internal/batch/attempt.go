@@ -22,10 +22,12 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/claudecode"
 	"github.com/ivanhxlabs/evalspan/internal/codexcli"
 	"github.com/ivanhxlabs/evalspan/internal/compat"
+	"github.com/ivanhxlabs/evalspan/internal/denied"
 	"github.com/ivanhxlabs/evalspan/internal/events"
 	"github.com/ivanhxlabs/evalspan/internal/fileio"
 	"github.com/ivanhxlabs/evalspan/internal/harness"
 	"github.com/ivanhxlabs/evalspan/internal/home"
+	"github.com/ivanhxlabs/evalspan/internal/pi"
 	"github.com/ivanhxlabs/evalspan/internal/plan"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 	"github.com/ivanhxlabs/evalspan/internal/trial"
@@ -51,6 +53,7 @@ type Launch struct {
 	Capabilities       []string
 	Compat             *compat.Record
 	Case               plan.Case
+	Denied             denied.Catalog
 	OverlayPaths       []string
 	PlanAttemptSeconds *int
 	Fakes              []plan.Fake
@@ -140,6 +143,9 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	o.nextSetup++
 	k := o.nextSetup
 	t := Trial{Case: l.Case.Ref(), CaseName: l.Case.Name, Tags: slices.Clone(l.Case.Tags), Trial: l.Trial, Setup: k, Asked: l.Case.Prompt, Events: map[string]int{}}
+	if l.Target.Adapter == pi.Name {
+		t.ReadNotice = PiReadLimitationNotice
+	}
 	if l.Case.PinnedModel != "" {
 		pm := l.Case.PinnedModel
 		t.PinnedModel = &pm
@@ -222,6 +228,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	}
 
 	var prep *PreparedBuiltIn
+	var launchProof *launchCheckProof
 	closePrep := func() error {
 		if prep == nil {
 			return nil
@@ -246,6 +253,11 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 				return t, prepErr
 			}
 			return o.setupFailed(t, setupRec, l, prepErr, notes)
+		}
+		launchProof = &launchCheckProof{
+			Spec:     prep.Spec,
+			Denied:   slices.Clone(prep.Denied),
+			RealHome: prep.RealHome,
 		}
 	}
 	snapshot, snapErr := folders.Snapshot()
@@ -440,18 +452,6 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		t.Status = SetAside
 		problems = append(problems, fmt.Sprintf("the trial ran on model %s, and the plan named %s", summary.Model, l.Target.Model))
 	}
-	if len(l.OverlayPaths) > 0 {
-		overlay, err := l.overlayRead(summary, folders.Workspace)
-		if err != nil {
-			return t, err
-		}
-		if overlay != "" {
-			t.Status = SetAside
-			t.OverlayRead = overlay
-			problems = append(problems, fmt.Sprintf("the trial may have read protected command overlay %q", overlay))
-		}
-	}
-	t.ModelStatus = modelStatusFor(t.Status, t.ReportedModel, l.Target.Model)
 	if reportedUsage.MayBeIncomplete {
 		problems = append(problems, usage.Incomplete)
 	}
@@ -527,6 +527,55 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	if listErr != nil {
 		problems = append(problems, listErr.Error())
 	}
+	realHome := ""
+	if launchProof != nil {
+		realHome = launchProof.RealHome
+	}
+	if realHome == "" {
+		rh, err := home.RealPath(o.getenv("HOME"))
+		if err != nil {
+			return t, fmt.Errorf("can't resolve HOME for protected-read detection: %w", err)
+		}
+		realHome = rh
+	}
+	var codexHome string
+	if dir := o.getenv("CODEX_HOME"); filepath.IsAbs(dir) {
+		ch, err := home.RealPath(dir)
+		if err != nil {
+			return t, fmt.Errorf("can't resolve CODEX_HOME for protected-read detection: %w", err)
+		}
+		codexHome = ch
+	}
+	paths := trialPaths{workspace: folders.Workspace, trialHome: folders.Home, realHome: realHome, codexHome: codexHome}
+	access, accessErr := assessAccess(l, launchProof, t, summary, attempt, paths)
+	if accessErr != nil {
+		return t, accessErr
+	}
+	if access.Incomplete {
+		problems = append(problems, "protected-read evidence was malformed, missing or exceeded the processing limit")
+		if t.Status == Completed {
+			t.Status = Incomplete
+		}
+	}
+	if len(access.ProtectedReads) > 0 {
+		t.Status = SetAside
+		t.ProtectedReads = access.ProtectedReads
+		t.SignInWarning = access.SignInWarning
+		if access.OverlayRead != "" {
+			t.OverlayRead = access.OverlayRead
+		}
+		for _, pr := range access.ProtectedReads {
+			if pr.Stopped {
+				problems = append(problems, fmt.Sprintf("the trial attempted to read %s file %q (stopped, still set aside)", pr.Kind, pr.Path))
+			} else {
+				problems = append(problems, fmt.Sprintf("the trial read or may have read %s file %q", pr.Kind, pr.Path))
+			}
+		}
+	}
+	if len(access.OriginalSkillReads) > 0 {
+		t.OriginalSkillReads = access.OriginalSkillReads
+	}
+	t.ModelStatus = modelStatusFor(t.Status, t.ReportedModel, l.Target.Model)
 	t.Problem = strings.Join(append(problems, notes...), "; ")
 	record.Phase = "finished"
 	record.Problem = t.Problem
@@ -545,79 +594,6 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 			return c.Decide(evidence)
 		}
 	})
-}
-
-func (l Launch) overlayRead(summary events.Summary, workspace string) (string, error) {
-	checked := l.Target.Adapter == claudecode.Name || l.Target.Adapter == codexcli.Name
-	succeeded := make(map[string]bool)
-	for _, res := range summary.Results {
-		if res.Request != nil && res.Status != nil && *res.Status == check.ResultSucceeded {
-			succeeded[*res.Request] = true
-		}
-	}
-	for _, req := range summary.Requests {
-		if checked && (req.ID == nil || !succeeded[*req.ID]) {
-			continue
-		}
-		for _, input := range []struct {
-			tool *string
-			raw  json.RawMessage
-		}{{req.Tool, req.Input}, {req.EquivalentTool, req.EquivalentInput}} {
-			if input.tool == nil || len(input.raw) == 0 {
-				continue
-			}
-			var keys []string
-			switch strings.ToLower(*input.tool) {
-			case "read", "read_file", "grep", "skill":
-				keys = []string{"file_path", "path"}
-			case "bash", "shell", "exec_command":
-				keys = []string{"command", "cmd"}
-			default:
-				continue
-			}
-			var fields map[string]any
-			if err := strictjson.Decode(input.raw, &fields); err != nil {
-				return "", fmt.Errorf("checking overlay access at request %d: %w", req.Seq, err)
-			}
-			for _, key := range keys {
-				value, ok := fields[key].(string)
-				if !ok || value == "" {
-					continue
-				}
-				if key == "command" || key == "cmd" {
-					for _, overlay := range l.OverlayPaths {
-						if namesOverlay(value, overlay) {
-							return overlay, nil
-						}
-					}
-					continue
-				}
-				if !filepath.IsAbs(value) {
-					value = filepath.Join(workspace, value)
-				}
-				path := filepath.Clean(value)
-				for _, overlay := range l.OverlayPaths {
-					if path == overlay || strings.HasPrefix(path, overlay+"/") {
-						return overlay, nil
-					}
-				}
-			}
-		}
-	}
-	return "", nil
-}
-
-func namesOverlay(command, overlay string) bool {
-	for {
-		_, rest, found := strings.Cut(command, overlay)
-		if !found {
-			return false
-		}
-		if rest == "" || strings.ContainsAny(rest[:1], "/ \t\r\n\"';&|)<>") {
-			return true
-		}
-		command = rest
-	}
 }
 
 func (l Launch) tools() []string {

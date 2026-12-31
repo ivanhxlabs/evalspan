@@ -1,6 +1,7 @@
 package claudecode
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -9,6 +10,114 @@ import (
 
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
+
+type ToolResultEvidence struct {
+	Text        string
+	NotExecuted bool
+}
+
+func ExtractToolResultTexts(harnessOutput []byte) ([]string, map[string]ToolResultEvidence, bool) {
+	var out []string
+	byID := map[string]ToolResultEvidence{}
+	malformed := false
+	decodeText := func(raw json.RawMessage) string {
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+			malformed = true
+			return ""
+		}
+		if trimmed[0] == '"' {
+			var s string
+			if err := strictjson.DecodeOpen(trimmed, &s); err != nil {
+				malformed = true
+				return ""
+			}
+			return s
+		}
+		if trimmed[0] == '[' {
+			var blocks []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			}
+			if err := strictjson.DecodeOpen(trimmed, &blocks); err != nil {
+				malformed = true
+				return ""
+			}
+			var b strings.Builder
+			for _, blk := range blocks {
+				if blk.Text != "" {
+					if b.Len() > 0 {
+						b.WriteByte('\n')
+					}
+					b.WriteString(blk.Text)
+				}
+			}
+			return b.String()
+		}
+		return string(trimmed)
+	}
+	for line := range bytes.Lines(harnessOutput) {
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		var record map[string]json.RawMessage
+		if err := strictjson.DecodeOpen(line, &record); err != nil {
+			malformed = true
+			continue
+		}
+		var kind string
+		if err := strictjson.DecodeOpen(record["type"], &kind); err != nil {
+			malformed = true
+			continue
+		}
+		if kind != "user" && kind != "assistant" {
+			continue
+		}
+		var msg struct {
+			Content json.RawMessage `json:"content"`
+		}
+		if err := strictjson.DecodeOpen(record["message"], &msg); err != nil {
+			malformed = true
+			continue
+		}
+		trimmedContent := bytes.TrimSpace(msg.Content)
+		if len(trimmedContent) == 0 || trimmedContent[0] != '[' {
+			continue
+		}
+		var blocks []struct {
+			Type      string          `json:"type"`
+			ToolUseID string          `json:"tool_use_id"`
+			Content   json.RawMessage `json:"content"`
+		}
+		if err := strictjson.DecodeOpen(trimmedContent, &blocks); err != nil {
+			malformed = true
+			continue
+		}
+		refusals, err := parseToolResultMetaRefusals(record["tool_result_meta"])
+		if err != nil {
+			malformed = true
+		}
+		notExecuted := map[string]bool{}
+		for _, refusal := range refusals {
+			notExecuted[refusal.id] = refusal.notExecuted
+		}
+		for _, b := range blocks {
+			if b.Type != "tool_result" && !strings.HasSuffix(b.Type, "_tool_result") {
+				continue
+			}
+			text := decodeText(b.Content)
+			if text != "" {
+				out = append(out, text)
+			}
+			if _, duplicate := byID[b.ToolUseID]; duplicate || b.ToolUseID == "" {
+				malformed = true
+				continue
+			}
+			byID[b.ToolUseID] = ToolResultEvidence{Text: text, NotExecuted: notExecuted[b.ToolUseID]}
+		}
+	}
+	return out, byID, malformed
+}
 
 type permissionDenial struct {
 	id, name string

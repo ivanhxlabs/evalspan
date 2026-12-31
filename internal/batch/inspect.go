@@ -575,6 +575,8 @@ func openEvidenceFile(dir *home.Folder, name string) (*os.File, int64, error) {
 	return f, info.Size(), nil
 }
 
+var errEvidenceTooLarge = errors.New("evidence file exceeds maximum size")
+
 func readEvidenceFile(dir *home.Folder, name string) ([]byte, error) {
 	f, size, err := openEvidenceFile(dir, name)
 	if err != nil {
@@ -582,14 +584,14 @@ func readEvidenceFile(dir *home.Folder, name string) ([]byte, error) {
 	}
 	defer func() { _ = f.Close() }()
 	if size > maxEvidenceBytes {
-		return nil, fmt.Errorf("%s is larger than %d bytes", name, maxEvidenceBytes)
+		return nil, fmt.Errorf("%s is larger than %d bytes: %w", name, maxEvidenceBytes, errEvidenceTooLarge)
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxEvidenceBytes+1))
 	if err != nil {
 		return nil, err
 	}
 	if len(data) > maxEvidenceBytes {
-		return nil, fmt.Errorf("%s is larger than %d bytes", name, maxEvidenceBytes)
+		return nil, fmt.Errorf("%s is larger than %d bytes: %w", name, maxEvidenceBytes, errEvidenceTooLarge)
 	}
 	return data, nil
 }

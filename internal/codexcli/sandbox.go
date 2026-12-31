@@ -33,10 +33,26 @@ func (m fsMode) rank() int {
 }
 
 func DeniedReads(req harness.Request) []string {
-	if req.Denied == nil {
+	if len(req.Denied) == 0 {
 		return []string{}
 	}
-	return slices.Clone(req.Denied)
+	out := make([]string, 0, len(req.Denied))
+	for _, p := range req.Denied {
+		nested := false
+		for _, other := range req.Denied {
+			if other == p {
+				continue
+			}
+			if strings.HasPrefix(p, strings.TrimSuffix(other, "/")+"/") {
+				nested = true
+				break
+			}
+		}
+		if !nested && !slices.Contains(out, p) {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 type codexPolicy struct {
@@ -124,7 +140,7 @@ func profileConfig(req harness.Request) string {
 			setMode(fk.ProgramDir, fsRead)
 		}
 	}
-	for _, d := range req.Denied {
+	for _, d := range DeniedReads(req) {
 		setMode(d, fsDeny)
 	}
 	entries := make([]string, 0, len(modes)+1)
