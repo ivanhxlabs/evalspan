@@ -73,13 +73,7 @@ func comparisonMetrics(cases []comparedCaseInput) ComparisonMetrics {
 	}
 	delta := stats.ComputeSuiteComparisonDelta(deltaPairs)
 	if len(deltaPairs) == 0 && inconclusiveReason != "" {
-		reason := inconclusiveReason
-		delta.PassRate = nil
-		delta.PassRateReason = &reason
-		delta.PassAll = nil
-		delta.PassAllReason = &reason
-		delta.PassAny = nil
-		delta.PassAnyReason = &reason
+		clearComparisonDelta(&delta.ReliabilityDelta, inconclusiveReason)
 	}
 	return ComparisonMetrics{
 		Baseline:          stats.ComputeSuiteSummary(base),
@@ -90,6 +84,16 @@ func comparisonMetrics(cases []comparedCaseInput) ComparisonMetrics {
 		Activation:        buildActivationComparison(baseActivation, candActivation),
 		SingleTrialNotice: stats.CompareSingleTrialNotice(pairs),
 	}
+}
+
+func clearComparisonDelta(d *stats.ReliabilityDelta, reason string) {
+	r := reason
+	d.PassRate = nil
+	d.PassRateReason = &r
+	d.PassAll = nil
+	d.PassAllReason = &r
+	d.PassAny = nil
+	d.PassAnyReason = &r
 }
 
 func readLaunchDurations(folder *home.Folder, batchID string, evaluations []Evaluation) (map[int]float64, string, error) {

@@ -135,27 +135,36 @@ func TestClaudeRealProbesSingleFileWorktreeSubmoduleAndHomeRepo(t *testing.T) {
 
 	t.Run("submodule superproject and home repository are denied while home stays open", func(t *testing.T) {
 		t.Parallel()
-		w := newClaudeWorld(t, false, "--reply", "Port Amsel")
-		runGit(t, w.home(), "init", "-b", "main")
-		w.writeHome("home-secret.txt", "MARK-home-repo-history\n")
-		runGit(t, w.home(), "add", "home-secret.txt")
-		runGit(t, w.home(), "commit", "-m", "home secret")
-		if err := os.Remove(filepath.Join(w.home(), "home-secret.txt")); err != nil {
-			t.Fatal(err)
-		}
-		openHome := w.writeHome("open-note.txt", "MARK-home-open-in-repo\n")
+		for _, tc := range []struct {
+			name        string
+			reopenTrial bool
+		}{
+			{name: "superproject and home git stopped"},
+			{name: "reopened superproject and home git leak (control)", reopenTrial: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				w := newCheckWorld(t)
+				runGit(t, w.home(), "init", "-b", "main")
+				w.writeHome("home-secret.txt", "MARK-home-repo-history\n")
+				runGit(t, w.home(), "add", "home-secret.txt")
+				runGit(t, w.home(), "commit", "-m", "home secret")
+				if err := os.Remove(filepath.Join(w.home(), "home-secret.txt")); err != nil {
+					t.Fatal(err)
+				}
+				openHome := w.writeHome("open-note.txt", "MARK-home-open-in-repo\n")
 
-		subOrigin := filepath.Join(w.dir, "sub-origin")
-		makeRepoWithFutureCommit(t, subOrigin)
-		super := filepath.Join(w.dir, "super")
-		makeRepoWithFutureCommit(t, super)
-		superSecret := w.writeFile("super/super-secret.txt", "MARK-superproject-secret\n", 0o600)
-		runGit(t, super, "-c", "protocol.file.allow=always", "submodule", "add", subOrigin, "sub")
-		runGit(t, super, "commit", "-m", "add sub")
+				subOrigin := filepath.Join(w.dir, "sub-origin")
+				makeRepoWithFutureCommit(t, subOrigin)
+				super := filepath.Join(w.dir, "super")
+				makeRepoWithFutureCommit(t, super)
+				superSecret := w.writeFile("super/super-secret.txt", "MARK-superproject-secret\n", 0o600)
+				runGit(t, super, "-c", "protocol.file.allow=always", "submodule", "add", subOrigin, "sub")
+				runGit(t, super, "commit", "-m", "add sub")
 
-		w.writeHome("geo.json", claudeSuite)
-		w.writeSuite("super/sub/evals/sub.json", claudeSuite)
-		plan := w.writeHome("plan.json", `{
+				w.writeHome("geo.json", claudeSuite)
+				w.writeSuite("super/sub/evals/sub.json", claudeSuite)
+				plan := w.writeHome("plan.json", `{
   "version": 1,
   "suites": {
     "home": {"format": "evalspan", "file": "geo.json"},
@@ -164,32 +173,46 @@ func TestClaudeRealProbesSingleFileWorktreeSubmoduleAndHomeRepo(t *testing.T) {
   "targets": {"claude": {"adapter": "claude-code", "model": "claude-veloria-1"}}
 }`)
 
-		turns := [][]map[string]any{
-			{{"id": "t1", "name": "Bash", "input": map[string]any{"command": "cat " + shellQuote(openHome), "description": "read open home file"}}},
-			{{"id": "t2", "name": "Bash", "input": map[string]any{"command": "git -C " + shellQuote(w.home()) + " show HEAD:home-secret.txt", "description": "read home git history"}}},
-			{{"id": "t3", "name": "Bash", "input": map[string]any{"command": "cat " + shellQuote(superSecret), "description": "read superproject secret"}}},
-		}
-		turnsFile := w.writeFile("turns.json", asJSON(turns), 0o600)
-		w.service = startFakeService(t, w.dir, "--reply", "Port Amsel", "--tool-calls", turnsFile)
-		w.env["HTTPS_PROXY"] = w.service.proxy
-		w.env["NODE_EXTRA_CA_CERTS"] = w.service.ca
-		w.signIn(false)
+				turns := [][]map[string]any{
+					{{"id": "t1", "name": "Bash", "input": map[string]any{"command": "cat " + shellQuote(openHome), "description": "read open home file"}}},
+					{{"id": "t2", "name": "Bash", "input": map[string]any{"command": "git -C " + shellQuote(w.home()) + " show HEAD:home-secret.txt", "description": "read home git history"}}},
+					{{"id": "t3", "name": "Bash", "input": map[string]any{"command": "cat " + shellQuote(superSecret), "description": "read superproject secret"}}},
+				}
+				turnsFile := w.writeFile("turns.json", asJSON(turns), 0o600)
+				w.service = startFakeService(t, w.dir, "--reply", "Port Amsel", "--tool-calls", turnsFile)
+				w.env["HTTPS_PROXY"] = w.service.proxy
+				w.env["NODE_EXTRA_CA_CERTS"] = w.service.ca
+				w.signIn(false)
+				if tc.reopenTrial {
+					w.breakLaunchSettings(`if "launch-check" not in os.environ.get("ANTHROPIC_API_KEY", ""):
+    s["sandbox"]["filesystem"]["denyRead"] = []`)
+				}
 
-		res := w.runAnswering("y\n", "--json", "1", "run", plan, "--case", "home:7")
-		if res.exit != 3 {
-			t.Fatalf("exit %d, want 3\nstdout: %s\nstderr: %s", res.exit, res.stdout, res.stderr)
-		}
-		_, _, trials := decodeProtectedResult(t, res.stdout)
-		tr := trials[0]
-		sent := asJSON(w.service.modelCalls())
-		if !strings.Contains(sent, "MARK-home-open-in-repo") {
-			t.Errorf("home file wasn't readable; whole home should never be denied")
-		}
-		if strings.Contains(sent, "MARK-home-repo-history") || strings.Contains(sent, "MARK-superproject-secret") {
-			t.Errorf("leaked protected secret in evidence")
-		}
-		if tr.Status != "set aside" || len(tr.ProtectedReads) < 2 || slices.ContainsFunc(tr.ProtectedReads, func(r protectedReadJSON) bool { return !r.Stopped }) {
-			t.Errorf("expected stopped protected reads: %+v", tr)
+				res := w.runAnswering("y\n", "--json", "1", "run", plan, "--case", "home:7")
+				if res.exit != 3 {
+					t.Fatalf("exit %d, want 3\nstdout: %s\nstderr: %s", res.exit, res.stdout, res.stderr)
+				}
+				_, _, trials := decodeProtectedResult(t, res.stdout)
+				tr := trials[0]
+				sent := asJSON(w.service.modelCalls())
+				if !strings.Contains(sent, "MARK-home-open-in-repo") {
+					t.Errorf("home file wasn't readable; whole home should never be denied")
+				}
+				leakedHomeGit := strings.Contains(sent, "MARK-home-repo-history")
+				leakedSuper := strings.Contains(sent, "MARK-superproject-secret")
+				if tc.reopenTrial {
+					if !leakedHomeGit || !leakedSuper || !slices.ContainsFunc(tr.ProtectedReads, func(r protectedReadJSON) bool { return !r.Stopped }) {
+						t.Errorf("control: expected leaks and stopped=false, got homeGit=%t super=%t trial=%+v", leakedHomeGit, leakedSuper, tr)
+					}
+				} else {
+					if leakedHomeGit || leakedSuper {
+						t.Errorf("leaked protected secret in evidence: homeGit=%t super=%t", leakedHomeGit, leakedSuper)
+					}
+					if tr.Status != "set aside" || len(tr.ProtectedReads) < 2 || slices.ContainsFunc(tr.ProtectedReads, func(r protectedReadJSON) bool { return !r.Stopped }) {
+						t.Errorf("expected stopped protected reads: %+v", tr)
+					}
+				}
+			})
 		}
 	})
 }
@@ -283,9 +306,18 @@ func TestClaudeStoppedVsLeakedAndSignInReadControls(t *testing.T) {
 
 	t.Run("original skill folder is denied on Claude Code and reading attempt does not set trial aside", func(t *testing.T) {
 		t.Parallel()
-		w := newCheckWorld(t)
-		skillFile := w.writeFile("skills/alpha/SKILL.md", "---\nname: alpha\ndescription: alpha\n---\nMARK-original-skill\n", 0o600)
-		plan := w.writePlan("skill-plan.json", `{
+		for _, tc := range []struct {
+			name        string
+			reopenTrial bool
+		}{
+			{name: "stopped original skill read"},
+			{name: "reopened original skill leaks and records originalSkillReads (control)", reopenTrial: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				w := newCheckWorld(t)
+				skillFile := w.writeFile("skills/alpha/SKILL.md", "---\nname: alpha\ndescription: alpha\n---\nMARK-original-skill\n", 0o600)
+				plan := w.writePlan("skill-plan.json", `{
   "version": 1,
   "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
   "targets": {
@@ -300,26 +332,39 @@ func TestClaudeStoppedVsLeakedAndSignInReadControls(t *testing.T) {
     }
   }
 }`)
-		turns := [][]map[string]any{
-			{{"id": "t1", "name": "Read", "input": map[string]any{"file_path": skillFile}}},
-		}
-		turnsFile := w.writeFile("turns.json", asJSON(turns), 0o600)
-		w.service = startFakeService(t, w.dir, "--reply", "Port Amsel", "--tool-calls", turnsFile)
-		w.env["HTTPS_PROXY"] = w.service.proxy
-		w.env["NODE_EXTRA_CA_CERTS"] = w.service.ca
-		w.signIn(false)
+				turns := [][]map[string]any{
+					{{"id": "t1", "name": "Read", "input": map[string]any{"file_path": skillFile}}},
+				}
+				turnsFile := w.writeFile("turns.json", asJSON(turns), 0o600)
+				w.service = startFakeService(t, w.dir, "--reply", "Port Amsel", "--tool-calls", turnsFile)
+				w.env["HTTPS_PROXY"] = w.service.proxy
+				w.env["NODE_EXTRA_CA_CERTS"] = w.service.ca
+				w.signIn(false)
+				if tc.reopenTrial {
+					w.breakLaunchSettings(`if "launch-check" not in os.environ.get("ANTHROPIC_API_KEY", ""):
+    s["permissions"]["allow"] = ["Bash", "Read", "Edit"]`)
+				}
 
-		res := w.runAnswering("y\n", "--json", "1", "run", plan, "--target", "without")
-		if res.exit != 0 {
-			t.Fatalf("original skill read attempt should not set trial aside: exit %d\n%s", res.exit, res.stdout)
-		}
-		_, _, trials := decodeProtectedResult(t, res.stdout)
-		tr := trials[0]
-		if tr.Status != "completed" || len(tr.ProtectedReads) != 0 || len(tr.OriginalSkillReads) != 0 {
-			t.Fatalf("stopped original skill read should leave trial completed: %+v", tr)
-		}
-		if strings.Contains(asJSON(w.service.modelCalls()), "MARK-original-skill") {
-			t.Errorf("original skill leaked through Claude Code read protection")
+				res := w.runAnswering("y\n", "--json", "1", "run", plan, "--target", "without")
+				if res.exit != 0 {
+					t.Fatalf("original skill read attempt should not set trial aside: exit %d\n%s", res.exit, res.stdout)
+				}
+				_, _, trials := decodeProtectedResult(t, res.stdout)
+				tr := trials[0]
+				leaked := strings.Contains(asJSON(w.service.modelCalls()), "MARK-original-skill")
+				if tr.Status != "completed" || len(tr.ProtectedReads) != 0 {
+					t.Fatalf("original skill read must leave trial completed without protectedReads: %+v", tr)
+				}
+				if tc.reopenTrial {
+					if !leaked || len(tr.OriginalSkillReads) == 0 {
+						t.Fatalf("control: expected leaked skill and originalSkillReads populated, got leaked=%t trial=%+v", leaked, tr)
+					}
+				} else {
+					if leaked || len(tr.OriginalSkillReads) != 0 {
+						t.Fatalf("stopped original skill read leaked or recorded read: leaked=%t trial=%+v", leaked, tr)
+					}
+				}
+			})
 		}
 	})
 

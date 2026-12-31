@@ -783,14 +783,8 @@ func compareSources(baseSrc, candSrc compareSource, opts CompareOptions, include
 			}
 			caseStats = stats.ComputeCaseComparison(input.pair)
 			if evalResult.originalSkillReadNote != "" {
-				reason := evalResult.originalSkillReadNote
-				input.inconclusiveReason = reason
-				caseStats.Delta.PassRate = nil
-				caseStats.Delta.PassRateReason = &reason
-				caseStats.Delta.PassAll = nil
-				caseStats.Delta.PassAllReason = &reason
-				caseStats.Delta.PassAny = nil
-				caseStats.Delta.PassAnyReason = &reason
+				input.inconclusiveReason = evalResult.originalSkillReadNote
+				clearComparisonDelta(&caseStats.Delta, evalResult.originalSkillReadNote)
 			}
 			inputs = append(inputs, input)
 			suite := bSide.savedCase.Suite

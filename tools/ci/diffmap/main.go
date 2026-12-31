@@ -81,7 +81,7 @@ var pathRules = []pathRule{
 		match: func(p string) bool {
 			return strings.HasPrefix(p, "internal/launchcheck/") ||
 				strings.HasPrefix(p, "internal/denied/") ||
-				p == "internal/batch/protected.go" ||
+				strings.HasPrefix(p, "internal/batch/protected") ||
 				p == "e2e/denied_paths_test.go" ||
 				p == "e2e/protected_reads_test.go" ||
 				p == "e2e/protected_probes_test.go"

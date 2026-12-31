@@ -227,10 +227,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	}
 
 	var prep *PreparedBuiltIn
-	var prepSpec harness.Spec
-	var prepDenied []string
-	var prepRealHome string
-	var prepRan bool
+	var launchProof *launchCheckProof
 	closePrep := func() error {
 		if prep == nil {
 			return nil
@@ -256,10 +253,11 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 			}
 			return o.setupFailed(t, setupRec, l, prepErr, notes)
 		}
-		prepSpec = prep.Spec
-		prepDenied = slices.Clone(prep.Denied)
-		prepRealHome = prep.RealHome
-		prepRan = true
+		launchProof = &launchCheckProof{
+			Spec:     prep.Spec,
+			Denied:   slices.Clone(prep.Denied),
+			RealHome: prep.RealHome,
+		}
 	}
 	snapshot, snapErr := folders.Snapshot()
 	if snapErr == nil {
@@ -528,7 +526,10 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	if listErr != nil {
 		problems = append(problems, listErr.Error())
 	}
-	realHome := prepRealHome
+	realHome := ""
+	if launchProof != nil {
+		realHome = launchProof.RealHome
+	}
 	if realHome == "" {
 		rh, err := home.RealPath(o.getenv("HOME"))
 		if err != nil {
@@ -536,11 +537,8 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		}
 		realHome = rh
 	}
-	var launchCheckInfo *launchCheckProof
-	if prepRan {
-		launchCheckInfo = &launchCheckProof{Spec: prepSpec, Denied: prepDenied}
-	}
-	access, accessErr := assessAccess(l, launchCheckInfo, t, summary, attempt, folders.Workspace, folders.Home, realHome)
+	paths := trialPaths{workspace: folders.Workspace, trialHome: folders.Home, realHome: realHome}
+	access, accessErr := assessAccess(l, launchProof, t, summary, attempt, paths)
 	if accessErr != nil {
 		return t, accessErr
 	}

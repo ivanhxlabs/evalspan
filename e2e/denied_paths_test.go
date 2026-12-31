@@ -231,7 +231,7 @@ func TestDeniedPathsCoverAllGitLayoutsAndNeverDenyHome(t *testing.T) {
 	})
 }
 
-func TestDeniedPathsRejectsStaleOrSeparateGitDirEdgeCases(t *testing.T) {
+func TestDeniedPathsCoversSeparateGitDirAndWorktree(t *testing.T) {
 	t.Parallel()
 	s := previewClaudeSandbox(t)
 	sepGit := filepath.Join(s.dir, "separate-git-dir")
