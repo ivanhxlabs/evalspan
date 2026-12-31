@@ -34,7 +34,7 @@ var Spec = harness.Spec{
 	SignInCommand:       "codex login",
 	UnreadableStatus:    "harness_status_failed",
 	VersionPattern:      regexp.MustCompile(`^codex-cli (\d+\.\d+\.\d+)`),
-	Shell:               &harness.Shell{Grant: "shell commands in the Codex CLI sandbox; separate file writes via apply_patch when offered by the model", Warning: "Codex CLI has no tool allowlist, so its model can always run commands in its sandbox. Codex CLI's sandbox covers shell commands only; it and the read protection stop accidents, not attacks."},
+	Shell:               &harness.Shell{Grant: "shell commands in the Codex CLI sandbox; separate file writes via apply_patch when offered by the model", Warning: "Codex CLI has no tool allowlist. Unless the shell is disabled, its model can run commands in its sandbox. Codex CLI's sandbox covers shell commands only; it and the read protection stop accidents, not attacks."},
 	DescribeTools:       describeTools,
 	Warning:             "Codex CLI tells the model which paths it can't read; whether that changes its behavior wasn't measured. Signed-in Codex CLI telemetry holds the account ID and email, and the saved evidence keeps both. The reported model is the one Codex CLI requested, not confirmation of which model answered.",
 	DeniesReads:         true,
@@ -96,15 +96,17 @@ func describeTools(req harness.Request) string {
 	var base string
 	switch {
 	case policy.disableShell && policy.readOnly:
-		base = "read-only Codex CLI sandbox with shell disabled"
-		notes = append(notes, "apply_patch and view_image cannot be removed by allowlist, writes blocked by sandbox")
+		base = "read-only Codex CLI workspace with shell disabled"
+		notes = append(notes, "apply_patch and view_image cannot be removed by allowlist")
 	case policy.disableShell:
 		base = "file writes via apply_patch when offered by the model; shell disabled"
 	case policy.readOnly:
-		base = "shell commands in a read-only Codex CLI sandbox"
-		notes = append(notes, "writes disabled")
+		base = "shell commands in a read-only Codex CLI workspace"
 	default:
 		base = "shell commands in the Codex CLI sandbox; separate file writes via apply_patch when offered by the model"
+	}
+	if policy.readOnly {
+		notes = append(notes, "the trial TMPDIR and declared fake state folders remain writable")
 	}
 	if policy.hasScopedRule {
 		notes = append(notes, "command-pattern rules are not enforced")

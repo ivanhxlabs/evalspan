@@ -80,9 +80,7 @@ func toolPolicy(req harness.Request) codexPolicy {
 		switch ts.Name {
 		case "Bash":
 			needsShell = true
-			if !writesDenied {
-				allowsWrite = true
-			}
+			allowsWrite = true
 		case "Read", "Grep", "Glob", "LS", "Skill", "Agent", "Task":
 			needsShell = true
 		case "Write", "Edit", "MultiEdit", "NotebookEdit":
@@ -95,7 +93,7 @@ func toolPolicy(req harness.Request) codexPolicy {
 	}
 	return codexPolicy{
 		disableShell:  bashDenied || !needsShell,
-		readOnly:      !allowsWrite,
+		readOnly:      writesDenied || !allowsWrite,
 		hasScopedRule: hasScoped,
 		unmappedTools: unmapped,
 	}
