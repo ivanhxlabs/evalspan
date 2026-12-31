@@ -50,6 +50,23 @@ func NewToolMatcher(tool string, inputMatch, result *string) (ToolMatcher, error
 	return m, nil
 }
 
+func MatchInputPattern(pattern, input string) (bool, error) {
+	start := time.Now()
+	re, err := compileJSRegex(pattern, regexp2.ECMAScript)
+	if err != nil {
+		return false, err
+	}
+	deadline := start.Add(regexTotalTime)
+	if time.Until(deadline) <= 0 {
+		return false, fmt.Errorf("the pattern took longer than %s in total", regexTotalTime)
+	}
+	n, err := countMatches(re, input, true, 0, deadline)
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
 func (m ToolMatcher) describe() string {
 	var b strings.Builder
 	b.WriteString(m.Tool)

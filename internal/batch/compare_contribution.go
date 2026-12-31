@@ -1,6 +1,7 @@
 package batch
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"slices"
@@ -63,7 +64,63 @@ func isSkillAvailabilityChange(change string) bool {
 	return change == "skill-availability" || change == "all-skills-availability"
 }
 
-func checkRuleForAvailability(ch savedCheck) checkAvailabilityRule {
+func skillMatcherTargetsRemoved(pattern *string, removed, remaining []savedSkill) bool {
+	if pattern == nil || strings.TrimSpace(*pattern) == "" || len(remaining) == 0 {
+		return true
+	}
+	matchesAny := func(skills []savedSkill) (bool, bool) {
+		for _, sk := range skills {
+			candidates := []string{sk.Name, "s:" + sk.Name}
+			if sk.FrontmatterName != "" && sk.FrontmatterName != sk.Name {
+				candidates = append(candidates, sk.FrontmatterName, "s:"+sk.FrontmatterName)
+			}
+			for _, name := range candidates {
+				raw, err := json.Marshal(map[string]string{"skill": name})
+				if err != nil {
+					return false, false
+				}
+				matched, err := check.MatchInputPattern(*pattern, string(raw))
+				if err != nil {
+					return false, false
+				}
+				if matched {
+					return true, true
+				}
+			}
+		}
+		return false, true
+	}
+	hitRemoved, ok := matchesAny(removed)
+	if !ok || hitRemoved {
+		return true
+	}
+	hitRemaining, ok := matchesAny(remaining)
+	if !ok {
+		return true
+	}
+	return !hitRemaining
+}
+
+func availabilitySkillPartitions(orient availabilityOrientation, bSkills, cSkills []savedSkill) (removed, remaining []savedSkill) {
+	withSkills, withoutSkills := cSkills, bSkills
+	if !orient.withoutIsBaseline {
+		withSkills, withoutSkills = bSkills, cSkills
+	}
+	withoutNames := make(map[string]bool, len(withoutSkills))
+	for _, sk := range withoutSkills {
+		withoutNames[sk.Name] = true
+	}
+	for _, sk := range withSkills {
+		if withoutNames[sk.Name] {
+			remaining = append(remaining, sk)
+		} else {
+			removed = append(removed, sk)
+		}
+	}
+	return removed, remaining
+}
+
+func checkRuleForAvailability(ch savedCheck, removed, remaining []savedSkill) checkAvailabilityRule {
 	switch ch.Arm {
 	case "with-only":
 		return checkAvailabilityRule{
@@ -86,11 +143,21 @@ func checkRuleForAvailability(ch savedCheck) checkAvailabilityRule {
 	}
 	if ch.Type == "tool_used" && ch.Tool == "Skill" {
 		if ch.Min != nil && *ch.Min >= 1 {
+			if skillMatcherTargetsRemoved(ch.InputMatch, removed, remaining) {
+				return checkAvailabilityRule{
+					appliesWithSkill:    true,
+					withReason:          "applies on the with-skill side (requires skill activation)",
+					appliesWithoutSkill: false,
+					withoutReason:       "does not apply without the skill (requires skill activation)",
+					scored:              false,
+					scoringReason:       "excluded from both scores (default tool_used: Skill check)",
+				}
+			}
 			return checkAvailabilityRule{
 				appliesWithSkill:    true,
-				withReason:          "applies on the with-skill side (requires skill activation)",
-				appliesWithoutSkill: false,
-				withoutReason:       "does not apply without the skill (requires skill activation)",
+				withReason:          "applies on both sides (targets a skill staged on both sides)",
+				appliesWithoutSkill: true,
+				withoutReason:       "applies on both sides (targets a skill staged on both sides)",
 				scored:              false,
 				scoringReason:       "excluded from both scores (default tool_used: Skill check)",
 			}
@@ -105,13 +172,25 @@ func checkRuleForAvailability(ch savedCheck) checkAvailabilityRule {
 		}
 	}
 	if ch.Type == "tool_order" && (ch.Before.Tool == "Skill" || ch.After.Tool == "Skill") {
+		targetsRemoved := (ch.Before.Tool == "Skill" && skillMatcherTargetsRemoved(ch.Before.InputMatch, removed, remaining)) ||
+			(ch.After.Tool == "Skill" && skillMatcherTargetsRemoved(ch.After.InputMatch, removed, remaining))
+		if targetsRemoved {
+			return checkAvailabilityRule{
+				appliesWithSkill:    true,
+				withReason:          "applies on the with-skill side (requires skill activation)",
+				appliesWithoutSkill: false,
+				withoutReason:       "does not apply without the skill (requires skill activation)",
+				scored:              false,
+				scoringReason:       "excluded from both scores (requires skill activation)",
+			}
+		}
 		return checkAvailabilityRule{
 			appliesWithSkill:    true,
-			withReason:          "applies on the with-skill side (requires skill activation)",
-			appliesWithoutSkill: false,
-			withoutReason:       "does not apply without the skill (requires skill activation)",
-			scored:              false,
-			scoringReason:       "excluded from both scores (requires skill activation)",
+			withReason:          "applies on both sides (targets a skill staged on both sides)",
+			appliesWithoutSkill: true,
+			withoutReason:       "applies on both sides (targets a skill staged on both sides)",
+			scored:              true,
+			scoringReason:       "scored on both sides",
 		}
 	}
 	return checkAvailabilityRule{

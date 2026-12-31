@@ -2757,7 +2757,8 @@ func compareCaseChecks(
 		status, summary := classifyCheckComparison(bSum, cSum)
 		scored := true
 		if orient != nil {
-			rule := checkRuleForAvailability(bCh)
+			removed, remaining := availabilitySkillPartitions(*orient, bSide.target.Skills, cSide.target.Skills)
+			rule := checkRuleForAvailability(bCh, removed, remaining)
 			scored = rule.scored
 			if orient.withoutIsBaseline {
 				bSum.Applies = boolPtr(rule.appliesWithoutSkill)

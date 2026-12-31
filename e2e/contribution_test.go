@@ -1408,3 +1408,88 @@ func TestContributionMixedVerifiedAndInconclusiveSummaryConsistent(t *testing.T)
 	assertNear(t, "clean candidate", cleanRep.Contribution.CandidateScore, 1.0, 1e-9)
 	assertNear(t, "clean delta", cleanRep.Contribution.Delta, 0.5, 1e-9)
 }
+
+func TestContributionSiblingSkillActivationCheckStillAppliesOnBaseline(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	s.writeFile("skills/alpha/SKILL.md", "---\nname: alpha\n---\nAlpha.\n", 0o600)
+	s.writeFile("skills/beta/SKILL.md", "---\nname: beta\n---\nBeta.\n", 0o600)
+
+	siblingSuite := s.writeSuite("evals/sibling.json", `{
+  "version": 1,
+  "evals": [{
+    "id": 1,
+    "prompt": "Solve the task.",
+    "checks": [
+      {"name": "uses-alpha", "type": "tool_used", "tool": "Skill", "input_match": "\"alpha\""},
+      {"name": "uses-beta", "type": "tool_used", "tool": "Skill", "input_match": "\"beta\""},
+      {"name": "outcome", "type": "regex", "pattern": "Port Amsel"}
+    ]
+  }]
+}`)
+	alphaOnlySuite := s.writeSuite("evals/alpha-only.json", `{
+  "version": 1,
+  "evals": [{
+    "id": 1,
+    "prompt": "Solve the task.",
+    "checks": [
+      {"name": "uses-alpha", "type": "tool_used", "tool": "Skill", "input_match": "\"alpha\""},
+      {"name": "outcome", "type": "regex", "pattern": "Port Amsel"}
+    ]
+  }]
+}`)
+
+	replay := s.newReplayAdapter("replay", nil, "", 0)
+	replay.setFixtureRuns([]map[string]any{
+		{"when": map[string]any{"skillCount": 2}, "events": rawEvents(skillEvents("replay-model-1", "Port Amsel", []string{"alpha", "beta"}, []string{},
+			`{"type":"request","id":"r1","agent":"caller","tool":"Skill","input":{"skill":"alpha"},"equivalent":{"tool":"Skill","input":{"skill":"alpha"}}}`,
+			`{"type":"result","request":"r1","status":"succeeded"}`,
+			`{"type":"request","id":"r2","agent":"caller","tool":"Skill","input":{"skill":"beta"},"equivalent":{"tool":"Skill","input":{"skill":"beta"}}}`,
+			`{"type":"result","request":"r2","status":"succeeded"}`,
+		))},
+		{"when": map[string]any{"skillCount": 1}, "events": rawEvents(skillEvents("replay-model-1", "Wrong", []string{"beta"}, []string{}))},
+	}, nil)
+	replay.register("replay")
+
+	siblingPlan := s.writePlan("sibling.json", `{
+  "version": 1,
+  "suites": {"sib": {"format": "evalspan", "file": "`+siblingSuite+`"}},
+  "defaults": {"adapter": "replay", "model": "replay-model-1", "effort": "low"},
+  "targets": {"cand": {"skills": {"alpha": {"path": "skills/alpha"}, "beta": {"path": "skills/beta"}}}},
+  "comparisons": [{"candidate": "cand", "change": "skill-availability", "baseline": {"removeSkill": "alpha"}}]
+}`)
+	sibRun, sibOut := runConfirmed(t, s, siblingPlan)
+	if sibOut.exit != 3 {
+		t.Fatalf("inconclusive sibling-skill check on baseline must exit 3, got %d\n%s", sibOut.exit, sibOut.stdout)
+	}
+	sibIDs := evalIDByTarget(t, sibRun)
+	sibRep, _ := contributionCompare(t, s, sibIDs["cand-without-alpha"], sibIDs["cand"], "skill-availability")
+	checks := map[string]struct {
+		bApplies bool
+		scored   bool
+	}{}
+	for _, ch := range sibRep.Cases[0].Checks {
+		checks[ch.Check] = struct {
+			bApplies bool
+			scored   bool
+		}{*ch.Baseline.Applies, *ch.Baseline.Scored}
+	}
+	if checks["uses-alpha"].bApplies || checks["uses-alpha"].scored {
+		t.Errorf("uses-alpha should not apply on without-alpha baseline and must be unscored: %+v", checks["uses-alpha"])
+	}
+	if !checks["uses-beta"].bApplies || checks["uses-beta"].scored {
+		t.Errorf("uses-beta should still apply on without-alpha baseline (beta is staged) and stay unscored: %+v", checks["uses-beta"])
+	}
+
+	alphaOnlyPlan := s.writePlan("alpha-only.json", `{
+  "version": 1,
+  "suites": {"ao": {"format": "evalspan", "file": "`+alphaOnlySuite+`"}},
+  "defaults": {"adapter": "replay", "model": "replay-model-1", "effort": "low"},
+  "targets": {"cand": {"skills": {"alpha": {"path": "skills/alpha"}, "beta": {"path": "skills/beta"}}}},
+  "comparisons": [{"candidate": "cand", "change": "skill-availability", "baseline": {"removeSkill": "alpha"}}]
+}`)
+	_, aoOut := runConfirmed(t, s, alphaOnlyPlan)
+	if aoOut.exit != 0 {
+		t.Fatalf("control with only removed-skill check inconclusive on baseline must exit 0, got %d\n%s", aoOut.exit, aoOut.stdout)
+	}
+}

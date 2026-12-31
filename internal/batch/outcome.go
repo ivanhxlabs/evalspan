@@ -614,25 +614,21 @@ func (r *Result) summarize(evalSuites [][]SuitePlan, sp *savedPlan) {
 	failed := false
 	incomplete := false
 	for _, e := range r.Evaluations {
+		hasIncomplete := e.Counts.IncompleteTrials > 0 ||
+			e.Counts.SetAside > 0 ||
+			e.Counts.MissingTrials > 0 ||
+			e.Counts.GraderErrors > 0 ||
+			e.Counts.Ungraded > 0
 		if e.Baseline == nil {
 			if e.Counts.Failed > 0 {
 				failed = true
 			}
-			if e.Counts.IncompleteTrials > 0 ||
-				e.Counts.SetAside > 0 ||
-				e.Counts.MissingTrials > 0 ||
-				e.Counts.Inconclusive > 0 ||
-				e.Counts.GraderErrors > 0 ||
-				e.Counts.Ungraded > 0 {
+			if hasIncomplete || e.Counts.Inconclusive > 0 {
 				incomplete = true
 			}
 			continue
 		}
-		if e.Counts.IncompleteTrials > 0 ||
-			e.Counts.SetAside > 0 ||
-			e.Counts.MissingTrials > 0 ||
-			e.Counts.GraderErrors > 0 ||
-			e.Counts.Ungraded > 0 {
+		if hasIncomplete {
 			incomplete = true
 		}
 		if !incomplete && e.Counts.Inconclusive > 0 {
@@ -644,7 +640,7 @@ func (r *Result) summarize(evalSuites [][]SuitePlan, sp *savedPlan) {
 					if f.Outcome != check.Inconclusive {
 						continue
 					}
-					if !findingAppliesWithoutSkill(sp, t.Case, f) {
+					if !findingAppliesWithoutSkill(sp, e.Target, e.Baseline, t.Case, f) {
 						continue
 					}
 					incomplete = true
@@ -668,22 +664,22 @@ func (r *Result) summarize(evalSuites [][]SuitePlan, sp *savedPlan) {
 	}
 }
 
-func findingAppliesWithoutSkill(sp *savedPlan, caseRef string, f Finding) bool {
-	if sp != nil {
-		if ch, ok := sp.checks[caseRef][f.Check]; ok {
-			return checkRuleForAvailability(ch).appliesWithoutSkill
-		}
-	}
-	if f.Arm == "with-only" {
-		return false
-	}
-	if f.Arm == "both" {
+func findingAppliesWithoutSkill(sp *savedPlan, targetName string, b *plan.TargetBaseline, caseRef string, f Finding) bool {
+	if sp == nil {
 		return true
 	}
-	if f.Type == "tool_used" && f.Activation != nil && *f.Activation == check.ActivationPositive {
-		return false
+	ch, ok := sp.checks[caseRef][f.Check]
+	if !ok {
+		return true
 	}
-	return true
+	var removed, remaining []savedSkill
+	if baseTarget, ok := sp.targetsByName[targetName]; ok && b != nil {
+		if candTarget, ok := sp.targetsByName[b.Candidate]; ok {
+			orient := availabilityOrientation{withoutIsBaseline: true}
+			removed, remaining = availabilitySkillPartitions(orient, baseTarget.Skills, candTarget.Skills)
+		}
+	}
+	return checkRuleForAvailability(ch, removed, remaining).appliesWithoutSkill
 }
 
 func (t Trial) supports(f Finding) bool {
