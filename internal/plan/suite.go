@@ -53,30 +53,35 @@ type nativeCase struct {
 }
 
 type rawCheck struct {
-	Name       *string         `json:"name"`
-	Type       *string         `json:"type"`
-	Category   *string         `json:"category"`
-	Pattern    *string         `json:"pattern" only:"regex"`
-	Flags      *string         `json:"flags" only:"regex"`
-	Match      *string         `json:"match" only:"regex"`
-	Target     json.RawMessage `json:"target" only:"regex"`
-	Weight     *float64        `json:"weight"`
-	Arm        *string         `json:"arm"`
-	Actor      *string         `json:"actor"`
-	Result     *string         `json:"result" only:"tool_used"`
-	Tool       *string         `json:"tool" only:"tool_used"`
-	InputMatch *string         `json:"input_match" only:"tool_used"`
-	Min        *int            `json:"min" only:"tool_used"`
-	Max        *int            `json:"max" only:"tool_used"`
-	Before     json.RawMessage `json:"before" only:"tool_order"`
-	After      json.RawMessage `json:"after" only:"tool_order"`
-	Path       *string         `json:"path" only:"file_exists"`
-	Exists     *bool           `json:"exists" only:"file_exists"`
-	Criteria   json.RawMessage `json:"criteria" only:"llm"`
-	Focus      json.RawMessage `json:"focus" only:"llm"`
+	Name           *string            `json:"name"`
+	Type           *string            `json:"type"`
+	Category       *string            `json:"category"`
+	Pattern        *string            `json:"pattern" only:"regex"`
+	Flags          *string            `json:"flags" only:"regex"`
+	Match          *string            `json:"match" only:"regex"`
+	Target         json.RawMessage    `json:"target" only:"regex"`
+	Weight         *float64           `json:"weight"`
+	Arm            *string            `json:"arm"`
+	Actor          *string            `json:"actor"`
+	Result         *string            `json:"result" only:"tool_used"`
+	Tool           *string            `json:"tool" only:"tool_used"`
+	InputMatch     *string            `json:"input_match" only:"tool_used"`
+	Min            *int               `json:"min" only:"tool_used"`
+	Max            *int               `json:"max" only:"tool_used"`
+	Before         json.RawMessage    `json:"before" only:"tool_order"`
+	After          json.RawMessage    `json:"after" only:"tool_order"`
+	Path           *string            `json:"path" only:"file_exists"`
+	Exists         *bool              `json:"exists" only:"file_exists"`
+	Argv           *[]string          `json:"argv" only:"command"`
+	TimeoutSeconds *int               `json:"timeout_seconds" only:"command"`
+	Overlay        *[]string          `json:"overlay" only:"command"`
+	Unchanged      *[]string          `json:"unchanged" only:"command"`
+	Env            *map[string]string `json:"env" only:"command"`
+	Criteria       json.RawMessage    `json:"criteria" only:"llm"`
+	Focus          json.RawMessage    `json:"focus" only:"llm"`
 }
 
-var checkTypes = []string{"regex", "tool_used", "tool_order", "file_exists", "llm"}
+var checkTypes = []string{"regex", "tool_used", "tool_order", "file_exists", "command", "llm"}
 
 type CaseBlocker struct {
 	Field  string `json:"field"`
@@ -84,36 +89,37 @@ type CaseBlocker struct {
 }
 
 type Case struct {
-	Suite              string            `json:"suite"`
-	ID                 int64             `json:"id"`
-	Key                string            `json:"key,omitempty"`
-	Name               string            `json:"name,omitempty"`
-	Description        string            `json:"description,omitempty"`
-	ExpectedOutcome    string            `json:"expectedOutcome,omitempty"`
-	Tags               []string          `json:"tags,omitempty"`
-	SkillName          string            `json:"skillName,omitempty"`
-	Prompt             string            `json:"prompt"`
-	PinnedModel        string            `json:"pinnedModel,omitempty"`
-	Runs               int               `json:"runs"`
-	RunsSet            bool              `json:"-"`
-	MaxTurns           *int              `json:"maxTurns,omitempty"`
-	MaxTurnsSet        bool              `json:"-"`
-	TimeoutSeconds     *int              `json:"timeoutSeconds,omitempty"`
-	TimeoutSet         bool              `json:"-"`
-	Plugins            []string          `json:"plugins,omitempty"`
-	PluginInfos        []Plugin          `json:"-"`
-	AllowedTools       *[]string         `json:"allowedTools,omitempty"`
-	DisallowedTools    []string          `json:"disallowedTools,omitempty"`
-	AppendSystemPrompt string            `json:"appendSystemPrompt,omitempty"`
-	AddDirs            []string          `json:"addDirs,omitempty"`
-	AddDirInputs       []Input           `json:"addDirInputs,omitempty"`
-	HistoryFile        string            `json:"historyFile,omitempty"`
-	Blockers           []CaseBlocker     `json:"-"`
-	Inputs             []Input           `json:"inputs"`
-	Setup              *Setup            `json:"setup"`
-	Env                map[string]string `json:"-"`
-	EnvNames           []string          `json:"env"`
-	Checks             []check.Check     `json:"checks"`
+	Suite              string             `json:"suite"`
+	ID                 int64              `json:"id"`
+	Key                string             `json:"key,omitempty"`
+	Name               string             `json:"name,omitempty"`
+	Description        string             `json:"description,omitempty"`
+	ExpectedOutcome    string             `json:"expectedOutcome,omitempty"`
+	Tags               []string           `json:"tags,omitempty"`
+	SkillName          string             `json:"skillName,omitempty"`
+	Prompt             string             `json:"prompt"`
+	PinnedModel        string             `json:"pinnedModel,omitempty"`
+	Runs               int                `json:"runs"`
+	RunsSet            bool               `json:"-"`
+	MaxTurns           *int               `json:"maxTurns,omitempty"`
+	MaxTurnsSet        bool               `json:"-"`
+	TimeoutSeconds     *int               `json:"timeoutSeconds,omitempty"`
+	TimeoutSet         bool               `json:"-"`
+	Plugins            []string           `json:"plugins,omitempty"`
+	PluginInfos        []Plugin           `json:"-"`
+	AllowedTools       *[]string          `json:"allowedTools,omitempty"`
+	DisallowedTools    []string           `json:"disallowedTools,omitempty"`
+	AppendSystemPrompt string             `json:"appendSystemPrompt,omitempty"`
+	AddDirs            []string           `json:"addDirs,omitempty"`
+	AddDirInputs       []Input            `json:"addDirInputs,omitempty"`
+	HistoryFile        string             `json:"historyFile,omitempty"`
+	Blockers           []CaseBlocker      `json:"-"`
+	Inputs             []Input            `json:"inputs"`
+	CommandOverlays    map[string][]Input `json:"-"`
+	Setup              *Setup             `json:"setup"`
+	Env                map[string]string  `json:"-"`
+	EnvNames           []string           `json:"env"`
+	Checks             []check.Check      `json:"checks"`
 }
 
 const SetupLimit = 120 * time.Second
@@ -374,7 +380,7 @@ func readSuite(alias, where, dir string, data []byte) ([]Case, error) {
 		}
 		names := map[string]bool{}
 		for j, rc := range *nc.Checks {
-			chk, err := readCheck(rc, fmt.Sprintf("%s, check %d", at, j+1), true)
+			chk, overlays, err := readCheck(rc, fmt.Sprintf("%s, check %d", at, j+1), dir, true)
 			if err != nil {
 				var e *Error
 				if errors.As(err, &e) {
@@ -387,6 +393,12 @@ func readSuite(alias, where, dir string, data []byte) ([]Case, error) {
 				return fail("%s has two checks named %q", at, chk.Info().Name)
 			}
 			names[chk.Info().Name] = true
+			if len(overlays) > 0 {
+				if c.CommandOverlays == nil {
+					c.CommandOverlays = map[string][]Input{}
+				}
+				c.CommandOverlays[chk.Info().Name] = overlays
+			}
 			c.Checks = append(c.Checks, chk)
 		}
 		cases = append(cases, c)
@@ -394,12 +406,12 @@ func readSuite(alias, where, dir string, data []byte) ([]Case, error) {
 	return cases, nil
 }
 
-func readCheck(rc rawCheck, at string, allowResult bool) (check.Check, error) {
-	fail := func(format string, args ...any) (check.Check, error) {
-		return nil, &Error{Code: "case_invalid", Message: at + ": " + fmt.Sprintf(format, args...)}
+func readCheck(rc rawCheck, at, suiteDir string, allowResult bool) (check.Check, []Input, error) {
+	fail := func(format string, args ...any) (check.Check, []Input, error) {
+		return nil, nil, &Error{Code: "case_invalid", Message: at + ": " + fmt.Sprintf(format, args...)}
 	}
-	notBuilt := func(field, format string, args ...any) (check.Check, error) {
-		return nil, &Error{Code: "check_field_not_built", Message: at + ": " + fmt.Sprintf(format, args...), Field: field}
+	notBuilt := func(field, format string, args ...any) (check.Check, []Input, error) {
+		return nil, nil, &Error{Code: "check_field_not_built", Message: at + ": " + fmt.Sprintf(format, args...), Field: field}
 	}
 	if rc.Name == nil || strings.TrimSpace(*rc.Name) == "" {
 		return fail(`needs a nonblank "name"`)
@@ -410,9 +422,9 @@ func readCheck(rc rawCheck, at string, allowResult bool) (check.Check, error) {
 	}
 	typ := *rc.Type
 	switch {
-	case typ == "regex", typ == "file_exists", typ == "tool_used", typ == "tool_order":
+	case typ == "regex", typ == "file_exists", typ == "tool_used", typ == "tool_order", typ == "command":
 	case slices.Contains(checkTypes, typ):
-		return nil, &Error{Code: "check_type_not_built", Message: fmt.Sprintf("%s: check type %q isn't built in this EvalSpan yet", at, typ), Field: typ}
+		return nil, nil, &Error{Code: "check_type_not_built", Message: fmt.Sprintf("%s: check type %q isn't built in this EvalSpan yet", at, typ), Field: typ}
 	default:
 		return fail("unknown check type %q; the types are %s", typ, strings.Join(checkTypes, ", "))
 	}
@@ -479,7 +491,72 @@ func readCheck(rc rawCheck, at string, allowResult bool) (check.Check, error) {
 		if err != nil {
 			return fail("%v", err)
 		}
-		return f, nil
+		return f, nil, nil
+	case "command":
+		if actor != "" {
+			return fail(`"actor" isn't allowed on command checks`)
+		}
+		if rc.Argv == nil {
+			return fail(`needs an "argv"`)
+		}
+		timeout := check.DefaultCommandTimeoutSeconds
+		if rc.TimeoutSeconds != nil {
+			if *rc.TimeoutSeconds < 1 || *rc.TimeoutSeconds > 3600 {
+				return fail(`"timeout_seconds" must be between 1 and 3600`)
+			}
+			timeout = *rc.TimeoutSeconds
+		}
+		var overlays []Input
+		var overlayMeta []check.CommandOverlay
+		if rc.Overlay != nil {
+			for _, entry := range *rc.Overlay {
+				in, err := readInput(suiteDir, entry)
+				if err != nil {
+					return fail("overlay %v", err)
+				}
+				for _, prev := range overlays {
+					if overlaps(prev.Entry, in.Entry) {
+						return fail("overlay %q and %q overlap at %q", prev.Entry, in.Entry, shorter(prev.Entry, in.Entry))
+					}
+				}
+				overlays = append(overlays, in)
+				overlayMeta = append(overlayMeta, check.CommandOverlay{Entry: in.Entry, Path: in.From, Dir: in.Dir})
+			}
+		}
+		var unchanged []string
+		if rc.Unchanged != nil {
+			unchanged = slices.Clone(*rc.Unchanged)
+		}
+		var env map[string]string
+		var envNames []string
+		if rc.Env != nil {
+			for name, value := range *rc.Env {
+				if !envName.MatchString(name) {
+					return fail(`"env" can only name EVAL_ variables in capitals, digits and underscores, not %q`, name)
+				}
+				if strings.ContainsRune(value, 0) {
+					return fail(`"env" variable %q contains a NUL byte`, name)
+				}
+			}
+			env = maps.Clone(*rc.Env)
+			envNames = slices.Sorted(maps.Keys(env))
+		}
+		cmd, err := check.NewCommand(check.CommandOptions{
+			Name:           *rc.Name,
+			Category:       category,
+			Weight:         weight,
+			Arm:            arm,
+			Argv:           *rc.Argv,
+			TimeoutSeconds: timeout,
+			Overlay:        overlayMeta,
+			Unchanged:      unchanged,
+			Env:            env,
+			EnvNames:       envNames,
+		})
+		if err != nil {
+			return fail("%v", err)
+		}
+		return cmd, overlays, nil
 	case "tool_used":
 		if rc.Tool == nil {
 			return fail(`needs a "tool"`)
@@ -503,7 +580,7 @@ func readCheck(rc rawCheck, at string, allowResult bool) (check.Check, error) {
 		if err != nil {
 			return fail("%v", err)
 		}
-		return tu, nil
+		return tu, nil, nil
 	case "tool_order":
 		if rc.Before == nil {
 			return fail(`needs a "before"`)
@@ -519,7 +596,7 @@ func readCheck(rc rawCheck, at string, allowResult bool) (check.Check, error) {
 		if err != nil {
 			return fail("%v", err)
 		}
-		return check.NewToolOrder(*rc.Name, category, actor, weight, arm, before, after), nil
+		return check.NewToolOrder(*rc.Name, category, actor, weight, arm, before, after), nil, nil
 	}
 	var target check.Target
 	if rc.Target != nil {
@@ -577,7 +654,7 @@ func readCheck(rc rawCheck, at string, allowResult bool) (check.Check, error) {
 	if err != nil {
 		return fail("%v", err)
 	}
-	return r, nil
+	return r, nil, nil
 }
 
 func parseToolEndpoint(raw json.RawMessage, field string, allowResult bool) (check.ToolMatcher, error) {

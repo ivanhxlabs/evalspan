@@ -78,6 +78,7 @@ func (f *Folders) digest(path string) ([sha256.Size]byte, error) {
 
 type Changes struct {
 	Created  []string
+	Modified []string
 	Deleted  []string
 	NotSaved []string
 }
@@ -87,7 +88,7 @@ func (o *Snapshot) Changes(keep func(path string, contents io.Reader) (tooLarge 
 	if err != nil {
 		return Changes{}, &WorkspaceError{Err: err}
 	}
-	c := Changes{Created: []string{}, Deleted: []string{}, NotSaved: []string{}}
+	c := Changes{Created: []string{}, Modified: []string{}, Deleted: []string{}, NotSaved: []string{}}
 	var changed []string
 	for _, p := range files {
 		if before, exists := o.before[p]; exists {
@@ -98,6 +99,7 @@ func (o *Snapshot) Changes(keep func(path string, contents io.Reader) (tooLarge 
 			if before == after {
 				continue
 			}
+			c.Modified = append(c.Modified, p)
 		} else {
 			c.Created = append(c.Created, p)
 		}

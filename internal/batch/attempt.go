@@ -52,6 +52,7 @@ type Launch struct {
 	Case               plan.Case
 	PlanAttemptSeconds *int
 	Fakes              []plan.Fake
+	SanitizeGitHistory bool
 	BlockedReason      string
 	Trial              int
 }
@@ -179,6 +180,9 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		}
 		if setupErr == nil {
 			setupOutput, setupErr = folders.RunSetup(parent, l.Case.Setup, o.getenv)
+		}
+		if setupErr == nil && l.SanitizeGitHistory {
+			setupErr = folders.SanitizeGitHistory(parent, o.getenv)
 		}
 		if setupErr == nil && len(l.Case.AddDirInputs) > 0 {
 			stagedAddDirs, setupErr = folders.StageAddDirs(l.Case.AddDirInputs)
@@ -500,6 +504,11 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 			for _, p := range changes.NotSaved {
 				problems = append(problems, fmt.Sprintf("changed file %s not saved: over %d MiB", p, fileio.MaxWorkspaceFileSize>>20))
 			}
+			if !t.AdapterFailed {
+				if err := runCommandChecks(parent, attempt, folders, l, changes, &evidence, o.getenv); err != nil {
+					return t, err
+				}
+			}
 		}
 	}
 	if listErr != nil {
@@ -558,7 +567,7 @@ func (o *Owner) decideAll(t Trial, l Launch, decide func(check.Check) check.Deci
 		info := c.Info()
 		d := decide(c)
 		f := Finding{Check: info.Name, Type: info.Type, Category: info.Category, Actor: info.Actor, Weight: &info.Weight, Arm: info.Arm, Expected: info.Expected, Reads: c.Reads(),
-			Outcome: d.Outcome, Reason: d.Reason, Matches: d.Matches, Seen: d.Seen, Requests: d.Requests}
+			Outcome: d.Outcome, Reason: d.Reason, Matches: d.Matches, Seen: d.Seen, Requests: d.Requests, Command: d.Command}
 		if tool, ok := c.(check.ToolUsed); ok {
 			f.setActivation(tool.Tool, tool.Min, tool.Max)
 		}
@@ -648,6 +657,55 @@ func collectRefusals(summary events.Summary, agents check.AgentIndex) []Refusal 
 		out = append(out, Refusal{Request: ref.Request, Tool: tool, Agent: agent, Actor: actor, Enforcement: "refused by harness"})
 	}
 	return out
+}
+
+func findTampered(globs, modified, deleted []string) []string {
+	if len(globs) == 0 {
+		return nil
+	}
+	var tampered []string
+	checkList := func(paths []string) {
+		for _, p := range paths {
+			for _, g := range globs {
+				if check.MatchGlob(g, p) {
+					if !slices.Contains(tampered, p) {
+						tampered = append(tampered, p)
+					}
+					break
+				}
+			}
+		}
+	}
+	checkList(modified)
+	checkList(deleted)
+	slices.Sort(tampered)
+	return tampered
+}
+
+func runCommandChecks(parent context.Context, attempt *home.Folder, folders *trial.Folders, l Launch, changes trial.Changes, ev *check.Evidence, getenv func(string) string) error {
+	for _, c := range l.Case.Checks {
+		cmdCheck, ok := c.(check.Command)
+		if !ok {
+			continue
+		}
+		tampered := findTampered(cmdCheck.Unchanged, changes.Modified, changes.Deleted)
+		run, err := folders.RunCommandCheck(parent, cmdCheck, l.Case.CommandOverlays[cmdCheck.Name], tampered, getenv)
+		if err != nil {
+			return err
+		}
+		if err := saveCommandEvidence(attempt, cmdCheck.Name, run); err != nil {
+			return fmt.Errorf("can't save command check %q evidence: %w", cmdCheck.Name, err)
+		}
+		if ev.Commands == nil {
+			ev.Commands = map[string]check.CommandResult{}
+		}
+		ev.Commands[cmdCheck.Name] = check.CommandResult{
+			Evidence: run.Evidence,
+			Stdout:   string(run.Stdout),
+			Stderr:   string(run.Stderr),
+		}
+	}
+	return nil
 }
 
 func needsTrace(checks []check.Check) bool {

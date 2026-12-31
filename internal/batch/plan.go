@@ -20,20 +20,21 @@ import (
 )
 
 type savedPlan struct {
-	checks         map[string]map[string]savedCheck
-	pinnedModels   map[string]string
-	tags           map[string][]string
-	targets        []string
-	targetsByName  map[string]savedTarget
-	casesByRef     map[string]savedCase
-	comparisons    []plan.Comparison
-	fakes          []plan.Fake
-	agentAliases   map[string]map[string][]string
-	suites         []SuitePlan
-	suitePlanned   map[string]int
-	totalTrials    int
-	emptySuite     string
-	attemptSeconds *int
+	checks             map[string]map[string]savedCheck
+	pinnedModels       map[string]string
+	tags               map[string][]string
+	targets            []string
+	targetsByName      map[string]savedTarget
+	casesByRef         map[string]savedCase
+	comparisons        []plan.Comparison
+	fakes              []plan.Fake
+	sanitizeGitHistory *plan.GitHistoryPolicy
+	agentAliases       map[string]map[string][]string
+	suites             []SuitePlan
+	suitePlanned       map[string]int
+	totalTrials        int
+	emptySuite         string
+	attemptSeconds     *int
 }
 
 func (p *savedPlan) timeoutSecondsFor(sc savedCase) int {
@@ -57,16 +58,24 @@ func (p *savedPlan) fakesFor(caseRef string) []plan.Fake {
 	return out
 }
 
+func (p *savedPlan) sanitizesGitHistory(caseRef string) bool {
+	if p == nil {
+		return false
+	}
+	return p.sanitizeGitHistory.AppliesTo(caseRef)
+}
+
 type savedPlanFile struct {
-	Path           string            `json:"path"`
-	Trials         *int              `json:"trials,omitempty" nullable:"no"`
-	AttemptSeconds *int              `json:"attemptSeconds,omitempty" added:"134" nullable:"no"`
-	Suites         []savedSuite      `json:"suites"`
-	Targets        []savedTarget     `json:"targets"`
-	Cases          []savedCase       `json:"cases"`
-	Comparisons    []plan.Comparison `json:"comparisons,omitempty" added:"162"`
-	PrivateFiles   []string          `json:"privateFiles" added:"125"`
-	Fakes          []savedFake       `json:"fakes,omitempty" added:"126"`
+	Path               string                 `json:"path"`
+	Trials             *int                   `json:"trials,omitempty" nullable:"no"`
+	AttemptSeconds     *int                   `json:"attemptSeconds,omitempty" added:"134" nullable:"no"`
+	Suites             []savedSuite           `json:"suites"`
+	Targets            []savedTarget          `json:"targets"`
+	Cases              []savedCase            `json:"cases"`
+	Comparisons        []plan.Comparison      `json:"comparisons,omitempty" added:"162"`
+	PrivateFiles       []string               `json:"privateFiles" added:"125"`
+	Fakes              []savedFake            `json:"fakes,omitempty" added:"126"`
+	SanitizeGitHistory *plan.GitHistoryPolicy `json:"sanitizeGitHistory,omitempty" added:"241" nullable:"no"`
 }
 
 type savedFake struct {
@@ -440,6 +449,22 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 			if ch.Type == "tool_used" && (ch.Min == nil || *ch.Min < 0 || ch.Max != nil && *ch.Max < *ch.Min) {
 				return nil, fmt.Errorf("saved plan case %q check %q has missing or invalid tool bounds", ref, ch.Name)
 			}
+			if ch.Type == "command" {
+				if len(ch.Argv) == 0 || strings.TrimSpace(ch.Argv[0]) == "" {
+					return nil, fmt.Errorf("saved plan case %q check %q has missing or invalid argv", ref, ch.Name)
+				}
+				if ch.TimeoutSeconds == nil || *ch.TimeoutSeconds < 1 || *ch.TimeoutSeconds > 3600 {
+					return nil, fmt.Errorf("saved plan case %q check %q has invalid timeoutSeconds", ref, ch.Name)
+				}
+				if ch.OverlaySHA256 != "" && !plan.IsValidSHA256(ch.OverlaySHA256) {
+					return nil, fmt.Errorf("saved plan case %q check %q has invalid overlaySha256", ref, ch.Name)
+				}
+				for _, g := range ch.Unchanged {
+					if err := check.CheckRelative(g, true); err != nil {
+						return nil, fmt.Errorf("saved plan case %q check %q has invalid unchanged glob %q", ref, ch.Name, g)
+					}
+				}
+			}
 			if err := validateSavedCheckActor(ref, ch, saved.Targets, targetAgents); err != nil {
 				return nil, err
 			}
@@ -478,21 +503,25 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 	if err != nil {
 		return nil, fmt.Errorf("saved plan: %w", err)
 	}
+	if err := validateSavedGitHistoryPolicy(saved.SanitizeGitHistory, casesByRef); err != nil {
+		return nil, fmt.Errorf("saved plan: %w", err)
+	}
 	return &savedPlan{
-		checks:         cases,
-		pinnedModels:   pinnedModels,
-		tags:           tagsByCase,
-		targets:        targetNames,
-		targetsByName:  targetsByName,
-		casesByRef:     casesByRef,
-		comparisons:    slices.Clone(saved.Comparisons),
-		fakes:          savedFakes,
-		agentAliases:   agentAliases,
-		suites:         suites,
-		suitePlanned:   suitePlanned,
-		totalTrials:    totalTrials,
-		emptySuite:     emptySuite,
-		attemptSeconds: saved.AttemptSeconds,
+		checks:             cases,
+		pinnedModels:       pinnedModels,
+		tags:               tagsByCase,
+		targets:            targetNames,
+		targetsByName:      targetsByName,
+		casesByRef:         casesByRef,
+		comparisons:        slices.Clone(saved.Comparisons),
+		fakes:              savedFakes,
+		sanitizeGitHistory: saved.SanitizeGitHistory,
+		agentAliases:       agentAliases,
+		suites:             suites,
+		suitePlanned:       suitePlanned,
+		totalTrials:        totalTrials,
+		emptySuite:         emptySuite,
+		attemptSeconds:     saved.AttemptSeconds,
 	}, nil
 }
 
@@ -503,8 +532,8 @@ func validateSavedCheckActor(caseRef string, ch savedCheck, targets []savedTarge
 	if ch.Actor != events.Caller && !plan.ValidName(ch.Actor) {
 		return fmt.Errorf("saved plan case %q check %q has invalid actor %q", caseRef, ch.Name, ch.Actor)
 	}
-	if ch.Type == "file_exists" {
-		return fmt.Errorf("saved plan case %q check %q has actor on file_exists check", caseRef, ch.Name)
+	if ch.Type == "file_exists" || ch.Type == "command" {
+		return fmt.Errorf("saved plan case %q check %q has actor on %s check", caseRef, ch.Name, ch.Type)
 	}
 	if ch.Type == "regex" && len(ch.Target) > 0 && string(bytes.TrimSpace(ch.Target)) != `"last_message"` {
 		return fmt.Errorf("saved plan case %q check %q has actor on non-last_message regex check", caseRef, ch.Name)
@@ -515,6 +544,32 @@ func validateSavedCheckActor(caseRef string, ch savedCheck, targets []savedTarge
 				return fmt.Errorf("saved plan case %q check %q names actor %q not defined on target %q", caseRef, ch.Name, ch.Actor, target.Name)
 			}
 		}
+	}
+	return nil
+}
+
+func validateSavedGitHistoryPolicy(p *plan.GitHistoryPolicy, casesByRef map[string]savedCase) error {
+	if p == nil {
+		return nil
+	}
+	if p.All {
+		if len(p.Cases) > 0 {
+			return errors.New("sanitizeGitHistory cannot set both all and cases")
+		}
+		return nil
+	}
+	if len(p.Cases) == 0 {
+		return errors.New("sanitizeGitHistory must set all or list at least one case")
+	}
+	seen := make(map[string]bool, len(p.Cases))
+	for _, ref := range p.Cases {
+		if _, ok := casesByRef[ref]; !ok {
+			return fmt.Errorf("sanitizeGitHistory references unknown case %q", ref)
+		}
+		if seen[ref] {
+			return fmt.Errorf("sanitizeGitHistory lists duplicate case %q", ref)
+		}
+		seen[ref] = true
 	}
 	return nil
 }

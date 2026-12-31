@@ -664,7 +664,8 @@ func readPluginCheck(raw json.RawMessage, at, stem, body string) (check.Check, e
 		}
 		g.Pattern = &pattern
 	}
-	return readCheck(g, at, false)
+	chk, _, err := readCheck(g, at, "", false)
+	return chk, err
 }
 
 func validatePluginCheckFields(raw json.RawMessage, markdown bool) error {
@@ -687,6 +688,9 @@ func validatePluginCheckFields(raw json.RawMessage, markdown bool) error {
 		}
 		if typ == "baseline" {
 			return errors.New(`check type "baseline" isn't supported by EvalSpan`)
+		}
+		if typ == "command" {
+			return errors.New(`check type "command" isn't supported in plugin-evals graders`)
 		}
 	}
 	for _, field := range []string{"target", "focus"} {

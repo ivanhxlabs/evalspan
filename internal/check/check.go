@@ -86,6 +86,7 @@ type Decision struct {
 	Seen     string
 	Reason   string
 	Requests []MatchedRequest
+	Command  *CommandEvidence
 }
 
 type CoverageCheck struct {
@@ -105,6 +106,7 @@ type Evidence struct {
 	Trace                   *string
 	TraceErr                error
 	Workspace               *Workspace
+	Commands                map[string]CommandResult
 	Requests                []events.Request
 	Results                 ResultIndex
 }

@@ -233,6 +233,7 @@ type findingItem struct {
 	Reason     string                    `json:"reason"`
 	Matches    *int                      `json:"matches,omitempty"`
 	Requests   []check.MatchedRequest    `json:"requests,omitempty"`
+	Command    *check.CommandEvidence    `json:"command,omitempty"`
 }
 
 type evaluationView struct {
@@ -465,6 +466,7 @@ func showFindings(c commandContext, saved *batch.SavedBatch, parsed batch.Parsed
 			Reason:      sf.finding.Reason,
 			Matches:     sf.finding.Matches,
 			Requests:    sf.finding.Requests,
+			Command:     sf.finding.Command,
 		})
 	}
 	page, err := buildPageInfo("show", parsed.Raw, view, fHash, snapshot, offset, limit, len(items), len(matched))

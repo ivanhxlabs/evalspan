@@ -397,6 +397,7 @@ type Finding struct {
 	Reason        string                    `json:"reason"`
 	Matches       *int                      `json:"matches,omitempty"`
 	Requests      []check.MatchedRequest    `json:"requests,omitempty" added:"140"`
+	Command       *check.CommandEvidence    `json:"command,omitempty" added:"241"`
 	activationMin int
 }
 
@@ -608,6 +609,10 @@ func (t Trial) supports(f Finding) bool {
 	switch f.Type {
 	case "file_exists":
 		if f.Reads != check.Files || f.Matches != nil {
+			return false
+		}
+	case "command":
+		if f.Reads != check.Files || f.Matches != nil || f.Requests != nil || f.Actor != "" {
 			return false
 		}
 	case "tool_used":
@@ -891,7 +896,7 @@ func (r *Result) validate(id string, loadPlan func() (*savedPlan, error)) error 
 				if f.ID != "" && f.ID != FindingID(id, e.Target, t.Case, t.Trial, f.Check) {
 					return fmt.Errorf("check %q at trial %d has tampered id %q", f.Check, recorded, f.ID)
 				}
-				validType := f.Type == "regex" || f.Type == "file_exists" || f.Type == "tool_used" || f.Type == "tool_order"
+				validType := f.Type == "regex" || f.Type == "file_exists" || f.Type == "tool_used" || f.Type == "tool_order" || f.Type == "command"
 				validReads := f.Reads == check.Answer || f.Reads == check.Files || f.Reads == check.Trace || f.Reads == check.Requests
 				if f.Check == "" || checks[f.Check] || f.Expected == "" || f.Seen == "" || f.Reason == "" ||
 					!validType || !check.ValidCategory(f.Category) || !validReads || f.Matches != nil && *f.Matches < 0 {
@@ -935,8 +940,31 @@ func (r *Result) validate(id string, loadPlan func() (*savedPlan, error)) error 
 						}
 					}
 				}
-				if f.Actor != "" && (f.Type == "file_exists" || f.Reads == check.Files || f.Reads == check.Trace) {
+				if f.Actor != "" && (f.Type == "file_exists" || f.Type == "command" || f.Reads == check.Files || f.Reads == check.Trace) {
 					return fmt.Errorf("invalid actor on check %q at trial %d", f.Check, recorded)
+				}
+				if f.Command != nil && f.Type != "command" {
+					return fmt.Errorf("unexpected command evidence on check %q at trial %d", f.Check, recorded)
+				}
+				if f.Command != nil {
+					if f.Command.OverlaySHA256 != "" && !plan.IsValidSHA256(f.Command.OverlaySHA256) {
+						return fmt.Errorf("invalid command overlaySha256 on check %q at trial %d", f.Check, recorded)
+					}
+					switch f.Outcome {
+					case check.Passed:
+						if f.Command.ExitCode == nil || *f.Command.ExitCode != 0 || f.Command.TimedOut || f.Command.LaunchError != "" || len(f.Command.Tampered) > 0 {
+							return fmt.Errorf("command evidence contradicts passed finding on check %q at trial %d", f.Check, recorded)
+						}
+					case check.Failed:
+						nonZero := f.Command.ExitCode != nil && *f.Command.ExitCode != 0
+						if !nonZero && len(f.Command.Tampered) == 0 {
+							return fmt.Errorf("command evidence contradicts failed finding on check %q at trial %d", f.Check, recorded)
+						}
+					case check.GraderError:
+						if !f.Command.TimedOut && f.Command.LaunchError == "" && f.Command.ExitCode != nil {
+							return fmt.Errorf("command evidence contradicts grader error on check %q at trial %d", f.Check, recorded)
+						}
+					}
 				}
 				if f.Actor != "" && f.Actor != events.Caller && !plan.ValidName(f.Actor) {
 					return fmt.Errorf("invalid actor %q on check %q at trial %d", f.Actor, f.Check, recorded)

@@ -303,6 +303,11 @@ func FindingEvidence(trialRefs []EvidenceRef, t Trial, f Finding) []EvidenceRef 
 	case check.Files:
 		want["changed-file"] = true
 		want["setup-output"] = true
+		if f.Type == "command" {
+			want["command-result"] = true
+			want["command-stdout"] = true
+			want["command-stderr"] = true
+		}
 	}
 	if t.Status == SetupError {
 		want["setup-output"] = true
@@ -314,9 +319,13 @@ func FindingEvidence(trialRefs []EvidenceRef, t Trial, f Finding) []EvidenceRef 
 	}
 	out := []EvidenceRef{}
 	for _, ref := range trialRefs {
-		if want[ref.EvidenceKind] {
-			out = append(out, ref)
+		if !want[ref.EvidenceKind] {
+			continue
 		}
+		if (ref.EvidenceKind == "command-result" || ref.EvidenceKind == "command-stdout" || ref.EvidenceKind == "command-stderr") && ref.Path != f.Check {
+			continue
+		}
+		out = append(out, ref)
 	}
 	return out
 }
@@ -442,6 +451,11 @@ func (s *SavedBatch) appendDynamicEvidence(attemptDir *home.Folder, e Evaluation
 			Size:         cf.size,
 		})
 	}
+	cmdRefs, err := listCommandEvidence(attemptDir, s.Result.Batch, e.Target, t.Case, t.Trial)
+	if err != nil {
+		return nil, err
+	}
+	refs = append(refs, cmdRefs...)
 	return refs, nil
 }
 
@@ -478,6 +492,14 @@ func (s *SavedBatch) readEvidenceBytes(t Trial, kind, file string) ([]byte, erro
 
 	if kind == "changed-file" {
 		return readChangedFile(attemptDir, file)
+	}
+	switch kind {
+	case "command-result":
+		return readCommandEvidenceFile(attemptDir, file, "result.json")
+	case "command-stdout":
+		return readCommandEvidenceFile(attemptDir, file, "stdout")
+	case "command-stderr":
+		return readCommandEvidenceFile(attemptDir, file, "stderr")
 	}
 	return readEvidenceFile(attemptDir, file)
 }
@@ -613,6 +635,91 @@ func walkChangedFiles(dir *home.Folder, prefix string, out *[]changedFileStat) e
 		}
 	}
 	return nil
+}
+
+func listCommandEvidence(attemptDir *home.Folder, batchID, target, caseRef string, trial int) ([]EvidenceRef, error) {
+	root, err := attemptDir.Sub("commands", home.OpenExisting)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	keys, err := root.ReadDirNames()
+	if err != nil {
+		return nil, err
+	}
+	type entry struct {
+		checkName string
+		refs      []EvidenceRef
+	}
+	var entries []entry
+	for _, key := range keys {
+		sub, err := root.Sub(key, home.OpenExisting)
+		if err != nil {
+			return nil, err
+		}
+		resData, readErr := readEvidenceFile(sub, "result.json")
+		if readErr != nil {
+			_ = sub.Close()
+			return nil, readErr
+		}
+		var rec savedCommandRecord
+		if err := strictjson.DecodeRecord(resData, &rec); err != nil {
+			_ = sub.Close()
+			return nil, fmt.Errorf("invalid command evidence %s: %w", key, err)
+		}
+		if strings.TrimSpace(rec.Check) == "" || commandEvidenceKey(rec.Check) != key {
+			_ = sub.Close()
+			return nil, fmt.Errorf("command evidence %s has mismatched check name %q", key, rec.Check)
+		}
+		var refs []EvidenceRef
+		for _, item := range []struct{ kind, suffix, file string }{
+			{"command-result", "result", "result.json"},
+			{"command-stdout", "stdout", "stdout"},
+			{"command-stderr", "stderr", "stderr"},
+		} {
+			size, ok, statErr := statRegularIn(sub, item.file)
+			if statErr != nil {
+				_ = sub.Close()
+				return nil, statErr
+			}
+			if ok {
+				refs = append(refs, EvidenceRef{
+					ID:           EvidenceID(batchID, target, caseRef, trial, item.kind, rec.Check),
+					EvidenceKind: item.kind,
+					Label:        "command check " + rec.Check + " " + item.suffix,
+					Path:         rec.Check,
+					Size:         size,
+				})
+			}
+		}
+		if err := sub.Close(); err != nil {
+			return nil, err
+		}
+		entries = append(entries, entry{checkName: rec.Check, refs: refs})
+	}
+	slices.SortFunc(entries, func(a, b entry) int { return strings.Compare(a.checkName, b.checkName) })
+	var out []EvidenceRef
+	for _, e := range entries {
+		out = append(out, e.refs...)
+	}
+	return out, nil
+}
+
+func readCommandEvidenceFile(attemptDir *home.Folder, checkName, file string) ([]byte, error) {
+	root, err := attemptDir.Sub("commands", home.OpenExisting)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	sub, err := root.Sub(commandEvidenceKey(checkName), home.OpenExisting)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = sub.Close() }()
+	return readEvidenceFile(sub, file)
 }
 
 func readChangedFile(attemptDir *home.Folder, rel string) ([]byte, error) {

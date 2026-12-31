@@ -1,0 +1,259 @@
+package e2e
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func runGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", args...) //nolint:gosec // G204: test helper runs fixed git subcommands on a temp repo.
+	cmd.Dir = dir
+	cmd.Env = []string{
+		"PATH=/usr/local/bin:/usr/bin:/bin",
+		"HOME=" + dir,
+		"GIT_CONFIG_GLOBAL=/dev/null",
+		"GIT_CONFIG_SYSTEM=/dev/null",
+		"GIT_CONFIG_NOSYSTEM=1",
+		"GIT_AUTHOR_NAME=EvalSpan Test",
+		"GIT_AUTHOR_EMAIL=test@example.invalid",
+		"GIT_COMMITTER_NAME=EvalSpan Test",
+		"GIT_COMMITTER_EMAIL=test@example.invalid",
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %v in %s failed: %v\n%s", args, dir, err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func makeRepoWithFutureCommit(t *testing.T, repoDir string) (baseSHA, futureSHA string) {
+	t.Helper()
+	if err := os.MkdirAll(repoDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repoDir, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repoDir, "app.txt"), []byte("base-version\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repoDir, "add", "app.txt")
+	runGit(t, repoDir, "commit", "-m", "base commit")
+	baseSHA = runGit(t, repoDir, "rev-parse", "HEAD")
+	runGit(t, repoDir, "tag", "v1-base")
+
+	if err := os.WriteFile(filepath.Join(repoDir, "app.txt"), []byte("secret-future-solution\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repoDir, "add", "app.txt")
+	runGit(t, repoDir, "commit", "-m", "future solution commit")
+	futureSHA = runGit(t, repoDir, "rev-parse", "HEAD")
+	runGit(t, repoDir, "branch", "solution", futureSHA)
+	runGit(t, repoDir, "tag", "-a", "v2-future", "-m", "future tag", futureSHA)
+	runGit(t, repoDir, "remote", "add", "origin", "https://example.invalid/upstream/repo.git")
+	runGit(t, repoDir, "update-ref", "refs/remotes/origin/main", futureSHA)
+	runGit(t, repoDir, "reset", "--hard", baseSHA)
+	runGit(t, repoDir, "gc")
+	return baseSHA, futureSHA
+}
+
+func TestSanitizeGitHistoryBooleanAndCaseList(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	adapter := s.newReplayAdapter("replay", answerEvents("ok"), "raw", 0)
+	adapter.register("replay")
+
+	repoDir := filepath.Join(s.dir, "evals", "repo")
+	baseSHA, futureSHA := makeRepoWithFutureCommit(t, repoDir)
+
+	s.writeFile("evals/check_sanitized.sh", `#!/bin/sh
+set -eu
+cd repo
+test -z "$(git remote)"
+test "$(git rev-parse HEAD)" = "$EVAL_BASE_SHA"
+if git cat-file -e "$EVAL_FUTURE_SHA" 2>/dev/null; then
+  echo "future commit object still exists" >&2
+  exit 1
+fi
+if git show-ref | grep -q "solution\|v2-future\|refs/remotes"; then
+  echo "future or remote ref still exists" >&2
+  exit 1
+fi
+git rev-parse --verify v1-base >/dev/null
+if git log --all --format=%H | grep -qx "$EVAL_FUTURE_SHA"; then
+  echo "future commit still in log --all" >&2
+  exit 1
+fi
+if git reflog --all 2>/dev/null | grep -q "${EVAL_FUTURE_SHA%????????????????????????????????}"; then
+  echo "future commit still in reflog" >&2
+  exit 1
+fi
+`, 0o700)
+
+	s.writeFile("evals/check_unsanitized.sh", `#!/bin/sh
+set -eu
+cd repo
+git remote | grep -qx origin
+git cat-file -e "$EVAL_FUTURE_SHA"
+git rev-parse --verify solution >/dev/null
+`, 0o700)
+
+	suite := s.writeSuite("evals/suite.json", `{
+  "version": 1,
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Work in sanitized repo.",
+      "files": ["repo"],
+      "checks": [
+        {
+          "name": "repo-is-sanitized",
+          "type": "command",
+          "argv": ["/bin/sh", "check_sanitized.sh"],
+          "overlay": ["check_sanitized.sh"],
+          "env": {"EVAL_BASE_SHA": "`+baseSHA+`", "EVAL_FUTURE_SHA": "`+futureSHA+`"}
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Work in unsanitized repo.",
+      "files": ["repo"],
+      "checks": [
+        {
+          "name": "repo-keeps-history",
+          "type": "command",
+          "argv": ["/bin/sh", "check_unsanitized.sh"],
+          "overlay": ["check_unsanitized.sh"],
+          "env": {"EVAL_FUTURE_SHA": "`+futureSHA+`"}
+        }
+      ]
+    }
+  ]
+}`)
+
+	t.Run("case-ID list sanitizes listed case and leaves unlisted case unsanitized", func(t *testing.T) {
+		planPath := s.writePlan("plan-list.json", `{
+  "version": 1,
+  "suites": {"repo": {"format": "evalspan", "file": "`+suite+`"}},
+  "targets": {"main": {"adapter": "replay", "model": "replay-model-1"}},
+  "policy": {"sanitizeGitHistory": ["repo:1"]}
+}`)
+		res := s.runAnswering("y\n", "--json", "1", "run", planPath)
+		if res.exit != 0 {
+			t.Fatalf("expected exit 0, got %d\nstdout: %s\nstderr: %s", res.exit, res.stdout, res.stderr)
+		}
+		if got := runGit(t, repoDir, "remote"); got != "origin" {
+			t.Fatalf("original repo remote modified: got %q, want origin", got)
+		}
+		if got := runGit(t, repoDir, "rev-parse", "solution"); got != futureSHA {
+			t.Fatalf("original repo solution branch modified: got %q, want %q", got, futureSHA)
+		}
+		if got := runGit(t, repoDir, "rev-parse", "v2-future^{commit}"); got != futureSHA {
+			t.Fatalf("original repo v2-future tag modified: got %q, want %q", got, futureSHA)
+		}
+	})
+
+	t.Run("boolean true sanitizes every case", func(t *testing.T) {
+		planPath := s.writePlan("plan-true.json", `{
+  "version": 1,
+  "suites": {"repo": {"format": "evalspan", "file": "`+suite+`", "cases": [1]}},
+  "targets": {"main": {"adapter": "replay", "model": "replay-model-1"}},
+  "policy": {"sanitizeGitHistory": true}
+}`)
+		res := s.runAnswering("y\n", "--json", "1", "run", planPath)
+		if res.exit != 0 {
+			t.Fatalf("expected exit 0, got %d\nstdout: %s\nstderr: %s", res.exit, res.stdout, res.stderr)
+		}
+	})
+
+	t.Run("boolean false leaves history intact", func(t *testing.T) {
+		planPath := s.writePlan("plan-false.json", `{
+  "version": 1,
+  "suites": {"repo": {"format": "evalspan", "file": "`+suite+`", "cases": [2]}},
+  "targets": {"main": {"adapter": "replay", "model": "replay-model-1"}},
+  "policy": {"sanitizeGitHistory": false}
+}`)
+		res := s.runAnswering("y\n", "--json", "1", "run", planPath)
+		if res.exit != 0 {
+			t.Fatalf("expected exit 0, got %d\nstdout: %s\nstderr: %s", res.exit, res.stdout, res.stderr)
+		}
+	})
+
+	t.Run("invalid policy.sanitizeGitHistory values are rejected", func(t *testing.T) {
+		for _, raw := range []string{`null`, `123`, `"repo:1"`, `[]`, `["repo:999"]`, `["repo:1","repo:1"]`} {
+			badPlan := s.writePlan("plan-bad-git.json", `{
+  "version": 1,
+  "suites": {"repo": {"format": "evalspan", "file": "`+suite+`"}},
+  "targets": {"main": {"adapter": "replay", "model": "replay-model-1"}},
+  "policy": {"sanitizeGitHistory": `+raw+`}
+}`)
+			env, res := s.runJSON("preview", badPlan)
+			if res.exit != 2 || env.OK {
+				t.Errorf("sanitizeGitHistory=%s: expected exit 2 error, got exit %d\n%s", raw, res.exit, res.stdout)
+			}
+		}
+	})
+}
+
+func TestSanitizeGitHistoryDetachedHeadDropsFutureMainBranch(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	adapter := s.newReplayAdapter("replay", answerEvents("ok"), "raw", 0)
+	adapter.register("replay")
+
+	repoDir := filepath.Join(s.dir, "evals", "detached-repo")
+	if err := os.MkdirAll(repoDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repoDir, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repoDir, "app.txt"), []byte("v1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repoDir, "add", "app.txt")
+	runGit(t, repoDir, "commit", "-m", "v1")
+	baseSHA := runGit(t, repoDir, "rev-parse", "HEAD")
+
+	if err := os.WriteFile(filepath.Join(repoDir, "app.txt"), []byte("v2-secret\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, repoDir, "add", "app.txt")
+	runGit(t, repoDir, "commit", "-m", "v2 secret")
+	futureSHA := runGit(t, repoDir, "rev-parse", "HEAD")
+	runGit(t, repoDir, "checkout", "--detach", baseSHA)
+	runGit(t, repoDir, "gc")
+
+	suite := s.writeSuite("evals/suite.json", `{
+  "version": 1,
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Check detached HEAD repo.",
+      "files": ["detached-repo"],
+      "checks": [
+        {
+          "name": "detached-sanitized",
+          "type": "command",
+          "argv": ["/bin/sh", "-c", "cd detached-repo && test \"$(git rev-parse HEAD)\" = \"$EVAL_BASE_SHA\" && ! git rev-parse --verify main >/dev/null 2>&1 && ! git cat-file -e \"$EVAL_FUTURE_SHA\" 2>/dev/null"],
+          "env": {"EVAL_BASE_SHA": "`+baseSHA+`", "EVAL_FUTURE_SHA": "`+futureSHA+`"}
+        }
+      ]
+    }
+  ]
+}`)
+	planPath := s.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {"repo": {"format": "evalspan", "file": "`+suite+`"}},
+  "targets": {"main": {"adapter": "replay", "model": "replay-model-1"}},
+  "policy": {"sanitizeGitHistory": true}
+}`)
+	res := s.runAnswering("y\n", "--json", "1", "run", planPath)
+	if res.exit != 0 {
+		t.Fatalf("expected exit 0, got %d\n%s\n%s", res.exit, res.stdout, res.stderr)
+	}
+	if got := runGit(t, repoDir, "rev-parse", "main"); got != futureSHA {
+		t.Fatalf("original detached repo main branch changed: got %q, want %q", got, futureSHA)
+	}
+}

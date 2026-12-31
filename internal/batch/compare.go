@@ -879,6 +879,7 @@ func evaluateCasePair(caseRef, change string, baseSrc, candSrc compareSource, bS
 	checkContextFiles(change, controlled, bSide, cSide, &res, addControlledExclusion)
 	checkAgents(change, controlled, bSide, cSide, &res, addControlledExclusion)
 	checkFakes(caseRef, change, controlled, baseSrc.plan.fakesFor(caseRef), candSrc.plan.fakesFor(caseRef), &res, addControlledExclusion)
+	checkSanitizeGitHistory(caseRef, controlled, baseSrc.plan.sanitizesGitHistory(caseRef), candSrc.plan.sanitizesGitHistory(caseRef), &res, addControlledExclusion)
 	checkDeniedReads(caseRef, bSide, cSide, &res)
 	checkHistory(caseRef, change, controlled, bSide, cSide, &res, addControlledExclusion)
 	if err := checkCaseInputs(caseRef, baseSrc.batchID != candSrc.batchID, controlled, bSide, cSide, &res, addExclusion, addControlledExclusion); err != nil {
@@ -1782,6 +1783,29 @@ func checkFakes(caseRef, change string, controlled bool, bFakes, cFakes []plan.F
 	}
 }
 
+func checkSanitizeGitHistory(caseRef string, controlled, bEnabled, cEnabled bool, res *casePairCheck, excludeControlled func(string)) {
+	if !bEnabled && !cEnabled {
+		return
+	}
+	if bEnabled == cEnabled {
+		res.fixed = append(res.fixed, ComparisonFact{
+			Field:     "sanitizeGitHistory",
+			Summary:   fmt.Sprintf("sanitizeGitHistory stayed %t", bEnabled),
+			Baseline:  bEnabled,
+			Candidate: cEnabled,
+			Case:      caseRef,
+		})
+		return
+	}
+	recordControlledChange(res, controlled, excludeControlled, ComparisonFact{
+		Field:     "sanitizeGitHistory",
+		Summary:   fmt.Sprintf("case %s sanitizeGitHistory changed from %t to %t", caseRef, bEnabled, cEnabled),
+		Baseline:  bEnabled,
+		Candidate: cEnabled,
+		Case:      caseRef,
+	})
+}
+
 func collectDeniedReads(side *sideCaseData) observedSet {
 	if len(side.countable) == 0 {
 		return observedSet{}
@@ -2241,47 +2265,68 @@ func checkVersionHash(ch savedCheck) (string, error) {
 			return "", fmt.Errorf("invalid saved check %q target: %w", ch.Name, err)
 		}
 	}
+	type overlayVersion struct {
+		Entry  string `json:"entry"`
+		Dir    bool   `json:"dir,omitempty"`
+		SHA256 string `json:"sha256,omitempty"`
+	}
+	var overlays []overlayVersion
+	for _, ov := range ch.Overlay {
+		overlays = append(overlays, overlayVersion{Entry: ov.Entry, Dir: ov.Dir, SHA256: ov.SHA256})
+	}
 	payload := struct {
-		Name       string            `json:"name"`
-		Type       string            `json:"type"`
-		Category   string            `json:"category"`
-		Expected   string            `json:"expected,omitempty"`
-		Actor      string            `json:"actor,omitempty"`
-		Weight     float64           `json:"weight"`
-		Arm        string            `json:"arm,omitempty"`
-		Tool       string            `json:"tool,omitempty"`
-		Min        *int              `json:"min,omitempty"`
-		Max        *int              `json:"max,omitempty"`
-		InputMatch *string           `json:"input_match,omitempty"`
-		Result     string            `json:"result,omitempty"`
-		Before     check.ToolMatcher `json:"before,omitempty"`
-		After      check.ToolMatcher `json:"after,omitempty"`
-		Pattern    string            `json:"pattern,omitempty"`
-		Flags      string            `json:"flags,omitempty"`
-		Match      string            `json:"match,omitempty"`
-		Target     any               `json:"target,omitempty"`
-		Path       string            `json:"path,omitempty"`
-		Exists     bool              `json:"exists,omitempty"`
+		Name           string            `json:"name"`
+		Type           string            `json:"type"`
+		Category       string            `json:"category"`
+		Expected       string            `json:"expected,omitempty"`
+		Actor          string            `json:"actor,omitempty"`
+		Weight         float64           `json:"weight"`
+		Arm            string            `json:"arm,omitempty"`
+		Tool           string            `json:"tool,omitempty"`
+		Min            *int              `json:"min,omitempty"`
+		Max            *int              `json:"max,omitempty"`
+		InputMatch     *string           `json:"input_match,omitempty"`
+		Result         string            `json:"result,omitempty"`
+		Before         check.ToolMatcher `json:"before,omitempty"`
+		After          check.ToolMatcher `json:"after,omitempty"`
+		Pattern        string            `json:"pattern,omitempty"`
+		Flags          string            `json:"flags,omitempty"`
+		Match          string            `json:"match,omitempty"`
+		Target         any               `json:"target,omitempty"`
+		Path           string            `json:"path,omitempty"`
+		Exists         bool              `json:"exists,omitempty"`
+		Argv           []string          `json:"argv,omitempty"`
+		TimeoutSeconds *int              `json:"timeoutSeconds,omitempty"`
+		Overlay        []overlayVersion  `json:"overlay,omitempty"`
+		OverlaySHA256  string            `json:"overlaySha256,omitempty"`
+		Unchanged      []string          `json:"unchanged,omitempty"`
+		EnvNames       []string          `json:"env,omitempty"`
 	}{
-		Name:       ch.Name,
-		Type:       ch.Type,
-		Category:   ch.Category,
-		Actor:      ch.Actor,
-		Weight:     weight,
-		Arm:        ch.Arm,
-		Tool:       ch.Tool,
-		Min:        ch.Min,
-		Max:        ch.Max,
-		InputMatch: ch.InputMatch,
-		Result:     ch.Result,
-		Before:     ch.Before,
-		After:      ch.After,
-		Pattern:    ch.Pattern,
-		Flags:      ch.Flags,
-		Match:      ch.Match,
-		Target:     target,
-		Path:       ch.Path,
-		Exists:     ch.Exists,
+		Name:           ch.Name,
+		Type:           ch.Type,
+		Category:       ch.Category,
+		Actor:          ch.Actor,
+		Weight:         weight,
+		Arm:            ch.Arm,
+		Tool:           ch.Tool,
+		Min:            ch.Min,
+		Max:            ch.Max,
+		InputMatch:     ch.InputMatch,
+		Result:         ch.Result,
+		Before:         ch.Before,
+		After:          ch.After,
+		Pattern:        ch.Pattern,
+		Flags:          ch.Flags,
+		Match:          ch.Match,
+		Target:         target,
+		Path:           ch.Path,
+		Exists:         ch.Exists,
+		Argv:           ch.Argv,
+		TimeoutSeconds: ch.TimeoutSeconds,
+		Overlay:        overlays,
+		OverlaySHA256:  ch.OverlaySHA256,
+		Unchanged:      ch.Unchanged,
+		EnvNames:       ch.EnvNames,
 	}
 	if ch.Type == "tool_used" || ch.Type == "tool_order" {
 		payload.Expected = ch.Expected
@@ -2386,6 +2431,21 @@ func compareCaseChecks(
 				Reasons:           []string{fmt.Sprintf("check %q was graded with a different version on baseline and candidate", checkName)},
 			})
 			continue
+		}
+		if baseSrc.batchID != candSrc.batchID && bCh.Type == "command" && (len(bCh.EnvNames) > 0 || len(cCh.EnvNames) > 0) {
+			msg := fmt.Sprintf("case %s check %q command environment values cannot be verified across batches", caseRef, checkName)
+			addUnverifiable(msg)
+			if change != "full-configuration" {
+				excluded = append(excluded, ExcludedPair{
+					Case:                caseRef,
+					Check:               checkName,
+					BaselineTrialIDs:    slices.Clone(bSide.trialIDs),
+					CandidateTrialIDs:   slices.Clone(cSide.trialIDs),
+					Reasons:             []string{msg},
+					controlledExclusion: true,
+				})
+				continue
+			}
 		}
 
 		bAssessors := baseSrc.checkAssessors(checkName, bSide.countable)

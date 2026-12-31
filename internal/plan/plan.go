@@ -68,9 +68,22 @@ type defaultsEntry struct {
 }
 
 type policyEntry struct {
-	PrivateFiles      *[]string       `json:"privateFiles"`
-	Fakes             *[]fakeEntry    `json:"fakes"`
-	SensitivePatterns json.RawMessage `json:"sensitivePatterns" built:"no"`
+	PrivateFiles       *[]string       `json:"privateFiles"`
+	Fakes              *[]fakeEntry    `json:"fakes"`
+	SanitizeGitHistory json.RawMessage `json:"sanitizeGitHistory"`
+	SensitivePatterns  json.RawMessage `json:"sensitivePatterns" built:"no"`
+}
+
+type GitHistoryPolicy struct {
+	All   bool     `json:"all,omitempty"`
+	Cases []string `json:"cases,omitempty"`
+}
+
+func (g *GitHistoryPolicy) AppliesTo(caseRef string) bool {
+	if g == nil {
+		return false
+	}
+	return g.All || slices.Contains(g.Cases, caseRef)
 }
 
 type suiteEntry struct {
@@ -91,20 +104,22 @@ type targetEntry struct {
 }
 
 type Plan struct {
-	Path           string       `json:"path"`
-	Source         []byte       `json:"-"`
-	Trials         *int         `json:"trials,omitempty"`
-	AttemptSeconds *int         `json:"attemptSeconds,omitempty"`
-	Suites         []Suite      `json:"suites"`
-	Targets        []Target     `json:"targets"`
-	Cases          []Case       `json:"cases"`
-	Comparisons    []Comparison `json:"comparisons,omitempty"`
-	PrivateFiles   []string     `json:"privateFiles"`
-	Fakes          []Fake       `json:"fakes,omitempty"`
+	Path               string            `json:"path"`
+	Source             []byte            `json:"-"`
+	Trials             *int              `json:"trials,omitempty"`
+	AttemptSeconds     *int              `json:"attemptSeconds,omitempty"`
+	Suites             []Suite           `json:"suites"`
+	Targets            []Target          `json:"targets"`
+	Cases              []Case            `json:"cases"`
+	Comparisons        []Comparison      `json:"comparisons,omitempty"`
+	PrivateFiles       []string          `json:"privateFiles"`
+	Fakes              []Fake            `json:"fakes,omitempty"`
+	SanitizeGitHistory *GitHistoryPolicy `json:"sanitizeGitHistory,omitempty"`
 
 	allSuitePaths    []string
 	allSkillPaths    []string
 	allAgentPaths    []string
+	allOverlayPaths  []string
 	suiteExtraDenied map[string][]string
 }
 
@@ -122,6 +137,14 @@ func (p *Plan) SkillPaths() []string {
 
 func (p *Plan) AgentPaths() []string {
 	return p.allAgentPaths
+}
+
+func (p *Plan) OverlayPaths() []string {
+	return p.allOverlayPaths
+}
+
+func (p *Plan) SanitizesGitHistory(caseRef string) bool {
+	return p.SanitizeGitHistory.AppliesTo(caseRef)
 }
 
 type SuiteSource struct {
@@ -388,6 +411,23 @@ func (p *Plan) Select(cases, targets, skills, agents, tags []string) error {
 			}
 		}
 		p.Fakes = keptFakes
+	}
+	if p.SanitizeGitHistory != nil && !p.SanitizeGitHistory.All {
+		keptCases := make(map[string]bool, len(p.Cases))
+		for _, c := range p.Cases {
+			keptCases[c.Ref()] = true
+		}
+		var matching []string
+		for _, ref := range p.SanitizeGitHistory.Cases {
+			if keptCases[ref] {
+				matching = append(matching, ref)
+			}
+		}
+		if len(matching) == 0 {
+			p.SanitizeGitHistory = nil
+		} else {
+			p.SanitizeGitHistory = &GitHistoryPolicy{Cases: matching}
+		}
 	}
 	return nil
 }
@@ -772,21 +812,79 @@ func Read(path string, getenv func(string) string) (*Plan, error) {
 		return fail("can't inspect policy.privateFiles: %v", err)
 	}
 	hasFakes := f.Policy != nil && f.Policy.Fakes != nil
-	if hasFakes || slices.ContainsFunc(p.Cases, func(c Case) bool { return len(c.AddDirInputs) > 0 }) {
+	hasOverlays := slices.ContainsFunc(p.Cases, func(c Case) bool { return len(c.CommandOverlays) > 0 })
+	if hasFakes || hasOverlays || slices.ContainsFunc(p.Cases, func(c Case) bool { return len(c.AddDirInputs) > 0 }) {
 		reader.evalspanFolders, err = evalspanFolders(getenv)
 		if err != nil {
 			if hasFakes {
 				return fail("can't inspect policy.fakes: %v", err)
 			}
+			if hasOverlays {
+				return fail("can't inspect command overlay: %v", err)
+			}
 			return fail("can't inspect add_dirs: %v", err)
 		}
 	}
+	var overlayProtected []os.FileInfo
+	for i := range p.Cases {
+		c := &p.Cases[i]
+		for j, chk := range c.Checks {
+			cmd, ok := chk.(check.Command)
+			if !ok {
+				continue
+			}
+			overlays := c.CommandOverlays[cmd.Name]
+			if len(overlays) == 0 {
+				continue
+			}
+			meta := make([]check.CommandOverlay, len(overlays))
+			for k := range overlays {
+				in := &overlays[k]
+				folder, err := reader.evalspanFolderOverlapping(in)
+				if err != nil {
+					return fail("case %s: check %q overlay %q can't be checked: %v", c.Ref(), cmd.Name, in.Entry, err)
+				}
+				if folder != "" {
+					return fail("case %s: check %q overlay %q overlaps EvalSpan's folder %s", c.Ref(), cmd.Name, in.Entry, folder)
+				}
+				for _, info := range in.previewed {
+					if reader.isSignIn(info) {
+						return fail("case %s: check %q overlay %q holds a sign-in file", c.Ref(), cmd.Name, in.Entry)
+					}
+				}
+				if err := in.protect(protected); err != nil {
+					return fail("case %s: check %q overlay: %v", c.Ref(), cmd.Name, err)
+				}
+				if err := in.fingerprint(); err != nil {
+					return fail("case %s: check %q overlay %q: %v", c.Ref(), cmd.Name, in.Entry, err)
+				}
+				meta[k] = check.CommandOverlay{Entry: in.Entry, Path: in.From, Dir: in.Dir, SHA256: in.SHA256}
+				if !slices.Contains(p.allOverlayPaths, in.From) {
+					p.allOverlayPaths = append(p.allOverlayPaths, in.From)
+				}
+				for _, info := range in.previewed {
+					overlayProtected = append(overlayProtected, info)
+				}
+			}
+			cmd.Overlay = meta
+			cmd.OverlaySHA256 = check.ComputeOverlayFingerprint(meta)
+			c.Checks[j] = cmd
+		}
+	}
+	protected = append(protected, overlayProtected...)
 	if hasFakes {
 		fakes, err := reader.resolveFakes(path, dir, *f.Policy.Fakes, p.Cases, protected, p.PrivateFiles, privateFiles)
 		if err != nil {
 			return nil, err
 		}
 		p.Fakes = fakes
+	}
+	if f.Policy != nil && f.Policy.SanitizeGitHistory != nil {
+		sgh, err := resolveSanitizeGitHistory(f.Policy.SanitizeGitHistory, p.Cases)
+		if err != nil {
+			return fail("policy.sanitizeGitHistory: %v", err)
+		}
+		p.SanitizeGitHistory = sgh
 	}
 	privateFileErr := func(caseRef, kind, entry, private string) error {
 		return &Error{Code: "case_needs_private_file", Field: "privateFiles",
@@ -1103,6 +1201,42 @@ func (r sourceReader) readRegular(path string) ([]byte, os.FileInfo, error) {
 	}
 	data, err := io.ReadAll(f)
 	return data, info, err
+}
+
+func resolveSanitizeGitHistory(raw json.RawMessage, cases []Case) (*GitHistoryPolicy, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return nil, errors.New("must be a boolean or a list of case IDs, not null")
+	}
+	var all bool
+	if err := strictjson.Decode(raw, &all); err == nil {
+		if !all {
+			return nil, nil
+		}
+		return &GitHistoryPolicy{All: true}, nil
+	}
+	var refs []string
+	if err := strictjson.Decode(raw, &refs); err != nil {
+		return nil, errors.New("must be a boolean or a list of case IDs")
+	}
+	if len(refs) == 0 {
+		return nil, errors.New("lists no case; omit it or set false instead")
+	}
+	known := make(map[string]bool, len(cases))
+	for _, c := range cases {
+		known[c.Ref()] = true
+	}
+	seen := make(map[string]bool, len(refs))
+	for _, ref := range refs {
+		if !known[ref] {
+			return nil, fmt.Errorf("names unknown case %q", ref)
+		}
+		if seen[ref] {
+			return nil, fmt.Errorf("lists case %q more than once", ref)
+		}
+		seen[ref] = true
+	}
+	return &GitHistoryPolicy{Cases: slices.Clone(refs)}, nil
 }
 
 func ValidName(s string) bool {
