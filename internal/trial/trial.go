@@ -47,9 +47,14 @@ func (e *WorkspaceError) Error() string {
 
 func (e *WorkspaceError) Unwrap() error { return e.Err }
 
+type fileState struct {
+	digest [sha256.Size]byte
+	mode   fs.FileMode
+}
+
 type Snapshot struct {
 	f      *Folders
-	before map[string][sha256.Size]byte
+	before map[string]fileState
 }
 
 func (f *Folders) Snapshot() (*Snapshot, error) {
@@ -57,28 +62,32 @@ func (f *Folders) Snapshot() (*Snapshot, error) {
 	if err != nil {
 		return nil, &WorkspaceError{Before: true, Err: err}
 	}
-	o := &Snapshot{f: f, before: make(map[string][sha256.Size]byte, len(files))}
+	o := &Snapshot{f: f, before: make(map[string]fileState, len(files))}
 	for _, p := range files {
-		if o.before[p], err = f.digest(p); err != nil {
+		if o.before[p], err = f.fileState(p); err != nil {
 			return nil, &WorkspaceError{Before: true, Err: err}
 		}
 	}
 	return o, nil
 }
 
-func (f *Folders) digest(path string) ([sha256.Size]byte, error) {
+func (f *Folders) fileState(path string) (fileState, error) {
 	file, err := fileio.OpenRegular(f.work, path)
 	if err != nil {
-		return [sha256.Size]byte{}, err
+		return fileState{}, err
+	}
+	info, err := file.Stat()
+	if err != nil {
+		return fileState{}, errors.Join(err, file.Close())
 	}
 	h := sha256.New()
 	_, err = io.Copy(h, file)
-	return [sha256.Size]byte(h.Sum(nil)), errors.Join(err, file.Close())
+	return fileState{digest: [sha256.Size]byte(h.Sum(nil)), mode: info.Mode().Perm()}, errors.Join(err, file.Close())
 }
 
 type Changes struct {
 	Created  []string
-	Modified []string
+	Touched  []string
 	Deleted  []string
 	NotSaved []string
 }
@@ -88,18 +97,20 @@ func (o *Snapshot) Changes(keep func(path string, contents io.Reader) (tooLarge 
 	if err != nil {
 		return Changes{}, &WorkspaceError{Err: err}
 	}
-	c := Changes{Created: []string{}, Modified: []string{}, Deleted: []string{}, NotSaved: []string{}}
+	c := Changes{Created: []string{}, Touched: []string{}, Deleted: []string{}, NotSaved: []string{}}
 	var changed []string
 	for _, p := range files {
 		if before, exists := o.before[p]; exists {
-			after, err := o.f.digest(p)
+			after, err := o.f.fileState(p)
 			if err != nil {
 				return Changes{}, &WorkspaceError{Err: err}
 			}
-			if before == after {
+			if before != after {
+				c.Touched = append(c.Touched, p)
+			}
+			if before.digest == after.digest {
 				continue
 			}
-			c.Modified = append(c.Modified, p)
 		} else {
 			c.Created = append(c.Created, p)
 		}

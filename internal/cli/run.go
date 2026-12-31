@@ -42,7 +42,7 @@ type previewData struct {
 	Blockers      []previewBlocker      `json:"blockers,omitempty"`
 }
 
-const commandCheckWarning = "runs as you, outside any sandbox, on a scratch copy of the post-trial workspace after the harness exits"
+const commandCheckWarning = "runs as you, outside any sandbox, on a scratch copy of the post-trial workspace after the harness exits. Changing argv or overlay requires a new run; regrade cannot apply those changes"
 
 type previewCommandCheck struct {
 	Case           string                 `json:"case"`
@@ -894,8 +894,16 @@ func runCommand(c commandContext) int {
 	ctx, stop := trialContext()
 	defer stop()
 	plannedBySuite := make(map[string]int, len(pr.plan.Suites))
+	var overlays []string
 	for _, cs := range pr.plan.Cases {
 		plannedBySuite[cs.Suite] += pr.plan.TrialsFor(cs)
+		for _, inputs := range cs.CommandOverlays {
+			for _, in := range inputs {
+				if !slices.Contains(overlays, in.From) {
+					overlays = append(overlays, in.From)
+				}
+			}
+		}
 	}
 	suitePlans := make([]batch.SuitePlan, 0, len(pr.plan.Suites))
 	for _, s := range pr.plan.Suites {
@@ -915,6 +923,7 @@ func runCommand(c commandContext) int {
 					Capabilities:       pr.capabilities[t.Name],
 					Compat:             pr.compatChecks[t.Name],
 					Case:               cs,
+					OverlayPaths:       overlays,
 					PlanAttemptSeconds: pr.plan.AttemptSeconds,
 					Fakes:              pr.plan.FakesFor(cs.Ref()),
 					SanitizeGitHistory: pr.plan.SanitizesGitHistory(cs.Ref()),

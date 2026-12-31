@@ -2436,17 +2436,14 @@ func compareCaseChecks(
 		if baseSrc.batchID != candSrc.batchID && bCh.Type == "command" && (len(bCh.EnvNames) > 0 || len(cCh.EnvNames) > 0) {
 			msg := fmt.Sprintf("case %s check %q command environment values cannot be verified across batches", caseRef, checkName)
 			addUnverifiable(msg)
-			if change != "full-configuration" {
-				excluded = append(excluded, ExcludedPair{
-					Case:                caseRef,
-					Check:               checkName,
-					BaselineTrialIDs:    slices.Clone(bSide.trialIDs),
-					CandidateTrialIDs:   slices.Clone(cSide.trialIDs),
-					Reasons:             []string{msg},
-					controlledExclusion: true,
-				})
-				continue
-			}
+			excluded = append(excluded, ExcludedPair{
+				Case:              caseRef,
+				Check:             checkName,
+				BaselineTrialIDs:  slices.Clone(bSide.trialIDs),
+				CandidateTrialIDs: slices.Clone(cSide.trialIDs),
+				Reasons:           []string{msg},
+			})
+			continue
 		}
 
 		bAssessors := baseSrc.checkAssessors(checkName, bSide.countable)

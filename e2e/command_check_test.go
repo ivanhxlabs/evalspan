@@ -100,8 +100,13 @@ func TestCommandCheckValidationAndPreview(t *testing.T) {
 	if len(first.Env) != 1 || first.Env[0] != "EVAL_SECRET_TOKEN" {
 		t.Errorf("unexpected env names: %v", first.Env)
 	}
-	if !strings.Contains(first.Runs, "outside any sandbox") {
-		t.Errorf("runs disclosure = %q, want outside any sandbox", first.Runs)
+	const regradeLimit = "Changing argv or overlay requires a new run; regrade cannot apply those changes"
+	if !strings.Contains(first.Runs, "outside any sandbox") || !strings.Contains(first.Runs, regradeLimit) {
+		t.Errorf("incomplete runs disclosure: %q", first.Runs)
+	}
+	declined := s.runAnswering("n\n", "--json", "1", "run", planPath)
+	if declined.exit != 5 || !strings.Contains(declined.terminal, regradeLimit) || adapter.runs() != 0 {
+		t.Fatalf("expected disclosure before declining: exit %d, terminal %s", declined.exit, declined.terminal)
 	}
 	second := data.CommandChecks[1]
 	if second.TimeoutSeconds != 30 || second.OverlaySHA256 != "" || len(second.Overlay) != 0 {
@@ -125,6 +130,7 @@ func TestCommandCheckValidationAndPreview(t *testing.T) {
 		"Command checks: 2",
 		"runs as you, outside any sandbox",
 		"Only run suites you trust",
+		regradeLimit,
 	} {
 		if !strings.Contains(plain.stdout, want) {
 			t.Errorf("plain preview missing %q:\n%s", want, plain.stdout)
@@ -237,7 +243,7 @@ func TestCommandCheckOutcomesAndNoImplicitShell(t *testing.T) {
         {
           "name": "pass-with-output-and-env",
           "type": "command",
-          "argv": ["/bin/sh", "-c", "printf 'out:%s:%s\n' \"$EVAL_MODE\" \"${EVALSPAN_HOME:-unset}\"; printf 'err:diag\n' >&2; exit 0"],
+          "argv": ["/bin/sh", "-c", "printf 'out:%s:%s\n' \"$EVAL_MODE\" \"${EVALSPAN_HOME:-unset}\"; printf '%08192d-end\n' 0; printf 'err:diag\n' >&2; exit 0"],
           "env": {"EVAL_MODE": "strict"}
         },
         {
@@ -312,6 +318,9 @@ func TestCommandCheckOutcomesAndNoImplicitShell(t *testing.T) {
 	if fOut.Command.ExitCode == nil || *fOut.Command.ExitCode != 0 {
 		t.Errorf("pass-with-output-and-env exitCode = %v, want 0", fOut.Command.ExitCode)
 	}
+	if !strings.Contains(fOut.Seen, "out:strict:unset") || !strings.Contains(fOut.Seen, "more bytes)") || strings.Contains(fOut.Seen, "-end") || !strings.Contains(fOut.Seen, "err:diag") {
+		t.Errorf("unexpected stdout/stderr excerpts: %q", fOut.Seen)
+	}
 	fFail := checkFinding("fail-nonzero", "failed")
 	if fFail.Command.ExitCode == nil || *fFail.Command.ExitCode != 7 {
 		t.Errorf("fail-nonzero exitCode = %v, want 7", fFail.Command.ExitCode)
@@ -358,8 +367,8 @@ func TestCommandCheckOutcomesAndNoImplicitShell(t *testing.T) {
 		decodeData(t, evEnv, &detail)
 		switch kind {
 		case "command-stdout":
-			if detail.Content != "out:strict:unset\n" {
-				t.Errorf("stdout evidence = %q, want %q", detail.Content, "out:strict:unset\n")
+			if detail.Content != "out:strict:unset\n"+strings.Repeat("0", 8192)+"-end\n" {
+				t.Errorf("stdout evidence should include the complete output, got %d bytes", len(detail.Content))
 			}
 		case "command-stderr":
 			if detail.Content != "err:diag\n" {
@@ -523,10 +532,14 @@ func TestCommandCheckScratchIsolationAndOverlay(t *testing.T) {
 		} `json:"evidence"`
 	}
 	decodeData(t, trialEnv, &trialView)
+	var changed []string
 	for _, ref := range trialView.Evidence {
-		if ref.EvidenceKind == "changed-file" && ref.Path != "harness-out.txt" {
-			t.Errorf("unexpected changed-file polluted by verifier/overlay: %q", ref.Path)
+		if ref.EvidenceKind == "changed-file" {
+			changed = append(changed, ref.Path)
 		}
+	}
+	if !slices.Equal(changed, []string{"harness-out.txt"}) {
+		t.Errorf("changed-file evidence = %v, want only harness-out.txt", changed)
 	}
 
 	adapter.setRunWith(answerEvents("done"), map[string]any{
@@ -537,6 +550,10 @@ func TestCommandCheckScratchIsolationAndOverlay(t *testing.T) {
 	if failRes.exit != 1 {
 		t.Fatalf("control with wrong answer expected exit 1, got %d\n%s", failRes.exit, failRes.stdout)
 	}
+	wrong := decodeResult(t, failRes.stdout).onlyTrial(t)
+	if f := findingByName(t, wrong, "overlay-verifies"); f.Outcome != "failed" || !strings.Contains(f.Seen, "exit code 1") {
+		t.Fatalf("wrong answer should fail the overlay comparison: %+v", f)
+	}
 }
 
 func TestCommandCheckUnchangedTamperProtection(t *testing.T) {
@@ -544,7 +561,7 @@ func TestCommandCheckUnchangedTamperProtection(t *testing.T) {
 	s := newSandbox(t)
 	markerPath := filepath.Join(s.dir, "argv-ran.marker")
 
-	s.writeFile("evals/tests/spec.txt", "locked-spec\n", 0o600)
+	s.writeFile("evals/tests/spec.txt", "locked-spec\n", 0o700)
 	s.writeFile("evals/src/app.txt", "before\n", 0o600)
 
 	suite := s.writeSuite("evals/suite.json", `{
@@ -604,12 +621,33 @@ func TestCommandCheckUnchangedTamperProtection(t *testing.T) {
 		var runData struct {
 			Evaluations []struct {
 				Trials []struct {
+					ID       string              `json:"id"`
 					Findings []commandRunFinding `json:"findings"`
 				} `json:"trials"`
 			} `json:"evaluations"`
 		}
 		decodeData(t, env, &runData)
-		f := runData.Evaluations[0].Trials[0].Findings[0]
+		tr := runData.Evaluations[0].Trials[0]
+		show, out := s.runJSON("show", tr.ID)
+		if out.exit != 0 || !show.OK {
+			t.Fatalf("show tamper evidence: %s", out.stdout)
+		}
+		if label == "mode only" {
+			var view struct {
+				Evidence []struct{ EvidenceKind, Path string }
+			}
+			decodeData(t, show, &view)
+			var changed []string
+			for _, ref := range view.Evidence {
+				if ref.EvidenceKind == "changed-file" {
+					changed = append(changed, ref.Path)
+				}
+			}
+			if !slices.Equal(changed, []string{"src/app.txt"}) {
+				t.Fatalf("mode-only change must not count as content: %v", changed)
+			}
+		}
+		f := tr.Findings[0]
 		if f.Outcome != "failed" || !strings.Contains(f.Reason, "tests/spec.txt") {
 			t.Errorf("%s: unexpected finding: %+v", label, f)
 		}
@@ -625,12 +663,89 @@ func TestCommandCheckUnchangedTamperProtection(t *testing.T) {
 		}, "modified")
 	})
 
+	t.Run("same bytes without execute permission fail before argv", func(t *testing.T) {
+		assertTamperedBeforeArgv(t, map[string]string{
+			"src/app.txt":           "fixed\n",
+			"remove:tests/spec.txt": "",
+			"tests/spec.txt":        "locked-spec\n",
+		}, "mode only")
+	})
+
 	t.Run("deleted unchanged file fails before argv", func(t *testing.T) {
 		assertTamperedBeforeArgv(t, map[string]string{
 			"src/app.txt":           "fixed\n",
 			"remove:tests/spec.txt": "",
 		}, "deleted")
 	})
+}
+
+func TestCommandCheckOverlayReadSetsTrialAside(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	a := s.newReplayAdapter("replay", answerEvents("ok"), "raw", 0)
+	a.register("replay")
+	file := s.writeFile("evals/check.sh", "exit 0\n", 0o600)
+	child := s.writeFile("evals/answers/expected.txt", "ok\n", 0o600)
+	suite := s.writeSuite("evals/suite.json", `{"version":1,"evals":[{"id":1,"prompt":"Check.","checks":[
+		{"name":"verify","type":"command","argv":["sh","check.sh"],"overlay":["check.sh","answers"]}]}]}`)
+	plan := s.writePlan("plan.json", planFor(suite, "replay"))
+	for _, tc := range []struct {
+		tool, key, value string
+		setAside         int
+	}{
+		{"Read", "file_path", file, 1},
+		{"Read", "file_path", child, 1},
+		{"Read", "file_path", file + ".notes", 0},
+		{"Read", "file_path", "check.sh", 0},
+		{"Bash", "command", "cat '" + child + "'", 1},
+		{"Bash", "command", "cat '" + file + ".notes'", 0},
+	} {
+		input := asJSON(map[string]string{tc.key: tc.value})
+		events := slices.Insert(answerEvents("ok"), 2,
+			`{"type":"request","id":"r","agent":"caller","tool":"original","input":{},"equivalent":{"tool":"`+tc.tool+`","input":`+input+`}}`,
+			`{"type":"result","request":"r","status":"succeeded"}`)
+		a.setRun(events, "raw", 0)
+		res := s.runAnswering("y\n", "--json", "1", "run", plan)
+		r := decodeResult(t, res.stdout)
+		tr := r.Evaluations[0].Trials[0]
+		if res.exit != 3*tc.setAside || r.Counts["setAside"] != tc.setAside || r.Counts["passed"] != 1-tc.setAside || tr.Findings[0].Outcome != "passed" {
+			t.Fatalf("read %q: exit %d, counts %+v, trial %+v", tc.value, res.exit, r.Counts, tr)
+		}
+		if env, out := s.runJSON("show", r.Batch); !env.OK || out.exit != 0 {
+			t.Fatalf("show after read %q: %s", tc.value, out.stdout)
+		}
+	}
+}
+
+func TestCommandCheckOverlayWorktreeDenied(t *testing.T) {
+	t.Parallel()
+	w := newCheckWorld(t)
+	main := filepath.Join(w.dir, "main")
+	makeRepoWithFutureCommit(t, main)
+	linked := filepath.Join(w.dir, "evals", "linked")
+	sibling := filepath.Join(w.dir, "sibling")
+	for _, path := range []string{linked, sibling} {
+		runGit(t, main, "worktree", "add", "--detach", path)
+	}
+	w.writeFile("evals/linked/check.sh", "exit 0\n", 0o600)
+	w.writeSuite("evals/geo.json", `{"version":1,"evals":[{"id":1,"prompt":"Check.","checks":[
+		{"name":"verify","type":"command","argv":["sh","linked/check.sh"],"overlay":["linked/check.sh"]}]}]}`)
+	denied := previewDenied(t, w.sandbox, w.plan)
+	for _, path := range []string{main, filepath.Join(main, ".git"), linked, sibling} {
+		if !slices.Contains(denied, path) || slices.Contains(denied, w.dir) {
+			t.Fatalf("expected repository path %q, not whole parent, in %v", path, denied)
+		}
+	}
+	runGit(t, w.home(), "init")
+	w.writeHome("check.sh", "exit 0\n")
+	w.writeHome("suite.json", `{"version":1,"evals":[{"id":1,"prompt":"Check.","checks":[
+		{"name":"verify","type":"command","argv":["sh","check.sh"],"overlay":["check.sh"]}]}]}`)
+	plan := w.writeHome("plan.json", `{"version":1,"suites":{"geo":{"format":"evalspan","file":"suite.json"}},
+		"targets":{"claude":{"adapter":"claude-code","model":"claude-veloria-1"}}}`)
+	denied = previewDenied(t, w.sandbox, plan)
+	if slices.Contains(denied, w.home()) || !slices.Contains(denied, filepath.Join(w.home(), ".git")) {
+		t.Fatalf("home repository must deny history but not the whole home: %v", denied)
+	}
 }
 
 func TestCommandCheckOverlayInDeniedPaths(t *testing.T) {
@@ -690,8 +805,8 @@ func TestCommandCheckOverlayInDeniedPaths(t *testing.T) {
 	if !slices.Contains(homeDenied, homeOverlay) {
 		t.Errorf("home suite preview denied missing overlay path %q: %v", homeOverlay, homeDenied)
 	}
-	if slices.Contains(homeDenied, w.home()) {
-		t.Errorf("home suite preview denied whole home %q: %v", w.home(), homeDenied)
+	if slices.Contains(homeDenied, w.home()) || slices.Contains(homeDenied, filepath.Dir(homeOverlay)) {
+		t.Errorf("home suite preview denied too much: %v", homeDenied)
 	}
 	runRes := w.runAnswering("y\n", "--json", "1", "run", homePlan)
 	if runRes.exit != 0 {
@@ -711,6 +826,14 @@ func TestCommandCheckOverlayInDeniedPaths(t *testing.T) {
 	}
 	if slices.Contains(gotDenied, w.home()) {
 		t.Errorf("trial deniedReads denied whole home %q: %v", w.home(), gotDenied)
+	}
+	if calls := len(w.service.modelCalls()); calls != 1 {
+		t.Fatalf("protected control sent %d prompts, want one", calls)
+	}
+	w.breakLaunchSettings(`s["sandbox"]["filesystem"]["allowRead"].append(` + pythonString(homeOverlay) + `)`)
+	blocked, trial := w.runBuiltIn(homePlan)
+	if blocked.exit != 3 || trial.Status != "setup error" || string(trial.Attempt) != "null" || !strings.Contains(trial.Problem, "could read") || !strings.Contains(trial.Problem, homeOverlay) || len(w.service.modelCalls()) != 1 {
+		t.Fatalf("reopening only the original overlay should block before the prompt: exit %d, trial %+v, calls %d", blocked.exit, trial, len(w.service.modelCalls()))
 	}
 }
 
@@ -774,6 +897,38 @@ graders:
 }`)
 	env, res := s.runJSON("preview", planPath)
 	expectError(t, env, res, 2, "case_invalid")
+}
+
+func TestCommandCheckCompareUnverifiedEnvironment(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	s.newReplayAdapter("replay", answerEvents("ok"), "raw", 0).register("replay")
+	plan := s.writePlan("plan.json", planFor("suite.json", "replay"))
+	run := func(value string, exit int) string {
+		s.writeSuite("suite.json", `{"version":1,"evals":[{"id":1,"prompt":"Check.","checks":[
+			{"name":"with-env","type":"command","argv":["sh","-c","test x = \"$EVAL_EXPECTED\""],"env":{"EVAL_EXPECTED":"`+value+`"}},
+			{"name":"no-env","type":"command","argv":["true"]}]}]}`)
+		res := s.runAnswering("y\n", "--json", "1", "run", plan)
+		if res.exit != exit {
+			t.Fatalf("run: %d %s", res.exit, res.stdout)
+		}
+		return decodeResult(t, res.stdout).Evaluations[0].ID
+	}
+	base, candidate := run("x", 0), run("y", 1)
+	for _, kind := range []string{"model", "full-configuration"} {
+		env, res := s.runJSON("compare", base, candidate, "--change", kind)
+		var report struct {
+			Counts   struct{ ComparedChecks, Regressions int }
+			Excluded []struct {
+				Check   string
+				Reasons []string
+			}
+		}
+		decodeData(t, env, &report)
+		if res.exit != 0 || report.Counts.ComparedChecks != 1 || report.Counts.Regressions != 0 || len(report.Excluded) != 1 || report.Excluded[0].Check != "with-env" || !strings.Contains(strings.Join(report.Excluded[0].Reasons, " "), "environment") {
+			t.Fatalf("%s: %s", kind, res.stdout)
+		}
+	}
 }
 
 func TestCommandCheckCompareAndSanitizeDiff(t *testing.T) {
@@ -1122,15 +1277,17 @@ func TestCommandCheckSavedRecordStrictValidation(t *testing.T) {
       "prompt": "Validate saved command records.",
       "checks": [
         {"name": "pass-cmd", "type": "command", "argv": ["/bin/sh", "hidden/check.sh"], "overlay": ["hidden/check.sh"]},
-        {"name": "fail-cmd", "type": "command", "argv": ["/bin/sh", "-c", "exit 2"]}
+        {"name": "fail-cmd", "type": "command", "argv": ["/bin/sh", "-c", "exit 2"]},
+        {"name": "protected", "type": "command", "argv": ["false"], "unchanged": ["tests/**"]},
+        {"name": "unavailable", "type": "command", "argv": ["/no-such-verifier"]}
       ]
     }
   ]
 }`)
 	planPath := s.writePlan("plan.json", planFor(suite, "replay"))
 	res := s.runAnswering("y\n", "--json", "1", "run", planPath)
-	if res.exit != 1 {
-		t.Fatalf("expected exit 1, got %d\n%s", res.exit, res.stdout)
+	if res.exit != 4 {
+		t.Fatalf("expected exit 4, got %d\n%s", res.exit, res.stdout)
 	}
 	ran := decodeResult(t, res.stdout)
 	resultPath := filepath.Join(ran.Folder, "result.json")
@@ -1174,6 +1331,34 @@ func TestCommandCheckSavedRecordStrictValidation(t *testing.T) {
 			},
 		},
 		{
+			name: "timeout_with_successful_exit",
+			mutate: func(doc map[string]any) {
+				f := doc["evaluations"].([]any)[0].(map[string]any)["trials"].([]any)[0].(map[string]any)["findings"].([]any)[3].(map[string]any)
+				f["command"] = map[string]any{"exitCode": 0, "timedOut": true}
+			},
+		},
+		{
+			name: "launch_error_and_timeout",
+			mutate: func(doc map[string]any) {
+				f := doc["evaluations"].([]any)[0].(map[string]any)["trials"].([]any)[0].(map[string]any)["findings"].([]any)[3].(map[string]any)
+				f["command"].(map[string]any)["timedOut"] = true
+			},
+		},
+		{
+			name: "tamper_without_protection",
+			mutate: func(doc map[string]any) {
+				f := doc["evaluations"].([]any)[0].(map[string]any)["trials"].([]any)[0].(map[string]any)["findings"].([]any)[1].(map[string]any)
+				f["command"] = map[string]any{"exitCode": nil, "tampered": []string{"tests/script"}}
+			},
+		},
+		{
+			name: "tamper_outside_glob",
+			mutate: func(doc map[string]any) {
+				f := doc["evaluations"].([]any)[0].(map[string]any)["trials"].([]any)[0].(map[string]any)["findings"].([]any)[2].(map[string]any)
+				f["command"] = map[string]any{"exitCode": nil, "tampered": []string{"src/script"}}
+			},
+		},
+		{
 			name: "mismatched_overlay_sha256",
 			mutate: func(doc map[string]any) {
 				f := doc["evaluations"].([]any)[0].(map[string]any)["trials"].([]any)[0].(map[string]any)["findings"].([]any)[0].(map[string]any)
@@ -1190,4 +1375,25 @@ func TestCommandCheckSavedRecordStrictValidation(t *testing.T) {
 		})
 	}
 	restore()
+	var view struct {
+		Evaluations []struct{ Trials []struct{ ID string } }
+	}
+	decodeData(t, parseEnvelope(t, res.commandOutput), &view)
+	trialID := view.Evaluations[0].Trials[0].ID
+	if env, out := s.runJSON("show", trialID); !env.OK || out.exit != 0 {
+		t.Fatalf("show with matching records: %s", out.stdout)
+	}
+	files, err := filepath.Glob(filepath.Join(ran.Folder, "attempts", "1", "commands", "*", "result.json"))
+	if err != nil || len(files) != 4 {
+		t.Fatalf("locating records for mutation: %v, %v", files, err)
+	}
+	for _, file := range files {
+		savedDocumentWriter(t, file)(func(doc map[string]any) {
+			if doc["check"] == "pass-cmd" {
+				doc["exitCode"] = 7
+			}
+		})
+	}
+	env, out := s.runJSON("show", trialID)
+	expectError(t, env, out, 6, "batch_unreadable")
 }

@@ -255,8 +255,7 @@ func (f *Folders) sanitizeGitRepo(parent context.Context, relGit string, getenv 
 
 	trackOut, trackErr := run("config", "--local", "--name-only", "--get-regexp", `^(branch\..*\.(remote|merge|pushremote)|remote\.pushdefault|submodule\..*\.url|url\..*)$`)
 	if trackErr != nil {
-		var exitErr *exec.ExitError
-		if !errors.As(trackErr, &exitErr) || exitErr.ExitCode() != 1 {
+		if !gitExited(trackErr, 1) {
 			return fmt.Errorf("list remote tracking config: %w", trackErr)
 		}
 	} else {
@@ -267,19 +266,25 @@ func (f *Folders) sanitizeGitRepo(parent context.Context, relGit string, getenv 
 		}
 	}
 
+	headRef := ""
+	if out, err := run("symbolic-ref", "--quiet", "HEAD"); err == nil {
+		headRef = strings.TrimSpace(out)
+	} else if !gitExited(err, 1) {
+		return fmt.Errorf("read symbolic HEAD: %w", err)
+	}
 	hasHead := true
 	if _, err := run("rev-parse", "--verify", "--quiet", "HEAD^{commit}"); err != nil {
-		var exitErr *exec.ExitError
-		if !errors.As(err, &exitErr) {
-			return fmt.Errorf("check HEAD: %w", err)
+		if !gitExited(err, 1) || !strings.HasPrefix(headRef, "refs/heads/") {
+			return fmt.Errorf("check HEAD commit: %w", err)
+		}
+		_, refErr := run("show-ref", "--verify", "--quiet", headRef)
+		if refErr == nil {
+			return fmt.Errorf("HEAD branch %q does not resolve to a commit: %w", headRef, err)
+		}
+		if !gitExited(refErr, 1) {
+			return fmt.Errorf("check for unborn HEAD branch %q: %w", headRef, refErr)
 		}
 		hasHead = false
-	}
-	headRef := ""
-	if hasHead {
-		if out, err := run("symbolic-ref", "--quiet", "HEAD"); err == nil {
-			headRef = strings.TrimSpace(out)
-		}
 	}
 
 	refsOut, err := run("for-each-ref", "--format=%(refname)")
@@ -292,9 +297,11 @@ func (f *Folders) sanitizeGitRepo(parent context.Context, relGit string, getenv 
 		}
 		keep := false
 		if hasHead && (strings.HasPrefix(ref, "refs/heads/") || strings.HasPrefix(ref, "refs/tags/")) {
-			if _, ancErr := run("merge-base", "--is-ancestor", ref+"^{commit}", "HEAD"); ancErr == nil {
-				keep = true
+			_, err := run("merge-base", "--is-ancestor", ref+"^{commit}", "HEAD")
+			if err != nil && !gitExited(err, 1) {
+				return fmt.Errorf("check ancestry of %q: %w", ref, err)
 			}
+			keep = err == nil
 		}
 		if !keep {
 			if _, err := run("update-ref", "--no-deref", "-d", ref); err != nil {
@@ -338,6 +345,11 @@ func (f *Folders) sanitizeGitRepo(parent context.Context, relGit string, getenv 
 		return fmt.Errorf("prune unreachable objects: %w", err)
 	}
 	return nil
+}
+
+func gitExited(err error, code int) bool {
+	exit, ok := errors.AsType[*exec.ExitError](err)
+	return ok && exit.ExitCode() == code && !errors.Is(err, ErrProcessGroupLive)
 }
 
 func runGitCommand(parent context.Context, gitDir, workTree, homeDir, tmpDir string, getenv func(string) string, args ...string) (string, error) {

@@ -142,11 +142,10 @@ func (f *Folders) RunCommandCheck(parent context.Context, cmdCheck check.Command
 		run.Evidence.ExitCode = &zero
 	default:
 		var exitErr *exec.ExitError
-		if errors.As(execRes.waitErr, &exitErr) {
-			code := exitErr.ExitCode()
-			run.Evidence.ExitCode = &code
-		} else {
+		if !errors.As(execRes.waitErr, &exitErr) {
 			run.Evidence.LaunchError = execRes.waitErr.Error()
+		} else if code := exitErr.ExitCode(); code >= 0 {
+			run.Evidence.ExitCode = &code
 		}
 	}
 	return run, nil
@@ -185,26 +184,22 @@ func runCommandGroup(ctx, parent context.Context, cmd *exec.Cmd, label string, s
 	defer func() { _ = outR.Close() }()
 	errR, errW, err := os.Pipe()
 	if err != nil {
-		_ = outW.Close()
-		return commandGroupResult{}, err
+		return commandGroupResult{}, errors.Join(err, outW.Close())
 	}
 	defer func() { _ = errR.Close() }()
 
 	cmd.Stdout = outW
 	cmd.Stderr = errW
 	if err := cmd.Start(); err != nil {
-		_ = outW.Close()
-		_ = errW.Close()
-		return commandGroupResult{startErr: err}, nil
+		return commandGroupResult{startErr: err}, errors.Join(outW.Close(), errW.Close())
 	}
-	_ = outW.Close()
-	_ = errW.Close()
+	closeErr := errors.Join(outW.Close(), errW.Close())
 
-	drain := func(r *os.File, dst io.Writer) <-chan struct{} {
-		ch := make(chan struct{}, 1)
+	drain := func(r *os.File, dst io.Writer) <-chan error {
+		ch := make(chan error, 1)
 		go func() {
-			_, _ = io.Copy(dst, r)
-			ch <- struct{}{}
+			_, err := io.Copy(dst, r)
+			ch <- err
 		}()
 		return ch
 	}
@@ -215,59 +210,35 @@ func runCommandGroup(ctx, parent context.Context, cmd *exec.Cmd, label string, s
 	go func() { done <- cmd.Wait() }()
 
 	var res commandGroupResult
+	var stopErr error
 	select {
 	case res.waitErr = <-done:
 	case <-ctx.Done():
-		if parent.Err() != nil {
-			_ = killGroup(cmd.Process.Pid, label)
-			waitErr := <-done
-			killErr := killGroupUntilGone(cmd.Process.Pid, label, 5*time.Second)
-			closePipes(outR, errR, outDone, errDone)
-			var exitErr *exec.ExitError
-			if errors.As(waitErr, &exitErr) {
-				waitErr = nil
-			}
-			return commandGroupResult{}, errors.Join(parent.Err(), waitErr, killErr)
-		}
 		res.timedOut = true
-		_ = killGroup(cmd.Process.Pid, label)
+		stopErr = killGroup(cmd.Process.Pid, label)
 		res.waitErr = <-done
+		var exitErr *exec.ExitError
+		if !errors.As(res.waitErr, &exitErr) {
+			stopErr = errors.Join(stopErr, res.waitErr)
+		}
 	}
 
 	killErr := killGroupUntilGone(cmd.Process.Pid, label, 5*time.Second)
-	closePipes(outR, errR, outDone, errDone)
-	if killErr != nil {
-		return commandGroupResult{}, killErr
-	}
-	if parent.Err() != nil {
-		return commandGroupResult{}, parent.Err()
-	}
-	return res, nil
-}
-
-func closePipes(outR, errR *os.File, outDone, errDone <-chan struct{}) {
 	deadline := time.Now().Add(2 * time.Second)
-	if err := outR.SetReadDeadline(deadline); err != nil {
-		_ = outR.Close()
-	}
-	if err := errR.SetReadDeadline(deadline); err != nil {
-		_ = errR.Close()
-	}
-	<-outDone
-	<-errDone
+	stdoutErr := finishCommandDrain("stdout", outR, outDone, deadline)
+	stderrErr := finishCommandDrain("stderr", errR, errDone, deadline)
+	return res, errors.Join(parent.Err(), stopErr, killErr, closeErr, stdoutErr, stderrErr)
 }
 
-func chmodDirsOwnerRWX(root *os.Root) error {
-	return fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, err error) error {
-		if err != nil || !d.IsDir() {
-			return err
-		}
-		info, err := d.Info()
-		if err != nil || info.Mode().Perm()&0o700 == 0o700 {
-			return err
-		}
-		return root.Chmod(p, 0o700)
-	})
+func finishCommandDrain(stream string, r *os.File, done <-chan error, deadline time.Time) error {
+	deadlineErr := r.SetReadDeadline(deadline)
+	if deadlineErr != nil {
+		deadlineErr = errors.Join(deadlineErr, r.Close())
+	}
+	if err := errors.Join(deadlineErr, <-done); err != nil {
+		return fmt.Errorf("drain command check %s: %w", stream, err)
+	}
+	return nil
 }
 
 func copyWorkspaceToScratch(src, dst *os.Root) error {
@@ -292,27 +263,30 @@ func copyWorkspaceToScratch(src, dst *os.Root) error {
 			}
 			return dst.Symlink(target, p)
 		case typ.IsRegular():
-			f, err := fileio.OpenRegular(src, p)
-			if err != nil {
-				return err
-			}
-			info, statErr := f.Stat()
-			if statErr != nil {
-				return errors.Join(statErr, f.Close())
-			}
-			if err := dst.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-				return errors.Join(err, f.Close())
-			}
-			out, err := dst.OpenFile(p, os.O_WRONLY|os.O_CREATE|os.O_EXCL, info.Mode().Perm()&0o700|0o600)
-			if err != nil {
-				return errors.Join(err, f.Close())
-			}
-			_, copyErr := io.Copy(out, f)
-			return errors.Join(copyErr, out.Close(), f.Close())
+			return copyScratchFile(src, dst, p)
 		default:
 			return fmt.Errorf("workspace contains unsupported non-regular entry %q", p)
 		}
 	})
+}
+
+func copyScratchFile(src, dst *os.Root, path string) error {
+	f, err := fileio.OpenRegular(src, path)
+	if err != nil {
+		return err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return errors.Join(err, f.Close())
+	}
+	out, err := dst.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return errors.Join(err, f.Close())
+	}
+	if _, err = io.Copy(out, f); err == nil {
+		err = out.Chmod(info.Mode().Perm())
+	}
+	return errors.Join(err, out.Close(), f.Close())
 }
 
 func validateScratchSymlinks(root *os.Root) error {

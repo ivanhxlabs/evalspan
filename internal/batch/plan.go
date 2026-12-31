@@ -58,6 +58,19 @@ func (p *savedPlan) fakesFor(caseRef string) []plan.Fake {
 	return out
 }
 
+func (p *savedPlan) hasOverlay(path string) bool {
+	for _, checks := range p.checks {
+		for _, ch := range checks {
+			for _, overlay := range ch.Overlay {
+				if ch.Type == "command" && overlay.Path == path {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 func (p *savedPlan) sanitizesGitHistory(caseRef string) bool {
 	if p == nil {
 		return false

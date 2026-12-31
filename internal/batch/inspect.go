@@ -470,7 +470,7 @@ func (s *SavedBatch) appendDynamicEvidence(attemptDir *home.Folder, e Evaluation
 			Size:         cf.size,
 		})
 	}
-	cmdRefs, err := listCommandEvidence(attemptDir, s.Result.Batch, e.Target, t.Case, t.Trial)
+	cmdRefs, err := listCommandEvidence(attemptDir, s.Result.Batch, e.Target, t)
 	if err != nil {
 		return nil, err
 	}
@@ -513,7 +513,16 @@ func (s *SavedBatch) readEvidenceBytes(t Trial, kind, file string) ([]byte, erro
 		return readChangedFile(attemptDir, file)
 	}
 	if cmdFile, ok := commandEvidenceFileFor(kind); ok {
-		return readCommandEvidenceFile(attemptDir, file, cmdFile)
+		data, err := readCommandEvidenceFile(attemptDir, file, cmdFile)
+		if err != nil {
+			return nil, err
+		}
+		if kind == "command-result" {
+			if _, err := t.commandRecord(commandEvidenceKey(file), data); err != nil {
+				return nil, err
+			}
+		}
+		return data, nil
 	}
 	return readEvidenceFile(attemptDir, file)
 }
@@ -651,7 +660,30 @@ func walkChangedFiles(dir *home.Folder, prefix string, out *[]changedFileStat) e
 	return nil
 }
 
-func listCommandEvidence(attemptDir *home.Folder, batchID, target, caseRef string, trial int) ([]EvidenceRef, error) {
+func (t Trial) commandRecord(key string, data []byte) (savedCommandRecord, error) {
+	var rec savedCommandRecord
+	if err := strictjson.DecodeRecord(data, &rec); err != nil {
+		return rec, fmt.Errorf("invalid command evidence %s: %w", key, err)
+	}
+	if strings.TrimSpace(rec.Check) == "" || commandEvidenceKey(rec.Check) != key {
+		return rec, fmt.Errorf("command evidence %s has mismatched check name %q", key, rec.Check)
+	}
+	for _, f := range t.Findings {
+		if f.Check != rec.Check || f.Command == nil {
+			continue
+		}
+		c := f.Command
+		if !equalPtr(rec.ExitCode, c.ExitCode) || rec.TimedOut != c.TimedOut || rec.LaunchError != c.LaunchError ||
+			!slices.Equal(rec.Tampered, c.Tampered) || rec.OverlaySHA256 != c.OverlaySHA256 ||
+			rec.StdoutTruncated != c.StdoutTruncated || rec.StderrTruncated != c.StderrTruncated {
+			return rec, fmt.Errorf("command evidence contradicts finding for check %q", rec.Check)
+		}
+		return rec, nil
+	}
+	return rec, fmt.Errorf("command evidence has no corresponding finding for check %q", rec.Check)
+}
+
+func listCommandEvidence(attemptDir *home.Folder, batchID, target string, t Trial) ([]EvidenceRef, error) {
 	root, err := attemptDir.Sub("commands", home.OpenExisting)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -679,18 +711,9 @@ func listCommandEvidence(attemptDir *home.Folder, batchID, target, caseRef strin
 			_ = sub.Close()
 			return nil, readErr
 		}
-		var rec savedCommandRecord
-		if err := strictjson.DecodeRecord(resData, &rec); err != nil {
-			_ = sub.Close()
-			return nil, fmt.Errorf("invalid command evidence %s: %w", key, err)
-		}
-		if strings.TrimSpace(rec.Check) == "" || commandEvidenceKey(rec.Check) != key {
-			_ = sub.Close()
-			return nil, fmt.Errorf("command evidence %s has mismatched check name %q", key, rec.Check)
-		}
-		if rec.OverlaySHA256 != "" && !plan.IsValidSHA256(rec.OverlaySHA256) {
-			_ = sub.Close()
-			return nil, fmt.Errorf("command evidence %s has invalid overlaySha256", key)
+		rec, err := t.commandRecord(key, resData)
+		if err != nil {
+			return nil, errors.Join(err, sub.Close())
 		}
 		var refs []EvidenceRef
 		for _, item := range commandEvidenceSpecs {
@@ -701,7 +724,7 @@ func listCommandEvidence(attemptDir *home.Folder, batchID, target, caseRef strin
 			}
 			if ok {
 				refs = append(refs, EvidenceRef{
-					ID:           EvidenceID(batchID, target, caseRef, trial, item.kind, rec.Check),
+					ID:           EvidenceID(batchID, target, t.Case, t.Trial, item.kind, rec.Check),
 					EvidenceKind: item.kind,
 					Label:        "command check " + rec.Check + " " + item.suffix,
 					Path:         rec.Check,

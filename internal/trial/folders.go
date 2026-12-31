@@ -175,6 +175,19 @@ func (f *Folders) verify() error {
 	return fileio.VerifyDirectory(f.Workspace, f.work)
 }
 
+func chmodDirsOwnerRWX(root *os.Root) error {
+	return fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || !d.IsDir() {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil || info.Mode().Perm()&0o700 == 0o700 {
+			return err
+		}
+		return root.Chmod(p, 0o700)
+	})
+}
+
 func (f *Folders) Remove() (err error) {
 	defer func() {
 		for _, dir := range []*os.Root{f.work, f.home, f.root} {
@@ -189,16 +202,7 @@ func (f *Folders) Remove() (err error) {
 	if err := fileio.VerifyDirectory(f.Root, f.root); err != nil {
 		return err
 	}
-	if err := fs.WalkDir(f.root.FS(), ".", func(p string, d fs.DirEntry, err error) error {
-		if err != nil || !d.IsDir() {
-			return err
-		}
-		info, err := d.Info()
-		if err != nil || info.Mode().Perm()&0o700 == 0o700 {
-			return err
-		}
-		return f.root.Chmod(p, 0o700)
-	}); err != nil {
+	if err := chmodDirsOwnerRWX(f.root); err != nil {
 		return err
 	}
 	entries, err := fs.ReadDir(f.root.FS(), ".")

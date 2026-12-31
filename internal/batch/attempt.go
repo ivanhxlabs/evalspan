@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -50,6 +51,7 @@ type Launch struct {
 	Capabilities       []string
 	Compat             *compat.Record
 	Case               plan.Case
+	OverlayPaths       []string
 	PlanAttemptSeconds *int
 	Fakes              []plan.Fake
 	SanitizeGitHistory bool
@@ -438,6 +440,17 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		t.Status = SetAside
 		problems = append(problems, fmt.Sprintf("the trial ran on model %s, and the plan named %s", summary.Model, l.Target.Model))
 	}
+	if len(l.OverlayPaths) > 0 {
+		overlay, err := l.overlayRead(summary, folders.Workspace)
+		if err != nil {
+			return t, err
+		}
+		if overlay != "" {
+			t.Status = SetAside
+			t.OverlayRead = overlay
+			problems = append(problems, fmt.Sprintf("the trial may have read protected command overlay %q", overlay))
+		}
+	}
 	t.ModelStatus = modelStatusFor(t.Status, t.ReportedModel, l.Target.Model)
 	if reportedUsage.MayBeIncomplete {
 		problems = append(problems, usage.Incomplete)
@@ -532,6 +545,79 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 			return c.Decide(evidence)
 		}
 	})
+}
+
+func (l Launch) overlayRead(summary events.Summary, workspace string) (string, error) {
+	checked := l.Target.Adapter == claudecode.Name || l.Target.Adapter == codexcli.Name
+	succeeded := make(map[string]bool)
+	for _, res := range summary.Results {
+		if res.Request != nil && res.Status != nil && *res.Status == check.ResultSucceeded {
+			succeeded[*res.Request] = true
+		}
+	}
+	for _, req := range summary.Requests {
+		if checked && (req.ID == nil || !succeeded[*req.ID]) {
+			continue
+		}
+		for _, input := range []struct {
+			tool *string
+			raw  json.RawMessage
+		}{{req.Tool, req.Input}, {req.EquivalentTool, req.EquivalentInput}} {
+			if input.tool == nil || len(input.raw) == 0 {
+				continue
+			}
+			var keys []string
+			switch strings.ToLower(*input.tool) {
+			case "read", "read_file", "grep", "skill":
+				keys = []string{"file_path", "path"}
+			case "bash", "shell", "exec_command":
+				keys = []string{"command", "cmd"}
+			default:
+				continue
+			}
+			var fields map[string]any
+			if err := strictjson.Decode(input.raw, &fields); err != nil {
+				return "", fmt.Errorf("checking overlay access at request %d: %w", req.Seq, err)
+			}
+			for _, key := range keys {
+				value, ok := fields[key].(string)
+				if !ok || value == "" {
+					continue
+				}
+				if key == "command" || key == "cmd" {
+					for _, overlay := range l.OverlayPaths {
+						if namesOverlay(value, overlay) {
+							return overlay, nil
+						}
+					}
+					continue
+				}
+				if !filepath.IsAbs(value) {
+					value = filepath.Join(workspace, value)
+				}
+				path := filepath.Clean(value)
+				for _, overlay := range l.OverlayPaths {
+					if path == overlay || strings.HasPrefix(path, overlay+"/") {
+						return overlay, nil
+					}
+				}
+			}
+		}
+	}
+	return "", nil
+}
+
+func namesOverlay(command, overlay string) bool {
+	for {
+		_, rest, found := strings.Cut(command, overlay)
+		if !found {
+			return false
+		}
+		if rest == "" || strings.ContainsAny(rest[:1], "/ \t\r\n\"';&|)<>") {
+			return true
+		}
+		command = rest
+	}
 }
 
 func (l Launch) tools() []string {
@@ -659,25 +745,22 @@ func collectRefusals(summary events.Summary, agents check.AgentIndex) []Refusal 
 	return out
 }
 
-func findTampered(globs, modified, deleted []string) []string {
+func matchesUnchanged(globs []string, path string) bool {
+	return slices.ContainsFunc(globs, func(g string) bool { return check.MatchGlob(g, path) })
+}
+
+func findTampered(globs []string, changes trial.Changes) []string {
 	if len(globs) == 0 {
 		return nil
 	}
 	var tampered []string
-	checkList := func(paths []string) {
+	for _, paths := range [][]string{changes.Touched, changes.Deleted} {
 		for _, p := range paths {
-			for _, g := range globs {
-				if check.MatchGlob(g, p) {
-					if !slices.Contains(tampered, p) {
-						tampered = append(tampered, p)
-					}
-					break
-				}
+			if matchesUnchanged(globs, p) {
+				tampered = append(tampered, p)
 			}
 		}
 	}
-	checkList(modified)
-	checkList(deleted)
 	slices.Sort(tampered)
 	return tampered
 }
@@ -688,7 +771,7 @@ func runCommandChecks(parent context.Context, attempt *home.Folder, folders *tri
 		if !ok {
 			continue
 		}
-		tampered := findTampered(cmdCheck.Unchanged, changes.Modified, changes.Deleted)
+		tampered := findTampered(cmdCheck.Unchanged, changes)
 		run, err := folders.RunCommandCheck(parent, cmdCheck, l.Case.CommandOverlays[cmdCheck.Name], tampered, getenv)
 		if err != nil {
 			return err
@@ -699,11 +782,7 @@ func runCommandChecks(parent context.Context, attempt *home.Folder, folders *tri
 		if ev.Commands == nil {
 			ev.Commands = map[string]check.CommandResult{}
 		}
-		ev.Commands[cmdCheck.Name] = check.CommandResult{
-			Evidence: run.Evidence,
-			Stdout:   string(run.Stdout),
-			Stderr:   string(run.Stderr),
-		}
+		ev.Commands[cmdCheck.Name] = check.NewCommandResult(run.Evidence, run.Stdout, run.Stderr)
 	}
 	return nil
 }

@@ -50,7 +50,7 @@ func makeRepoWithFutureCommit(t *testing.T, repoDir string) (baseSHA, futureSHA 
 	runGit(t, repoDir, "add", "app.txt")
 	runGit(t, repoDir, "commit", "-m", "future solution commit")
 	futureSHA = runGit(t, repoDir, "rev-parse", "HEAD")
-	runGit(t, repoDir, "branch", "solution", futureSHA)
+	runGit(t, repoDir, "branch", "solution", "HEAD")
 	runGit(t, repoDir, "tag", "-a", "v2-future", "-m", "future tag", futureSHA)
 	runGit(t, repoDir, "remote", "add", "origin", "https://example.invalid/upstream/repo.git")
 	runGit(t, repoDir, "update-ref", "refs/remotes/origin/main", futureSHA)
@@ -67,6 +67,7 @@ func TestSanitizeGitHistoryBooleanAndCaseList(t *testing.T) {
 
 	repoDir := filepath.Join(s.dir, "evals", "repo")
 	baseSHA, futureSHA := makeRepoWithFutureCommit(t, repoDir)
+	runGit(t, repoDir, "config", "core.abbrev", "5")
 
 	s.writeFile("evals/check_sanitized.sh", `#!/bin/sh
 set -eu
@@ -86,7 +87,8 @@ if git log --all --format=%H | grep -qx "$EVAL_FUTURE_SHA"; then
   echo "future commit still in log --all" >&2
   exit 1
 fi
-if git reflog --all 2>/dev/null | grep -q "${EVAL_FUTURE_SHA%????????????????????????????????}"; then
+reflog=$(git reflog show --all --format=%H)
+if printf '%s\n' "$reflog" | grep -Fqx "$EVAL_FUTURE_SHA"; then
   echo "future commit still in reflog" >&2
   exit 1
 fi
@@ -98,6 +100,8 @@ cd repo
 git remote | grep -qx origin
 git cat-file -e "$EVAL_FUTURE_SHA"
 git rev-parse --verify solution >/dev/null
+reflog=$(git reflog show --all --format=%H)
+printf '%s\n' "$reflog" | grep -Fqx "$EVAL_FUTURE_SHA"
 `, 0o700)
 
 	suite := s.writeSuite("evals/suite.json", `{
@@ -206,6 +210,66 @@ git rev-parse --verify solution >/dev/null
 			t.Errorf("sanitizeGitHistory with null element: expected exit 2 naming null, got exit %d\n%s", res.exit, res.stdout)
 		}
 	})
+}
+
+func TestSanitizeGitHistoryProbeFailuresStopBeforeLaunch(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, failProbe, brokenRef string
+	}{
+		{name: "real ancestor and non-ancestor"},
+		{name: "ancestry lookup failed", failProbe: "merge-base --is-ancestor"},
+		{name: "symbolic HEAD lookup failed", failProbe: "symbolic-ref"},
+		{name: "revision lookup failed", failProbe: "rev-parse"},
+		{name: "branch points to a blob", brokenRef: "refs/heads/main"},
+		{name: "detached HEAD points to a blob", brokenRef: "HEAD"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSandbox(t)
+			adapter := s.newReplayAdapter("replay", answerEvents("ok"), "raw", 0)
+			adapter.register("replay")
+			repo := filepath.Join(s.dir, "evals", "repo")
+			makeRepoWithFutureCommit(t, repo)
+			wantProblem := ""
+			if tc.brokenRef != "" {
+				blob := runGit(t, repo, "rev-parse", "HEAD:app.txt")
+				s.writeFile("evals/repo/.git/"+tc.brokenRef, blob+"\n", 0o600)
+				wantProblem = "HEAD"
+			}
+			if tc.failProbe != "" {
+				wantProblem = "probe unavailable"
+				s.writeFile("bin/git", `#!/bin/sh
+case " $* " in
+  *" `+tc.failProbe+` "*) echo 'probe unavailable' >&2; exit 128 ;;
+esac
+exec /usr/bin/git "$@"
+`, 0o700)
+				s.env["PATH"] = filepath.Join(s.dir, "bin") + ":" + s.env["PATH"]
+			}
+			s.writeSuite("evals/suite.json", `{
+  "version": 1,
+  "evals": [{"id": 1, "prompt": "Inspect history.", "files": ["repo"],
+    "checks": [{"name": "ok", "type": "regex", "pattern": "ok"}]}]
+}`)
+			plan := s.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {"repo": {"format": "evalspan", "file": "evals/suite.json"}},
+  "targets": {"main": {"adapter": "replay", "model": "replay-model-1"}},
+  "policy": {"sanitizeGitHistory": true}
+}`)
+			res := s.runAnswering("y\n", "--json", "1", "run", plan)
+			tr := decodeResult(t, res.stdout).onlyTrial(t)
+			runs := adapter.runs()
+			if wantProblem == "" {
+				if res.exit != 0 || runs != 1 {
+					t.Fatalf("exit %d, adapter runs %d, want success and one run: %+v", res.exit, runs, tr)
+				}
+			} else if res.exit != 3 || runs != 0 || tr.Status != "setup error" || !strings.Contains(tr.Problem, wantProblem) {
+				t.Fatalf("exit %d, adapter runs %d, want Git setup error and no runs: %+v", res.exit, runs, tr)
+			}
+		})
+	}
 }
 
 func TestSanitizeGitHistoryDetachedHeadDropsFutureMainBranch(t *testing.T) {

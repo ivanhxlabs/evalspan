@@ -351,6 +351,7 @@ type Trial struct {
 	Effort          *string        `json:"effort" added:"122"`
 	EffortSource    *string        `json:"effortSource" added:"122"`
 	DeniedReads     *[]string      `json:"deniedReads" added:"125"`
+	OverlayRead     string         `json:"overlayRead,omitempty" added:"241"`
 	Usage           *events.Usage  `json:"usage" added:"122"`
 	CostUnknown     *string        `json:"costUnknown" added:"122"`
 	Events          map[string]int `json:"events"`
@@ -774,7 +775,7 @@ func (r *Result) validate(id string, loadPlan func() (*savedPlan, error)) error 
 				return fmt.Errorf("inconsistent adapter failure at trial %d", recorded)
 			}
 			wrongModel := t.ReportedModel != nil && *t.ReportedModel != e.Model
-			if wrongModel != (t.Status == SetAside) || (t.Status != Completed && t.Problem == "") {
+			if (wrongModel || t.OverlayRead != "") != (t.Status == SetAside) || (t.Status != Completed && t.Problem == "") {
 				return fmt.Errorf("inconsistent status at trial %d", recorded)
 			}
 			wantModelStatus := modelStatusFor(t.Status, t.ReportedModel, e.Model)
@@ -816,6 +817,9 @@ func (r *Result) validate(id string, loadPlan func() (*savedPlan, error)) error 
 			sp, err := loadPlan()
 			if err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return err
+			}
+			if t.OverlayRead != "" && (t.Events["request"] == 0 || sp == nil || !sp.hasOverlay(t.OverlayRead)) {
+				return fmt.Errorf("invalid overlayRead at trial %d", recorded)
 			}
 			if sp != nil {
 				if t.LimitReached == "turns" {
@@ -911,15 +915,13 @@ func (r *Result) validate(id string, loadPlan func() (*savedPlan, error)) error 
 				if f.Actor != "" && sp == nil {
 					return fmt.Errorf("actor check %q at trial %d requires a saved plan", f.Check, recorded)
 				}
-				var savedOverlaySHA string
-				hasSavedCheck := false
+				var savedCh savedCheck
 				if sp != nil {
-					savedCh, ok := sp.checks[t.Case][f.Check]
+					var ok bool
+					savedCh, ok = sp.checks[t.Case][f.Check]
 					if !ok {
 						return fmt.Errorf("check %q at trial %d is not in the saved plan for case %q", f.Check, recorded, t.Case)
 					}
-					hasSavedCheck = true
-					savedOverlaySHA = savedCh.OverlaySHA256
 					if f.Type != savedCh.Type {
 						return fmt.Errorf("check %q type at trial %d does not match saved plan", f.Check, recorded)
 					}
@@ -957,31 +959,11 @@ func (r *Result) validate(id string, loadPlan func() (*savedPlan, error)) error 
 					if f.Command.OverlaySHA256 != "" && !plan.IsValidSHA256(f.Command.OverlaySHA256) {
 						return fmt.Errorf("invalid command overlaySha256 on check %q at trial %d", f.Check, recorded)
 					}
-					if hasSavedCheck && f.Command.OverlaySHA256 != savedOverlaySHA {
+					if sp != nil && f.Command.OverlaySHA256 != savedCh.OverlaySHA256 {
 						return fmt.Errorf("command overlaySha256 on check %q at trial %d does not match saved plan", f.Check, recorded)
 					}
-					switch f.Outcome {
-					case check.Passed:
-						if f.Command.ExitCode == nil || *f.Command.ExitCode != 0 || f.Command.TimedOut || f.Command.LaunchError != "" || len(f.Command.Tampered) > 0 {
-							return fmt.Errorf("command evidence contradicts passed finding on check %q at trial %d", f.Check, recorded)
-						}
-					case check.Failed:
-						if f.Command.TimedOut || f.Command.LaunchError != "" {
-							return fmt.Errorf("command evidence contradicts failed finding on check %q at trial %d", f.Check, recorded)
-						}
-						if len(f.Command.Tampered) > 0 {
-							if f.Command.ExitCode != nil {
-								return fmt.Errorf("command evidence contradicts tampered failed finding on check %q at trial %d", f.Check, recorded)
-							}
-						} else if f.Command.ExitCode == nil || *f.Command.ExitCode == 0 {
-							return fmt.Errorf("command evidence contradicts failed finding on check %q at trial %d", f.Check, recorded)
-						}
-					case check.GraderError:
-						if len(f.Command.Tampered) > 0 || (!f.Command.TimedOut && f.Command.LaunchError == "" && f.Command.ExitCode != nil) {
-							return fmt.Errorf("command evidence contradicts grader error on check %q at trial %d", f.Check, recorded)
-						}
-					default:
-						return fmt.Errorf("unexpected command evidence on %s finding for check %q at trial %d", f.Outcome, f.Check, recorded)
+					if !f.validCommandOutcome(savedCh.Unchanged) {
+						return fmt.Errorf("command evidence contradicts %s finding on check %q at trial %d", f.Outcome, f.Check, recorded)
 					}
 				}
 				if f.Actor != "" && f.Actor != events.Caller && !plan.ValidName(f.Actor) {
@@ -1259,6 +1241,28 @@ func validateAgentActor(agent, actor *string, agentEvents int) error {
 		return errors.New("delegated actor without agent events")
 	}
 	return nil
+}
+
+func (f Finding) validCommandOutcome(unchanged []string) bool {
+	c := f.Command
+	switch {
+	case len(c.Tampered) > 0:
+		return f.Outcome == check.Failed && c.ExitCode == nil && !c.TimedOut && c.LaunchError == "" &&
+			!c.StdoutTruncated && !c.StderrTruncated && validPathList(c.Tampered) &&
+			!slices.ContainsFunc(c.Tampered, func(p string) bool {
+				return strings.ContainsRune(p, 0) || !matchesUnchanged(unchanged, p)
+			})
+	case c.LaunchError != "":
+		return f.Outcome == check.GraderError && c.ExitCode == nil && !c.TimedOut && strings.TrimSpace(c.LaunchError) != ""
+	case c.TimedOut:
+		return f.Outcome == check.GraderError && c.ExitCode == nil
+	case c.ExitCode == nil:
+		return f.Outcome == check.GraderError
+	case *c.ExitCode == 0:
+		return f.Outcome == check.Passed
+	default:
+		return f.Outcome == check.Failed && *c.ExitCode > 0 && *c.ExitCode <= 255
+	}
 }
 
 func validPathList(names []string) bool {

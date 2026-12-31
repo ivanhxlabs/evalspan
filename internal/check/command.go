@@ -1,6 +1,7 @@
 package check
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -34,8 +35,19 @@ type CommandEvidence struct {
 
 type CommandResult struct {
 	Evidence CommandEvidence
-	Stdout   string
-	Stderr   string
+	stdout   string
+	stderr   string
+}
+
+func NewCommandResult(evidence CommandEvidence, stdout, stderr []byte) CommandResult {
+	return CommandResult{Evidence: evidence, stdout: commandExcerpt(stdout), stderr: commandExcerpt(stderr)}
+}
+
+func commandExcerpt(data []byte) string {
+	if len(bytes.TrimSpace(data)) == 0 {
+		return ""
+	}
+	return excerpt(string(bytes.TrimRight(data, "\r\n")))
 }
 
 type CommandOptions struct {
@@ -174,35 +186,35 @@ func (c Command) Decide(ev Evidence) Decision {
 		d.Reason = "pre-existing file(s) matching unchanged globs were modified or deleted: " + joined
 	case evidence.LaunchError != "":
 		d.Outcome = GraderError
-		d.Seen = formatCommandSeen("launch error: "+evidence.LaunchError, res.Stdout, res.Stderr)
+		d.Seen = res.seen("launch error: " + evidence.LaunchError)
 		d.Reason = "command couldn't start: " + evidence.LaunchError
 	case evidence.TimedOut:
 		d.Outcome = GraderError
-		d.Seen = formatCommandSeen(fmt.Sprintf("timed out after %d seconds", c.TimeoutSeconds), res.Stdout, res.Stderr)
+		d.Seen = res.seen(fmt.Sprintf("timed out after %d seconds", c.TimeoutSeconds))
 		d.Reason = fmt.Sprintf("command didn't finish within %d seconds", c.TimeoutSeconds)
 	case evidence.ExitCode == nil:
 		d.Outcome = GraderError
-		d.Seen = formatCommandSeen("no exit code recorded", res.Stdout, res.Stderr)
-		d.Reason = "command exited without a recorded exit code"
+		d.Seen = res.seen("terminated by a signal")
+		d.Reason = "command was terminated by a signal without an exit code"
 	case *evidence.ExitCode == 0:
 		d.Outcome = Passed
-		d.Seen = formatCommandSeen("exit code 0", res.Stdout, res.Stderr)
+		d.Seen = res.seen("exit code 0")
 		d.Reason = "command exited 0"
 	default:
 		d.Outcome = Failed
-		d.Seen = formatCommandSeen(fmt.Sprintf("exit code %d", *evidence.ExitCode), res.Stdout, res.Stderr)
+		d.Seen = res.seen(fmt.Sprintf("exit code %d", *evidence.ExitCode))
 		d.Reason = fmt.Sprintf("command exited %d", *evidence.ExitCode)
 	}
 	return d
 }
 
-func formatCommandSeen(summary, stdout, stderr string) string {
+func (r CommandResult) seen(summary string) string {
 	parts := []string{summary}
-	if strings.TrimSpace(stdout) != "" {
-		parts = append(parts, "stdout: "+excerpt(strings.TrimRight(stdout, "\r\n")))
+	if r.stdout != "" {
+		parts = append(parts, "stdout: "+r.stdout)
 	}
-	if strings.TrimSpace(stderr) != "" {
-		parts = append(parts, "stderr: "+excerpt(strings.TrimRight(stderr, "\r\n")))
+	if r.stderr != "" {
+		parts = append(parts, "stderr: "+r.stderr)
 	}
 	return strings.Join(parts, "; ")
 }
