@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/ivanhxlabs/evalspan/internal/harness"
 )
@@ -31,7 +32,7 @@ func effectiveTools(req harness.Request) (builtIn []string, specs []harness.Tool
 	seenRaw := map[string]bool{}
 	addSpec := func(raw string) bool {
 		ts := harness.ParseToolSpec(raw)
-		if unscopedDenied[ts.Name] || exactDenied[ts.Raw] {
+		if strings.EqualFold(strings.TrimSpace(ts.Name), "LSP") || unscopedDenied[ts.Name] || exactDenied[ts.Raw] {
 			return false
 		}
 		if !seenRaw[ts.Raw] {
@@ -70,16 +71,6 @@ func sharedTemps() []string {
 		return []string{"/tmp/claude-" + uid, "/private/tmp/claude-" + uid}
 	}
 	return []string{"/tmp/claude-" + uid}
-}
-
-func existing(paths []string) []string {
-	out := []string{}
-	for _, p := range paths {
-		if _, err := os.Lstat(p); err == nil {
-			out = append(out, p)
-		}
-	}
-	return out
 }
 
 func DeniedReads(req harness.Request) []string {

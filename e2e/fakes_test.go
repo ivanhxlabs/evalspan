@@ -452,7 +452,7 @@ if base_url:
     body = json.dumps({
         "model": "claude-veloria-1",
         "messages": [{"role": "user", "content": "Run the launch check."}],
-        "tools": [{"name": "Bash"}, {"name": "Read"}, {"name": "Grep"}, {"name": "Glob"}],
+        "tools": [{"name": name} for name in args[args.index("--tools") + 1].split(",") if name],
     }).encode()
     req = urllib.request.Request(base_url + "/v1/messages", data=body, headers={"Content-Type": "application/json"})
     raw = opener.open(req).read().decode()
@@ -484,7 +484,7 @@ if base_url:
             {"role": "user", "content": "Run the launch check."},
             {"role": "user", "content": results},
         ],
-        "tools": [{"name": "Bash"}, {"name": "Read"}, {"name": "Grep"}, {"name": "Glob"}],
+        "tools": [{"name": name} for name in args[args.index("--tools") + 1].split(",") if name],
     }).encode()
     req2 = urllib.request.Request(base_url + "/v1/messages", data=body2, headers={"Content-Type": "application/json"})
     opener.open(req2).read()
