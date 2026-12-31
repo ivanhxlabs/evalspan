@@ -700,6 +700,20 @@ func Read(path string, getenv func(string) string) (*Plan, error) {
 				}
 			}
 			protected = append(protected, suiteInfo)
+			var extraDenied []string
+			for _, c := range cases {
+				for _, in := range c.AddDirInputs {
+					if !slices.Contains(extraDenied, in.From) {
+						extraDenied = append(extraDenied, in.From)
+					}
+				}
+			}
+			if len(extraDenied) > 0 {
+				if p.suiteExtraDenied == nil {
+					p.suiteExtraDenied = map[string][]string{}
+				}
+				p.suiteExtraDenied[suitePath] = append(p.suiteExtraDenied[suitePath], append([]string{suitePath}, extraDenied...)...)
+			}
 			suite = Suite{Alias: alias, Format: *entry.Format, File: *entry.File, Path: suitePath, Source: source}
 		} else {
 			var sources []SuiteSource

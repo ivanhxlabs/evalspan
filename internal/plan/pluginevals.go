@@ -486,6 +486,7 @@ func (r sourceReader) readPluginEvalsCase(alias, where, caseDir, sourcePrefix st
 				if err != nil {
 					return fail("%s: add_dirs %v", at, err)
 				}
+				addDenied(in.From)
 				addDirs = append(addDirs, in.Entry)
 				addDirInputs = append(addDirInputs, in)
 			}

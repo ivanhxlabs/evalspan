@@ -1272,3 +1272,58 @@ func TestCodexSingleWriteDisallowReadOnlyAndPreviewDisclosures(t *testing.T) {
 		}
 	})
 }
+
+func TestAddDirsDeniedWhenSuiteLivesInHome(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	binDir := s.dir + "/fakebin"
+	s.writeFile("fakebin/claude", `#!/bin/sh
+case "$1" in
+--version) echo "2.1.352 (Claude Code)"; exit 0 ;;
+auth) echo '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"pro","apiProvider":"firstParty"}'; exit 0 ;;
+*) exit 2 ;;
+esac
+`, 0o700)
+	s.env["PATH"] = binDir + ":/usr/bin:/bin"
+	s.writeHome(".claude/.credentials.json", `{}`)
+	s.writeHome("homerefs/note.txt", "home-ref\n")
+	s.writeHome("perefs/note.txt", "pe-ref\n")
+	s.writeHome("geo.json", strings.Replace(oneCaseSuite, `"id": 7,`, `"id": 7, "add_dirs": ["homerefs"],`, 1))
+	s.writeHome("case.yaml", `schema_version: "1.1"
+name: home-pe
+runs: 1
+execution:
+  prompt: Capital?
+context:
+  add_dirs:
+    - perefs
+graders:
+  - name: c
+    type: regex
+    pattern: Port Amsel
+`)
+	planPath := s.writeHome("home-plan.json", `{
+  "version": 1,
+  "suites": {
+    "geo": {"format": "evalspan", "file": "geo.json"},
+    "pe": {"format": "plugin-evals", "file": "case.yaml"}
+  },
+  "targets": {"claude": {"adapter": "claude-code", "model": "claude-veloria-1"}}
+}`)
+	var pv struct {
+		Denied []string `json:"denied"`
+	}
+	decodeData(t, mustPreview(t, s, planPath), &pv)
+	homeReal, err := filepath.EvalSymlinks(s.home())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantNative := filepath.Join(homeReal, "homerefs")
+	wantPE := filepath.Join(homeReal, "perefs")
+	if !slices.Contains(pv.Denied, wantNative) || !slices.Contains(pv.Denied, wantPE) {
+		t.Fatalf("denied = %v, want both %q and %q", pv.Denied, wantNative, wantPE)
+	}
+	if slices.Contains(pv.Denied, homeReal) {
+		t.Fatalf("denied unexpectedly contains whole HOME %q: %v", homeReal, pv.Denied)
+	}
+}
