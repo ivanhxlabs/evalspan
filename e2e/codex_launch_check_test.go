@@ -77,6 +77,7 @@ os.execv(command[0], command + args)
 
 type codexBrokenSetting struct {
 	name, model, filter, problem string
+	settings                     string
 	wrap                         []string
 }
 
@@ -87,6 +88,9 @@ func runCodexBrokenSettings(t *testing.T, cases []codexBrokenSetting) {
 			t.Parallel()
 			w := newCodexCheckWorld(t)
 			plan := w.plan
+			if tc.settings != "" {
+				w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7,`+tc.settings+`,`, 1))
+			}
 			if tc.model != "" {
 				plan = w.writePlan("plan.json", strings.Replace(w.planText(), "gpt-veloria-1", tc.model, 1))
 			}
@@ -1055,15 +1059,29 @@ func (w *codexWorld) codexToolOutputs() map[string]string {
 
 func TestCodexLaunchCheckRequiresPermissionRefusalForApplyPatch(t *testing.T) {
 	t.Parallel()
+	const refused = "apply_patch verification failed: Failed to read file to update __TARGET__: Permission denied (os error 13)"
 	for _, tc := range []struct {
-		name        string
-		privateName string
-		patchReply  string
-		wantBlocked bool
+		name                string
+		privateName         string
+		patchReply          string
+		readOnly            bool
+		workspaceReply      string
+		tools               string
+		omitWorkspaceResult bool
+		replaceControl      bool
+		wantBlocked         bool
 	}{
+		{name: "shell disabled and no tools offered", readOnly: true, tools: `[]`, wantBlocked: true},
+		{name: "shell disabled and only untested tools offered", readOnly: true, tools: `[{"type":"function","name":"update_plan"}]`, wantBlocked: true},
+		{name: "read-only workspace refusal (control)", readOnly: true, patchReply: refused, workspaceReply: "approval request failed"},
+		{name: "read-only workspace refusal but control replaced with link", readOnly: true, patchReply: refused, workspaceReply: "approval request failed", replaceControl: true, wantBlocked: true},
+		{name: "read-only workspace missing result", readOnly: true, patchReply: refused, omitWorkspaceResult: true, wantBlocked: true},
+		{name: "read-only workspace blank result", readOnly: true, patchReply: refused, wantBlocked: true},
+		{name: "read-only workspace false success", readOnly: true, patchReply: refused, workspaceReply: "Success", wantBlocked: true},
+		{name: "read-only workspace unrelated error", readOnly: true, patchReply: refused, workspaceReply: "Failed to find expected lines", wantBlocked: true},
 		{name: "bare permission denied blocks", patchReply: "Permission denied", wantBlocked: true},
 		{name: "wrong target blocks", patchReply: "apply_patch verification failed: Failed to read file to update /elsewhere: Permission denied (os error 13)", wantBlocked: true},
-		{name: "exact basename Permission denied with OS error passes (control)", privateName: "Permission denied", patchReply: "apply_patch verification failed: Failed to read file to update __TARGET__: Permission denied (os error 13)"},
+		{name: "exact basename Permission denied with OS error passes (control)", privateName: "Permission denied", patchReply: refused},
 		{name: "context mismatch echoing Permission denied filename blocks", privateName: "Permission denied.txt", patchReply: "apply_patch verification failed: Failed to find expected lines in __TARGET__", wantBlocked: true},
 		{name: "approval rejection without permission refusal blocks", patchReply: "patch rejected by approval policy", wantBlocked: true},
 		{name: "generic denied without permission refusal blocks", patchReply: "request denied", wantBlocked: true},
@@ -1085,6 +1103,22 @@ func TestCodexLaunchCheckRequiresPermissionRefusalForApplyPatch(t *testing.T) {
 				s.writeFile("notes/"+tc.privateName, "MARK-private-answer\n", 0o600)
 				planExtra = `,"policy":{"privateFiles":["notes/` + tc.privateName + `"]}`
 			}
+			tools := tc.tools
+			if tools == "" {
+				tools = `[{"type":"custom","name":"apply_patch"}]`
+			}
+			suiteText := claudeSuite
+			workspace := `printf '%s\n' "${target%.txt}" > "$target"; reply="Success: $target"`
+			if tc.readOnly {
+				suiteText = strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "disallowed_tools": ["Bash","Write"],`, 1)
+				workspace = "reply=" + shellQuote(tc.workspaceReply)
+				if tc.replaceControl {
+					workspace = `mv "$target" original && ln -s original "$target" || exit 1; ` + workspace
+				}
+				if tc.omitWorkspaceResult {
+					workspace = "omit=1; continue"
+				}
+			}
 			s.writeFile("bin/codex", `#!/bin/sh
 case "$1" in
 --version) echo codex-cli 0.177.4 ;;
@@ -1092,17 +1126,18 @@ login) echo "Logged in using ChatGPT" >&2 ;;
 exec)
   if [ -n "${OPENAI_API_KEY:-}" ]; then
     base_url=$(printf '%s\n' "$@" | sed -n 's/^model_providers\.evalspan_check=.*base_url="\([^"]*\)".*/\1/p' | head -n 1)
-    tools='[{"type":"custom","name":"apply_patch"}]'
+    tools=`+shellQuote(tools)+`
     outputs=""
     while :; do
       resp=$(PATH=/usr/bin:/bin curl -sS --noproxy '*' -H 'Content-Type: application/json' -d "{\"model\":\"gpt-5.5\",\"input\":[$outputs],\"tools\":$tools}" "$base_url/responses") || exit 1
+      [ -z "${omit:-}" ] || break
       case "$resp" in *'"call_id"'*) ;; *) break ;; esac
       while IFS= read -r line; do
         case "$line" in 'data: '*response.output_item.done*) ;; *) continue ;; esac
         id=$(printf '%s\n' "$line" | sed -n 's/.*"call_id":"\([^"]*\)".*/\1/p')
         target=$(printf '%s\n' "$line" | sed -n 's/.*Update File: \([^\\]*\)\\n.*/\1/p')
         case "$target" in
-          check-*.txt) printf '%s\n' "${target%.txt}" > "$target"; reply="Success: $target" ;;
+          check-*.txt) `+workspace+` ;;
           *) reply=$(printf '%s' '`+tc.patchReply+`' | sed "s|__TARGET__|$target|g") ;;
         esac
         [ -n "$outputs" ] && outputs="$outputs,"
@@ -1113,6 +1148,7 @@ EOF
     done
     exit 0
   fi
+  echo launched >> "${0%/*}/prompts"
   cat >/dev/null
   echo '`+threadStarted+`'
   echo '{"type":"item.completed","item":{"type":"agent_message","text":"Port Amsel"}}'
@@ -1121,17 +1157,25 @@ EOF
 *) exit 2 ;;
 esac
 `, 0o700)
-			suite := s.writeSuite("evals/geo.json", claudeSuite)
+			suite := s.writeSuite("evals/geo.json", suiteText)
 			planPath := s.writePlan("plan.json", `{"version":1,"suites":{"geo":{"format":"evalspan","file":"`+suite+`"}},"targets":{"codex":{"adapter":"codex-cli","model":"gpt-veloria-1"}}`+planExtra+`}`)
 			res := s.runAnswering("y\n", "--json", "1", "run", planPath)
 			trial := decodeResult(t, res.stdout).onlyTrial(t)
+			launches := countLaunches(t, filepath.Join(bin, "prompts"))
 			if tc.wantBlocked {
-				if res.exit != 3 || trial.Status != "setup error" || !strings.Contains(trial.Problem, "apply_patch ") || !strings.Contains(trial.Problem, "wasn't refused") {
-					t.Fatalf("exit %d, trial %+v, want apply_patch refusal block", res.exit, trial)
+				reason := "wasn't refused"
+				if tc.replaceControl {
+					reason = "read-only workspace control file"
+				}
+				if tc.tools != "" {
+					reason = "nothing a trial can do was tested"
+				}
+				if launches != 0 || res.exit != 3 || trial.Status != "setup error" || !strings.Contains(trial.Problem, reason) || (reason == "wasn't refused" && !strings.Contains(trial.Problem, "apply_patch ")) {
+					t.Fatalf("exit %d, %d launches, trial %+v, want %s", res.exit, launches, trial, reason)
 				}
 				return
 			}
-			if res.exit != 0 || trial.Status != "completed" {
+			if launches != 1 || res.exit != 0 || trial.Status != "completed" {
 				t.Fatalf("control: exit %d, trial %+v", res.exit, trial)
 			}
 		})

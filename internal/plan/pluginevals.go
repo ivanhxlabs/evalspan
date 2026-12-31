@@ -371,7 +371,7 @@ func (r sourceReader) readPluginEvalsCase(alias, where, caseDir, sourcePrefix st
 			return fail("case.yaml: %v", err)
 		}
 		if yc.Execution != nil {
-			if err := validateExecutionFields("execution.", yc.Execution.Model, yc.Execution.MaxTurns, yc.Execution.TimeoutSeconds, yc.Execution.AllowedTools, yc.Execution.DisallowedTools, yc.Execution.Env); err != nil {
+			if err := validateExecutionFields("execution.", yc.Execution.Model, yc.Execution.MaxTurns, yc.Execution.TimeoutSeconds, yc.Execution.AllowedTools, yc.Execution.DisallowedTools, yc.Execution.AppendSystemPrompt, yc.Execution.Env); err != nil {
 				return fail("case.yaml: %v", err)
 			}
 		}
@@ -401,7 +401,7 @@ func (r sourceReader) readPluginEvalsCase(alias, where, caseDir, sourcePrefix st
 		if err := validateCaseMetadata(fm.SchemaVersion, fm.Name, false, fm.Runs, fm.Tags, fm.Plugins); err != nil {
 			return fail("prompt.md: %v", err)
 		}
-		if err := validateExecutionFields("", fm.Model, fm.MaxTurns, fm.TimeoutSeconds, fm.AllowedTools, fm.DisallowedTools, fm.Env); err != nil {
+		if err := validateExecutionFields("", fm.Model, fm.MaxTurns, fm.TimeoutSeconds, fm.AllowedTools, fm.DisallowedTools, fm.AppendSystemPrompt, fm.Env); err != nil {
 			return fail("prompt.md: %v", err)
 		}
 	}
@@ -454,6 +454,7 @@ func (r sourceReader) readPluginEvalsCase(alias, where, caseDir, sourcePrefix st
 
 	var setup *Setup
 	var addDirs []string
+	var addDirInputs []Input
 	historyFile := ""
 	if hasYAML && yc.Context != nil {
 		if yc.Context.ScaffoldScript != nil {
@@ -476,7 +477,19 @@ func (r sourceReader) readPluginEvalsCase(alias, where, caseDir, sourcePrefix st
 			addDenied(script)
 		}
 		if yc.Context.AddDirs != nil {
-			addDirs = slices.Clone(*yc.Context.AddDirs)
+			for _, rawEntry := range *yc.Context.AddDirs {
+				entry, err := normalizePluginRelative(rawEntry)
+				if err != nil {
+					return fail("%s: add_dirs %v", at, err)
+				}
+				in, err := readAddDir(caseDir, entry)
+				if err != nil {
+					return fail("%s: add_dirs %v", at, err)
+				}
+				addDenied(in.From)
+				addDirs = append(addDirs, in.Entry)
+				addDirInputs = append(addDirInputs, in)
+			}
 		}
 		if yc.Context.HistoryFile != nil {
 			historyFile = *yc.Context.HistoryFile
@@ -590,11 +603,15 @@ func (r sourceReader) readPluginEvalsCase(alias, where, caseDir, sourcePrefix st
 		DisallowedTools:    disallowedTools,
 		AppendSystemPrompt: appendSystem,
 		AddDirs:            addDirs,
+		AddDirInputs:       addDirInputs,
 		HistoryFile:        historyFile,
 		Inputs:             []Input{},
 		Setup:              setup,
 		Env:                env,
 		Checks:             checks,
+	}
+	if err := checkAddDirs(c); err != nil {
+		return fail("%v", err)
 	}
 	if env != nil {
 		c.EnvNames = slices.Sorted(maps.Keys(env))
@@ -605,23 +622,8 @@ func (r sourceReader) readPluginEvalsCase(alias, where, caseDir, sourcePrefix st
 
 func collectCaseBlockers(c Case) []CaseBlocker {
 	var blockers []CaseBlocker
-	add := func(field, reason string) {
-		blockers = append(blockers, CaseBlocker{Field: field, Reason: reason})
-	}
-	if c.AllowedTools != nil {
-		add("allowed_tools", `case field "allowed_tools" isn't applied in this EvalSpan yet`)
-	}
-	if len(c.DisallowedTools) > 0 {
-		add("disallowed_tools", `case field "disallowed_tools" isn't applied in this EvalSpan yet`)
-	}
-	if c.AppendSystemPrompt != "" {
-		add("append_system_prompt", `case field "append_system_prompt" isn't applied in this EvalSpan yet`)
-	}
-	if len(c.AddDirs) > 0 {
-		add("add_dirs", `case field "add_dirs" isn't applied in this EvalSpan yet`)
-	}
 	if c.HistoryFile != "" {
-		add("history_file", `case field "history_file" isn't applied in this EvalSpan yet`)
+		blockers = append(blockers, CaseBlocker{Field: "history_file", Reason: `case field "history_file" isn't applied in this EvalSpan yet`})
 	}
 	return blockers
 }
@@ -756,15 +758,25 @@ func validateCaseMetadata(schemaVersion, name *string, requireName bool, runs *i
 	return nil
 }
 
-func validateExecutionFields(prefix string, model *string, maxTurns, timeoutSeconds *int, allowedTools, disallowedTools *[]string, env *map[string]string) error {
-	if model != nil && strings.TrimSpace(*model) == "" {
-		return fmt.Errorf(`"%smodel" can't be blank`, prefix)
-	}
+func validateCaseExecutionOptions(prefix string, maxTurns, timeoutSeconds *int, appendSystem *string) error {
 	if maxTurns != nil && (*maxTurns < 1 || *maxTurns > 200) {
 		return fmt.Errorf(`"%smax_turns" must be between 1 and 200`, prefix)
 	}
 	if timeoutSeconds != nil && (*timeoutSeconds < 1 || *timeoutSeconds > 3600) {
 		return fmt.Errorf(`"%stimeout_seconds" must be between 1 and 3600`, prefix)
+	}
+	if appendSystem != nil && strings.ContainsRune(*appendSystem, 0) {
+		return fmt.Errorf(`"%sappend_system_prompt" contains a NUL character`, prefix)
+	}
+	return nil
+}
+
+func validateExecutionFields(prefix string, model *string, maxTurns, timeoutSeconds *int, allowedTools, disallowedTools *[]string, appendSystem *string, env *map[string]string) error {
+	if model != nil && strings.TrimSpace(*model) == "" {
+		return fmt.Errorf(`"%smodel" can't be blank`, prefix)
+	}
+	if err := validateCaseExecutionOptions(prefix, maxTurns, timeoutSeconds, appendSystem); err != nil {
+		return err
 	}
 	if err := checkNonBlankList(allowedTools, prefix+"allowed_tools"); err != nil {
 		return err

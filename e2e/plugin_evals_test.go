@@ -254,6 +254,9 @@ graders:
 				Field string `json:"field"`
 			} `json:"blockers"`
 		} `json:"cases"`
+		Blockers []struct {
+			Field string `json:"field"`
+		} `json:"blockers"`
 	}
 	decodeData(t, envBase, &p)
 	if len(p.Cases) != 1 || p.Cases[0].Case != "pe:base-name" || p.Cases[0].Prompt != "Base prompt from YAML" || p.Cases[0].Trials != 2 {
@@ -341,8 +344,8 @@ Check tool deny merge
 	if !slices.Equal(p.Cases[0].DisallowedTools, wantDenied) {
 		t.Fatalf("disallowedTools = %v, want %v", p.Cases[0].DisallowedTools, wantDenied)
 	}
-	if len(p.Cases[0].Blockers) != 1 || p.Cases[0].Blockers[0].Field != "disallowed_tools" {
-		t.Fatalf("blockers = %+v, want [disallowed_tools]", p.Cases[0].Blockers)
+	if len(p.Blockers) != 1 || p.Blockers[0].Field != "disallowed_tools" {
+		t.Fatalf("blockers = %+v, want [disallowed_tools]", p.Blockers)
 	}
 	beforeRuns := replay.runs()
 	blockedRun := s.runAnswering("y\n", "--json", "1", "run", denyPlan)
@@ -1417,6 +1420,9 @@ graders:
 	for _, tc := range cases {
 		dir := "suite/" + tc.field
 		s.writeFile(dir+"/case.yaml", tc.yaml, 0o600)
+		if tc.field == "add_dirs" {
+			s.writeFile(dir+"/resources/note.txt", "note\n", 0o600)
+		}
 		planPath := s.writePlan("blk-"+tc.field+".json", pluginEvalsPlan(dir+"/case.yaml"))
 
 		env, res := s.runJSON("preview", planPath)
@@ -1427,8 +1433,13 @@ graders:
 			Blockers []struct {
 				Field string `json:"field"`
 			} `json:"blockers"`
+			Launches struct{ Trials, Total int }
+			Pairings []struct{ Trials int }
 		}
 		decodeData(t, env, &p)
+		if len(p.Pairings) != 1 || p.Pairings[0].Trials != 0 || p.Launches.Trials != 0 || p.Launches.Total != 0 {
+			t.Errorf("%s: blocked pairing counted as launchable: %+v", tc.field, p)
+		}
 		if len(p.Blockers) != 1 || p.Blockers[0].Field != tc.field {
 			t.Fatalf("%s preview blockers = %+v, want [%s]", tc.field, p.Blockers, tc.field)
 		}

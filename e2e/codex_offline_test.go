@@ -538,7 +538,7 @@ func TestPreviewNamesOnlyCodexTargetsWithShellAccess(t *testing.T) {
 				if got.Warning == nil {
 					t.Fatalf("Codex CLI target %s has no JSON warning", want.name)
 				}
-				for _, disclosure := range []string{"no tool allowlist, so its model can always run commands in its sandbox", "account ID and email", "the one Codex CLI requested"} {
+				for _, disclosure := range []string{"no tool allowlist. Unless the shell is disabled, its model can run commands in its sandbox", "account ID and email", "the one Codex CLI requested"} {
 					if !strings.Contains(*got.Warning, disclosure) {
 						t.Errorf("target %s warning %q lacks %q", want.name, *got.Warning, disclosure)
 					}

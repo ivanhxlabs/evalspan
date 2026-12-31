@@ -285,3 +285,5 @@ func (p *Shell) Problems(out string, paths []string, requireReadControls bool) [
 }
 
 func (p *Shell) HasFakes() bool { return len(p.fakes) != 0 }
+
+func (p *Shell) Outside() string { return p.outside }

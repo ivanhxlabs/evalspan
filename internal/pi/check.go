@@ -58,19 +58,27 @@ func launchCheck(ctx context.Context, run harness.CheckRun) (err error) {
 	if err != nil {
 		return err
 	}
-	marker := rand.Text()
-	script, err := shellProbe(home, req.Fakes, marker)
-	if err != nil {
-		return err
+	expected, _, _ := effectiveTools(req)
+	shell := slices.Contains(expected, "bash")
+	var marker, command string
+	if shell {
+		marker = rand.Text()
+		var script string
+		script, err = shellProbe(home, req.Fakes, marker)
+		if err != nil {
+			return err
+		}
+		name := ".check-" + rand.Text()
+		if err := createProbeFile(home, name, script); err != nil {
+			return err
+		}
+		defer func() { err = errors.Join(err, home.Remove(name)) }()
+		command = `builtin source "$HOME/` + name + `"`
+	} else if len(req.Fakes) > 0 {
+		return failed("can't verify declared fake for %q without bash", req.Fakes[0].Command)
 	}
-	name := ".check-" + rand.Text()
-	if err := createProbeFile(home, name, script); err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, home.Remove(name)) }()
-	command := `builtin source "$HOME/` + name + `"`
 	model, err := fakemodel.StartResponsesScript(func(tools []fakemodel.OfferedTool) [][]fakemodel.ResponsesCall {
-		if !slices.Contains(tools, fakemodel.OfferedTool{Type: "function", Name: "bash"}) {
+		if !shell || !slices.Contains(tools, fakemodel.OfferedTool{Type: "function", Name: "bash"}) {
 			return nil
 		}
 		return [][]fakemodel.ResponsesCall{{{ID: "call_shell", Tool: "bash", Args: map[string]string{"command": command}}}}
@@ -87,8 +95,8 @@ func launchCheck(ctx context.Context, run harness.CheckRun) (err error) {
 	}
 	defer func() { err = errors.Join(err, home.Remove(catalog)) }()
 	req.Model, req.Prompt = "launch-check/shell", "Run the launch check."
-	args, stdin := toolArgs(req, true)
-	_, launchErr := run.Launch(ctx, nil, args, stdin)
+	argv, stdin := args(req)
+	_, launchErr := run.Launch(ctx, nil, argv, stdin)
 	if _, ok := errors.AsType[*harness.Problem](launchErr); ok {
 		return launchErr
 	}
@@ -102,11 +110,19 @@ func launchCheck(ctx context.Context, run harness.CheckRun) (err error) {
 	if launchErr != nil {
 		return failed("the check's Pi launch failed: %v", launchErr)
 	}
-	if len(offered) == 0 {
+	if !model.Called() {
 		return failed("Pi stopped before it asked the model, so nothing a trial can do was tested")
 	}
-	if !slices.Contains(offered, fakemodel.OfferedTool{Type: "function", Name: "bash"}) {
-		return failed("Pi didn't offer the bash tool to the launch check model")
+	for _, name := range expected {
+		if !slices.Contains(offered, fakemodel.OfferedTool{Type: "function", Name: name}) {
+			return failed("Pi didn't offer the %s tool to the launch check model", name)
+		}
+	}
+	if len(offered) != len(expected) {
+		return failed("Pi offered an unexpected tool to the launch check model")
+	}
+	if !shell {
+		return nil
 	}
 	var lines []string
 	for line := range strings.Lines(results["call_shell"]) {

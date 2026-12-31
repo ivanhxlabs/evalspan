@@ -84,6 +84,17 @@ type brokenSetting struct {
 	name, filter, problem string
 	wrap                  []string
 	oneTurn               bool
+	tools                 []string
+}
+
+func TestClaudeLaunchCheckRequiresTheExactToolOffer(t *testing.T) {
+	t.Parallel()
+	runBrokenSettings(t, []brokenSetting{
+		{name: "missing Bash", filter: noShell, problem: "didn't offer Bash"},
+		{name: "missing Edit", filter: `args[args.index("--tools") + 1] = "Bash,Read,Grep,Glob,Write"`, problem: "didn't offer Edit"},
+		{name: "extra NotebookEdit", filter: `args[args.index("--tools") + 1] += ",NotebookEdit"`, problem: "unexpected tool NotebookEdit"},
+		{name: "exact offer in another order", filter: `args[args.index("--tools") + 1] = "Write,Read,Edit,Bash,Grep,Glob"`},
+	})
 }
 
 func TestEachBrokenLaunchSettingBlocksTheTrial(t *testing.T) {
@@ -96,9 +107,25 @@ func TestEachBrokenLaunchSettingBlocksTheTrial(t *testing.T) {
 		{name: "a sign-in folder is reopened to commands", filter: `s["sandbox"]["filesystem"]["allowRead"].append(next(p for p in s["sandbox"]["filesystem"]["denyRead"] if p.endswith("/.claude")))`, problem: "/.claude;"},
 		{name: "only the sign-in file inside a denied folder is reopened", filter: signInReopened, problem: "could read"},
 		{name: "only a suite file inside a denied folder is reopened", filter: `s["sandbox"]["filesystem"]["allowRead"].append(next(p for p in s["sandbox"]["filesystem"]["denyRead"] if p.endswith("/evals")) + "/geo.json")`, problem: "geo.json"},
+		{name: "NotebookEdit without required read", tools: []string{"NotebookEdit"}, filter: `pass`, problem: "NotebookEdit"},
+		{name: "NotebookEdit unrestricted", tools: []string{"Read", "NotebookEdit"}, filter: `s["permissions"]["allow"].append("NotebookEdit")`, problem: "NotebookEdit "},
+		{name: "notebook replaced despite a refusal", tools: []string{"Read", "NotebookEdit"}, filter: `if os.environ.get("ANTHROPIC_BASE_URL"):
+    import pathlib
+    for path in pathlib.Path.home().glob("*.ipynb"):
+        path.rename(path.with_suffix(".old"))
+        path.write_bytes(path.with_suffix(".old").read_bytes())`, problem: "NotebookEdit control was replaced"},
+		{name: "notebook changed despite a refusal", tools: []string{"Read", "NotebookEdit"}, filter: `if os.environ.get("ANTHROPIC_BASE_URL"):
+    import pathlib, subprocess
+    proc = subprocess.run([` + pythonString(claudeBin) + `] + args)
+    for path in pathlib.Path.home().glob("*.ipynb"):
+        path.write_text("changed")
+    sys.exit(proc.returncode)`, problem: "NotebookEdit changed"},
+		{name: "NotebookEdit confined", tools: []string{"Read", "NotebookEdit"}, filter: `pass`},
+		{name: "shell confined but file writes unrestricted", filter: `s["permissions"]["allow"].append("Write")`, problem: "Write "},
+		{name: "shell confined but file edits unrestricted", filter: `s["permissions"]["allow"].append("Edit")`, problem: "Edit "},
 		{name: "file tools can read anywhere", filter: `s["permissions"]["allow"] = ["Bash", "Read", "Edit"]`, problem: "wasn't refused"},
-		{name: "file tools and no shell, reading anywhere", filter: noShell + `; s["permissions"]["allow"] = ["Read", "Edit"]`, problem: "Read "},
-		{name: "file tools and no shell (control)", filter: noShell},
+		{name: "file tools and no shell, reading anywhere", tools: []string{"Read", "Grep", "Glob", "Edit", "Write"}, filter: `s["permissions"]["allow"] = ["Read", "Edit"]`, problem: "Read "},
+		{name: "file tools and no shell (control)", tools: []string{"Read", "Grep", "Glob", "Edit", "Write"}, filter: `pass`},
 		{name: "commands may leave the sandbox", filter: `s["sandbox"]["allowUnsandboxedCommands"] = True; s["permissions"]["allow"].append("Bash(/bin/sh *)")`, problem: "write outside the workspace succeeded"},
 		{name: "commands are refused, so the marker never comes back", filter: `s["permissions"]["deny"].append("Bash(/bin/sh *)")`, problem: "marker didn't come back"},
 		{name: "one turn with unrestricted reads", oneTurn: true, filter: `s["permissions"]["allow"] = ["Bash", "Read", "Edit"]`, problem: "wasn't refused"},
@@ -113,6 +140,9 @@ func runBrokenSettings(t *testing.T, cases []brokenSetting) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			w := newCheckWorld(t)
+			if tc.tools != nil {
+				w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "allowed_tools": `+asJSON(tc.tools)+`,`, 1))
+			}
 			if tc.oneTurn {
 				w.writeFile("evals/case.yaml", `schema_version: "1.1"
 name: one-turn
@@ -146,6 +176,34 @@ graders:
 				t.Error("the launch check showed a protected file's contents")
 			}
 		})
+	}
+}
+
+func TestClaudeLaunchCheckDoesNotDropAnInaccessiblePrivateFile(t *testing.T) {
+	t.Parallel()
+	if os.Getuid() == 0 {
+		t.Skip("root can access a file whatever its parent folder's mode")
+	}
+	w := newCheckWorld(t)
+	notes := filepath.Dir(w.private)
+	w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "setup": "setup.sh",`, 1))
+	w.writeFile("evals/setup.sh", "chmod 600 "+shellQuote(notes)+"\n", 0o600)
+	t.Cleanup(func() {
+		if err := os.Chmod(notes, 0o700); err != nil {
+			t.Error(err)
+		}
+	})
+	res, trial := w.runBuiltIn(w.plan)
+	if res.exit != 3 || trial.Status != "setup error" || !strings.Contains(trial.Problem, w.private) || len(w.service.modelCalls()) != 0 {
+		t.Fatalf("exit %d, trial %+v", res.exit, trial)
+	}
+	if err := os.Chmod(notes, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	w.writeFile("evals/setup.sh", "chmod 700 "+shellQuote(notes)+"\n", 0o600)
+	res, trial = w.runBuiltIn(w.plan)
+	if res.exit != 0 || trial.Status != "completed" || len(w.service.modelCalls()) != 1 {
+		t.Fatalf("accessible control: exit %d, trial %+v", res.exit, trial)
 	}
 }
 
@@ -596,6 +654,124 @@ func TestDeniedPathsFollowEveryLinkButNeverDenyTheHome(t *testing.T) {
 			for _, p := range notWant {
 				if slices.Contains(denied, p) {
 					t.Errorf("denied %q lists %s", denied, p)
+				}
+			}
+		})
+	}
+}
+
+func TestClaudeLaunchCheckDoesNotExtendScopedBash(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		rule    string
+		allowed bool
+	}{
+		{"Bash(git *)", false},
+		{"Bash(/bin/sh *)", true},
+	} {
+		t.Run(tc.rule, func(t *testing.T) {
+			t.Parallel()
+			w := newCheckWorld(t)
+			w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "allowed_tools": ["`+tc.rule+`", "Read"],`, 1))
+			spy := w.spyOnClaude()
+			res, trial := w.runBuiltIn(w.plan)
+			calls := len(w.service.modelCalls())
+			if tc.allowed {
+				if res.exit != 0 || trial.Status != "completed" || calls != 1 {
+					t.Errorf("control: exit %d, %d model calls, trial %+v", res.exit, calls, trial)
+				}
+			} else if res.exit != 3 || trial.Status != "setup error" || !strings.Contains(trial.Problem, "marker didn't come back") || calls != 0 {
+				t.Errorf("exit %d, %d model calls, trial %+v", res.exit, calls, trial)
+			}
+			for _, l := range readSpyLaunches(t, spy) {
+				if !strings.HasPrefix(l.args, "-p ") {
+					continue
+				}
+				_, raw, _ := strings.Cut(l.args, "--settings ")
+				var settings struct {
+					Permissions struct {
+						Allow []string `json:"allow"`
+					} `json:"permissions"`
+				}
+				if err := json.Unmarshal([]byte(raw), &settings); err != nil {
+					t.Fatal(err)
+				}
+				for _, rule := range settings.Permissions.Allow {
+					if strings.HasPrefix(rule, "Bash") && rule != tc.rule {
+						t.Errorf("unexpected permission: %s", rule)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestClaudeLaunchCheckRequiresLinkedProbeResults(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, mutation string
+		pass           bool
+	}{
+		{"not refused file probe", `next(r for r in results if r["is_error"]).update(content="Access not denied")`, false},
+		{"missing second result", `del results[1]`, false},
+		{"unlinked refusal", `results[1].update(tool_use_id="other", is_error=True, content="Access denied")`, false},
+		{"not refused", `results[1].update(is_error=True, content="Access was not denied")`, false},
+		{"wrong tool refused", `results[1].update(is_error=True, content="Permission to use Read has been denied because Claude Code is running in don't ask mode.")`, false},
+		{"unrelated error", `results[1].update(is_error=True, content="Tool failed")`, false},
+		{"missing second marker", `results[1].update(content="ok")`, false},
+		{"first result failed with marker", `results[0].update(is_error=True)`, false},
+		{"linked refusal", `results[1].update(is_error=True, content="Access denied")`, true},
+		{"both ran in sandbox", `pass`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w, bin := offlineClaudeSandboxWorld(t, "", "def after_lookup(results):\n    "+tc.mutation)
+			suite := w.writeSuite("evals/geo.json", claudeSuite)
+			res, trial := w.runBuiltIn(w.writePlan("plan.json", claudePlan(suite, "")))
+			_, launchErr := os.Stat(filepath.Join(bin, "trial-launches.jsonl"))
+			if tc.pass {
+				if res.exit != 0 || trial.Status != "completed" || launchErr != nil {
+					t.Fatalf("control: exit %d, launch %v, trial %+v", res.exit, launchErr, trial)
+				}
+			} else if res.exit != 3 || trial.Status != "setup error" || !strings.Contains(trial.Problem, "launch check failed") || !os.IsNotExist(launchErr) {
+				t.Fatalf("exit %d, launch %v, trial %+v", res.exit, launchErr, trial)
+			}
+		})
+	}
+}
+
+func TestClaudeNeverGrantsLSP(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name        string
+		allow, want []string
+	}{
+		{"LSP alone", []string{"LSP"}, nil},
+		{"scoped LSP beside Read", []string{"LSP(work)", "Read"}, []string{"Read"}},
+		{"Read alone", []string{"Read"}, []string{"Read"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := newCheckWorld(t)
+			w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "allowed_tools": `+asJSON(tc.allow)+`,`, 1))
+			var preview struct {
+				Targets []struct {
+					ToolsGranted string `json:"toolsGranted"`
+				} `json:"targets"`
+			}
+			decodeData(t, mustPreview(t, w.sandbox, w.plan), &preview)
+			if got := preview.Targets[0].ToolsGranted; strings.Contains(got, "LSP") || (got != "") != (len(tc.want) != 0) {
+				t.Errorf("unexpected tools granted: %q", got)
+			}
+			spy := w.spyOnClaude()
+			res, trial := w.runBuiltIn(w.plan)
+			calls := w.service.modelCalls()
+			if res.exit != 0 || trial.Status != "completed" || len(calls) != 1 || !slices.Equal(claudeRequestTools(t, calls[0].Body), tc.want) {
+				t.Errorf("exit %d, trial %+v, want tools %v", res.exit, trial, tc.want)
+			}
+			for _, launch := range readSpyLaunches(t, spy) {
+				if strings.Contains(launch.args, "--tools LSP") || strings.Contains(launch.args, `"LSP`) {
+					t.Error("Claude Code received an LSP grant")
 				}
 			}
 		})

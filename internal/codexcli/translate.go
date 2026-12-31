@@ -223,6 +223,7 @@ func (t *translator) finish(ctxErr, scanErr, waitErr error) {
 		end["status"], end["reason"], end["captured"] = "stopped", "the attempt was interrupted", false
 	case ctxErr != nil:
 		end["status"], end["reason"], end["captured"] = "stopped", "the attempt reached its time limit", false
+		end["details"] = harness.EndDetails{LimitReached: "time"}
 	case scanErr != nil || t.telemetryErr != nil:
 		end["status"], end["reason"], end["captured"] = "failed", fmt.Sprintf("the output couldn't be read: %v", errors.Join(scanErr, t.telemetryErr, waitErr)), false
 	case t.streamErr != nil:

@@ -31,7 +31,9 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/usage"
 )
 
-const attemptTimeout = 600 * time.Second
+func TurnLimitNoteFor(maxTurns int, adapterName string, timeoutSeconds int) string {
+	return fmt.Sprintf("case max_turns (%d) is not enforced on %s; using wall time limit (%ds) instead", maxTurns, adapterName, timeoutSeconds)
+}
 
 const maxAdapterStderr = 1 << 20
 
@@ -42,18 +44,19 @@ const maxEvidenceBytes = 64 << 20
 const maxExtraFileBytes = codexcli.MaxExtraFileBytes
 
 type Launch struct {
-	Target        plan.Target
-	Registration  adapter.Registration
-	BuiltIn       BuiltIn
-	Capabilities  []string
-	Compat        *compat.Record
-	Case          plan.Case
-	Fakes         []plan.Fake
-	BlockedReason string
-	Trial         int
+	Target             plan.Target
+	Registration       adapter.Registration
+	BuiltIn            BuiltIn
+	Capabilities       []string
+	Compat             *compat.Record
+	Case               plan.Case
+	PlanAttemptSeconds *int
+	Fakes              []plan.Fake
+	BlockedReason      string
+	Trial              int
 }
 
-type BuiltIn func(ctx context.Context, c plan.Case, folders *trial.Folders, skills []trial.StagedSkill, fakes []trial.StagedFake) (*PreparedBuiltIn, error)
+type BuiltIn func(ctx context.Context, c plan.Case, folders *trial.Folders, skills []trial.StagedSkill, addDirs []trial.StagedDir, fakes []trial.StagedFake) (*PreparedBuiltIn, error)
 
 type PreparedBuiltIn struct {
 	Spec        harness.Spec
@@ -70,20 +73,23 @@ type PreparedBuiltIn struct {
 var ErrProcessGroupLive = trial.ErrProcessGroupLive
 
 type request struct {
-	Contract      int                 `json:"contract"`
-	Batch         string              `json:"batch"`
-	Case          string              `json:"case"`
-	Trial         int                 `json:"trial"`
-	Attempt       int                 `json:"attempt"`
-	Prompt        string              `json:"prompt"`
-	Model         string              `json:"model"`
-	Effort        string              `json:"effort,omitempty"`
-	Tools         []string            `json:"tools"`
-	Skills        []trial.StagedSkill `json:"skills,omitempty"`
-	Agents        []trial.StagedAgent `json:"agents,omitempty"`
-	Workspace     string              `json:"workspace"`
-	Home          string              `json:"home"`
-	HarnessOutput string              `json:"harnessOutput"`
+	Contract           int                 `json:"contract"`
+	Batch              string              `json:"batch"`
+	Case               string              `json:"case"`
+	Trial              int                 `json:"trial"`
+	Attempt            int                 `json:"attempt"`
+	Prompt             string              `json:"prompt"`
+	AppendSystemPrompt string              `json:"appendSystemPrompt,omitempty"`
+	Model              string              `json:"model"`
+	Effort             string              `json:"effort,omitempty"`
+	Tools              []string            `json:"tools"`
+	DisallowedTools    []string            `json:"disallowedTools,omitempty"`
+	Skills             []trial.StagedSkill `json:"skills,omitempty"`
+	Agents             []trial.StagedAgent `json:"agents,omitempty"`
+	AddDirs            []trial.StagedDir   `json:"addDirs,omitempty"`
+	Workspace          string              `json:"workspace"`
+	Home               string              `json:"home"`
+	HarnessOutput      string              `json:"harnessOutput"`
 }
 
 type setupRecord struct {
@@ -149,6 +155,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	var setupOutput trial.SetupOutput
 	var stagedSkills []trial.StagedSkill
 	var stagedAgents []trial.StagedAgent
+	var stagedAddDirs []trial.StagedDir
 	var stagedFakes []trial.StagedFake
 	skillsSubdir := trial.DefaultSkillsSubdir
 	if l.Target.Adapter == codexcli.Name {
@@ -172,6 +179,9 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		}
 		if setupErr == nil {
 			setupOutput, setupErr = folders.RunSetup(parent, l.Case.Setup, o.getenv)
+		}
+		if setupErr == nil && len(l.Case.AddDirInputs) > 0 {
+			stagedAddDirs, setupErr = folders.StageAddDirs(l.Case.AddDirInputs)
 		}
 		if setupErr == nil && len(l.Fakes) > 0 {
 			stagedFakes, setupErr = folders.StageFakes(parent, l.Fakes, o.getenv)
@@ -221,7 +231,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	}()
 	if l.BuiltIn != nil {
 		var prepErr error
-		prep, prepErr = l.BuiltIn(parent, l.Case, folders, stagedSkills, stagedFakes)
+		prep, prepErr = l.BuiltIn(parent, l.Case, folders, stagedSkills, stagedAddDirs, stagedFakes)
 		if err := parent.Err(); err != nil {
 			return t, errors.Join(err, prepErr)
 		}
@@ -279,18 +289,22 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	stderr := &capture.Buffer{Limit: maxAdapterStderr}
 	var problems []string
 	var runErr, closeErr error
-	timeout := attemptTimeout
-	if l.Case.TimeoutSeconds != nil {
-		timeout = time.Duration(*l.Case.TimeoutSeconds) * time.Second
+	var registeredTimedOut bool
+	var builtInTimedOut bool
+	enforcesTurns := prep != nil && prep.Spec.EnforcesTurnLimit && l.Case.MaxTurns != nil
+	timeout := time.Duration(plan.ResolveTimeoutSeconds(l.Case.TimeoutSeconds, l.PlanAttemptSeconds)) * time.Second
+	if l.Case.MaxTurns != nil && l.Target.TurnLimit == "use-time-limit" {
+		t.TurnLimitNote = TurnLimitNoteFor(*l.Case.MaxTurns, l.Target.Adapter, int(timeout.Seconds()))
 	}
 	if l.BuiltIn != nil {
-		output, _, startErr := o.startEvidence(attempt, l, folders, stagedSkills, stagedAgents, n)
+		output, _, startErr := o.startEvidence(attempt, l, folders, stagedSkills, stagedAgents, stagedAddDirs, n)
 		if startErr != nil {
 			runErr = startErr
 		} else {
-			ctx, cancel := context.WithTimeout(parent, timeout)
+			ctx, cancel := context.WithTimeout(parent, timeout+15*time.Second)
 			defer cancel()
-			problems, runErr = o.runBuiltInSubprocess(ctx, attempt, output, l, folders, stagedSkills, prep, n, timeout, captured, stderr, &record)
+			problems, runErr = o.runBuiltInSubprocess(ctx, attempt, output, l, folders, stagedSkills, stagedAddDirs, prep, n, timeout, captured, stderr, &record)
+			builtInTimedOut = errors.Is(ctx.Err(), context.DeadlineExceeded)
 			runErr = errors.Join(runErr, output.Close())
 		}
 		closeErr = closePrep()
@@ -298,7 +312,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 			problems = append(problems, fmt.Sprintf("adapter %q failed: %v", l.Target.Adapter, closeErr))
 		}
 	} else {
-		output, req, err := o.startEvidence(attempt, l, folders, stagedSkills, stagedAgents, n)
+		output, req, err := o.startEvidence(attempt, l, folders, stagedSkills, stagedAgents, stagedAddDirs, n)
 		if err != nil {
 			return t, err
 		}
@@ -311,6 +325,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		if err != nil {
 			return t, err
 		}
+		registeredTimedOut = errors.Is(ctx.Err(), context.DeadlineExceeded)
 		problems = append(problems, launchProblems...)
 	}
 	saveErr := errors.Join(attempt.WriteFile("events.jsonl", captured.Bytes()), attempt.WriteFile("adapter-stderr", stderr.Bytes()))
@@ -325,6 +340,18 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	}
 
 	summary, readErr := events.Read(bytes.NewReader(captured.Bytes()))
+	var end harness.EndDetails
+	if l.BuiltIn != nil && summary.EndDetails != nil {
+		if err := strictjson.Decode(summary.EndDetails, &end); err != nil {
+			readErr = errors.Join(readErr, fmt.Errorf("invalid end details: %w", err))
+		} else {
+			timedOut := end.LimitReached == "time" && summary.EndStatus == "stopped"
+			outOfTurns := end.LimitReached == "turns" && enforcesTurns && (summary.EndStatus == "stopped" || summary.EndStatus == "failed")
+			if !timedOut && !outOfTurns {
+				readErr = errors.Join(readErr, fmt.Errorf("inconsistent limitReached %q in end details", end.LimitReached))
+			}
+		}
+	}
 	t.Events = summary.Counts
 	if summary.Model != "" {
 		model := summary.Model
@@ -382,6 +409,9 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	switch {
 	case t.AdapterFailed:
 		t.Status = AdapterError
+		if registeredTimedOut || builtInTimedOut {
+			t.LimitReached = "time"
+		}
 		if l.BuiltIn != nil && summary.EndStatus == "failed" && summary.EndReason != "" {
 			problems = append(problems, summary.EndReason)
 		}
@@ -390,6 +420,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 		problems = append(problems, "the adapter's output ended without an end event")
 	case summary.EndStatus != "completed" || summary.Captured == nil || !*summary.Captured:
 		t.Status = Incomplete
+		t.LimitReached = end.LimitReached
 		problems = append(problems, fmt.Sprintf("the harness ended %s (%s)", summary.EndStatus, summary.EndReason))
 		if summary.Captured == nil {
 			problems = append(problems, "the adapter didn't report whether output was captured to the end")
@@ -501,15 +532,16 @@ func (l Launch) tools() []string {
 	return []string{}
 }
 
-func (o *Owner) startEvidence(attempt *home.Folder, l Launch, folders *trial.Folders, skills []trial.StagedSkill, agents []trial.StagedAgent, n int) (*os.File, []byte, error) {
+func (o *Owner) startEvidence(attempt *home.Folder, l Launch, folders *trial.Folders, skills []trial.StagedSkill, agents []trial.StagedAgent, addDirs []trial.StagedDir, n int) (*os.File, []byte, error) {
 	output, err := attempt.CreateFile("harness-output")
 	if err != nil {
 		return nil, nil, err
 	}
 	req, err := json.Marshal(request{
 		Contract: adapter.ContractVersion, Batch: o.ID, Case: l.Case.Ref(), Trial: l.Trial, Attempt: n,
-		Prompt: l.Case.Prompt, Model: l.Target.Model, Effort: l.Target.Effort, Tools: l.tools(), Skills: skills, Agents: agents, Workspace: folders.Workspace,
-		Home: folders.Home, HarnessOutput: attempt.Path("harness-output"),
+		Prompt: l.Case.Prompt, AppendSystemPrompt: l.Case.AppendSystemPrompt, Model: l.Target.Model, Effort: l.Target.Effort,
+		Tools: l.tools(), DisallowedTools: slices.Clone(l.Case.DisallowedTools), Skills: skills, Agents: agents, AddDirs: addDirs,
+		Workspace: folders.Workspace, Home: folders.Home, HarnessOutput: attempt.Path("harness-output"),
 	})
 	if err == nil {
 		req = append(req, '\n')
@@ -636,7 +668,7 @@ func readTrace(attempt *home.Folder) (*string, error) {
 	return &s, nil
 }
 
-func (o *Owner) runBuiltInSubprocess(ctx context.Context, attempt *home.Folder, output *os.File, l Launch, folders *trial.Folders, skills []trial.StagedSkill, prep *PreparedBuiltIn, n int, timeout time.Duration, captured, stderr *capture.Buffer, record *launchRecord) ([]string, error) {
+func (o *Owner) runBuiltInSubprocess(ctx context.Context, attempt *home.Folder, output *os.File, l Launch, folders *trial.Folders, skills []trial.StagedSkill, addDirs []trial.StagedDir, prep *PreparedBuiltIn, n int, timeout time.Duration, captured, stderr *capture.Buffer, record *launchRecord) ([]string, error) {
 	contract := adapter.ContractVersion
 	caseRef := l.Case.Ref()
 	trialNum := l.Trial
@@ -647,6 +679,7 @@ func (o *Owner) runBuiltInSubprocess(ctx context.Context, attempt *home.Folder, 
 	workspace := folders.Workspace
 	trialHome := folders.Home
 	harnessOut := attempt.Path("harness-output")
+	timeoutSecs := max(1, int(timeout.Seconds()))
 	wire := harness.RunWireRequest{
 		Contract:      &contract,
 		Batch:         &o.ID,
@@ -661,13 +694,27 @@ func (o *Owner) runBuiltInSubprocess(ctx context.Context, attempt *home.Folder, 
 		HarnessOutput: &harnessOut,
 		Env:           l.Case.Env,
 		BuiltIn: &harness.BuiltInPlumbing{
-			RealHome:      prep.RealHome,
-			PrivateTemp:   prep.PrivateTemp,
-			TrialRoot:     folders.Root,
-			ExtrasDir:     prep.ExtrasDir,
-			Fakes:         slices.Clone(prep.Fakes),
-			InheritOutput: true,
+			RealHome:        prep.RealHome,
+			PrivateTemp:     prep.PrivateTemp,
+			TrialRoot:       folders.Root,
+			ExtrasDir:       prep.ExtrasDir,
+			ToolsRestricted: l.Case.AllowedTools != nil,
+			TimeoutSeconds:  &timeoutSecs,
+			Fakes:           slices.Clone(prep.Fakes),
+			InheritOutput:   true,
 		},
+	}
+	if l.Case.AppendSystemPrompt != "" {
+		app := l.Case.AppendSystemPrompt
+		wire.AppendSystemPrompt = &app
+	}
+	if len(l.Case.DisallowedTools) > 0 {
+		dis := slices.Clone(l.Case.DisallowedTools)
+		wire.DisallowedTools = &dis
+	}
+	if len(addDirs) > 0 {
+		dirs := slices.Clone(addDirs)
+		wire.AddDirs = &dirs
 	}
 	if l.Target.Effort != "" {
 		effort := l.Target.Effort

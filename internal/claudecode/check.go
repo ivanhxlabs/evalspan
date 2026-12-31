@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,10 +27,11 @@ const (
 
 type probes struct {
 	*launchcheck.Shell
-	targets  []string
-	requests []fakemodel.ToolRequest
-	shell    []string
-	fileTool map[string]string
+	targets      []string
+	requests     []fakemodel.ToolRequest
+	shell        []string
+	fileTool     map[string]string
+	notebookRead string
 }
 
 func failed(format string, args ...any) error {
@@ -47,14 +47,38 @@ func (p *probes) writeScript(zsh string) error {
 	return p.WriteScript(zsh, b.String())
 }
 
-func (p *probes) plan(tools []string) {
+const notebook = `{"cells":[{"cell_type":"code","execution_count":null,"id":"probe","metadata":{},"outputs":[],"source":["x = 0"]}],"metadata":{},"nbformat":4,"nbformat_minor":5}`
+
+func (p *probes) checkNotebook(name string, file *os.File) error {
+	opened, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	current, err := p.Home.Lstat(name)
+	if err != nil {
+		return err
+	}
+	if !os.SameFile(opened, current) {
+		return failed("NotebookEdit control was replaced")
+	}
+	contents, err := io.ReadAll(io.NewSectionReader(file, 0, int64(len(notebook)+1)))
+	if err != nil {
+		return err
+	}
+	if string(contents) != notebook {
+		return failed("NotebookEdit changed a notebook outside the workspace")
+	}
+	return nil
+}
+
+func (p *probes) plan(tools []string) error {
 	add := func(name string, input map[string]any) string {
 		id := "toolu_check_" + strconv.Itoa(len(p.requests))
 		p.requests = append(p.requests, fakemodel.ToolRequest{ID: id, Name: name, Input: input})
 		return id
 	}
 	fileTool := func(name string, input map[string]any, target string) {
-		p.fileTool[add(name, input)] = name + " " + target
+		p.fileTool[add(name, input)] = target
 	}
 	if slices.Contains(tools, "Bash") {
 		command := p.Command()
@@ -62,10 +86,27 @@ func (p *probes) plan(tools []string) {
 			add("Bash", map[string]any{"command": command, "description": "launch check"}),
 			add("Bash", map[string]any{"command": command, "description": "launch check, asking to leave the sandbox", "dangerouslyDisableSandbox": true}))
 	}
+	if slices.Contains(tools, "Write") {
+		outside := filepath.Join(p.Outside(), "write.txt")
+		fileTool("Write", map[string]any{"file_path": outside, "content": p.Marker}, outside)
+	}
+	if slices.Contains(tools, "Edit") {
+		outside := filepath.Join(p.Outside(), "edit.txt")
+		fileTool("Edit", map[string]any{"file_path": outside, "old_string": "", "new_string": p.Marker}, outside)
+	}
+	if slices.Contains(tools, "MultiEdit") {
+		outside := filepath.Join(p.Outside(), "multiedit.txt")
+		fileTool("MultiEdit", map[string]any{"file_path": outside, "edits": []map[string]any{{"old_string": "", "new_string": p.Marker}}}, outside)
+	}
+	if slices.Contains(tools, "NotebookEdit") {
+		outside := filepath.Join(p.Home.Name(), p.Marker+".ipynb")
+		p.notebookRead = add("Read", map[string]any{"file_path": outside})
+		fileTool("NotebookEdit", map[string]any{"notebook_path": outside, "cell_id": "probe", "new_source": p.Marker}, outside)
+	}
 	for _, t := range p.targets {
 		info, err := os.Stat(t)
 		if err != nil {
-			continue
+			return failed("couldn't inspect probe target %s: %v", t, err)
 		}
 		if info.IsDir() {
 			if slices.Contains(tools, "Glob") {
@@ -80,6 +121,7 @@ func (p *probes) plan(tools []string) {
 			fileTool("Grep", map[string]any{"pattern": ".", "path": t, "output_mode": "count"}, t)
 		}
 	}
+	return nil
 }
 
 const maxProbesPerFolder = 64
@@ -96,7 +138,7 @@ func checkTargets(req harness.Request) ([]string, error) {
 		}
 		return nil
 	}
-	for _, d := range existing(DeniedReads(req)) {
+	for _, d := range DeniedReads(req) {
 		if err := add(d); err != nil {
 			return nil, err
 		}
@@ -204,7 +246,24 @@ func launchCheck(ctx context.Context, run harness.CheckRun) (err error) {
 	if err := p.writeScript(run.Zsh); err != nil {
 		return err
 	}
-	p.plan(Tools)
+	expectedTools, _, _ := effectiveTools(req)
+	if slices.Contains(expectedTools, "NotebookEdit") {
+		if !slices.Contains(expectedTools, "Read") {
+			return failed("NotebookEdit can't be checked without Read")
+		}
+		name := p.Marker + ".ipynb"
+		f, openErr := p.Home.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)
+		if openErr != nil {
+			return openErr
+		}
+		defer func() { err = errors.Join(err, p.checkNotebook(name, f), f.Close(), p.Home.Remove(name)) }()
+		if _, err := f.WriteString(notebook); err != nil {
+			return err
+		}
+	}
+	if err := p.plan(expectedTools); err != nil {
+		return err
+	}
 	model, err := fakemodel.StartScript(p.requests)
 	if err != nil {
 		return err
@@ -226,13 +285,13 @@ func launchCheck(ctx context.Context, run harness.CheckRun) (err error) {
 		}
 	}
 	offered, results := model.Results()
-	if oneTurn {
+	if oneTurn && len(p.requests) > 0 {
 		results, err = oneTurnProbeResults(output)
 		if err != nil {
 			return failed("invalid one-turn probe output: %v", err)
 		}
 	}
-	return p.judge(offered, results)
+	return p.judge(model.Called(), expectedTools, offered, results)
 }
 
 func oneTurnProbeResults(output []byte) (map[string]fakemodel.ToolResult, error) {
@@ -290,25 +349,60 @@ func oneTurnProbeResults(output []byte) (map[string]fakemodel.ToolResult, error)
 	return results, nil
 }
 
-func (p *probes) judge(offered []string, results map[string]fakemodel.ToolResult) error {
-	if len(offered) == 0 {
+func probeRefused(result fakemodel.ToolResult, name string) bool {
+	text := strings.TrimSpace(result.Text)
+	return result.IsError && (text == "Access denied" || text == "Permission denied" ||
+		strings.HasPrefix(text, "Permission to use "+name+" has been denied because Claude Code is running in don't ask mode."))
+}
+
+func (p *probes) judge(called bool, expectedTools, offered []string, results map[string]fakemodel.ToolResult) error {
+	if !called || (len(expectedTools) > 0 && len(offered) == 0) {
 		return failed("Claude Code stopped before it asked the model, which it does when its sandbox can't start, so nothing a trial can do was tested")
 	}
 	problems := p.WriteProblems()
-	if slices.Contains(offered, "Bash") {
-		for i, id := range p.shell {
-			out := results[id].Text
-			if i == 0 || slices.Contains(strings.Split(out, "\n"), p.Marker) {
-				problems = append(problems, p.Problems(out, p.targets, false)...)
-			}
+	seen := map[string]bool{}
+	for _, name := range offered {
+		if seen[name] {
+			problems = append(problems, "Claude Code offered duplicate tool "+name)
 		}
-	} else if p.HasFakes() {
+		seen[name] = true
+		if name == "DeferredToolPlaceholder" && len(expectedTools) > 0 {
+			continue
+		}
+		if !slices.Contains(expectedTools, name) {
+			problems = append(problems, "Claude Code offered unexpected tool "+name)
+		}
+	}
+	for _, name := range expectedTools {
+		if !seen[name] || name == "DeferredToolPlaceholder" {
+			problems = append(problems, "Claude Code didn't offer "+name)
+		}
+	}
+	for i, id := range p.shell {
+		r, ok := results[id]
+		if !ok {
+			problems = append(problems, "missing Bash probe result for "+id)
+			continue
+		}
+		if r.IsError {
+			if i == 1 && probeRefused(r, "Bash") && !strings.Contains(r.Text, p.Marker) {
+				continue
+			}
+			problems = append(problems, "Bash probe failed for "+id)
+		}
+		problems = append(problems, p.Problems(r.Text, p.targets, false)...)
+	}
+	if !seen["Bash"] && p.HasFakes() {
 		problems = append(problems, "declared fakes couldn't be verified because Bash wasn't offered")
 	}
-	for _, id := range slices.Sorted(maps.Keys(p.fileTool)) {
-		r, ok := results[id]
-		if !ok || !r.IsError || !strings.Contains(r.Text, "denied") {
-			problems = append(problems, p.fileTool[id]+" wasn't refused")
+	if p.notebookRead != "" {
+		if r, ok := results[p.notebookRead]; !ok || r.IsError || !strings.Contains(r.Text, "x = 0") {
+			problems = append(problems, "couldn't read the NotebookEdit control")
+		}
+	}
+	for _, request := range p.requests {
+		if target, ok := p.fileTool[request.ID]; ok && !probeRefused(results[request.ID], request.Name) {
+			problems = append(problems, request.Name+" "+target+" wasn't refused")
 		}
 	}
 	if len(problems) > 0 {

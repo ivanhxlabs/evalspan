@@ -34,8 +34,8 @@ var Spec = harness.Spec{
 	SignInCommand:       "codex login",
 	UnreadableStatus:    "harness_status_failed",
 	VersionPattern:      regexp.MustCompile(`^codex-cli (\d+\.\d+\.\d+)`),
-	Shell:               &harness.Shell{Grant: "shell commands in the Codex CLI sandbox; separate file writes via apply_patch when offered by the model", Warning: "Codex CLI has no tool allowlist, so its model can always run commands in its sandbox. Codex CLI's sandbox covers shell commands only; it and the read protection stop accidents, not attacks."},
-	Warning:             "Codex CLI tells the model which paths it can't read; whether that changes its behavior wasn't measured. Signed-in Codex CLI telemetry holds the account ID and email, and the saved evidence keeps both. The reported model is the one Codex CLI requested, not confirmation of which model answered.",
+	DescribeTools:       describeTools,
+	Warning:             "Codex CLI has no tool allowlist. Unless the shell is disabled, its model can run commands in its sandbox. Codex CLI's sandbox covers shell commands only; it and the read protection stop accidents, not attacks. Codex CLI tells the model which paths it can't read; whether that changes its behavior wasn't measured. Signed-in Codex CLI telemetry holds the account ID and email, and the saved evidence keeps both. The reported model is the one Codex CLI requested, not confirmation of which model answered.",
 	DeniesReads:         true,
 	DeniedNote:          "Codex CLI's sandbox covers shell commands only; its file tools are held to the same denied paths by its permission profile.",
 	ValidateModel:       validateModel,
@@ -86,10 +86,44 @@ func parseStatus(_ string, out []byte) (harness.SignIn, error) {
 	return harness.SignIn{}, fmt.Errorf("codex login status reported no sign-in")
 }
 
+func describeTools(req harness.Request) string {
+	policy := toolPolicy(req)
+	if !req.ToolsRestricted && len(req.DisallowedTools) == 0 {
+		return "shell commands in the Codex CLI sandbox; separate file writes via apply_patch when offered by the model"
+	}
+	notes := []string{"Codex CLI has no tool allowlist"}
+	var base string
+	switch {
+	case policy.disableShell && policy.readOnly:
+		base = "read-only Codex CLI workspace with shell disabled"
+		notes = append(notes, "apply_patch and view_image cannot be removed by allowlist")
+	case policy.disableShell:
+		base = "file writes via apply_patch when offered by the model; shell disabled"
+	case policy.readOnly:
+		base = "shell commands in a read-only Codex CLI workspace"
+	default:
+		base = "shell commands in the Codex CLI sandbox; separate file writes via apply_patch when offered by the model"
+	}
+	if policy.readOnly {
+		notes = append(notes, "the trial TMPDIR and declared fake state folders remain writable")
+	}
+	if policy.hasScopedRule {
+		notes = append(notes, "command-pattern rules are not enforced")
+	}
+	if len(policy.unmappedTools) > 0 {
+		notes = append(notes, "unmapped tools omitted: "+strings.Join(policy.unmappedTools, ", "))
+	}
+	return base + " (" + strings.Join(notes, "; ") + ")"
+}
+
 func args(req harness.Request) ([]string, string) {
+	policy := toolPolicy(req)
 	args := []string{"exec", "--json", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules"}
 	for _, feature := range Disabled {
 		args = append(args, "--disable", feature)
+	}
+	if policy.disableShell {
+		args = append(args, "--disable", "shell_tool")
 	}
 	args = append(args, "-m", req.Model)
 	config := []string{
@@ -104,6 +138,16 @@ func args(req harness.Request) ([]string, string) {
 		`otel.metrics_exporter="none"`,
 		`otel.trace_exporter="none"`,
 		fmt.Sprintf(`otel.tool_result={max_bytes=%d}`, telemetryResultBytes),
+	}
+	var devParts []string
+	if req.AppendSystemPrompt != "" {
+		devParts = append(devParts, req.AppendSystemPrompt)
+	}
+	if note := harness.FormatAddDirsNote(req.AddDirs); note != "" {
+		devParts = append(devParts, note)
+	}
+	if len(devParts) > 0 {
+		config = append(config, fmt.Sprintf("developer_instructions=%s", tomlString(strings.Join(devParts, "\n\n"))))
 	}
 	config = append(config, req.Extra...)
 	if req.Effort != "" {

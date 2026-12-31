@@ -874,6 +874,7 @@ func evaluateCasePair(caseRef, change string, baseSrc, candSrc compareSource, bS
 	checkEffort(change, controlled, bSide, cSide, &res, addControlledExclusion)
 	checkToolsAndPermissions(change, controlled, bSide, cSide, &res, addControlledExclusion)
 	checkTurnLimit(change, controlled, bSide, cSide, &res, addControlledExclusion)
+	checkAttemptTimeout(caseRef, controlled, baseSrc.plan, candSrc.plan, bSide, cSide, &res, addControlledExclusion)
 	checkSkills(change, controlled, bSide, cSide, &res, addControlledExclusion)
 	checkContextFiles(change, controlled, bSide, cSide, &res, addControlledExclusion)
 	checkAgents(change, controlled, bSide, cSide, &res, addControlledExclusion)
@@ -1270,6 +1271,21 @@ func checkTurnLimit(change string, controlled bool, bSide, cSide *sideCaseData, 
 		if change != "harness" && change != "full-configuration" {
 			exclude(fmt.Sprintf("turnLimit changed from %q to %q, which isn't allowed by %q", bVal, cVal, change))
 		}
+	}
+}
+
+func checkAttemptTimeout(caseRef string, controlled bool, basePlan, candPlan *savedPlan, bSide, cSide *sideCaseData, res *casePairCheck, excludeControlled func(string)) {
+	bTimeout := basePlan.timeoutSecondsFor(*bSide.savedCase)
+	cTimeout := candPlan.timeoutSecondsFor(*cSide.savedCase)
+	if bTimeout != cTimeout {
+		summary := fmt.Sprintf("case %s attempt time limit changed from %ds to %ds", caseRef, bTimeout, cTimeout)
+		recordControlledChange(res, controlled, excludeControlled, ComparisonFact{
+			Field:     "attemptTimeout",
+			Summary:   summary,
+			Baseline:  bTimeout,
+			Candidate: cTimeout,
+			Case:      caseRef,
+		})
 	}
 }
 
@@ -2129,6 +2145,48 @@ func caseSettingsSignature(c savedCase) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
+func compareSavedAddDirs(caseRef string, crossBatch, controlled bool, bNames, cNames []string, bInputs, cInputs []savedInput, res *casePairCheck, excludeControlled func(string)) {
+	if len(bNames) == 0 && len(cNames) == 0 && len(bInputs) == 0 && len(cInputs) == 0 {
+		return
+	}
+	bSnap := snapshotSavedInputs(bInputs)
+	cSnap := snapshotSavedInputs(cInputs)
+	bByEntry := make(map[string]inputSnapshot, len(bSnap))
+	for _, in := range bSnap {
+		bByEntry[in.Entry] = in
+	}
+	cByEntry := make(map[string]inputSnapshot, len(cSnap))
+	for _, in := range cSnap {
+		cByEntry[in.Entry] = in
+	}
+	if crossBatch {
+		checkMissing := func(side string, names []string, byEntry map[string]inputSnapshot) {
+			for _, name := range names {
+				if in, ok := byEntry[name]; !ok || in.SHA256 == "" {
+					msg := fmt.Sprintf("case %s %s add_dirs %q has no saved sha256 fingerprint", caseRef, side, name)
+					recordControlledUnverifiable(res, controlled, excludeControlled, msg)
+				}
+			}
+		}
+		checkMissing("baseline", bNames, bByEntry)
+		checkMissing("candidate", cNames, cByEntry)
+	}
+	for _, b := range bSnap {
+		c, ok := cByEntry[b.Entry]
+		if !ok || b.SHA256 == "" || c.SHA256 == "" {
+			continue
+		}
+		fact := ComparisonFact{Case: caseRef, Field: "addDirs", Baseline: []inputSnapshot{b}, Candidate: []inputSnapshot{c}}
+		if b.SHA256 != c.SHA256 {
+			fact.Summary = fmt.Sprintf("case %s add_dirs %q changed (sha256 %s -> %s)", caseRef, b.Entry, b.SHA256, c.SHA256)
+			recordControlledChange(res, controlled, excludeControlled, fact)
+		} else {
+			fact.Summary = fmt.Sprintf("add_dirs %q stayed fixed (sha256 %s)", b.Entry, b.SHA256)
+			res.fixed = append(res.fixed, fact)
+		}
+	}
+}
+
 func checkCaseInputs(caseRef string, crossBatch, controlled bool, bSide, cSide *sideCaseData, res *casePairCheck, exclude, excludeControlled func(string)) error {
 	if crossBatch && ((bSide.savedCase.EnvNames != nil && len(*bSide.savedCase.EnvNames) > 0) || (cSide.savedCase.EnvNames != nil && len(*cSide.savedCase.EnvNames) > 0)) {
 		msg := fmt.Sprintf("case %s environment values cannot be verified across batches", caseRef)
@@ -2147,6 +2205,7 @@ func checkCaseInputs(caseRef string, crossBatch, controlled bool, bSide, cSide *
 		exclude(fmt.Sprintf("case %s prompt changed between baseline and candidate", caseRef))
 	}
 	compareSavedInputs(caseRef, crossBatch, controlled, bSide.savedCase.Inputs, cSide.savedCase.Inputs, res, excludeControlled)
+	compareSavedAddDirs(caseRef, crossBatch, controlled, bSide.savedCase.AddDirs, cSide.savedCase.AddDirs, bSide.savedCase.AddDirInputs, cSide.savedCase.AddDirInputs, res, excludeControlled)
 	if err := compareSavedSetup(caseRef, crossBatch, controlled, bSide.savedCase.Setup, cSide.savedCase.Setup, res, excludeControlled); err != nil {
 		return err
 	}

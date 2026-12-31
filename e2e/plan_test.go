@@ -217,7 +217,7 @@ func TestSettingsAndChecksNotBuiltYetAreRefusedByName(t *testing.T) {
 			previewError(t, plan, strings.Replace(oneCaseSuite, check, `{"name": "c", "type": "`+typ+`"}`, 1), "check_type_not_built", typ)
 		})
 	}
-	for _, field := range []string{`"add_dirs": ["a"]`, `"history": "h.json"`, `"max_turns": 3`} {
+	for _, field := range []string{`"history": "h.json"`} {
 		name := strings.Split(field, `"`)[1]
 		t.Run("case field "+name, func(t *testing.T) {
 			t.Parallel()
@@ -225,7 +225,7 @@ func TestSettingsAndChecksNotBuiltYetAreRefusedByName(t *testing.T) {
 		})
 	}
 	for _, setting := range []struct{ field, name string }{
-		{`"judge": {}`, "judge"}, {`"exceptions": []`, "exceptions"}, {`"limits": {}`, "limits"},
+		{`"judge": {}`, "judge"}, {`"exceptions": []`, "exceptions"}, {`"limits": {"concurrency": 2}`, "concurrency"},
 		{`"policy": {"sensitivePatterns": []}`, "sensitivePatterns"}, {`"mappings": []`, "mappings"},
 	} {
 		field, name := setting.field, setting.name
@@ -234,13 +234,17 @@ func TestSettingsAndChecksNotBuiltYetAreRefusedByName(t *testing.T) {
 			previewError(t, strings.Replace(plan, `"version": 1,`, `"version": 1, `+field+`,`, 1), oneCaseSuite, "plan_setting_not_built", name)
 		})
 	}
-	for _, field := range []string{`"limits": null`, `"judge": null`} {
+	for _, field := range []string{`"judge": null`} {
 		name := strings.Split(field, `"`)[1]
 		t.Run("plan setting "+name+" as null", func(t *testing.T) {
 			t.Parallel()
 			previewError(t, strings.Replace(plan, `"version": 1,`, `"version": 1, `+field+`,`, 1), oneCaseSuite, "plan_setting_not_built", name)
 		})
 	}
+	t.Run("plan setting limits as null", func(t *testing.T) {
+		t.Parallel()
+		previewError(t, strings.Replace(plan, `"version": 1,`, `"version": 1, "limits": null,`, 1), oneCaseSuite, "plan_invalid", "limits")
+	})
 	t.Run("case field history as null", func(t *testing.T) {
 		t.Parallel()
 		previewError(t, plan, strings.Replace(oneCaseSuite, `"id": 7,`, `"id": 7, "history": null,`, 1), "case_field_not_built", "history")

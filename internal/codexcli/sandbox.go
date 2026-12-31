@@ -39,7 +39,68 @@ func DeniedReads(req harness.Request) []string {
 	return slices.Clone(req.Denied)
 }
 
+type codexPolicy struct {
+	disableShell  bool
+	readOnly      bool
+	hasScopedRule bool
+	unmappedTools []string
+}
+
+func toolPolicy(req harness.Request) codexPolicy {
+	disallowed := map[string]bool{}
+	hasScoped := false
+	for _, raw := range req.DisallowedTools {
+		ds := harness.ParseToolSpec(raw)
+		if ds.Scoped {
+			hasScoped = true
+			continue
+		}
+		disallowed[ds.Name] = true
+	}
+	bashDenied := disallowed["Bash"]
+	writesDenied := disallowed["Write"] || disallowed["Edit"] || disallowed["MultiEdit"]
+	if !req.ToolsRestricted {
+		return codexPolicy{
+			disableShell:  bashDenied,
+			readOnly:      writesDenied,
+			hasScopedRule: hasScoped,
+		}
+	}
+	needsShell := false
+	allowsWrite := false
+	var unmapped []string
+	for _, raw := range req.Tools {
+		ts := harness.ParseToolSpec(raw)
+		if ts.Scoped {
+			hasScoped = true
+		}
+		if disallowed[ts.Name] {
+			continue
+		}
+		switch ts.Name {
+		case "Bash":
+			needsShell = true
+			allowsWrite = true
+		case "Read", "Grep", "Glob", "LS", "Skill", "Agent", "Task":
+			needsShell = true
+		case "Write", "Edit", "MultiEdit":
+			allowsWrite = true
+		default:
+			if !slices.Contains(unmapped, ts.Name) {
+				unmapped = append(unmapped, ts.Name)
+			}
+		}
+	}
+	return codexPolicy{
+		disableShell:  bashDenied || !needsShell,
+		readOnly:      writesDenied || !allowsWrite,
+		hasScopedRule: hasScoped,
+		unmappedTools: unmapped,
+	}
+}
+
 func profileConfig(req harness.Request) string {
+	policy := toolPolicy(req)
 	modes := map[string]fsMode{
 		":tmpdir":    fsWrite,
 		":slash_tmp": fsRead,
@@ -48,6 +109,11 @@ func profileConfig(req harness.Request) string {
 		prev, exists := modes[path]
 		if !exists || mode.rank() > prev.rank() {
 			modes[path] = mode
+		}
+	}
+	for _, d := range req.AddDirs {
+		if d.Path != "" {
+			setMode(d.Path, fsRead)
 		}
 	}
 	for _, fk := range req.Fakes {
@@ -65,8 +131,12 @@ func profileConfig(req harness.Request) string {
 	for _, k := range slices.Sorted(maps.Keys(modes)) {
 		entries = append(entries, tomlString(k)+"="+tomlString(string(modes[k])))
 	}
+	extends := ":workspace"
 	workspaceRoots := `{"."="write"}`
-	if hasGitRepoLayout(req) {
+	if policy.readOnly {
+		extends = ":read-only"
+		workspaceRoots = `{"."="read"}`
+	} else if hasGitRepoLayout(req) {
 		workspaceRoots = `{` +
 			`"."="write",` +
 			`".git"="write",` +
@@ -75,7 +145,7 @@ func profileConfig(req harness.Request) string {
 			`}`
 	}
 	entries = append(entries, `":workspace_roots"=`+workspaceRoots)
-	return `permissions.trial={extends=":workspace",network={enabled=false},filesystem={` + strings.Join(entries, ",") + `}}`
+	return `permissions.trial={extends=` + tomlString(extends) + `,network={enabled=false},filesystem={` + strings.Join(entries, ",") + `}}`
 }
 
 func hasGitRepoLayout(req harness.Request) bool {

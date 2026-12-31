@@ -26,11 +26,10 @@ var Spec = harness.Spec{
 	Environment: []string{"CLAUDE_CODE_DISABLE_AUTO_MEMORY=1", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "DISABLE_AUTOUPDATER=1"},
 	StatusArgs:  func(string) []string { return []string{"auth", "status", "--json"} }, ParseStatus: parseStatus,
 	Args: args, NewStream: newTranslator, ReadExtras: readExit, LaunchCheck: launchCheck, AlsoDenied: sharedTemps,
-	Shell:       &harness.Shell{Grant: "Bash, Read, Grep, Glob, Edit and Write in Claude Code's sandbox", Warning: "Claude Code's sandbox covers shell commands only; its file tools are limited by permission rules instead. Both stop accidents, not attacks."},
-	SkillGrant:  "Bash, Read, Grep, Glob, Edit, Write and Skill in Claude Code's sandbox",
-	Warning:     "Claude Code tells the model which paths it can't read; whether that changes its behavior wasn't measured.",
-	DeniesReads: true,
-	DeniedNote:  "Claude Code's sandbox covers shell commands only; its file tools are held to the trial's own folders by permission rules.",
+	DescribeTools: describeTools,
+	Warning:       "Claude Code's sandbox covers shell commands only; its file tools are limited by permission rules instead. Both stop accidents, not attacks. Claude Code tells the model which paths it can't read; whether that changes its behavior wasn't measured.",
+	DeniesReads:   true,
+	DeniedNote:    "Claude Code's sandbox covers shell commands only; its file tools are held to the trial's own folders by permission rules.",
 }
 
 func signInLinks() []string {
@@ -93,15 +92,46 @@ func skillPluginDirs(req harness.Request) []string {
 	return dirs
 }
 
-func args(req harness.Request) ([]string, string) {
-	tools := slices.Concat(Tools, req.Extra)
-	if len(req.Skills) > 0 && !slices.Contains(tools, "Skill") {
-		tools = append(tools, "Skill")
+func describeTools(req harness.Request) string {
+	_, specs, _ := effectiveTools(req)
+	if len(specs) == 0 {
+		return ""
 	}
+	names := make([]string, 0, len(specs))
+	hasScopedFile := false
+	for _, ts := range specs {
+		names = append(names, ts.Raw)
+		if ts.Scoped {
+			switch ts.Name {
+			case "Read", "Grep", "Glob", "Edit", "Write", "MultiEdit", "NotebookEdit":
+				hasScopedFile = true
+			}
+		}
+	}
+	out := harness.JoinWords(names) + " in Claude Code's sandbox"
+	if hasScopedFile {
+		out += " (scoped file-tool rules apply to the whole trial folders/workspace)"
+	}
+	return out
+}
+
+func args(req harness.Request) ([]string, string) {
+	tools, _, deny := effectiveTools(req)
 	args := []string{"-p", "--output-format", "stream-json", "--verbose", "--model", req.Model, "--tools", strings.Join(tools, ","),
 		"--setting-sources", "", "--strict-mcp-config", "--no-session-persistence", "--permission-mode", "dontAsk", "--settings", settings(req)}
+	if len(deny) > 0 {
+		args = append(args, "--disallowedTools", strings.Join(deny, ","))
+	}
+	if req.AppendSystemPrompt != "" {
+		args = append(args, "--append-system-prompt="+req.AppendSystemPrompt)
+	}
 	for _, dir := range skillPluginDirs(req) {
 		args = append(args, "--plugin-dir", dir)
+	}
+	for _, dir := range req.AddDirs {
+		if dir.Path != "" {
+			args = append(args, "--add-dir", dir.Path)
+		}
 	}
 	if req.AgentsFile != "" {
 		args = append(args, "--agents", req.AgentsFile)

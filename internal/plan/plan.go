@@ -20,7 +20,10 @@ import (
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 )
 
-const planVersion = 1
+const (
+	planVersion           = 1
+	DefaultAttemptSeconds = 600
+)
 
 type Error struct {
 	Code    string
@@ -40,8 +43,18 @@ type file struct {
 	Comparisons json.RawMessage         `json:"comparisons"`
 	Exceptions  json.RawMessage         `json:"exceptions" built:"no"`
 	Mappings    json.RawMessage         `json:"mappings" built:"no"`
-	Limits      json.RawMessage         `json:"limits" built:"no"`
+	Limits      *limitsEntry            `json:"limits"`
 	Policy      *policyEntry            `json:"policy"`
+}
+
+type limitsEntry struct {
+	AttemptSeconds   *int            `json:"attemptSeconds"`
+	Attempts         json.RawMessage `json:"attempts" built:"no"`
+	JudgeAttempts    json.RawMessage `json:"judgeAttempts" built:"no"`
+	Concurrency      json.RawMessage `json:"concurrency" built:"no"`
+	ActiveSeconds    json.RawMessage `json:"activeSeconds" built:"no"`
+	TransientRetries json.RawMessage `json:"transientRetries" built:"no"`
+	StopOnBlocker    json.RawMessage `json:"stopOnBlocker" built:"no"`
 }
 
 type defaultsEntry struct {
@@ -78,15 +91,16 @@ type targetEntry struct {
 }
 
 type Plan struct {
-	Path         string       `json:"path"`
-	Source       []byte       `json:"-"`
-	Trials       *int         `json:"trials,omitempty"`
-	Suites       []Suite      `json:"suites"`
-	Targets      []Target     `json:"targets"`
-	Cases        []Case       `json:"cases"`
-	Comparisons  []Comparison `json:"comparisons,omitempty"`
-	PrivateFiles []string     `json:"privateFiles"`
-	Fakes        []Fake       `json:"fakes,omitempty"`
+	Path           string       `json:"path"`
+	Source         []byte       `json:"-"`
+	Trials         *int         `json:"trials,omitempty"`
+	AttemptSeconds *int         `json:"attemptSeconds,omitempty"`
+	Suites         []Suite      `json:"suites"`
+	Targets        []Target     `json:"targets"`
+	Cases          []Case       `json:"cases"`
+	Comparisons    []Comparison `json:"comparisons,omitempty"`
+	PrivateFiles   []string     `json:"privateFiles"`
+	Fakes          []Fake       `json:"fakes,omitempty"`
 
 	allSuitePaths    []string
 	allSkillPaths    []string
@@ -169,9 +183,29 @@ func (p *Plan) MaxTurnsSource(c Case) Source {
 	return SourceDefault
 }
 
+func ResolveTimeoutSeconds(caseTimeout, planAttempt *int) int {
+	if caseTimeout != nil {
+		return *caseTimeout
+	}
+	if planAttempt != nil {
+		return *planAttempt
+	}
+	return DefaultAttemptSeconds
+}
+
+func (p *Plan) TimeoutFor(c Case) int {
+	return ResolveTimeoutSeconds(c.TimeoutSeconds, p.AttemptSeconds)
+}
+
 func (p *Plan) TimeoutSource(c Case) Source {
 	if c.TimeoutSet {
 		return SourceCase
+	}
+	if c.TimeoutSeconds != nil {
+		return SourceDefault
+	}
+	if p.AttemptSeconds != nil {
+		return SourcePlan
 	}
 	return SourceDefault
 }
@@ -526,6 +560,17 @@ func (r sourceReader) evalspanFolderHolding(realPath string) (string, error) {
 	}
 }
 
+func (r sourceReader) evalspanFolderOverlapping(in *Input) (string, error) {
+	for _, folder := range r.evalspanFolders {
+		for _, info := range in.previewed {
+			if os.SameFile(info, folder.info) {
+				return folder.path, nil
+			}
+		}
+	}
+	return r.evalspanFolderHolding(in.From)
+}
+
 func signInFiles(getenv func(string) string) ([]os.FileInfo, error) {
 	home := getenv("HOME")
 	var files []os.FileInfo
@@ -594,6 +639,18 @@ func Read(path string, getenv func(string) string) (*Plan, error) {
 		return fail(`"trials" must be at least 1`)
 	}
 	p := &Plan{Path: abs, Source: data, Trials: f.Trials, PrivateFiles: []string{}}
+	if f.Limits != nil {
+		if field := unbuilt(*f.Limits); field != "" {
+			return notBuilt(field, " in \"limits\"")
+		}
+		if f.Limits.AttemptSeconds != nil {
+			if *f.Limits.AttemptSeconds < 1 || *f.Limits.AttemptSeconds > MaxTimeoutSeconds {
+				return fail(`limits.attemptSeconds must be between 1 and %d`, MaxTimeoutSeconds)
+			}
+			secs := *f.Limits.AttemptSeconds
+			p.AttemptSeconds = &secs
+		}
+	}
 	dir := filepath.Dir(abs)
 	if f.Policy != nil {
 		if field := unbuilt(*f.Policy); field != "" {
@@ -658,6 +715,20 @@ func Read(path string, getenv func(string) string) (*Plan, error) {
 				}
 			}
 			protected = append(protected, suiteInfo)
+			var extraDenied []string
+			for _, c := range cases {
+				for _, in := range c.AddDirInputs {
+					if !slices.Contains(extraDenied, in.From) {
+						extraDenied = append(extraDenied, in.From)
+					}
+				}
+			}
+			if len(extraDenied) > 0 {
+				if p.suiteExtraDenied == nil {
+					p.suiteExtraDenied = map[string][]string{}
+				}
+				p.suiteExtraDenied[suitePath] = append(p.suiteExtraDenied[suitePath], append([]string{suitePath}, extraDenied...)...)
+			}
 			suite = Suite{Alias: alias, Format: *entry.Format, File: *entry.File, Path: suitePath, Source: source}
 		} else {
 			var sources []SuiteSource
@@ -700,11 +771,17 @@ func Read(path string, getenv func(string) string) (*Plan, error) {
 	if err != nil {
 		return fail("can't inspect policy.privateFiles: %v", err)
 	}
-	if f.Policy != nil && f.Policy.Fakes != nil {
+	hasFakes := f.Policy != nil && f.Policy.Fakes != nil
+	if hasFakes || slices.ContainsFunc(p.Cases, func(c Case) bool { return len(c.AddDirInputs) > 0 }) {
 		reader.evalspanFolders, err = evalspanFolders(getenv)
 		if err != nil {
-			return fail("can't inspect policy.fakes: %v", err)
+			if hasFakes {
+				return fail("can't inspect policy.fakes: %v", err)
+			}
+			return fail("can't inspect add_dirs: %v", err)
 		}
+	}
+	if hasFakes {
 		fakes, err := reader.resolveFakes(path, dir, *f.Policy.Fakes, p.Cases, protected, p.PrivateFiles, privateFiles)
 		if err != nil {
 			return nil, err
@@ -740,6 +817,25 @@ func Read(path string, getenv func(string) string) (*Plan, error) {
 			}
 			if err := c.Inputs[j].fingerprint(); err != nil {
 				return fail("case %s: input %q: %v", c.Ref(), c.Inputs[j].Entry, err)
+			}
+		}
+		for j := range c.AddDirInputs {
+			in := &c.AddDirInputs[j]
+			folder, err := reader.evalspanFolderOverlapping(in)
+			if err != nil {
+				return fail("case %s: add_dirs %q can't be checked: %v", c.Ref(), in.Entry, err)
+			}
+			if folder != "" {
+				return fail("case %s: add_dirs %q overlaps EvalSpan's folder %s, which a trial must never see", c.Ref(), in.Entry, folder)
+			}
+			if err := in.protect(protected); err != nil {
+				return fail("case %s: %v", c.Ref(), err)
+			}
+			if private := in.touches(p.PrivateFiles, privateFiles); private != "" {
+				return nil, privateFileErr(c.Ref(), "add_dirs folder", in.Entry, private)
+			}
+			if err := in.fingerprint(); err != nil {
+				return fail("case %s: add_dirs %q: %v", c.Ref(), in.Entry, err)
 			}
 		}
 	}

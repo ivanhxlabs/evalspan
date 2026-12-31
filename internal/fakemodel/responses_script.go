@@ -67,6 +67,12 @@ func (s *ResponsesScript) Results() (offered []OfferedTool, results map[string]s
 	return append([]OfferedTool(nil), s.offered...), maps.Clone(s.results), s.err
 }
 
+func (s *ResponsesScript) Called() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.planned
+}
+
 func extractOfferedTools(tools []json.RawMessage, input []json.RawMessage) ([]OfferedTool, error) {
 	groups := [][]json.RawMessage{tools}
 	for _, raw := range input {
@@ -235,7 +241,8 @@ func decodeResponsesOutput(raw json.RawMessage) (string, error) {
 }
 
 func responsesToolItem(call ResponsesCall, codeMode bool) map[string]any {
-	if codeMode {
+	raw, custom := call.Args.(string)
+	if codeMode && (!custom || call.Tool != "exec") {
 		argJSON, _ := json.Marshal(call.Args)
 		js := fmt.Sprintf("const r = await tools.%s(%s); text(typeof r === 'string' ? r : (r && typeof r.output === 'string' ? r.output : JSON.stringify(r)));", call.Tool, string(argJSON))
 		return map[string]any{
@@ -243,7 +250,7 @@ func responsesToolItem(call ResponsesCall, codeMode bool) map[string]any {
 			"status": "completed", "name": "exec", "input": js,
 		}
 	}
-	if raw, ok := call.Args.(string); ok {
+	if custom {
 		return map[string]any{
 			"type": "custom_tool_call", "id": "fc_" + call.ID, "call_id": call.ID,
 			"status": "completed", "name": call.Tool, "input": raw,
