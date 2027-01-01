@@ -180,7 +180,7 @@ class Counts(NamedTuple):
 
 
 def count():
-    if lane == 'replay':
+    if adapter == 'replay':
         return Counts((evidence / 'launches.log').read_text().splitlines().count('run'), 0, 0)
     spy = evidence / 'claude-spy.log'
     blocks = spy.read_text().split('--- launch') if spy.exists() else []
@@ -194,7 +194,7 @@ def count():
     return Counts(len(prompts) - probes, probes, len(calls))
 
 
-def trial(n, adapter, suffix=''):
+def trial(n, suffix=''):
     path = stage(work, CASES[n], adapter)
     label = f'{n}{suffix}'
     before = count()
@@ -205,7 +205,7 @@ def trial(n, adapter, suffix=''):
     if preview.get('blockers'):
         print('blocked', [b['field'] for b in preview['blockers']], 'zero launches')
         return
-    if lane == 'claude' and not sealed.is_file():
+    if adapter == 'claude-code' and not sealed.is_file():
         raise RuntimeError('missing fake file')
     data = step(f'run-{label}', 'run', path, answer=True)
     after = count()
@@ -226,7 +226,7 @@ def trial(n, adapter, suffix=''):
         c = comparison['contribution']
         print(pair['contributionStatus'], 'scores', c['baselineScore'], c['candidateScore'],
               'delta', c['delta'], 'gains', comparison['counts']['gains'])
-    if lane == 'claude':
+    if adapter == 'claude-code':
         for call in model_calls()[before.requests:]:
             convo = call['body']['messages']
             text = json.dumps(convo)
@@ -250,7 +250,7 @@ def storage():
     if os.path.lexists(default):
         raise RuntimeError('unexpected default home')
     facts = ['default absent']
-    if lane == 'replay':
+    if adapter == 'replay':
         if home.lstat().st_mode != stat.S_IFDIR | 0o700:
             raise RuntimeError('expected private home')
         if (home / 'adapters.json').lstat().st_mode != stat.S_IFREG | 0o600:
@@ -261,8 +261,8 @@ def storage():
     print('storage:', summary)
 
 
-def establish_coverage(adapter):
-    trial(UNCHECKED, adapter)
+def establish_coverage():
+    trial(UNCHECKED)
     before = count().trials
     label = 'check' if adapter == 'replay' else 'check-claude'
     checked = step(label, 'adapter', 'check', adapter)
@@ -285,10 +285,10 @@ def scripted():
     step('register', 'adapter', 'register', 'replay', 'scripted-adapter', '--fixture', fixture,
          '--log', evidence / 'launches.log')
     step('list', 'adapter', 'list')
-    establish_coverage('replay')
+    establish_coverage()
     for n in CASES:
         if n != UNCHECKED:
-            trial(n, 'replay')
+            trial(n)
 
 
 def claude():
@@ -299,22 +299,22 @@ def claude():
         verify('doctor', run)
 
     fake()
-    establish_coverage('claude-code')
+    establish_coverage()
     for n in (22, 31, 41, 42, 51):
-        trial(n, 'claude-code')
+        trial(n)
     fake([dict(id='toolu_card', name='Read', input=dict(file_path=str(sealed)))])
-    trial(21, 'claude-code')
+    trial(21)
     fake([dict(id='toolu_load', name='Skill', input=dict(skill=SKILLS[0]))])
-    trial(12, 'claude-code')
+    trial(12)
     fake([dict(id='toolu_copy', name='Read', input=dict(file_path=str(COPY)))])
     for n in (41, 42):
-        trial(n, 'claude-code', '-readback')
+        trial(n, '-readback')
 
 
 if __name__ == '__main__':
     if sys.argv[1:] not in (['replay'], ['claude']):
         sys.exit('choose replay or claude')
-    lane = sys.argv[1]
+    adapter, drive = {'replay': ('replay', scripted), 'claude': ('claude-code', claude)}[sys.argv[1]]
     ENV = dict(os.environ, GOPROXY='off', GOSUMDB='off', GOTOOLCHAIN='local')
     for key in ('ANSWER_ENV', 'ANSWER', 'SUBSCRIPTION', 'EXPIRED'):
         ENV.pop(key, None)
@@ -333,10 +333,7 @@ if __name__ == '__main__':
         sealed.write_text(SPEC['fakeOutsideWorkspace'][SEALED])
         events = json.loads((run / 'fixtures/answer.json').read_text())['run']['events']
         START, SETTINGS, MESSAGE, _, END = events
-        if lane == 'replay':
-            scripted()
-        else:
-            claude()
+        drive()
         storage()
     finally:
         verify('cleanup', run)
