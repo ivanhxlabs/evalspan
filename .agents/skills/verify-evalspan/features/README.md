@@ -30,6 +30,7 @@ Each feature file starts with an H1 and one paragraph on what the maintainer see
 
 ## Features
 
+- [Build-or-adapt offline controls](./build-or-adapt.md): #331 frozen handoff, six scripted grading groups, guarded Claude Code comparisons and workspace duplicate readback.
 - [Register an adapter](./adapter-register.md): `adapter register`, describe checks, refusals that save nothing.
 - [List adapters](./adapter-list.md): `adapter list` in text and JSON, including an adapter whose describe now fails.
 - [Remove an adapter](./adapter-remove.md): `adapter remove`, built-in and unknown names.

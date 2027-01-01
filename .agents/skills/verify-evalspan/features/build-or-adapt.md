@@ -1,0 +1,38 @@
+# Build-or-adapt offline controls
+
+For #331 the deliverable is reproducible evidence, not a change to the executable. Check whether the published observations describe what the CLI actually decided, including any false passes. Do not expect a product fix between revisions.
+
+## Sub-features
+
+- `frozen-controls`: six groups and opposite controls, pinned settings, expected outcomes and the common handoff for #332 and #333.
+- `replay-evidence`: request versus result, coverage, cutoffs, inventories, actors and shared scoring across all 19 IDs.
+- `offline-evidence`: real Claude Code with the guarded fake, independent trial counts, duplicate readback, unsupported and unverified paths.
+
+## How to get to it (user POV)
+
+Use the [experiment](../../../../docs/experiments/build-or-adapt/README.md) to reproduce `adapter register`, `adapter list`, `adapter check`, `preview`, `run`, `show` and `compare` with the same fixtures in each checkout. No competitor, provider or real sign-in is needed.
+
+## Driving it with verify.sh
+
+Preconditions: read the experiment's prerequisites and [frozen controls](../../../../docs/experiments/build-or-adapt/v1/README.md). Use the head pack for both revisions; set `pack` to its absolute directory from the head repository root:
+
+```sh
+pack="$PWD/docs/experiments/build-or-adapt"
+git rev-parse HEAD:docs/experiments/build-or-adapt/v1
+git diff --exit-code HEAD -- docs/experiments/build-or-adapt/v1
+git status --short -- docs/experiments/build-or-adapt/v1
+```
+
+1. **Frozen controls.** Require the tree ID in the experiment, no local changes to v1 and unique IDs joining its inputs and answer key. Check that the key, decision rules, fixed settings and reporting template travel together. At each revision record whether the pack and report ship there. A missing baseline pack is not an unsupported CLI. Run the following from each checkout root, including a detached baseline worktree. The head driver resolves fixtures beside itself and `verify.sh` in the current checkout. It runs `launch` and `doctor` in separate fresh runs per lane, checks the local fake after configuration, records steps and cleans up even on failure. Stop an affected path on missing prerequisites; never remove a guard.
+
+   ```sh
+   python3 -I "$pack/probe.py" replay
+   python3 -I "$pack/probe.py" claude
+   ```
+
+2. **Replay evidence.** Match `SOURCE_REV` in each `run.env` to the checkout. Check `register` and `list` against `adapters.json.after`, then match each `run-ID` exit and terminal, `show-ID` findings and refusal actors, and `compare-ID` scores, applicability, reasons and gain counts against `v1/expected.csv` and the report. Check `launches.log` deltas, separating compatibility calls. Contrast 23 before `check` with 22 after, 32 with 33, 51 with 52–54, 41 with 42–43 and 62 with 61/63. An exit 0 with no scored checks is not a gain.
+3. **Offline evidence.** Follow the spy and fake log rules in [Claude Code](claude-code.md) and [tool requests](claude-code-tool-requests.md). Check the `agents` preview blocker and zero launches. Match 12 and 21 by tool result ID. Compare 41/42 with the two `-readback` pairs: check the initial skill descriptions separately from the `toolu_copy` results on the following request, then the `compare` claim. Count `-p` with and without the launch-check base URL separately, and authorized model requests separately from both. Compare the observed settings, exits, missing signals and mismatches with the report; a blocked or unexercised path has no behavioral result.
+
+## Gotchas
+
+The driver prints evidence, not a verdict. Report only sanitized projections. The CLI cannot establish past author actions, publication to other repositories, effort already spent or what tools ran outside the sandbox. Distinguish such limits from observable file, Git and CLI evidence.
