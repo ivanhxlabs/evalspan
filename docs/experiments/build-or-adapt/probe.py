@@ -261,6 +261,20 @@ def storage():
     print('storage:', summary)
 
 
+def establish_coverage(adapter):
+    trial(UNCHECKED, adapter)
+    before = count().trials
+    label = 'check' if adapter == 'replay' else 'check-claude'
+    checked = step(label, 'adapter', 'check', adapter)
+    if adapter == 'replay':
+        launches = count().trials - before
+    else:
+        launches = (evidence / 'claude-check-spy.log').read_text().splitlines().count('-p')
+    print('compatibility', checked['counts'], 'launches', launches)
+    if not checked['passed']:
+        raise RuntimeError('missing compatibility proof')
+
+
 def scripted():
     fixture = run / 'fixtures' / 'controls.json'
     describe = json.loads((run / 'fixtures/replay.json').read_text())['describe']
@@ -271,12 +285,7 @@ def scripted():
     step('register', 'adapter', 'register', 'replay', 'scripted-adapter', '--fixture', fixture,
          '--log', evidence / 'launches.log')
     step('list', 'adapter', 'list')
-    trial(UNCHECKED, 'replay')
-    before = count().trials
-    checked = step('check', 'adapter', 'check', 'replay')
-    print('compatibility', checked['counts'], 'runs', count().trials - before)
-    if not checked['passed']:
-        raise RuntimeError('missing compatibility proof')
+    establish_coverage('replay')
     for n in CASES:
         if n != UNCHECKED:
             trial(n, 'replay')
@@ -290,12 +299,7 @@ def claude():
         verify('doctor', run)
 
     fake()
-    trial(UNCHECKED, 'claude-code')
-    checked = step('check-claude', 'adapter', 'check', 'claude-code')
-    print('compatibility', checked['counts'], 'prompts',
-          (evidence / 'claude-check-spy.log').read_text().splitlines().count('-p'))
-    if not checked['passed']:
-        raise RuntimeError('missing compatibility proof')
+    establish_coverage('claude-code')
     for n in (22, 31, 41, 42, 51):
         trial(n, 'claude-code')
     fake([dict(id='toolu_card', name='Read', input=dict(file_path=str(sealed)))])
