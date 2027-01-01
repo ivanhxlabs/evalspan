@@ -10,9 +10,9 @@ import (
 	"testing"
 )
 
-func originalReadEvents(path string) []string {
+func originalReadEvents(path string, skills ...string) []string {
 	input := asJSON(map[string]string{"file_path": path})
-	return slices.Insert(answerEvents("wrong"), 2,
+	return skillEvents("replay-model-1", "wrong", append([]string{}, skills...), []string{},
 		`{"type":"request","id":"r1","agent":"caller","tool":"Read","input":`+input+`,"equivalent":{"tool":"Read","input":`+input+`}}`,
 		`{"type":"result","request":"r1","status":"succeeded"}`,
 	)
@@ -45,7 +45,10 @@ func TestOriginalSkillReadDoesNotImplicateSiblingSkill(t *testing.T) {
 		path      string
 		unchanged int
 	}{{beta, 1}, {alpha, 0}} {
-		a.setRun(originalReadEvents(tc.path), "raw", 0)
+		a.setFixtureRuns([]map[string]any{
+			{"when": map[string]any{"skillCount": 1}, "events": rawEvents(originalReadEvents(tc.path, "beta"))},
+			{"when": map[string]any{"skillCount": 2}, "events": rawEvents(originalReadEvents(tc.path, "alpha", "beta"))},
+		}, nil)
 		r, out := runConfirmed(t, s, plan)
 		if out.exit != 1 {
 			t.Fatalf("run: %d %s", out.exit, out.stdout)
@@ -95,7 +98,7 @@ func TestOriginalSkillReadInLargeSavedEventStream(t *testing.T) {
 	alpha := s.writeFile("skills/alpha/SKILL.md", "Rule ALPHA.\n", 0600)
 	a := s.newReplayAdapter("replay", nil, "", 0)
 	a.register("replay")
-	cand := runSkillComparisonSide(t, s, a, true, answerEvents("Port Amsel"))
+	cand := runSkillComparisonSide(t, s, a, true, skillEvents("replay-model-1", "Port Amsel", []string{"alpha"}, []string{}))
 	base := runSkillComparisonSide(t, s, a, false, originalReadEvents(alpha))
 	pad := strings.Repeat(" ", 10<<20)
 	f, err := os.Create(filepath.Join(base.Folder, "attempts", "1", "events.jsonl"))
@@ -131,7 +134,7 @@ func TestOriginalSkillReadKeepsTagCountsButNotContribution(t *testing.T) {
 	alpha := s.writeFile("skills/alpha/SKILL.md", "Rule ALPHA.\n", 0600)
 	a := s.newReplayAdapter("replay", nil, "", 0)
 	a.register("replay")
-	cand := runSkillComparisonSide(t, s, a, true, answerEvents("Port Amsel"))
+	cand := runSkillComparisonSide(t, s, a, true, skillEvents("replay-model-1", "Port Amsel", []string{"alpha"}, []string{}))
 	a.setFixtureRuns([]map[string]any{{"when": map[string]any{"case": "geo:1"}, "events": rawEvents(originalReadEvents(alpha))}}, map[string]any{"events": rawEvents(answerEvents("Port Amsel"))})
 	base := runSkillComparisonSide(t, s, a, false, nil)
 	env, cmd := s.runJSON("compare", base.Evaluations[0].ID, cand.Evaluations[0].ID, "--change", "skill-availability")
@@ -164,7 +167,7 @@ func TestOriginalSkillRepositoryInventoryRejectsInvalidPaths(t *testing.T) {
 	alpha := s.writeFile("skills/alpha/SKILL.md", "Rule ALPHA.\n", 0600)
 	a := s.newReplayAdapter("replay", nil, "", 0)
 	a.register("replay")
-	cand := runSkillComparisonSide(t, s, a, true, answerEvents("Port Amsel"))
+	cand := runSkillComparisonSide(t, s, a, true, skillEvents("replay-model-1", "Port Amsel", []string{"alpha"}, []string{}))
 	base := runSkillComparisonSide(t, s, a, false, answerEvents("wrong"))
 	baseID, candID := base.Evaluations[0].ID, cand.Evaluations[0].ID
 	if r := comparisonFor(t, s, baseID, candID, "skill-availability"); r.Counts.Gains != 1 {
@@ -200,7 +203,7 @@ func TestOriginalSkillComparisonIgnoresLinksCreatedAfterTrial(t *testing.T) {
 	ordinary := s.writeFile("notes.md", "Rule BETA.\n", 0600)
 	a := s.newReplayAdapter("replay", nil, "", 0)
 	a.register("replay")
-	cand := runSkillComparisonSide(t, s, a, true, answerEvents("Port Amsel"))
+	cand := runSkillComparisonSide(t, s, a, true, skillEvents("replay-model-1", "Port Amsel", []string{"alpha"}, []string{}))
 	clean := runSkillComparisonSide(t, s, a, false, originalReadEvents(ordinary))
 	read := runSkillComparisonSide(t, s, a, false, originalReadEvents(alpha))
 	check := func() {

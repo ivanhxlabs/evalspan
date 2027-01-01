@@ -20,7 +20,7 @@ const codexSignedInStatus = `echo "Logged in using ChatGPT" >&2`
 const offlineCodexCheckHandler = `if [ -n "${OPENAI_API_KEY:-}" ]; then
   base_url=$(printf '%s\n' "$@" | sed -n 's/^model_providers\.evalspan_check=.*base_url="\([^"]*\)".*/\1/p' | head -n 1)
   tools='[{"type":"function","name":"exec_command"}]'
-  resp=$(PATH=/usr/bin:/bin curl -sS --noproxy '*' -H 'Content-Type: application/json' -d "{\"model\":\"gpt-veloria-1\",\"input\":[],\"tools\":$tools}" "$base_url/responses") || exit 1
+  resp=$(PATH=/usr/bin:/bin curl -sS --noproxy '*' -H 'Content-Type: application/json' -d "{\"model\":\"gpt-veloria-1\",\"input\":${input:-[]},\"tools\":$tools}" "$base_url/responses") || exit 1
   script=$(printf '%s\n' "$resp" | sed -n "s|.*/bin/sh '\([^']*\)'.*|\1|p" | head -n 1)
   [ -f "$script" ] || exit 1
   out=$(sed -n '1s/^echo //p' "$script")
@@ -35,6 +35,11 @@ const offlineCodexCheckHandler = `if [ -n "${OPENAI_API_KEY:-}" ]; then
 fi`
 
 func offlineCodex(t *testing.T, status, stream string) (*codexWorld, string) {
+	t.Helper()
+	return offlineCodexWithInput(t, status, stream, "")
+}
+
+func offlineCodexWithInput(t *testing.T, status, stream, checkInput string) (*codexWorld, string) {
 	t.Helper()
 	if _, err := os.Stat("/bin/zsh"); os.IsNotExist(err) {
 		if _, err := os.Stat("/usr/bin/zsh"); os.IsNotExist(err) {
@@ -51,7 +56,8 @@ log=${0%/*}
 case "$1" in
 --version) echo codex-cli 0.177.4 ;;
 login) `+status+` ;;
-exec) `+offlineCodexCheckHandler+`
+exec) `+checkInput+`
+    `+offlineCodexCheckHandler+`
     echo "$HOME" >> "$log/prompts"
     cat >/dev/null
     `+stream+` ;;

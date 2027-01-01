@@ -80,41 +80,68 @@ func (s *ResponsesScript) FirstInputTexts() []string {
 	return append([]string(nil), s.firstInputText...)
 }
 
-func extractInputTexts(input []json.RawMessage) []string {
+func extractInputTexts(input []json.RawMessage) ([]string, error) {
 	var texts []string
 	for _, raw := range input {
-		var item struct {
-			Role    string          `json:"role"`
-			Content json.RawMessage `json:"content"`
+		var item map[string]json.RawMessage
+		if err := strictjson.DecodeOpen(raw, &item); err != nil {
+			return nil, fmt.Errorf("invalid input item: %w", err)
 		}
-		if json.Unmarshal(raw, &item) != nil || len(item.Content) == 0 {
-			continue
-		}
-		trimmed := strings.TrimSpace(string(item.Content))
-		if len(trimmed) == 0 {
-			continue
-		}
-		if trimmed[0] == '"' {
-			var s string
-			if json.Unmarshal(item.Content, &s) == nil && s != "" {
-				texts = append(texts, s)
+		content := item["content"]
+		if rawType, ok := item["type"]; ok {
+			var typ string
+			if err := strictjson.Decode(rawType, &typ); err != nil {
+				return nil, fmt.Errorf("invalid input item type: %w", err)
 			}
-			continue
-		}
-		if trimmed[0] == '[' {
-			var parts []struct {
-				Text *string `json:"text"`
-			}
-			if json.Unmarshal(item.Content, &parts) == nil {
-				for _, p := range parts {
-					if p.Text != nil && *p.Text != "" {
-						texts = append(texts, *p.Text)
+			if typ == "additional_tools" && content == nil {
+				if rawRole, ok := item["role"]; ok {
+					var role string
+					if err := strictjson.Decode(rawRole, &role); err != nil {
+						return nil, fmt.Errorf("invalid additional_tools role: %w", err)
+					}
+					if role != "developer" {
+						return nil, errors.New("unsupported additional_tools role")
 					}
 				}
+				continue
+			}
+			if typ != "message" {
+				return nil, errors.New("unsupported input item type")
 			}
 		}
+		var role string
+		if err := strictjson.Decode(item["role"], &role); err != nil {
+			return nil, fmt.Errorf("invalid input message role: %w", err)
+		}
+		if role != "user" && role != "developer" && role != "system" {
+			return nil, errors.New("unsupported input message role")
+		}
+		if len(content) > 0 && content[0] == '"' {
+			var text string
+			if err := strictjson.Decode(content, &text); err != nil {
+				return nil, fmt.Errorf("invalid input text: %w", err)
+			}
+			texts = append(texts, text)
+			continue
+		}
+		var parts []struct {
+			Type string  `json:"type"`
+			Text *string `json:"text"`
+		}
+		if err := strictjson.Decode(content, &parts); err != nil {
+			return nil, fmt.Errorf("invalid input content: %w", err)
+		}
+		if len(parts) == 0 {
+			return nil, errors.New("missing input content")
+		}
+		for _, part := range parts {
+			if part.Type != "input_text" || part.Text == nil {
+				return nil, errors.New("invalid input text part")
+			}
+			texts = append(texts, *part.Text)
+		}
 	}
-	return texts
+	return texts, nil
 }
 
 func extractOfferedTools(tools []json.RawMessage, input []json.RawMessage) ([]OfferedTool, error) {
@@ -400,9 +427,14 @@ func (s *ResponsesScript) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	maps.Copy(s.results, outputs)
 	if !s.planned {
+		texts, err := extractInputTexts(req.Input)
+		if err != nil {
+			fail(err)
+			return
+		}
 		s.planned = true
 		s.offered = offered
-		s.firstInputText = extractInputTexts(req.Input)
+		s.firstInputText = texts
 		if s.plan != nil {
 			s.turns = s.plan(offered)
 		}

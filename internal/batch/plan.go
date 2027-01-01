@@ -38,6 +38,7 @@ func validInventoryPath(path string) bool {
 }
 
 type savedPlan struct {
+	baselineRules      map[baselineCheck]baselineRuleResult
 	skillRepositories  map[string][]string
 	checks             map[string]map[string]savedCheck
 	pinnedModels       map[string]string
@@ -568,9 +569,18 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 	if err := plan.ValidateComparisons(saved.Comparisons, knownTargets); err != nil {
 		return nil, fmt.Errorf("saved plan: %w", err)
 	}
+	generated := make(map[string]int)
 	for i, cmp := range saved.Comparisons {
 		if err := validateSavedComparisonBaseline(i, cmp, targetsByName, casesByRef); err != nil {
 			return nil, fmt.Errorf("saved plan: %w", err)
+		}
+		if cmp.GeneratedBaseline() {
+			generated[cmp.Baseline]++
+		}
+	}
+	for _, target := range saved.Targets {
+		if target.Baseline != nil && generated[target.Name] != 1 {
+			return nil, fmt.Errorf("saved plan: generated target %q needs exactly one matching comparison", target.Name)
 		}
 	}
 	savedFakes, err := validateSavedFakes(saved.Fakes, casesByRef)
@@ -806,6 +816,9 @@ func savedSkillsEqual(a, b []savedSkill) bool {
 
 func validateSavedComparisonBaseline(i int, cmp plan.Comparison, byName map[string]savedTarget, casesByRef map[string]savedCase) error {
 	base := byName[cmp.Baseline]
+	if byName[cmp.Candidate].Baseline != nil || (!cmp.GeneratedBaseline() && base.Baseline != nil) {
+		return fmt.Errorf("comparisons[%d]: ordinary target has generated baseline metadata", i)
+	}
 	if cmp.GeneratedBaseline() {
 		if base.Baseline == nil {
 			return fmt.Errorf("comparisons[%d]: generated baseline target %q is missing baseline metadata", i, cmp.Baseline)

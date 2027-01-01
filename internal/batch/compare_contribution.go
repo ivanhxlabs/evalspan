@@ -1,9 +1,7 @@
 package batch
 
 import (
-	"encoding/json"
 	"fmt"
-	"math"
 	"slices"
 	"strings"
 	"unicode"
@@ -64,52 +62,15 @@ func isSkillAvailabilityChange(change string) bool {
 	return change == "skill-availability" || change == "all-skills-availability"
 }
 
-func skillMatcherMatchSets(pattern *string, removed, remaining []savedSkill) (targetsRemoved, targetsRemaining, resolved bool) {
-	if pattern == nil || strings.TrimSpace(*pattern) == "" {
-		return true, false, true
-	}
-	if len(remaining) == 0 {
-		return true, false, true
-	}
-	marshalCandidates := func(skills []savedSkill) ([]string, bool) {
-		inputs := make([]string, 0, len(skills)*2)
-		for _, sk := range skills {
-			candidates := []string{sk.Name, "s:" + sk.Name}
-			if sk.FrontmatterName != "" && sk.FrontmatterName != sk.Name {
-				candidates = append(candidates, sk.FrontmatterName, "s:"+sk.FrontmatterName)
-			}
-			for _, name := range candidates {
-				raw, err := json.Marshal(map[string]string{"skill": name})
-				if err != nil {
-					return nil, false
-				}
-				inputs = append(inputs, string(raw))
-			}
+func skillMatcherNames(skills []savedSkill) []string {
+	var names []string
+	for _, sk := range skills {
+		names = append(names, sk.Name, "s:"+sk.Name)
+		if sk.FrontmatterName != "" && sk.FrontmatterName != sk.Name {
+			names = append(names, sk.FrontmatterName, "s:"+sk.FrontmatterName)
 		}
-		return inputs, true
 	}
-	removedInputs, ok := marshalCandidates(removed)
-	if !ok {
-		return false, false, false
-	}
-	remainingInputs, ok := marshalCandidates(remaining)
-	if !ok {
-		return false, false, false
-	}
-	hitRemaining, err := check.MatchInputPatternAny(*pattern, remainingInputs)
-	if err != nil {
-		return false, false, false
-	}
-	hitRemoved, err := check.MatchInputPatternAny(*pattern, removedInputs)
-	if err != nil {
-		return false, false, false
-	}
-	return hitRemoved, hitRemaining, true
-}
-
-func skillMatcherTargetsOnlyRemoved(pattern *string, removed, remaining []savedSkill) bool {
-	hitRemoved, hitRemaining, ok := skillMatcherMatchSets(pattern, removed, remaining)
-	return ok && hitRemoved && !hitRemaining
+	return names
 }
 
 func availabilitySkillPartitions(orient availabilityOrientation, bSkills, cSkills []savedSkill) (removed, remaining []savedSkill) {
@@ -131,7 +92,30 @@ func availabilitySkillPartitions(orient availabilityOrientation, bSkills, cSkill
 	return removed, remaining
 }
 
-func checkRuleForAvailability(ch savedCheck, removed, remaining []savedSkill) checkAvailabilityRule {
+type baselineCheck struct{ target, caseRef, check string }
+
+type baselineRuleResult struct {
+	rule checkAvailabilityRule
+	err  error
+}
+
+func (sp *savedPlan) baselineRule(target, caseRef, name string) (checkAvailabilityRule, error) {
+	key := baselineCheck{target, caseRef, name}
+	if result, ok := sp.baselineRules[key]; ok {
+		return result.rule, result.err
+	}
+	base := sp.targetsByName[target]
+	candidate := sp.targetsByName[base.Baseline.Candidate]
+	removed, remaining := availabilitySkillPartitions(availabilityOrientation{withoutIsBaseline: true}, base.Skills, candidate.Skills)
+	rule, err := checkRuleForAvailability(sp.checks[caseRef][name], removed, remaining)
+	if sp.baselineRules == nil {
+		sp.baselineRules = make(map[baselineCheck]baselineRuleResult)
+	}
+	sp.baselineRules[key] = baselineRuleResult{rule, err}
+	return rule, err
+}
+
+func checkRuleForAvailability(ch savedCheck, removed, remaining []savedSkill) (checkAvailabilityRule, error) {
 	switch ch.Arm {
 	case "with-only":
 		return checkAvailabilityRule{
@@ -141,7 +125,7 @@ func checkRuleForAvailability(ch savedCheck, removed, remaining []savedSkill) ch
 			withoutReason:       "does not apply without the skill (arm: with-only)",
 			scored:              false,
 			scoringReason:       "excluded from both scores (arm: with-only)",
-		}
+		}, nil
 	case "both":
 		return checkAvailabilityRule{
 			appliesWithSkill:    true,
@@ -150,88 +134,55 @@ func checkRuleForAvailability(ch savedCheck, removed, remaining []savedSkill) ch
 			withoutReason:       "applies on both sides (arm: both)",
 			scored:              true,
 			scoringReason:       "scored on both sides (arm: both)",
-		}
+		}, nil
 	}
-	if ch.Type == "tool_used" && ch.Tool == "Skill" {
-		if ch.Min != nil && *ch.Min >= 1 {
-			if skillMatcherTargetsOnlyRemoved(ch.InputMatch, removed, remaining) {
-				return checkAvailabilityRule{
-					appliesWithSkill:    true,
-					withReason:          "applies on the with-skill side (requires skill activation)",
-					appliesWithoutSkill: false,
-					withoutReason:       "does not apply without the skill (requires skill activation)",
-					scored:              false,
-					scoringReason:       "excluded from both scores (default tool_used: Skill check)",
-				}
-			}
-			return checkAvailabilityRule{
-				appliesWithSkill:    true,
-				withReason:          "applies on both sides (targets a skill staged on both sides)",
-				appliesWithoutSkill: true,
-				withoutReason:       "applies on both sides (targets a skill staged on both sides)",
-				scored:              false,
-				scoringReason:       "excluded from both scores (default tool_used: Skill check)",
-			}
-		}
-		return checkAvailabilityRule{
-			appliesWithSkill:    true,
-			withReason:          "applies on both sides (does not require skill activation)",
-			appliesWithoutSkill: true,
-			withoutReason:       "applies on both sides (does not require skill activation)",
-			scored:              false,
-			scoringReason:       "excluded from both scores (default tool_used: Skill check)",
-		}
+	rule := checkAvailabilityRule{
+		appliesWithSkill: true, appliesWithoutSkill: true,
+		withReason: "applies on both sides", withoutReason: "applies on both sides",
+		scored: true, scoringReason: "scored on both sides",
 	}
-	if ch.Type == "tool_order" && (ch.Before.Tool == "Skill" || ch.After.Tool == "Skill") {
-		beforeOnlyRemoved, beforeAnyRemoved := false, false
-		if ch.Before.Tool == "Skill" {
-			hr, hrem, ok := skillMatcherMatchSets(ch.Before.InputMatch, removed, remaining)
-			beforeOnlyRemoved = ok && hr && !hrem
-			beforeAnyRemoved = !ok || hr || !hrem
+	var matchers []check.ToolMatcher
+	switch {
+	case ch.Type == "tool_used" && ch.Tool == "Skill":
+		rule.scored = false
+		rule.scoringReason = "excluded from both scores (default tool_used: Skill check)"
+		if ch.Min == nil || *ch.Min < 1 {
+			return rule, nil
 		}
-		afterOnlyRemoved, afterAnyRemoved := false, false
-		if ch.After.Tool == "Skill" {
-			hr, hrem, ok := skillMatcherMatchSets(ch.After.InputMatch, removed, remaining)
-			afterOnlyRemoved = ok && hr && !hrem
-			afterAnyRemoved = !ok || hr || !hrem
+		matchers = []check.ToolMatcher{{Tool: ch.Tool, InputMatch: ch.InputMatch, Result: ch.Result}}
+	case ch.Type == "tool_order":
+		matchers = []check.ToolMatcher{ch.Before, ch.After}
+	default:
+		return rule, nil
+	}
+	budget := check.NewSkillMatchBudget()
+	for _, matcher := range matchers {
+		if matcher.Tool != "Skill" {
+			continue
 		}
-		if beforeOnlyRemoved || afterOnlyRemoved {
-			return checkAvailabilityRule{
-				appliesWithSkill:    true,
-				withReason:          "applies on the with-skill side (requires skill activation)",
-				appliesWithoutSkill: false,
-				withoutReason:       "does not apply without the skill (requires skill activation)",
-				scored:              false,
-				scoringReason:       "excluded from both scores (requires skill activation)",
+		hitRemoved, hitRemaining := len(removed) > 0, len(remaining) > 0
+		if matcher.InputMatch != nil {
+			var err error
+			hitRemoved, hitRemaining, err = budget.Match(*matcher.InputMatch, skillMatcherNames(removed), skillMatcherNames(remaining))
+			if err != nil {
+				return checkAvailabilityRule{}, fmt.Errorf("check %q Skill input_match: %w", ch.Name, err)
 			}
 		}
-		if beforeAnyRemoved || afterAnyRemoved {
-			return checkAvailabilityRule{
-				appliesWithSkill:    true,
-				withReason:          "applies on both sides (can match a skill staged on both sides)",
-				appliesWithoutSkill: true,
-				withoutReason:       "applies on both sides (can match a skill staged on both sides)",
-				scored:              false,
-				scoringReason:       "excluded from both scores (matches a removed skill)",
+		if !hitRemaining && (hitRemoved || len(remaining) == 0) {
+			requires := "requires a skill request"
+			if matcher.Result == check.ResultSucceeded {
+				requires = "requires successful skill activation"
 			}
+			rule.appliesWithoutSkill = false
+			rule.withReason = "applies on the with-skill side (" + requires + ")"
+			rule.withoutReason = "does not apply without the skill (" + requires + ")"
 		}
-		return checkAvailabilityRule{
-			appliesWithSkill:    true,
-			withReason:          "applies on both sides (targets a skill staged on both sides)",
-			appliesWithoutSkill: true,
-			withoutReason:       "applies on both sides (targets a skill staged on both sides)",
-			scored:              true,
-			scoringReason:       "scored on both sides",
+		if ch.Type == "tool_order" && (hitRemoved || !hitRemaining) {
+			rule.scored = false
+			rule.scoringReason = "excluded from both scores (not limited to retained skills)"
 		}
 	}
-	return checkAvailabilityRule{
-		appliesWithSkill:    true,
-		withReason:          "applies on both sides",
-		appliesWithoutSkill: true,
-		withoutReason:       "applies on both sides",
-		scored:              true,
-		scoringReason:       "scored on both sides",
-	}
+	return rule, nil
 }
 
 type availabilityOrientation struct {
@@ -344,15 +295,12 @@ func invokedRemovedSkills(trials []observedTrial, targetSkills []savedSkill, rem
 	}
 	var invoked []string
 	for _, ot := range trials {
-		list := ot.trial.InvokedSkills
-		if list == nil {
-			list = ot.obs.invokedSkills
-		}
+		list := ot.obs.invokedSkills
 		if list == nil {
 			continue
 		}
 		for _, skill := range removedSkills {
-			if skillObservedForAdapter(*list, targetSkills, skill, adapterName) {
+			if skillOrDuplicateObservedForAdapter(*list, targetSkills, skill, adapterName) {
 				if !slices.Contains(invoked, skill) {
 					invoked = append(invoked, skill)
 				}
@@ -473,6 +421,22 @@ func checkPromptAndSharedTask(
 		withoutDeclaredShared = cShared
 	}
 
+	if withoutDeclaredShared {
+		var mismatch string
+		switch {
+		case withoutSide.target.Baseline.Candidate != withSide.target.Name:
+			mismatch = "candidate target"
+		case withoutSide.savedCase.Prompt != withPrompt:
+			mismatch = "candidate prompt"
+		}
+		if mismatch != "" {
+			msg := fmt.Sprintf("case %s shared task was declared for a different %s", caseRef, mismatch)
+			res.changed = append(res.changed, ComparisonFact{Field: "prompt", Summary: msg, Case: caseRef})
+			exclude(msg)
+			return
+		}
+	}
+
 	withInvoked := invokedRemovedSkills(withSide.countable, withSide.target.Skills, orient.removedSkills, withAdapter)
 	withoutInvoked := invokedRemovedSkills(withoutSide.countable, withSide.target.Skills, orient.removedSkills, withoutAdapter)
 	invokedNames := slices.Clone(withInvoked)
@@ -481,6 +445,10 @@ func checkPromptAndSharedTask(
 		slices.Sort(invokedNames)
 	}
 
+	if len(withoutInvoked) > 0 {
+		exclude(fmt.Sprintf("case %s without-skill side invoked skill %q; supply a shared task without the command", caseRef, strings.Join(withoutInvoked, ", ")))
+		return
+	}
 	if len(invokedNames) > 0 {
 		if withPrompt == withoutPrompt {
 			exclude(fmt.Sprintf("case %s prompt invoked skill %q and needs a shared task without the command, so this comparison doesn't apply", caseRef, strings.Join(invokedNames, ", ")))
@@ -493,10 +461,6 @@ func checkPromptAndSharedTask(
 				Case:    caseRef,
 			})
 			exclude(fmt.Sprintf("case %s prompt invoked skill %q and needs a declared shared task without the command, so this comparison doesn't apply", caseRef, strings.Join(invokedNames, ", ")))
-			return
-		}
-		if len(withoutInvoked) > 0 {
-			exclude(fmt.Sprintf("case %s shared task on the without-skill side still invoked skill %q; supply a shared task without the command", caseRef, strings.Join(withoutInvoked, ", ")))
 			return
 		}
 		if cmdSkill := promptStartsWithSkillCommand(withoutPrompt, withSide.target.Skills, orient.removedSkills, withoutAdapter); cmdSkill != "" {
@@ -525,10 +489,9 @@ type weightedTotals struct {
 	passedChecks    int
 }
 
-func (w *weightedTotals) add(other weightedTotals) {
-	w.passedWeight += other.passedWeight
-	w.decidedWeight += other.decidedWeight
-	w.undecidedWeight += other.undecidedWeight
+func (w *weightedTotals) addPaired(other weightedTotals, weight float64) {
+	w.passedWeight += (other.passedWeight / other.decidedWeight) * weight
+	w.decidedWeight += weight
 	w.failedChecks += other.failedChecks
 	w.passedChecks += other.passedChecks
 }
@@ -538,13 +501,7 @@ func (w weightedTotals) score() (*float64, *string) {
 		reason := NoDecidedScoredChecksReason
 		return nil, &reason
 	}
-	s := w.passedWeight / w.decidedWeight
-	if w.failedChecks > 0 && s >= 1 {
-		s = math.Nextafter(1, 0)
-	} else if w.passedChecks > 0 && s <= 0 {
-		s = math.SmallestNonzeroFloat64
-	}
-	s = stats.NormalizeZero(s)
+	s := weightedRatio(w.passedWeight, w.decidedWeight, w.passedChecks, w.failedChecks)
 	return &s, nil
 }
 
@@ -593,10 +550,16 @@ func computeCaseContribution(
 ) (*CaseContribution, weightedTotals, weightedTotals) {
 	scoredSet := map[string]bool{}
 	excludedIndicators := 0
+	var graderError string
 	for _, cc := range comparedChecks {
-		if cc.Status == CompareNotScored {
+		switch {
+		case cc.GraderError != "":
+			if graderError == "" {
+				graderError = cc.GraderError
+			}
+		case cc.Status == CompareNotScored:
 			excludedIndicators++
-		} else {
+		default:
 			scoredSet[cc.Check] = true
 		}
 	}
@@ -606,8 +569,11 @@ func computeCaseContribution(
 		BaselineAuthFailed:  sideAuthorizationFailed(bSide),
 		CandidateAuthFailed: sideAuthorizationFailed(cSide),
 	}
-	if len(scoredSet) == 0 {
+	if len(scoredSet) == 0 || graderError != "" {
 		reason := NoComparableScoredChecksReason
+		if graderError != "" {
+			reason = graderError
+		}
 		contrib.Verified = false
 		contrib.InconclusiveReason = reason
 		contrib.BaselineScoreReason = &reason
@@ -674,13 +640,14 @@ func computeReportContribution(
 		}
 		summary.ScoredChecks += cs.Contribution.ScoredChecks
 		summary.ExcludedIndicators += cs.Contribution.ExcludedIndicators
-		if cs.Contribution.ScoredChecks == 0 {
+		if cs.Contribution.InconclusiveReason == NoComparableScoredChecksReason {
 			continue
 		}
 		if cs.Contribution.Verified {
 			verifiedCases++
-			verBase.add(baseTotals[i])
-			verCand.add(candTotals[i])
+			pairedWeight := min(baseTotals[i].decidedWeight, candTotals[i].decidedWeight)
+			verBase.addPaired(baseTotals[i], pairedWeight)
+			verCand.addPaired(candTotals[i], pairedWeight)
 		} else {
 			unverifiedCases++
 			if firstInconclusive == "" && cs.Contribution.InconclusiveReason != "" {
@@ -689,7 +656,7 @@ func computeReportContribution(
 		}
 	}
 
-	if summary.ScoredChecks == 0 {
+	if summary.ScoredChecks == 0 && unverifiedCases == 0 {
 		reason := NoComparableScoredChecksReason
 		summary.Verified = false
 		summary.InconclusiveReason = reason

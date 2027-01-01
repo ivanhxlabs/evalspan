@@ -46,6 +46,7 @@ type checkSideJSON struct {
 	Passed              int      `json:"passed"`
 	Failed              int      `json:"failed"`
 	Inconclusive        int      `json:"inconclusive"`
+	GraderErrors        int      `json:"graderErrors"`
 	FindingIDs          []string `json:"findingIds"`
 	Applies             *bool    `json:"applies"`
 	ApplicabilityReason string   `json:"applicabilityReason"`
@@ -95,12 +96,13 @@ type contributionCompareReport struct {
 			} `json:"delta"`
 		} `json:"statistics"`
 		Checks []struct {
-			Check     string        `json:"check"`
-			Category  string        `json:"category"`
-			Status    string        `json:"status"`
-			Summary   string        `json:"summary"`
-			Baseline  checkSideJSON `json:"baseline"`
-			Candidate checkSideJSON `json:"candidate"`
+			Check       string        `json:"check"`
+			Category    string        `json:"category"`
+			Status      string        `json:"status"`
+			Summary     string        `json:"summary"`
+			GraderError string        `json:"graderError"`
+			Baseline    checkSideJSON `json:"baseline"`
+			Candidate   checkSideJSON `json:"candidate"`
 		} `json:"checks"`
 	} `json:"cases"`
 	Regressions []struct {
@@ -575,6 +577,36 @@ func TestContributionAbsenceVerificationAndNoUnverifiedClaim(t *testing.T) {
 	if !strings.Contains(verifiedPlain, "status: verified") {
 		t.Errorf("verified plain missing status: %s", verifiedPlain)
 	}
+
+	skillRequest := `{"type":"request","id":"r1","agent":"caller","tool":"Skill","input":{"skill":"alpha"},"equivalent":{"tool":"Skill","input":{"skill":"alpha"}}}`
+	for _, tc := range []struct {
+		name     string
+		invoked  []string
+		events   []string
+		verified bool
+	}{
+		{"loaded", []string{}, []string{skillRequest, `{"type":"result","request":"r1","status":"succeeded"}`}, false},
+		{"refused", []string{}, []string{skillRequest, `{"type":"refusal","request":"r1"}`, `{"type":"result","request":"r1","status":"failed"}`}, true},
+		{"baseline invocation", []string{"alpha"}, nil, false},
+		{"sibling invocation", []string{"beta"}, nil, true},
+	} {
+		_, rep, _ := runCase(skillEvents("replay-model-1", "Wrong", []string{"beta"}, tc.invoked, tc.events...))
+		if rep.Contribution.Verified != tc.verified || (rep.Contribution.Delta != nil) != tc.verified || (rep.Counts.Gains == 1) != tc.verified {
+			t.Errorf("%s: unexpected contribution: %+v", tc.name, rep)
+		}
+	}
+
+	invocationRun, _, _ := runCase(skillEvents("replay-model-1", "Wrong", []string{"beta"}, []string{"beta"}))
+	savedResultWriter(t, invocationRun.Folder)(func(doc map[string]any) {
+		for _, raw := range doc["evaluations"].([]any) {
+			eval := raw.(map[string]any)
+			if eval["target"] == "cand-without-alpha" {
+				eval["trials"].([]any)[0].(map[string]any)["invokedSkills"] = []string{}
+			}
+		}
+	})
+	badInvocation, badInvocationOut := s.runJSON("show", invocationRun.Batch)
+	expectError(t, badInvocation, badInvocationOut, 6, "batch_unreadable")
 
 	_, missingSkills, missingPlain := runCase(skillEvents("replay-model-1", "Wrong", nil, []string{}))
 	if missingSkills.Contribution.Verified || missingSkills.Contribution.Delta != nil || missingSkills.Contribution.DeltaReason == nil ||
@@ -1354,6 +1386,21 @@ func TestContributionTamperSavedEmptySharedTasksRejected(t *testing.T) {
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		t.Fatal(err)
 	}
+	writeResult := savedResultWriter(t, genRun.Folder)
+	removeComparisons := func(record map[string]any) { delete(record, "comparisons") }
+	savedDocumentWriter(t, planFile)(removeComparisons)
+	writeResult(removeComparisons)
+	orphan, orphanOut := s.runJSON("show", genRun.Batch)
+	expectError(t, orphan, orphanOut, 6, "batch_unreadable")
+	writeResult(func(map[string]any) {})
+	cmp := doc["comparisons"].([]any)[0].(map[string]any)
+	delete(cmp, "removeSkill")
+	if err := os.WriteFile(planFile, []byte(asJSON(doc)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ordinary, ordinaryOut := s.runJSON("show", genRun.Batch)
+	expectError(t, ordinary, ordinaryOut, 6, "batch_unreadable")
+	cmp["removeSkill"] = "alpha"
 	for _, rawT := range doc["targets"].([]any) {
 		tm := rawT.(map[string]any)
 		if b, ok := tm["baseline"].(map[string]any); ok {
@@ -1533,6 +1580,7 @@ func TestContributionSiblingSkillActivationCheckStillAppliesOnBaseline(t *testin
     "prompt": "Solve the task.",
     "checks": [
       {"name": "uses-alpha", "type": "tool_used", "tool": "Skill", "input_match": "\"alpha\""},
+      {"name": "loads-alpha", "type": "tool_used", "tool": "Skill", "input_match": "\"alpha\"", "result":"succeeded"},
       {"name": "uses-beta", "type": "tool_used", "tool": "Skill", "input_match": "\"beta\""},
       {"name": "outcome", "type": "regex", "pattern": "Port Amsel"}
     ]
@@ -1580,6 +1628,12 @@ func TestContributionSiblingSkillActivationCheckStillAppliesOnBaseline(t *testin
 		scored   bool
 	}{}
 	for _, ch := range sibRep.Cases[0].Checks {
+		if ch.Check == "uses-alpha" && (!strings.Contains(ch.Baseline.ApplicabilityReason, "request") || strings.Contains(ch.Baseline.ApplicabilityReason, "activation")) {
+			t.Errorf("request-only indicator: %+v", ch)
+		}
+		if ch.Check == "loads-alpha" && !strings.Contains(ch.Baseline.ApplicabilityReason, "successful skill activation") {
+			t.Errorf("success-required indicator: %+v", ch)
+		}
 		checks[ch.Check] = struct {
 			bApplies bool
 			scored   bool
@@ -1632,6 +1686,17 @@ func TestContributionSiblingSkillActivationCheckStillAppliesOnBaseline(t *testin
 		if ch.Check == "either-skill" && (!*ch.Baseline.Applies || *ch.Baseline.Scored) {
 			t.Fatalf("either-skill must apply on baseline and remain unscored: %+v", ch)
 		}
+	}
+	s.writeSuite("evals/alt.json", `{"version":1,"evals":[{"id":1,"prompt":"Solve the task.","checks":[
+		{"name":"any-skill","type":"tool_used","tool":"Skill"}]}]}`)
+	anyRun, anyOut := runConfirmed(t, s, altPlan)
+	if anyOut.exit != 3 {
+		t.Fatalf("unscoped Skill can still match beta: exit %d, want 3", anyOut.exit)
+	}
+	anyIDs := evalIDByTarget(t, anyRun)
+	anyRep, _ := contributionCompare(t, s, anyIDs["cand-without-alpha"], anyIDs["cand"], "skill-availability")
+	if got := anyRep.Cases[0].Checks[0].Baseline; !*got.Applies || *got.Scored || got.Inconclusive != 1 {
+		t.Fatalf("unscoped Skill must apply but not score: %+v", got)
 	}
 }
 
@@ -1923,6 +1988,8 @@ if base_url:
                         open(target, "w").write(m2.group(1) + "\n")
                     out = "Success: " + target
                 inp.append({"type": "custom_tool_call_output", "call_id": c["call_id"], "output": out})
+    with open(` + pythonString(modeFile+".checks") + `, "a") as log:
+        print("finished", file=log)
     print('{"type":"thread.started","thread_id":"t1"}')
     print('{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}')
     sys.exit(0)
@@ -1972,6 +2039,15 @@ print('{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":5}}')
 	setupRun, setupOut := runConfirmed(t, s, setupFailPlan)
 	if setupOut.exit != 3 {
 		t.Fatalf("post-launch-check snapshot failure expected exit 3, got %d\n%s%s", setupOut.exit, setupOut.stdout, setupOut.stderr)
+	}
+	failed := setupRun.onlyTrial(t)
+	if failed.Status != "setup error" || !strings.Contains(failed.Problem, "before the trial") || !strings.Contains(failed.Problem, "unreadable.txt") || countLaunches(t, modeFile+".checks") != 1 {
+		t.Fatalf("expected a workspace snapshot failure after the fake launch check: %+v", failed)
+	}
+	s.writeFile("evals/setup.sh", "#!/bin/sh\necho x > unreadable.txt\nchmod 600 unreadable.txt\n", 0o700)
+	readable, controlOut := runConfirmed(t, s, setupFailPlan)
+	if controlOut.exit != 1 || readable.onlyTrial(t).Status != "completed" || countLaunches(t, modeFile+".checks") != 2 {
+		t.Fatalf("readable control should launch and fail the answer check: %d %s", controlOut.exit, controlOut.stdout)
 	}
 	showSetupEnv, showSetupOut := s.runJSON("show", setupRun.Batch)
 	if showSetupOut.exit != 0 || !showSetupEnv.OK {

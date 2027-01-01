@@ -634,6 +634,11 @@ func (o *Owner) decideAll(t Trial, l Launch, decide func(check.Check) check.Deci
 	for _, c := range l.Case.Checks {
 		info := c.Info()
 		d := decide(c)
+		if l.Target.Baseline != nil && t.Status == Completed && d.Outcome == check.Inconclusive {
+			if _, err := o.plan.baselineRule(l.Target.Name, l.Case.Ref(), info.Name); err != nil {
+				d = check.Decision{Outcome: check.GraderError, Seen: "could not determine applicability without the skill", Reason: err.Error()}
+			}
+		}
 		f := Finding{Check: info.Name, Type: info.Type, Category: info.Category, Actor: info.Actor, Weight: &info.Weight, Arm: info.Arm, Expected: info.Expected, Reads: c.Reads(),
 			Outcome: d.Outcome, Reason: d.Reason, Matches: d.Matches, Seen: d.Seen, Requests: d.Requests, Command: d.Command}
 		if tool, ok := c.(check.ToolUsed); ok {

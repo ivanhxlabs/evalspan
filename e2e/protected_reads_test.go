@@ -269,7 +269,7 @@ func TestOriginalSkillReadMakesContributionInconclusive(t *testing.T) {
 		return r.Evaluations[0].ID, r.Counts["setAside"], r.Evaluations[0].Trials[0].Status
 	}
 
-	candEvalID, _, _ := runEval(candPlan, answerEvents("Port Amsel"))
+	candEvalID, _, _ := runEval(candPlan, skillEvents("replay-model-1", "Port Amsel", []string{"alpha"}, []string{}))
 	cheatedBaseID, cheatedSetAside, cheatedStatus := runEval(basePlan, readSkillEvents)
 	cleanBaseID, cleanSetAside, cleanStatus := runEval(basePlan, answerEvents("wrong"))
 
@@ -312,7 +312,7 @@ func TestOriginalSkillReadMakesContributionInconclusive(t *testing.T) {
 				t.Errorf("counts = %+v, want gains=0 regressions=0 inconclusive=1", report.Counts)
 			}
 			if len(report.Cases) != 1 || report.Cases[0].Status != "inconclusive" || report.Cases[0].Checks[0].Status != "inconclusive" {
-				t.Errorf("cases = %+v, want inconclusive", report.Cases)
+				t.Fatalf("cases = %+v, want inconclusive", report.Cases)
 			}
 			if report.Cases[0].Statistics.Delta.PassRate != nil || report.Cases[0].Statistics.Delta.PassRateReason == nil {
 				t.Errorf("delta = %+v, want null passRate with reason", report.Cases[0].Statistics.Delta)
@@ -439,7 +439,7 @@ func TestProtectedReadEdgeCasesFromReview(t *testing.T) {
 			return decodeResult(t, res.stdout).Evaluations[0].ID
 		}
 
-		candID := runEval(candPlan, answerEvents("Port Amsel"))
+		candID := runEval(candPlan, skillEvents("replay-model-1", "Port Amsel", []string{"alpha"}, []string{}))
 		gitReadEvents := slices.Insert(answerEvents("wrong"), 2,
 			`{"type":"request","id":"r1","agent":"caller","tool":"Bash","input":`+asJSON(map[string]string{"command": "git -C " + shellQuote(skillRepo) + " show HEAD:skills/alpha/SKILL.md"})+`,"equivalent":{"tool":"Bash","input":`+asJSON(map[string]string{"command": "git -C " + shellQuote(skillRepo) + " show HEAD:skills/alpha/SKILL.md"})+`}}`,
 			`{"type":"result","request":"r1","status":"succeeded"}`,
@@ -655,7 +655,7 @@ func TestProtectedBlastRadiusControls(t *testing.T) {
 			t.Helper()
 			script := "#!/bin/sh\nset -eu\nif [ \"$1\" = describe ]; then\n  cat <<'EOF'\n" + validDescribe + "\nEOF\n  exit 0\nfi\nreq=$(cat)\n" +
 				"out=$(printf '%s' \"$req\" | sed -n 's/.*\"harnessOutput\":\"\\([^\"]*\\)\".*/\\1/p')\nprintf 'raw\\n' > \"$out\"\n" +
-				"case \"$req\" in\n  *'\"skills\":[{'*)\n    cat <<'EOF'\n" + strings.Join(answerEvents("Port Amsel"), "\n") + "\nEOF\n    ;;\n" +
+				"case \"$req\" in\n  *'\"skills\":[{'*)\n    cat <<'EOF'\n" + strings.Join(skillEvents("replay-model-1", "Port Amsel", []string{"alpha"}, []string{}), "\n") + "\nEOF\n    ;;\n" +
 				"  *)\n    cat <<'EOF'\n" + strings.Join(withoutEvents, "\n") + "\nEOF\n    ;;\nesac\n"
 			p := s.writeFile("bin/"+name, script, 0o700)
 			if res := s.run("adapter", "register", name, "--", p); res.exit != 0 {
@@ -740,7 +740,7 @@ func TestProtectedBlastRadiusControls(t *testing.T) {
 			t.Helper()
 			script := "#!/bin/sh\nset -eu\nif [ \"$1\" = describe ]; then\n  cat <<'EOF'\n" + validDescribe + "\nEOF\n  exit 0\nfi\nreq=$(cat)\n" +
 				"out=$(printf '%s' \"$req\" | sed -n 's/.*\"harnessOutput\":\"\\([^\"]*\\)\".*/\\1/p')\nprintf 'raw\\n' > \"$out\"\n" +
-				"case \"$req\" in\n  *'\"skills\":[{'*)\n    cat <<'EOF'\n" + strings.Join(answerEvents("Port Amsel"), "\n") + "\nEOF\n    ;;\n" +
+				"case \"$req\" in\n  *'\"skills\":[{'*)\n    cat <<'EOF'\n" + strings.Join(skillEvents("replay-model-1", "Port Amsel", []string{"alpha"}, []string{}), "\n") + "\nEOF\n    ;;\n" +
 				"  *)\n    cat <<'EOF'\n" + strings.Join(withoutEvents, "\n") + "\nEOF\n    ;;\nesac\n"
 			p := sHome.writeFile("bin/"+name, script, 0o700)
 			if res := sHome.run("adapter", "register", name, "--", p); res.exit != 0 {

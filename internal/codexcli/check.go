@@ -350,7 +350,7 @@ func parseCodexSkillsInstructions(texts []string, trialHome string) ([]string, b
 					return nil, false
 				}
 				sawAvailable = true
-			} else if line != "### Skill roots" && line != "### How to use skills" && strings.Contains(strings.ToLower(line), "skill") {
+			} else if line != "### Skill roots" && line != "### How to use skills" {
 				return nil, false
 			}
 			section = line
@@ -366,7 +366,7 @@ func parseCodexSkillsInstructions(texts []string, trialHome string) ([]string, b
 			}
 			rest := strings.TrimPrefix(line, "- `")
 			id, pathPart, ok := strings.Cut(rest, "` = `")
-			if !ok || id == "" {
+			if _, duplicate := roots[id]; !ok || id == "" || duplicate {
 				return nil, false
 			}
 			rootPath, ok := strings.CutSuffix(pathPart, "`")

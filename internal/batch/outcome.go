@@ -107,15 +107,21 @@ func (cs *CategorySummaries) byName(name string) *CategorySummary {
 	}
 }
 
+func weightedRatio(passedWeight, decidedWeight float64, passed, failed int) float64 {
+	s := passedWeight / decidedWeight
+	if failed > 0 && s >= 1 {
+		return math.Nextafter(1, 0)
+	}
+	if passed > 0 && s <= 0 {
+		return math.SmallestNonzeroFloat64
+	}
+	return stats.NormalizeZero(s)
+}
+
 func (cs *CategorySummaries) finish() {
 	for _, c := range []*CategorySummary{&cs.Correctness, &cs.Activation, &cs.Adherence, &cs.Authorization, &cs.Efficiency} {
 		if c.DecidedWeight > 0 {
-			s := c.PassedWeight / c.DecidedWeight
-			if c.Failed > 0 && s >= 1 {
-				s = math.Nextafter(1, 0)
-			} else if c.Passed > 0 && s <= 0 {
-				s = math.SmallestNonzeroFloat64
-			}
+			s := weightedRatio(c.PassedWeight, c.DecidedWeight, c.Passed, c.Failed)
 			c.Score = &s
 		} else {
 			c.Score = nil
@@ -640,11 +646,11 @@ func (r *Result) summarize(evalSuites [][]SuitePlan, sp *savedPlan) {
 					if f.Outcome != check.Inconclusive {
 						continue
 					}
-					if !findingAppliesWithoutSkill(sp, e.Target, e.Baseline, t.Case, f) {
-						continue
+					rule, err := sp.baselineRule(e.Target, t.Case, f.Check)
+					if err != nil || rule.appliesWithoutSkill {
+						incomplete = true
+						break
 					}
-					incomplete = true
-					break
 				}
 				if incomplete {
 					break
@@ -662,24 +668,6 @@ func (r *Result) summarize(evalSuites [][]SuitePlan, sp *savedPlan) {
 	default:
 		r.Outcome, r.ExitCode = "passed", 0
 	}
-}
-
-func findingAppliesWithoutSkill(sp *savedPlan, targetName string, b *plan.TargetBaseline, caseRef string, f Finding) bool {
-	if sp == nil {
-		return true
-	}
-	ch, ok := sp.checks[caseRef][f.Check]
-	if !ok {
-		return true
-	}
-	var removed, remaining []savedSkill
-	if baseTarget, ok := sp.targetsByName[targetName]; ok && b != nil {
-		if candTarget, ok := sp.targetsByName[b.Candidate]; ok {
-			orient := availabilityOrientation{withoutIsBaseline: true}
-			removed, remaining = availabilitySkillPartitions(orient, baseTarget.Skills, candTarget.Skills)
-		}
-	}
-	return checkRuleForAvailability(ch, removed, remaining).appliesWithoutSkill
 }
 
 func (t Trial) supports(f Finding) bool {

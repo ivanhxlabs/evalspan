@@ -50,26 +50,39 @@ func NewToolMatcher(tool string, inputMatch, result *string) (ToolMatcher, error
 	return m, nil
 }
 
-func MatchInputPatternAny(pattern string, inputs []string) (bool, error) {
-	start := time.Now()
+type SkillMatchBudget struct {
+	deadline time.Time
+}
+
+func NewSkillMatchBudget() SkillMatchBudget {
+	return SkillMatchBudget{deadline: time.Now().Add(regexTotalTime)}
+}
+
+func (b SkillMatchBudget) Match(pattern string, removed, remaining []string) (bool, bool, error) {
 	re, err := compileJSRegex(pattern, regexp2.ECMAScript)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
-	deadline := start.Add(regexTotalTime)
-	for _, input := range inputs {
-		if time.Until(deadline) <= 0 {
-			return false, fmt.Errorf("the pattern took longer than %s in total", regexTotalTime)
+	matches := func(names []string) (bool, error) {
+		for _, name := range names {
+			var input strings.Builder
+			writeCompactJSON(&input, map[string]any{"skill": name})
+			n, err := countMatches(re, input.String(), true, 0, b.deadline)
+			if err != nil {
+				return false, err
+			}
+			if n > 0 {
+				return true, nil
+			}
 		}
-		n, err := countMatches(re, input, true, 0, deadline)
-		if err != nil {
-			return false, err
-		}
-		if n > 0 {
-			return true, nil
-		}
+		return false, nil
 	}
-	return false, nil
+	hitRemoved, err := matches(removed)
+	if err != nil {
+		return false, false, err
+	}
+	hitRemaining, err := matches(remaining)
+	return hitRemoved, hitRemaining, err
 }
 
 func (m ToolMatcher) describe() string {
