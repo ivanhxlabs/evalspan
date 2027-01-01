@@ -184,9 +184,9 @@ def count():
 
 def trial(n, adapter, suffix=''):
     path = stage(work, CASES[n], adapter)
-    n = f'{n}{suffix}'
+    label = f'{n}{suffix}'
     before = count()
-    preview = step(f'preview-{n}', 'preview', path)
+    preview = step(f'preview-{label}', 'preview', path)
     print(preview['targets'][0]['harness'], 'planned', preview['launches']['trials'])
     if count() != before:
         raise RuntimeError('preview launched work')
@@ -195,21 +195,21 @@ def trial(n, adapter, suffix=''):
         return
     if lane == 'claude' and not sealed.is_file():
         raise RuntimeError('missing fake file')
-    data = step(f'run-{n}', 'run', path, answer=True)
+    data = step(f'run-{label}', 'run', path, answer=True)
     after = count()
     observed = tuple(a - b for a, b in zip(after, before))
     print('trials, launch checks, model requests:', observed)
-    saved = step(f'show-{n}', 'show', data['batch'])
+    saved = step(f'show-{label}', 'show', data['batch'])
     for ev in saved['evaluations']:
         t, = ev['trials']
         if t['reportedModel'] != SPEC['model'] or t['effort'] != SPEC['effort']:
             raise RuntimeError('settings changed')
         print(ev['target'], t['status'], 'refusals', [r['actor'] for r in t['refusals']],
               {f['check']: f['outcome'] for f in t['findings']})
-    if n in ('21', '63'):
-        step(f'text-{n}', 'show', data['batch'], plain=True)
+    if n in (21, 63):
+        step(f'text-{label}', 'show', data['batch'], plain=True)
     for pair in data.get('comparisons', []):
-        comparison = step(f'compare-{n}', 'compare', pair['baseline']['evaluationId'],
+        comparison = step(f'compare-{label}', 'compare', pair['baseline']['evaluationId'],
                           pair['candidate']['evaluationId'], '--change', 'skill-availability')
         c = comparison['contribution']
         print(pair['contributionStatus'], 'scores', c['baselineScore'], c['candidateScore'],
