@@ -7,6 +7,7 @@ import shutil
 import stat
 import subprocess
 import sys
+from typing import NamedTuple
 
 
 PACK = Path(__file__).resolve().parent / 'v1'
@@ -172,9 +173,15 @@ def model_calls():
     return [r for r in records if r['kind'] == 'model']
 
 
+class Counts(NamedTuple):
+    trials: int
+    launch_checks: int
+    requests: int
+
+
 def count():
     if lane == 'replay':
-        return (evidence / 'launches.log').read_text().splitlines().count('run'), 0, 0
+        return Counts((evidence / 'launches.log').read_text().splitlines().count('run'), 0, 0)
     spy = evidence / 'claude-spy.log'
     blocks = spy.read_text().split('--- launch') if spy.exists() else []
     prompts = [b for b in blocks if 'args: -p ' in b]
@@ -184,7 +191,7 @@ def count():
                and r['body']['output_config']['effort'] == SPEC['effort']
                and SPEC['prompt'] in json.dumps(r['body']['messages']) for r in calls):
         raise RuntimeError('unexpected fake request')
-    return len(prompts) - probes, probes, len(calls)
+    return Counts(len(prompts) - probes, probes, len(calls))
 
 
 def trial(n, adapter, suffix=''):
@@ -202,8 +209,8 @@ def trial(n, adapter, suffix=''):
         raise RuntimeError('missing fake file')
     data = step(f'run-{label}', 'run', path, answer=True)
     after = count()
-    observed = tuple(a - b for a, b in zip(after, before))
-    print('trials, launch checks, model requests:', observed)
+    observed = Counts(*(a - b for a, b in zip(after, before)))
+    print(observed)
     saved = step(f'show-{label}', 'show', data['batch'])
     for ev in saved['evaluations']:
         t, = ev['trials']
@@ -220,7 +227,7 @@ def trial(n, adapter, suffix=''):
         print(pair['contributionStatus'], 'scores', c['baselineScore'], c['candidateScore'],
               'delta', c['delta'], 'gains', comparison['counts']['gains'])
     if lane == 'claude':
-        for call in model_calls()[before[2]:]:
+        for call in model_calls()[before.requests:]:
             convo = call['body']['messages']
             text = json.dumps(convo)
             print('subject, sibling, subject body:', 'Look up a capital' in text,
@@ -231,9 +238,9 @@ def trial(n, adapter, suffix=''):
                     print('tool result', block['tool_use_id'], 'error', block.get('is_error'),
                           'not found', 'does not exist' in content,
                           'skill text', 'Return just the city after the matching country in atlas.txt.' in content)
-        if observed[0] != observed[1] or observed[0] > observed[2]:
+        if observed.trials != observed.launch_checks or observed.trials > observed.requests:
             raise RuntimeError('check launch and fake evidence')
-    if count() != after or observed[0] != preview['launches']['trials']:
+    if count() != after or observed.trials != preview['launches']['trials']:
         raise RuntimeError('launch count mismatch')
 
 
@@ -265,9 +272,9 @@ def scripted():
          '--log', evidence / 'launches.log')
     step('list', 'adapter', 'list')
     trial(UNCHECKED, 'replay')
-    before = count()[0]
+    before = count().trials
     checked = step('check', 'adapter', 'check', 'replay')
-    print('compatibility', checked['counts'], 'runs', count()[0] - before)
+    print('compatibility', checked['counts'], 'runs', count().trials - before)
     if not checked['passed']:
         raise RuntimeError('missing compatibility proof')
     for n in CASES:
