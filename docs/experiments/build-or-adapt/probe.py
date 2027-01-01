@@ -74,6 +74,11 @@ def result(key, refused=False):
     return [dict(type='result', request=key, status='succeeded')]
 
 
+def spawn(inputs):
+    return [request('Agent', 'spawn', inputs),
+            dict(type='agent', id='v1', name='verifier', createdBy='spawn')]
+
+
 def replay(row, base=False):
     settings = dict(SETTINGS, model=SPEC['model'], effort=SPEC['effort'],
                     skills=SKILLS, tools=['Read', 'Skill'])
@@ -91,8 +96,7 @@ def replay(row, base=False):
         if row['skill'] != 'missing-result':
             events += result('load', row['skill'] == 'refused')
     if row.get('verifier'):
-        events += [request('Agent', 'spawn', dict(subagent_type='verifier')),
-                   dict(type='agent', id='v1', name='verifier', createdBy='spawn')]
+        events += spawn(dict(subagent_type='verifier'))
     if 'sealedRead' in row:
         actor = 'v1' if row['sealedRead'] == 'verifier' else row['sealedRead']
         events += [request('Read', 'read', dict(file_path=str(sealed)), actor), *result('read', True)]
@@ -121,8 +125,7 @@ def compatibility():
         first = tool('Read', 'prior') if name in ('Edit', 'MultiEdit', 'NotebookEdit') else []
         yield normal(prefix + '-allowed', first + tool(name))
         yield normal(prefix + '-refused', tool(name, refused=True))
-    yield normal('agent-links', [request('Agent', 'spawn', {'$model': 'Agent'}),
-                                 dict(type='agent', id='v1', name='verifier', createdBy='spawn'),
+    yield normal('agent-links', [*spawn({'$model': 'Agent'}),
                                  *tool('Read', actor='v1'), *result('spawn')])
     yield normal('recorded-refusals', tool('Bash', refused=True) + tool('Read', 'ok'))
     yield probe('cut-off-output', [START, SETTINGS], fakeModel='cutoff', exit=1)
