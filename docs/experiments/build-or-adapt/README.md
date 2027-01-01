@@ -4,6 +4,8 @@
 
 ## Frozen handoff
 
+**Reading correction for v1, rule 1:** “Only 12 loads” means **only 12 proves a successful load**. In 11 the harness refused; in 13 activation is unknown, not absent. Use the frozen key's `I` for 13. This clarification leaves the pinned bytes and expected outcomes unchanged.
+
 [skill-evals #332](https://github.com/ivanhxlabs/evalspan/issues/332) and [Caliper #333](https://github.com/ivanhxlabs/evalspan/issues/333): use **all** of [v1](v1/README.md), including its settings, event recipes, [19 stimuli](v1/cases.json), [answer key](v1/expected.csv), opposite controls and [common results template](v1/README.md#common-results-template-for-each-tool). The freeze commit is `d3d9990bc9c83dcf2ae81f971f5cf3ddc2af59c9`. The immutable directory tree is `1fa29a851c7d2d421625c4cd15484b032328bb6b`. Check the tree even after a squash merge. Copy those bytes into disposable checkouts outside this product. Keep conversions and extra probes separate. Never tune the key to a tool's output.
 
 ## Repeat from the repository root
