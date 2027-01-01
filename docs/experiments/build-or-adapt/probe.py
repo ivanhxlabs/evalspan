@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 
@@ -231,6 +232,23 @@ def trial(n, adapter, suffix=''):
         raise RuntimeError('launch count mismatch')
 
 
+def storage():
+    home = run / 'sandbox/evalspan-home'
+    default = run / 'sandbox/home/.evalspan'
+    if os.path.lexists(default):
+        raise RuntimeError('unexpected default home')
+    facts = ['default absent']
+    if lane == 'replay':
+        if home.lstat().st_mode != stat.S_IFDIR | 0o700:
+            raise RuntimeError('expected private home')
+        if (home / 'adapters.json').lstat().st_mode != stat.S_IFREG | 0o600:
+            raise RuntimeError('expected private registry')
+        facts[:0] = ['registry 0600', 'private home 0700']
+    summary = ', '.join(facts)
+    (evidence / 'storage.txt').write_text(summary + '\n')
+    print('storage:', summary)
+
+
 def scripted():
     fixture = run / 'fixtures' / 'controls.json'
     describe = json.loads((run / 'fixtures/replay.json').read_text())['describe']
@@ -304,5 +322,6 @@ if __name__ == '__main__':
             scripted()
         else:
             claude()
+        storage()
     finally:
         verify('cleanup', run)
