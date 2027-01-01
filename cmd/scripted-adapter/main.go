@@ -42,10 +42,11 @@ type matchedRun struct {
 }
 
 type runMatch struct {
-	Case   *string `json:"case"`
-	Trial  *int    `json:"trial"`
-	Model  *string `json:"model"`
-	Effort *string `json:"effort"`
+	Case       *string `json:"case"`
+	Trial      *int    `json:"trial"`
+	Model      *string `json:"model"`
+	Effort     *string `json:"effort"`
+	SkillCount *int    `json:"skillCount"`
 }
 
 type runFixture struct {
@@ -385,7 +386,8 @@ func (m runMatch) matches(req runRequest) bool {
 	return (m.Case == nil || *m.Case == req.Case) &&
 		(m.Trial == nil || *m.Trial == req.Trial) &&
 		(m.Model == nil || *m.Model == req.Model) &&
-		(m.Effort == nil || *m.Effort == req.Effort)
+		(m.Effort == nil || *m.Effort == req.Effort) &&
+		(m.SkillCount == nil || *m.SkillCount == len(req.Skills))
 }
 
 func selectRun(fx fixture, req runRequest) *runFixture {

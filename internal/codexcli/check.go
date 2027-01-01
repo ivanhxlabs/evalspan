@@ -299,7 +299,128 @@ func launchCheck(ctx context.Context, run harness.CheckRun) (err error) {
 			return failed("couldn't recheck denied path %s: %v", path, err)
 		}
 	}
-	return p.judge(model.Called(), offered, results)
+	if err := p.judge(model.Called(), offered, results); err != nil {
+		return err
+	}
+	if run.SetSkills != nil {
+		if skills, ok := parseCodexSkillsInstructions(model.FirstInputTexts(), req.Folders.Home); ok {
+			run.SetSkills(skills)
+		}
+	}
+	return nil
+}
+
+func parseCodexSkillsInstructions(texts []string, trialHome string) ([]string, bool) {
+	const openTag, closeTag = "<skills_instructions>", "</skills_instructions>"
+	var block string
+	foundBlock := false
+	for _, text := range texts {
+		start := strings.Index(text, openTag)
+		if start < 0 {
+			continue
+		}
+		if foundBlock || strings.Count(text, openTag) != 1 {
+			return nil, false
+		}
+		rest := text[start+len(openTag):]
+		end := strings.Index(rest, closeTag)
+		if end < 0 || strings.Count(rest, closeTag) != 1 {
+			return nil, false
+		}
+		block = rest[:end]
+		foundBlock = true
+	}
+	if !foundBlock {
+		return nil, false
+	}
+	systemRoot := filepath.Clean(filepath.Join(trialHome, ".codex", "skills", ".system"))
+	roots := map[string]string{}
+	section := ""
+	var skills []string
+	sawAvailable := false
+	for rawLine := range strings.Lines(block) {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(line, "### "):
+			if line == "### Available skills" {
+				if sawAvailable {
+					return nil, false
+				}
+				sawAvailable = true
+			} else if line != "### Skill roots" && line != "### How to use skills" {
+				return nil, false
+			}
+			section = line
+			continue
+		case strings.HasPrefix(line, "## "):
+			section = ""
+			continue
+		}
+		switch section {
+		case "### Skill roots":
+			if !strings.HasPrefix(line, "- `") {
+				return nil, false
+			}
+			rest := strings.TrimPrefix(line, "- `")
+			id, pathPart, ok := strings.Cut(rest, "` = `")
+			if _, duplicate := roots[id]; !ok || id == "" || duplicate {
+				return nil, false
+			}
+			rootPath, ok := strings.CutSuffix(pathPart, "`")
+			if !ok || !filepath.IsAbs(rootPath) {
+				return nil, false
+			}
+			roots[id] = filepath.Clean(rootPath)
+		case "### Available skills":
+			if !strings.HasPrefix(line, "- ") {
+				return nil, false
+			}
+			entry := strings.TrimPrefix(line, "- ")
+			name, rest, ok := strings.Cut(entry, ":")
+			name = strings.TrimSpace(name)
+			if !ok || name == "" {
+				return nil, false
+			}
+			idx := strings.LastIndex(rest, "(file:")
+			if idx < 0 {
+				return nil, false
+			}
+			filePart := strings.TrimSpace(rest[idx+len("(file:"):])
+			fileRef, ok := strings.CutSuffix(filePart, ")")
+			if !ok {
+				return nil, false
+			}
+			fileRef = strings.TrimSpace(fileRef)
+			if fileRef == "" {
+				return nil, false
+			}
+			var absPath string
+			if filepath.IsAbs(fileRef) {
+				absPath = filepath.Clean(fileRef)
+			} else {
+				rootID, rel, hasSlash := strings.Cut(fileRef, "/")
+				base, known := roots[rootID]
+				if !hasSlash || !known || rel == "" {
+					return nil, false
+				}
+				absPath = filepath.Clean(filepath.Join(base, filepath.FromSlash(rel)))
+			}
+			if absPath == systemRoot || strings.HasPrefix(absPath, systemRoot+"/") {
+				continue
+			}
+			if !slices.Contains(skills, name) {
+				skills = append(skills, name)
+			}
+		}
+	}
+	if !sawAvailable {
+		return nil, false
+	}
+	slices.Sort(skills)
+	return skills, true
 }
 
 func (p *probes) verifyControl(want string) error {

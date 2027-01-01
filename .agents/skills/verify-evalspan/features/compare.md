@@ -44,5 +44,5 @@ Preconditions:
 ## Gotchas
 
 - `compare` requires two `evaluation-…` IDs and exactly one `--change KIND`. Passing a batch ID exits 2 `invalid_arguments`; omitting or repeating `--change` exits 2 `invalid_flag`.
-- `plan.comparisons` entries with object baselines (such as `{"removeSkill": "..."}`) are reserved for the skill-contribution ticket and currently exit 2 `plan_setting_not_built`.
+- `plan.comparisons` entries with object baselines (`{"removeSkill": "..."}` or `{"removeAllSkills": true}`) generate without-skill baseline targets and are documented in [contribution.md](./contribution.md).
 - `result.json` comparison summaries are validated against the saved trials, plan and events when opening a batch; tampering saved comparison counts makes `show` exit 6 `batch_unreadable`.

@@ -2,6 +2,7 @@ package batch
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -42,6 +43,8 @@ type Owner struct {
 	getenv      func(string) string
 	nextSetup   int
 	nextAttempt int
+	plan        *savedPlan
+	planDigest  [sha256.Size]byte
 }
 
 func Begin(h *home.Folder, p *plan.Plan, catalog denied.Catalog, getenv func(string) string) (*Owner, error) {
@@ -74,13 +77,20 @@ func Begin(h *home.Folder, p *plan.Plan, catalog denied.Catalog, getenv func(str
 		o.Close()
 		return nil, err
 	}
+	resolved = append(resolved, '\n')
+	o.plan, err = parseSavedPlan(resolved)
+	if err != nil {
+		o.Close()
+		return nil, err
+	}
+	o.planDigest = sha256.Sum256(resolved)
 	format, _ := json.Marshal(map[string]int{"format": FormatVersion})
 	writes := []struct {
 		name string
 		data []byte
 	}{
 		{"format.json", append(format, '\n')},
-		{"plan.json", append(resolved, '\n')},
+		{"plan.json", resolved},
 		{"plan-source.json", p.Source},
 	}
 	for _, w := range writes {
@@ -309,11 +319,15 @@ func (o *Owner) Finish(evals []Evaluation, evalPlanned [][]SuitePlan) (Result, e
 		planned += total
 	}
 	r := Result{Batch: o.ID, Folder: o.folder.Dir, Format: FormatVersion, Status: "finished", Evaluations: evals}
-	sp, err := readSavedPlan(o.folder)
+	resolved, err := o.folder.ReadFile("plan.json")
 	if err != nil {
 		return r, err
 	}
-	r.summarize(evalPlanned, sp.tags)
+	if sha256.Sum256(resolved) != o.planDigest {
+		return r, errors.New("saved plan.json changed during the batch")
+	}
+	sp := o.plan
+	r.summarize(evalPlanned, sp)
 	if len(sp.comparisons) > 0 {
 		grades, _, _, err := readGrades(o.folder, r)
 		if err != nil {

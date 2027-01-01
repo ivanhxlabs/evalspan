@@ -102,7 +102,7 @@ func TestPlanComparisonsValidationAndPreview(t *testing.T) {
 	checkBad("bad-change", `[{"baseline":"alpha","candidate":"beta","change":"magic"}]`, "plan_invalid", "magic")
 	checkBad("duplicate", `[{"baseline":"alpha","candidate":"beta","change":"model"},{"baseline":"alpha","candidate":"beta","change":"model"}]`, "plan_invalid", "duplicate")
 	checkBad("unknown-field", `[{"baseline":"alpha","candidate":"beta","change":"model","winner":"beta"}]`, "plan_invalid", "winner")
-	checkBad("remove-skill-object", `[{"baseline":{"removeSkill":"helper"},"candidate":"beta","change":"skill-availability"}]`, "plan_setting_not_built", "baseline")
+	checkBad("remove-skill-missing", `[{"baseline":{"removeSkill":"helper"},"candidate":"beta","change":"skill-availability"}]`, "plan_invalid", "helper")
 }
 
 type compareReport struct {
@@ -203,6 +203,10 @@ type compareReport struct {
 }
 
 func eventsWithSettings(harnessName, harnessVer, model, effort string, details map[string]any, answer string) []string {
+	return eventsWithSettingsSkills(harnessName, harnessVer, model, effort, []string{}, details, answer)
+}
+
+func eventsWithSettingsSkills(harnessName, harnessVer, model, effort string, skills []string, details map[string]any, answer string) []string {
 	m, _ := json.Marshal(model)
 	e, _ := json.Marshal(effort)
 	hName, _ := json.Marshal(harnessName)
@@ -213,7 +217,7 @@ func eventsWithSettings(harnessName, harnessVer, model, effort string, details m
 		"model":          json.RawMessage(m),
 		"effort":         json.RawMessage(e),
 		"tools":          []string{},
-		"skills":         []string{},
+		"skills":         skills,
 		"permissionMode": "default",
 		"invokedSkills":  []string{},
 	}
@@ -297,8 +301,14 @@ func TestCompareChangeKindsAndControls(t *testing.T) {
 
 	adapterA := s.newReplayAdapter("replay-a", nil, "", 0)
 	adapterA.setFixtureRuns([]map[string]any{
+		{"when": map[string]any{"case": "geo:1", "model": "replay-model-1", "effort": "low", "skillCount": 2}, "events": rawEvents(eventsWithSettingsSkills("Harness A", "1.0.0", "replay-model-1", "low", []string{"extra", "helper"}, nil, "Port Amsel"))},
+		{"when": map[string]any{"case": "geo:2", "model": "replay-model-1", "effort": "low", "skillCount": 2}, "events": rawEvents(eventsWithSettingsSkills("Harness A", "1.0.0", "replay-model-1", "low", []string{"extra", "helper"}, nil, "Wrong River"))},
+		{"when": map[string]any{"case": "geo:1", "model": "replay-model-1", "effort": "low", "skillCount": 1}, "events": rawEvents(eventsWithSettingsSkills("Harness A", "1.0.0", "replay-model-1", "low", []string{"helper"}, nil, "Port Amsel"))},
+		{"when": map[string]any{"case": "geo:2", "model": "replay-model-1", "effort": "low", "skillCount": 1}, "events": rawEvents(eventsWithSettingsSkills("Harness A", "1.0.0", "replay-model-1", "low", []string{"helper"}, nil, "Wrong River"))},
 		{"when": map[string]any{"case": "geo:1", "model": "replay-model-1", "effort": "low"}, "events": rawEvents(eventsWithSettings("Harness A", "1.0.0", "replay-model-1", "low", nil, "Port Amsel"))},
 		{"when": map[string]any{"case": "geo:2", "model": "replay-model-1", "effort": "low"}, "events": rawEvents(eventsWithSettings("Harness A", "1.0.0", "replay-model-1", "low", nil, "Wrong River"))},
+		{"when": map[string]any{"case": "geo:1", "model": "replay-model-2", "effort": "low", "skillCount": 1}, "events": rawEvents(eventsWithSettingsSkills("Harness A", "1.0.0", "replay-model-2", "low", []string{"helper"}, nil, "Wrong Capital"))},
+		{"when": map[string]any{"case": "geo:2", "model": "replay-model-2", "effort": "low", "skillCount": 1}, "events": rawEvents(eventsWithSettingsSkills("Harness A", "1.0.0", "replay-model-2", "low", []string{"helper"}, nil, "River Orin"))},
 		{"when": map[string]any{"case": "geo:1", "model": "replay-model-2", "effort": "low"}, "events": rawEvents(eventsWithSettings("Harness A", "1.0.0", "replay-model-2", "low", nil, "Wrong Capital"))},
 		{"when": map[string]any{"case": "geo:2", "model": "replay-model-2", "effort": "low"}, "events": rawEvents(eventsWithSettings("Harness A", "1.0.0", "replay-model-2", "low", nil, "River Orin"))},
 		{"when": map[string]any{"case": "geo:1", "model": "replay-model-1", "effort": "high"}, "events": rawEvents(eventsWithSettings("Harness A", "1.0.0", "replay-model-1", "high", nil, "Wrong Capital"))},
@@ -308,10 +318,10 @@ func TestCompareChangeKindsAndControls(t *testing.T) {
 
 	adapterB := s.newReplayAdapter("replay-b", nil, "", 0)
 	adapterB.setFixtureRuns([]map[string]any{
-		{"when": map[string]any{"case": "geo:1", "model": "replay-model-1", "effort": "low"}, "events": rawEvents(eventsWithSettings("Harness B", "2.0.0", "replay-model-1", "low", nil, "Wrong Capital"))},
-		{"when": map[string]any{"case": "geo:2", "model": "replay-model-1", "effort": "low"}, "events": rawEvents(eventsWithSettings("Harness B", "2.0.0", "replay-model-1", "low", nil, "River Orin"))},
-		{"when": map[string]any{"case": "geo:1", "model": "replay-model-2", "effort": "low"}, "events": rawEvents(eventsWithSettings("Harness B", "2.0.0", "replay-model-2", "low", nil, "Wrong Capital"))},
-		{"when": map[string]any{"case": "geo:2", "model": "replay-model-2", "effort": "low"}, "events": rawEvents(eventsWithSettings("Harness B", "2.0.0", "replay-model-2", "low", nil, "River Orin"))},
+		{"when": map[string]any{"case": "geo:1", "model": "replay-model-1", "effort": "low", "skillCount": 1}, "events": rawEvents(eventsWithSettingsSkills("Harness B", "2.0.0", "replay-model-1", "low", []string{"helper"}, nil, "Wrong Capital"))},
+		{"when": map[string]any{"case": "geo:2", "model": "replay-model-1", "effort": "low", "skillCount": 1}, "events": rawEvents(eventsWithSettingsSkills("Harness B", "2.0.0", "replay-model-1", "low", []string{"helper"}, nil, "River Orin"))},
+		{"when": map[string]any{"case": "geo:1", "model": "replay-model-2", "effort": "low", "skillCount": 1}, "events": rawEvents(eventsWithSettingsSkills("Harness B", "2.0.0", "replay-model-2", "low", []string{"helper"}, nil, "Wrong Capital"))},
+		{"when": map[string]any{"case": "geo:2", "model": "replay-model-2", "effort": "low", "skillCount": 1}, "events": rawEvents(eventsWithSettingsSkills("Harness B", "2.0.0", "replay-model-2", "low", []string{"helper"}, nil, "River Orin"))},
 	}, nil)
 	adapterB.register("replay-b")
 
@@ -380,8 +390,8 @@ func TestCompareChangeKindsAndControls(t *testing.T) {
 	ctxIDs := evalIDByTarget(t, ctxRes)
 
 	adapterA.setFixtureRuns([]map[string]any{
-		{"when": map[string]any{"case": "geo:1"}, "events": rawEvents(eventsWithSettings("Harness A", "1.0.0", "replay-model-1", "low", nil, "Wrong Capital"))},
-		{"when": map[string]any{"case": "geo:2"}, "events": rawEvents(eventsWithSettings("Harness A", "1.0.0", "replay-model-1", "low", nil, "River Orin"))},
+		{"when": map[string]any{"case": "geo:1", "skillCount": 1}, "events": rawEvents(eventsWithSettingsSkills("Harness A", "1.0.0", "replay-model-1", "low", []string{"helper"}, nil, "Wrong Capital"))},
+		{"when": map[string]any{"case": "geo:2", "skillCount": 1}, "events": rawEvents(eventsWithSettingsSkills("Harness A", "1.0.0", "replay-model-1", "low", []string{"helper"}, nil, "River Orin"))},
 	}, nil)
 	s.writeFile("skills/v2/guide.md", "Staged guidance\n", 0o600)
 	planSkillV2 := s.writePlan("plan-skill-v2.json", `{

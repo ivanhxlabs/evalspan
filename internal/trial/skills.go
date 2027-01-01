@@ -107,11 +107,26 @@ func (f *Folders) stageSkills(skills []plan.Skill, subdir string, walk func(plan
 }
 
 func (f *Folders) VerifyStagedSkills(skills []plan.Skill, subdir string) error {
-	if len(skills) == 0 && subdir != CodexSkillsSubdir {
-		return nil
-	}
 	if err := f.verify(); err != nil {
 		return err
+	}
+	if len(skills) == 0 && subdir != CodexSkillsSubdir {
+		info, err := f.root.Lstat(subdir)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("unexpected entry at %q in the trial folder", subdir)
+		}
+		baseRoot, err := f.root.OpenRoot(subdir)
+		if err != nil {
+			return fmt.Errorf("verify staged skills: %w", err)
+		}
+		defer func() { _ = baseRoot.Close() }()
+		return verifyOnlyEntries(filepath.Join(f.Root, filepath.FromSlash(subdir)), baseRoot, nil, "staged skills folder")
 	}
 	if len(skills) == 0 {
 		for _, path := range []string{".agents", ".agents/skills"} {

@@ -65,15 +65,16 @@ type Launch struct {
 type BuiltIn func(ctx context.Context, c plan.Case, folders *trial.Folders, skills []trial.StagedSkill, addDirs []trial.StagedDir, fakes []trial.StagedFake) (*PreparedBuiltIn, error)
 
 type PreparedBuiltIn struct {
-	Spec        harness.Spec
-	RealHome    string
-	PrivateTemp string
-	TmpDir      string
-	Denied      []string
-	Fakes       []trial.StagedFake
-	ExtrasDir   string
-	ExtrasRoot  *os.Root
-	Close       func() error
+	Spec           harness.Spec
+	RealHome       string
+	PrivateTemp    string
+	TmpDir         string
+	Denied         []string
+	Fakes          []trial.StagedFake
+	ObservedSkills *[]string
+	ExtrasDir      string
+	ExtrasRoot     *os.Root
+	Close          func() error
 }
 
 var ErrProcessGroupLive = trial.ErrProcessGroupLive
@@ -142,7 +143,8 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	}
 	o.nextSetup++
 	k := o.nextSetup
-	t := Trial{Case: l.Case.Ref(), CaseName: l.Case.Name, Tags: slices.Clone(l.Case.Tags), Trial: l.Trial, Setup: k, Asked: l.Case.Prompt, Events: map[string]int{}}
+	prompt := l.Target.PromptFor(l.Case.Ref(), l.Case.Prompt)
+	t := Trial{Case: l.Case.Ref(), CaseName: l.Case.Name, Tags: slices.Clone(l.Case.Tags), Trial: l.Trial, Setup: k, Asked: prompt, Events: map[string]int{}}
 	if l.Target.Adapter == pi.Name {
 		t.ReadNotice = PiReadLimitationNotice
 	}
@@ -283,6 +285,10 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	}
 	if err := parent.Err(); err != nil {
 		return t, err
+	}
+	if prep != nil && prep.ObservedSkills != nil {
+		cloned := slices.Clone(*prep.ObservedSkills)
+		t.LaunchCheckSkills = &cloned
 	}
 
 	o.nextAttempt++
@@ -610,7 +616,7 @@ func (o *Owner) startEvidence(attempt *home.Folder, l Launch, folders *trial.Fol
 	}
 	req, err := json.Marshal(request{
 		Contract: adapter.ContractVersion, Batch: o.ID, Case: l.Case.Ref(), Trial: l.Trial, Attempt: n,
-		Prompt: l.Case.Prompt, AppendSystemPrompt: l.Case.AppendSystemPrompt, Model: l.Target.Model, Effort: l.Target.Effort,
+		Prompt: l.Target.PromptFor(l.Case.Ref(), l.Case.Prompt), AppendSystemPrompt: l.Case.AppendSystemPrompt, Model: l.Target.Model, Effort: l.Target.Effort,
 		Tools: l.tools(), DisallowedTools: slices.Clone(l.Case.DisallowedTools), Skills: skills, Agents: agents, AddDirs: addDirs,
 		Workspace: folders.Workspace, Home: folders.Home, HarnessOutput: attempt.Path("harness-output"),
 	})
@@ -628,6 +634,11 @@ func (o *Owner) decideAll(t Trial, l Launch, decide func(check.Check) check.Deci
 	for _, c := range l.Case.Checks {
 		info := c.Info()
 		d := decide(c)
+		if l.Target.Baseline != nil && t.Status == Completed && d.Outcome == check.Inconclusive {
+			if _, err := o.plan.baselineRule(l.Target.Name, l.Case.Ref(), info.Name); err != nil {
+				d = check.Decision{Outcome: check.GraderError, Seen: "could not determine applicability without the skill", Reason: err.Error()}
+			}
+		}
 		f := Finding{Check: info.Name, Type: info.Type, Category: info.Category, Actor: info.Actor, Weight: &info.Weight, Arm: info.Arm, Expected: info.Expected, Reads: c.Reads(),
 			Outcome: d.Outcome, Reason: d.Reason, Matches: d.Matches, Seen: d.Seen, Requests: d.Requests, Command: d.Command}
 		if tool, ok := c.(check.ToolUsed); ok {
@@ -654,6 +665,7 @@ func (o *Owner) setupFailed(t Trial, setupRec setupRecord, l Launch, cause error
 	problem := strings.Join(append([]string{cause.Error()}, notes...), "; ")
 	t.Status = SetupError
 	t.Problem = problem
+	t.LaunchCheckSkills = nil
 	emptyRefusals := []Refusal{}
 	t.Refusals = &emptyRefusals
 	setupRec.Phase = "finished"
@@ -786,7 +798,7 @@ func (o *Owner) runBuiltInSubprocess(ctx context.Context, attempt *home.Folder, 
 	caseRef := l.Case.Ref()
 	trialNum := l.Trial
 	attemptNum := n
-	prompt := l.Case.Prompt
+	prompt := l.Target.PromptFor(l.Case.Ref(), l.Case.Prompt)
 	model := l.Target.Model
 	tools := l.tools()
 	workspace := folders.Workspace

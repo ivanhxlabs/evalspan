@@ -26,6 +26,7 @@ type translator struct {
 	stagedSkills    []trial.StagedSkill
 	availableSkills []string
 	skillLocations  map[string]string
+	ambiguousSkills bool
 	invokedSkills   []string
 	sawUserMessage  bool
 	pending         []message
@@ -299,25 +300,79 @@ func textPhase(raw json.RawMessage) (string, error) {
 	return *parsed.Phase, nil
 }
 
+func piSkillInventoryAmbiguous(content json.RawMessage) (bool, error) {
+	trimmed := strings.TrimSpace(string(content))
+	if trimmed == "" || trimmed == "null" {
+		return true, nil
+	}
+	if strings.HasPrefix(trimmed, `"`) {
+		var text string
+		if err := strictjson.Decode(content, &text); err != nil {
+			return false, err
+		}
+		return strings.Contains(text, "<available_skills>"), nil
+	}
+	var parts []struct {
+		Type string  `json:"type"`
+		Text *string `json:"text"`
+	}
+	if err := strictjson.DecodeOpen(content, &parts); err != nil {
+		return false, err
+	}
+	for _, p := range parts {
+		if p.Type != "text" || p.Text == nil || strings.Contains(*p.Text, "<available_skills>") {
+			return true, nil
+		}
+	}
+	return len(parts) == 0, nil
+}
+
+func (t *translator) observeEmptySkills(m message) error {
+	ambiguous, err := piSkillInventoryAmbiguous(m.Content)
+	if ambiguous || err != nil {
+		t.availableSkills = nil
+	}
+	if err != nil {
+		return fmt.Errorf("invalid Pi system content: %w", err)
+	}
+	if ambiguous {
+		t.ambiguousSkills = true
+		if t.skillLocations != nil {
+			return errors.New("conflicting Pi skill inventories")
+		}
+		return nil
+	}
+	if len(m.Sections) == 0 {
+		return nil
+	}
+	if t.ambiguousSkills || len(t.skillLocations) > 0 {
+		return errors.New("conflicting Pi skill inventories")
+	}
+	t.availableSkills = []string{}
+	t.skillLocations = map[string]string{}
+	return nil
+}
+
 func (t *translator) observeSkillContext(m message) error {
 	switch m.Role {
 	case "system":
 		rawSec, ok := m.Sections["skills"]
 		if !ok {
-			return nil
+			return t.observeEmptySkills(m)
 		}
+		t.availableSkills = nil
 		var sec string
 		if err := strictjson.Decode(rawSec, &sec); err != nil {
 			return fmt.Errorf("invalid Pi skills section: %w", err)
 		}
 		if strings.TrimSpace(sec) == "" {
-			return nil
+			return t.observeEmptySkills(m)
 		}
 		names, locs, err := parsePiAvailableSkills(sec)
 		if err != nil {
 			return err
 		}
-		if t.skillLocations != nil && !maps.Equal(locs, t.skillLocations) {
+		if t.ambiguousSkills || t.skillLocations != nil && !maps.Equal(locs, t.skillLocations) {
 			return errors.New("conflicting Pi skill inventories")
 		}
 		t.availableSkills, t.skillLocations = names, locs

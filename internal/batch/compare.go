@@ -16,6 +16,7 @@ import (
 
 	"github.com/ivanhxlabs/evalspan/internal/adapter"
 	"github.com/ivanhxlabs/evalspan/internal/check"
+	"github.com/ivanhxlabs/evalspan/internal/claudecode"
 	"github.com/ivanhxlabs/evalspan/internal/denied"
 	"github.com/ivanhxlabs/evalspan/internal/events"
 	"github.com/ivanhxlabs/evalspan/internal/home"
@@ -56,6 +57,7 @@ type ComparisonCounts struct {
 	Cases          int `json:"cases"`
 	ComparedCases  int `json:"comparedCases"`
 	ComparedChecks int `json:"comparedChecks"`
+	UnscoredChecks int `json:"unscoredChecks,omitempty" added:"163"`
 	Regressions    int `json:"regressions"`
 	Gains          int `json:"gains"`
 	Unchanged      int `json:"unchanged"`
@@ -72,14 +74,18 @@ type ComparisonFact struct {
 }
 
 type CheckOutcomeSummary struct {
-	Trials       int      `json:"trials"`
-	Passed       int      `json:"passed"`
-	Failed       int      `json:"failed"`
-	Inconclusive int      `json:"inconclusive"`
-	GraderErrors int      `json:"graderErrors"`
-	Ungraded     int      `json:"ungraded"`
-	SetAside     int      `json:"setAside,omitempty"`
-	FindingIDs   []string `json:"findingIds"`
+	Trials              int      `json:"trials"`
+	Passed              int      `json:"passed"`
+	Failed              int      `json:"failed"`
+	Inconclusive        int      `json:"inconclusive"`
+	GraderErrors        int      `json:"graderErrors"`
+	Ungraded            int      `json:"ungraded"`
+	SetAside            int      `json:"setAside,omitempty"`
+	FindingIDs          []string `json:"findingIds"`
+	Applies             *bool    `json:"applies,omitempty"`
+	ApplicabilityReason string   `json:"applicabilityReason,omitempty"`
+	Scored              *bool    `json:"scored,omitempty"`
+	ScoringReason       string   `json:"scoringReason,omitempty"`
 }
 
 type CheckCompareStatus string
@@ -89,6 +95,7 @@ const (
 	CompareGain         CheckCompareStatus = "gain"
 	CompareUnchanged    CheckCompareStatus = "unchanged"
 	CompareInconclusive CheckCompareStatus = "inconclusive"
+	CompareNotScored    CheckCompareStatus = "not_scored"
 )
 
 type CaseCompareStatus string
@@ -102,14 +109,15 @@ const (
 )
 
 type ComparedCheck struct {
-	Check     string              `json:"check"`
-	Type      string              `json:"type"`
-	Category  string              `json:"category"`
-	Actor     string              `json:"actor,omitempty"`
-	Status    CheckCompareStatus  `json:"status"`
-	Summary   string              `json:"summary"`
-	Baseline  CheckOutcomeSummary `json:"baseline"`
-	Candidate CheckOutcomeSummary `json:"candidate"`
+	GraderError string              `json:"graderError,omitempty"`
+	Check       string              `json:"check"`
+	Type        string              `json:"type"`
+	Category    string              `json:"category"`
+	Actor       string              `json:"actor,omitempty"`
+	Status      CheckCompareStatus  `json:"status"`
+	Summary     string              `json:"summary"`
+	Baseline    CheckOutcomeSummary `json:"baseline"`
+	Candidate   CheckOutcomeSummary `json:"candidate"`
 }
 
 type CheckDifference struct {
@@ -144,6 +152,7 @@ type ComparedCase struct {
 	BaselineTrialIDs  []string                       `json:"baselineTrialIds"`
 	CandidateTrialIDs []string                       `json:"candidateTrialIds"`
 	Statistics        stats.CaseComparisonStatistics `json:"statistics"`
+	Contribution      *CaseContribution              `json:"contribution,omitempty"`
 	Checks            []ComparedCheck                `json:"checks"`
 	ExcludedChecks    []ExcludedPair                 `json:"excludedChecks,omitempty"`
 	Disclosures       []string                       `json:"disclosures,omitempty"`
@@ -157,6 +166,7 @@ type ComparisonReport struct {
 	CompareCommand string               `json:"compareCommand"`
 	Counts         ComparisonCounts     `json:"counts"`
 	Statistics     ComparisonStatistics `json:"statistics"`
+	Contribution   *ContributionSummary `json:"contribution,omitempty"`
 	Changed        []ComparisonFact     `json:"changed"`
 	Fixed          []ComparisonFact     `json:"fixed"`
 	Unverifiable   []string             `json:"unverifiable"`
@@ -169,20 +179,25 @@ type ComparisonReport struct {
 }
 
 type ComparisonSummary struct {
-	Change         string           `json:"change"`
-	Baseline       ComparisonSide   `json:"baseline"`
-	Candidate      ComparisonSide   `json:"candidate"`
-	CompareCommand string           `json:"compareCommand"`
-	Counts         ComparisonCounts `json:"counts"`
+	Change             string           `json:"change"`
+	Baseline           ComparisonSide   `json:"baseline"`
+	Candidate          ComparisonSide   `json:"candidate"`
+	CompareCommand     string           `json:"compareCommand"`
+	Counts             ComparisonCounts `json:"counts"`
+	ContributionStatus string           `json:"contributionStatus,omitempty" added:"163"`
+	ContributionReason string           `json:"contributionReason,omitempty" added:"163"`
 }
 
 func (r ComparisonReport) Summary() ComparisonSummary {
+	status, reason := contributionStatusForSummary(r)
 	return ComparisonSummary{
-		Change:         r.Change,
-		Baseline:       r.Baseline,
-		Candidate:      r.Candidate,
-		CompareCommand: r.CompareCommand,
-		Counts:         r.Counts,
+		Change:             r.Change,
+		Baseline:           r.Baseline,
+		Candidate:          r.Candidate,
+		CompareCommand:     r.CompareCommand,
+		Counts:             r.Counts,
+		ContributionStatus: status,
+		ContributionReason: reason,
 	}
 }
 
@@ -225,11 +240,11 @@ func Compare(base *SavedBatch, baseEvalID string, cand *SavedBatch, candEvalID s
 		compareSource{batchID: base.Result.Batch, evaluations: base.Result.Evaluations, folder: base.folder, eval: baseEval, plan: base.savedPlan, assessors: baseIndex},
 		compareSource{batchID: cand.Result.Batch, evaluations: cand.Result.Evaluations, folder: cand.folder, eval: candEval, plan: cand.savedPlan, assessors: candIndex},
 		opts,
-		true,
+		true, nil,
 	)
 }
 
-func compareWithinBatch(folder *home.Folder, r Result, sp *savedPlan, assessors assessorIndex, spec plan.Comparison) (ComparisonReport, error) {
+func compareWithinBatch(folder *home.Folder, r Result, sp *savedPlan, assessors assessorIndex, spec plan.Comparison, legacy *ComparisonCounts) (ComparisonReport, error) {
 	baseEval, ok := findEvaluationByTarget(r.Evaluations, spec.Baseline)
 	if !ok {
 		return ComparisonReport{}, fmt.Errorf("%w: target %q", ErrEvaluationNotFound, spec.Baseline)
@@ -242,7 +257,7 @@ func compareWithinBatch(folder *home.Folder, r Result, sp *savedPlan, assessors 
 		compareSource{batchID: r.Batch, folder: folder, eval: baseEval, plan: sp, assessors: assessors},
 		compareSource{batchID: r.Batch, folder: folder, eval: candEval, plan: sp, assessors: assessors},
 		CompareOptions{Change: spec.Change},
-		false,
+		false, legacy,
 	)
 }
 
@@ -273,6 +288,9 @@ type trialObservation struct {
 	harness            adapter.Version
 	tools              *[]string
 	skills             *[]string
+	invokedSkills      *[]string
+	loadedSkills       []string
+	unknownSkillLoad   bool
 	permissionMode     *string
 	deniedReads        *[]string
 	contextFiles       string
@@ -416,6 +434,31 @@ func observeTrial(src compareSource, t Trial, unknown denied.Catalog) (trialObse
 			return obs, fmt.Errorf("attempt %d original skill evidence: %w", *t.Attempt, err)
 		}
 	}
+	succeeded := make(map[string]bool)
+	for _, result := range summary.Results {
+		if result.Request != nil && result.Status != nil && *result.Status == check.ResultSucceeded {
+			succeeded[*result.Request] = true
+		}
+	}
+	for _, req := range summary.Requests {
+		if req.EquivalentTool == nil || *req.EquivalentTool != "Skill" || req.ID == nil || !succeeded[*req.ID] {
+			continue
+		}
+		if req.EquivalentInput == nil || slices.Contains(req.MissingInput, "input.skill") {
+			obs.unknownSkillLoad = true
+			continue
+		}
+		var input map[string]any
+		if err := strictjson.DecodeOpen(req.EquivalentInput, &input); err != nil {
+			return obs, fmt.Errorf("attempt %d Skill request %q: %w", *t.Attempt, *req.ID, err)
+		}
+		name, ok := input["skill"].(string)
+		if !ok || strings.TrimSpace(name) == "" {
+			obs.unknownSkillLoad = true
+			continue
+		}
+		obs.loadedSkills = append(obs.loadedSkills, name)
+	}
 	obs.eventsRead = true
 	obs.model = summary.Model
 	if (t.ReportedModel == nil && obs.model != "") || (t.ReportedModel != nil && *t.ReportedModel != obs.model) {
@@ -427,6 +470,7 @@ func observeTrial(src compareSource, t Trial, unknown denied.Catalog) (trialObse
 		obs.effort = summary.Settings.Effort
 		obs.tools = summary.Settings.Tools
 		obs.skills = summary.Settings.Skills
+		obs.invokedSkills = summary.Settings.InvokedSkills
 		obs.permissionMode = summary.Settings.PermissionMode
 		if len(summary.Settings.Details) > 0 {
 			parsed, err := parseSettingsDetails(summary.Settings.Details)
@@ -439,6 +483,15 @@ func observeTrial(src compareSource, t Trial, unknown denied.Catalog) (trialObse
 			obs.contextFiles = parsed.contextFiles
 			obs.history = parsed.history
 		}
+	}
+	if t.InvokedSkills != nil {
+		if obs.invokedSkills != nil && !slices.Equal(*t.InvokedSkills, *obs.invokedSkills) {
+			return obs, fmt.Errorf("attempt %d invokedSkills does not match events.jsonl", *t.Attempt)
+		}
+		obs.invokedSkills = t.InvokedSkills
+	}
+	if obs.skills == nil && t.LaunchCheckSkills != nil {
+		obs.skills = t.LaunchCheckSkills
 	}
 	if !equalPtr(t.Effort, obs.effort) {
 		return obs, fmt.Errorf("attempt %d effort does not match events.jsonl", *t.Attempt)
@@ -590,7 +643,7 @@ func matchesTags(wanted []string, base, cand *sideCaseData) bool {
 	return (base != nil && checkList(base.tags)) || (cand != nil && checkList(cand.tags))
 }
 
-func compareSources(baseSrc, candSrc compareSource, opts CompareOptions, includeStats bool) (ComparisonReport, error) {
+func compareSources(baseSrc, candSrc compareSource, opts CompareOptions, includeStats bool, legacy *ComparisonCounts) (ComparisonReport, error) {
 	baseCases, baseOrder, err := buildSideCases(baseSrc, unknownSkills(baseSrc, candSrc, opts.Change))
 	if err != nil {
 		return ComparisonReport{}, err
@@ -651,6 +704,12 @@ func compareSources(baseSrc, candSrc compareSource, opts CompareOptions, include
 
 	markSettingsDrift(baseCases, pairedCases)
 	markSettingsDrift(candCases, pairedCases)
+	if legacy != nil {
+		*legacy, err = legacyAvailabilityCounts(opts.Change, baseSrc, candSrc, selectedCases, baseCases, candCases)
+		if err != nil {
+			return ComparisonReport{}, err
+		}
+	}
 	report := ComparisonReport{
 		Change: opts.Change,
 		Tags:   slices.Clone(opts.Tags),
@@ -685,6 +744,28 @@ func compareSources(baseSrc, candSrc compareSource, opts CompareOptions, include
 	disclosureSeen := map[string]bool{}
 	var inputs []comparedCaseInput
 	bySuite := map[string][]comparedCaseInput{}
+	var contribBaseTotals, contribCandTotals []weightedTotals
+	var removedSkills []string
+	var baseAuthFailed, candAuthFailed bool
+	if isSkillAvailabilityChange(opts.Change) {
+		for _, caseRef := range selectedCases {
+			if sideAuthorizationFailed(baseCases[caseRef]) {
+				baseAuthFailed = true
+			}
+			if sideAuthorizationFailed(candCases[caseRef]) {
+				candAuthFailed = true
+			}
+		}
+		if baseSrc.plan != nil && candSrc.plan != nil {
+			bTarget, bOK := baseSrc.plan.targetsByName[baseSrc.eval.Target]
+			cTarget, cOK := candSrc.plan.targetsByName[candSrc.eval.Target]
+			if bOK && cOK {
+				if orient, ok := resolveAvailabilityOrientation(opts.Change, bTarget.Skills, cTarget.Skills); ok {
+					removedSkills = orient.removedSkills
+				}
+			}
+		}
+	}
 
 	addChanged := func(f ComparisonFact) {
 		key := f.Field + "\x00" + f.Case + "\x00" + f.Summary
@@ -733,7 +814,7 @@ func compareSources(baseSrc, candSrc compareSource, opts CompareOptions, include
 			continue
 		}
 
-		evalResult, err := evaluateCasePair(caseRef, opts.Change, baseSrc, candSrc, bSide, cSide)
+		evalResult, err := evaluateCasePair(caseRef, opts.Change, baseSrc, candSrc, bSide, cSide, false)
 		if err != nil {
 			return ComparisonReport{}, err
 		}
@@ -763,7 +844,7 @@ func compareSources(baseSrc, candSrc compareSource, opts CompareOptions, include
 			continue
 		}
 
-		comparedChecks, excludedChecks, caseRegressions, caseGains, err := compareCaseChecks(caseRef, baseSrc, candSrc, bSide, cSide, opts.Change, addUnverifiable, addFixed)
+		comparedChecks, excludedChecks, caseRegressions, caseGains, err := compareCaseChecks(caseRef, baseSrc, candSrc, bSide, cSide, opts.Change, evalResult.availability, addUnverifiable, addFixed)
 		if err != nil {
 			return ComparisonReport{}, err
 		}
@@ -771,10 +852,20 @@ func compareSources(baseSrc, candSrc compareSource, opts CompareOptions, include
 		if len(comparedChecks) == 0 {
 			continue
 		}
-		if evalResult.originalSkillReadNote != "" {
+		inconclusiveNote := evalResult.inconclusiveReason()
+		for _, cc := range comparedChecks {
+			if cc.GraderError != "" {
+				inconclusiveNote = cc.GraderError
+				break
+			}
+		}
+		if inconclusiveNote != "" {
 			for i := range comparedChecks {
+				if comparedChecks[i].Status == CompareNotScored || comparedChecks[i].GraderError != "" {
+					continue
+				}
 				comparedChecks[i].Status = CompareInconclusive
-				comparedChecks[i].Summary = fmt.Sprintf("%s (%s)", comparedChecks[i].Summary, evalResult.originalSkillReadNote)
+				comparedChecks[i].Summary = fmt.Sprintf("%s (%s)", comparedChecks[i].Summary, inconclusiveNote)
 			}
 			caseRegressions = nil
 			caseGains = nil
@@ -787,11 +878,23 @@ func compareSources(baseSrc, candSrc compareSource, opts CompareOptions, include
 		tags := mergeStringSets(bSide.tags, cSide.tags)
 		caseStatus := classifyCaseStatus(comparedChecks)
 
+		var caseContrib *CaseContribution
+		if isSkillAvailabilityChange(opts.Change) {
+			var bTot, cTot weightedTotals
+			caseContrib, bTot, cTot = computeCaseContribution(bSide, cSide, comparedChecks, inconclusiveNote)
+			contribBaseTotals = append(contribBaseTotals, bTot)
+			contribCandTotals = append(contribCandTotals, cTot)
+		}
+
 		var caseStats stats.CaseComparisonStatistics
 		if includeStats {
 			comparedCheckSet := make(map[string]bool, len(comparedChecks))
+			scoredCheckSet := make(map[string]bool, len(comparedChecks))
 			for _, cc := range comparedChecks {
 				comparedCheckSet[cc.Check] = true
+				if cc.Status != CompareNotScored && cc.GraderError == "" {
+					scoredCheckSet[cc.Check] = true
+				}
 			}
 			input := comparedCaseInput{
 				baseActivation: summarizeCompareActivation(bSide, comparedCheckSet),
@@ -799,22 +902,27 @@ func compareSources(baseSrc, candSrc compareSource, opts CompareOptions, include
 				baseUsage:      trialUsageForSide(bSide, baseDurations),
 				candUsage:      trialUsageForSide(cSide, candDurations),
 			}
-			if opts.Change == "skill-availability" || opts.Change == "all-skills-availability" {
-				for name := range comparedCheckSet {
-					ch := baseSrc.plan.checks[caseRef][name]
-					if ch.Arm == "with-only" || ch.Arm != "both" && ch.Type == "tool_used" && ch.Tool == "Skill" {
-						delete(comparedCheckSet, name)
-					}
-				}
+			statsInconclusive := inconclusiveNote
+			if isSkillAvailabilityChange(opts.Change) && len(scoredCheckSet) == 0 {
+				statsInconclusive = NoComparableScoredChecksReason
 			}
 			input.pair = stats.CompareCaseInput{
-				InconclusiveReason: evalResult.originalSkillReadNote,
+				InconclusiveReason: statsInconclusive,
 				Case:               caseRef,
 				Tags:               tags,
-				Baseline:           sideCaseInput(caseRef, caseName, tags, bSide, comparedCheckSet),
-				Candidate:          sideCaseInput(caseRef, caseName, tags, cSide, comparedCheckSet),
+				Baseline:           sideCaseInput(caseRef, caseName, tags, bSide, scoredCheckSet),
+				Candidate:          sideCaseInput(caseRef, caseName, tags, cSide, scoredCheckSet),
 			}
 			caseStats = stats.ComputeCaseComparison(input.pair)
+			if isSkillAvailabilityChange(opts.Change) && len(scoredCheckSet) == 0 {
+				noScore := NoComparableScoredChecksReason
+				caseStats.Baseline.PassRateReason = &noScore
+				caseStats.Baseline.PassAllReason = &noScore
+				caseStats.Baseline.PassAnyReason = &noScore
+				caseStats.Candidate.PassRateReason = &noScore
+				caseStats.Candidate.PassAllReason = &noScore
+				caseStats.Candidate.PassAnyReason = &noScore
+			}
 			inputs = append(inputs, input)
 			suite := bSide.savedCase.Suite
 			bySuite[suite] = append(bySuite[suite], input)
@@ -828,12 +936,17 @@ func compareSources(baseSrc, candSrc compareSource, opts CompareOptions, include
 			BaselineTrialIDs:  slices.Clone(bSide.trialIDs),
 			CandidateTrialIDs: slices.Clone(cSide.trialIDs),
 			Statistics:        caseStats,
+			Contribution:      caseContrib,
 			Checks:            comparedChecks,
 			ExcludedChecks:    excludedChecks,
 			Disclosures:       evalResult.caseDisclosures,
 		})
 		report.Counts.ComparedCases++
 		for _, cc := range comparedChecks {
+			if cc.Status == CompareNotScored {
+				report.Counts.UnscoredChecks++
+				continue
+			}
 			report.Counts.ComparedChecks++
 			switch cc.Status {
 			case CompareRegression:
@@ -848,6 +961,10 @@ func compareSources(baseSrc, candSrc compareSource, opts CompareOptions, include
 		}
 		report.Regressions = append(report.Regressions, caseRegressions...)
 		report.Gains = append(report.Gains, caseGains...)
+	}
+
+	if isSkillAvailabilityChange(opts.Change) {
+		report.Contribution = computeReportContribution(report.Cases, contribBaseTotals, contribCandTotals, removedSkills, baseAuthFailed, candAuthFailed)
 	}
 
 	if includeStats {
@@ -875,9 +992,22 @@ type casePairCheck struct {
 	excludeReasons        []string
 	controlledExclusion   bool
 	originalSkillReadNote string
+	absenceUnverifiedNote string
+	availability          *availabilityOrientation
 }
 
-func evaluateCasePair(caseRef, change string, baseSrc, candSrc compareSource, bSide, cSide *sideCaseData) (casePairCheck, error) {
+func (c casePairCheck) inconclusiveReason() string {
+	switch {
+	case c.originalSkillReadNote != "" && c.absenceUnverifiedNote != "":
+		return c.originalSkillReadNote + "; " + c.absenceUnverifiedNote
+	case c.originalSkillReadNote != "":
+		return c.originalSkillReadNote
+	default:
+		return c.absenceUnverifiedNote
+	}
+}
+
+func evaluateCasePair(caseRef, change string, baseSrc, candSrc compareSource, bSide, cSide *sideCaseData, legacy bool) (casePairCheck, error) {
 	var res casePairCheck
 	controlled := change != "full-configuration"
 	addExclusion := func(reason string) {
@@ -914,10 +1044,12 @@ func evaluateCasePair(caseRef, change string, baseSrc, candSrc compareSource, bS
 	checkModel(change, controlled, baseSrc, candSrc, bSide, cSide, &res, addControlledExclusion)
 	checkHarnessAndAdapter(change, controlled, baseSrc, candSrc, bSide, cSide, &res, addControlledExclusion)
 	checkEffort(change, controlled, bSide, cSide, &res, addControlledExclusion)
-	checkToolsAndPermissions(change, controlled, bSide, cSide, &res, addControlledExclusion)
+	checkToolsAndPermissions(change, controlled, legacy, bSide, cSide, &res, addControlledExclusion)
 	checkTurnLimit(change, controlled, bSide, cSide, &res, addControlledExclusion)
 	checkAttemptTimeout(caseRef, controlled, baseSrc.plan, candSrc.plan, bSide, cSide, &res, addControlledExclusion)
-	checkSkills(change, controlled, bSide, cSide, &res, addControlledExclusion)
+	if !legacy {
+		checkSkills(caseRef, change, controlled, baseSrc.eval.Adapter, candSrc.eval.Adapter, bSide, cSide, &res, addControlledExclusion)
+	}
 	checkWithoutSkillOriginalReads(caseRef, change, bSide, cSide, &res)
 	checkContextFiles(change, controlled, bSide, cSide, &res, addControlledExclusion)
 	checkAgents(change, controlled, bSide, cSide, &res, addControlledExclusion)
@@ -925,7 +1057,7 @@ func evaluateCasePair(caseRef, change string, baseSrc, candSrc compareSource, bS
 	checkSanitizeGitHistory(caseRef, controlled, baseSrc.plan.sanitizesGitHistory(caseRef), candSrc.plan.sanitizesGitHistory(caseRef), &res, addControlledExclusion)
 	checkDeniedReads(caseRef, bSide, cSide, &res)
 	checkHistory(caseRef, change, controlled, bSide, cSide, &res, addControlledExclusion)
-	if err := checkCaseInputs(caseRef, baseSrc.batchID != candSrc.batchID, controlled, bSide, cSide, &res, addExclusion, addControlledExclusion); err != nil {
+	if err := checkCaseInputs(caseRef, change, baseSrc, candSrc, legacy, controlled, bSide, cSide, &res, addExclusion, addControlledExclusion); err != nil {
 		return res, err
 	}
 
@@ -1123,7 +1255,7 @@ type observedSet struct {
 	inconsistent bool
 }
 
-func checkToolsAndPermissions(change string, controlled bool, bSide, cSide *sideCaseData, res *casePairCheck, exclude func(string)) {
+func checkToolsAndPermissions(change string, controlled, legacy bool, bSide, cSide *sideCaseData, res *casePairCheck, exclude func(string)) {
 	bTools := collectObservedStringSets(bSide.countable, func(o trialObservation) *[]string { return o.tools })
 	cTools := collectObservedStringSets(cSide.countable, func(o trialObservation) *[]string { return o.tools })
 	switch {
@@ -1146,7 +1278,11 @@ func checkToolsAndPermissions(change string, controlled bool, bSide, cSide *side
 				Baseline:  bTools.values,
 				Candidate: cTools.values,
 			})
-			if change != "harness" && change != "full-configuration" {
+			if !legacy && isSkillAvailabilityChange(change) && skillsOnlyDifferBySkillTool(bSide.target.Skills, cSide.target.Skills, bTools.values, cTools.values) {
+				note := "Skill tool was offered only on the side with staged skills; this difference is disclosed and does not exclude the comparison"
+				res.disclosures = append(res.disclosures, note)
+				res.caseDisclosures = append(res.caseDisclosures, note)
+			} else if change != "harness" && change != "full-configuration" {
 				exclude(fmt.Sprintf("tools changed from [%s] to [%s], which isn't allowed by %q", strings.Join(bTools.values, ", "), strings.Join(cTools.values, ", "), change))
 			}
 		} else {
@@ -1386,19 +1522,7 @@ func diffNamedSnapshots[T any](bMap, cMap map[string]T, eq func(T, T) bool) (add
 	return added, removed, revised
 }
 
-func skillObserved(observed []string, targetSkills []savedSkill, skillName string) bool {
-	if slices.Contains(observed, skillName) {
-		return true
-	}
-	for _, s := range targetSkills {
-		if s.Name == skillName && s.FrontmatterName != "" && slices.Contains(observed, s.FrontmatterName) {
-			return true
-		}
-	}
-	return false
-}
-
-func checkSkills(change string, controlled bool, bSide, cSide *sideCaseData, res *casePairCheck, exclude func(string)) {
+func checkSkills(caseRef, change string, controlled bool, baseAdapter, candAdapter string, bSide, cSide *sideCaseData, res *casePairCheck, exclude func(string)) {
 	bMap := skillMap(bSide.target.Skills)
 	cMap := skillMap(cSide.target.Skills)
 
@@ -1422,7 +1546,7 @@ func checkSkills(change string, controlled bool, bSide, cSide *sideCaseData, res
 	if bObs.known != cObs.known {
 		msg := "observed skills were reported on only one evaluation"
 		res.unverifiable = append(res.unverifiable, msg)
-		if change != "full-configuration" && change != "context-delivery" && change != "harness" && controlled {
+		if change != "full-configuration" && change != "context-delivery" && change != "harness" && !isSkillAvailabilityChange(change) && controlled {
 			exclude(msg)
 		}
 	}
@@ -1455,6 +1579,9 @@ func checkSkills(change string, controlled bool, bSide, cSide *sideCaseData, res
 				Field:   "skills",
 				Summary: "skills stayed fixed (none)",
 			})
+		}
+		if isSkillAvailabilityChange(change) {
+			exclude(fmt.Sprintf("%q requires skills to differ between baseline and candidate, but skills stayed fixed", change))
 		}
 		return
 	}
@@ -1490,8 +1617,8 @@ func checkSkills(change string, controlled bool, bSide, cSide *sideCaseData, res
 			exclude(fmt.Sprintf("%s; adding or removing a skill isn't allowed by %q", summary, change))
 		}
 	case "skill-availability":
-		if len(obsAdded) == 1 && (len(added) != 1 || !skillObserved(obsAdded, cSide.target.Skills, added[0])) ||
-			len(obsRemoved) == 1 && (len(removed) != 1 || !skillObserved(obsRemoved, bSide.target.Skills, removed[0])) {
+		if len(obsAdded) == 1 && (len(added) != 1 || !skillObservedForAdapter(obsAdded, cSide.target.Skills, added[0], candAdapter)) ||
+			len(obsRemoved) == 1 && (len(removed) != 1 || !skillObservedForAdapter(obsRemoved, bSide.target.Skills, removed[0], baseAdapter)) {
 			exclude(summary + "; observed skill change does not match the planned addition or removal")
 		}
 		if len(revised) > 0 {
@@ -1500,27 +1627,146 @@ func checkSkills(change string, controlled bool, bSide, cSide *sideCaseData, res
 		if len(added)+len(removed) > 1 || len(obsAdded)+len(obsRemoved) > 1 {
 			exclude(fmt.Sprintf("%s; changing more than one skill's availability isn't allowed by %q", summary, change))
 		}
-		if len(added) == 1 && bObs.known && skillObserved(bObs.values, cSide.target.Skills, added[0]) {
-			exclude(fmt.Sprintf("%s; skill %q was already observed on baseline", summary, added[0]))
+		if len(added) == 1 {
+			if bObs.known && skillOrDuplicateObservedForAdapter(bObs.values, cSide.target.Skills, added[0], baseAdapter) {
+				exclude(fmt.Sprintf("%s; skill %q was already observed on baseline", summary, added[0]))
+			}
+			if cObs.known && !skillObservedForAdapter(cObs.values, cSide.target.Skills, added[0], candAdapter) {
+				exclude(fmt.Sprintf("%s; skill %q was not observed on candidate", summary, added[0]))
+			}
 		}
-		if len(removed) == 1 && cObs.known && skillObserved(cObs.values, bSide.target.Skills, removed[0]) {
-			exclude(fmt.Sprintf("%s; skill %q was still observed on candidate", summary, removed[0]))
+		if len(removed) == 1 {
+			if cObs.known && skillOrDuplicateObservedForAdapter(cObs.values, bSide.target.Skills, removed[0], candAdapter) {
+				exclude(fmt.Sprintf("%s; skill %q was still observed on candidate", summary, removed[0]))
+			}
+			if bObs.known && !skillObservedForAdapter(bObs.values, bSide.target.Skills, removed[0], baseAdapter) {
+				exclude(fmt.Sprintf("%s; skill %q was not observed on baseline", summary, removed[0]))
+			}
 		}
 	case "all-skills-availability":
-		if (len(bMap) > 0 && len(cMap) > 0) || (bObs.known && cObs.known && len(bObs.values) > 0 && len(cObs.values) > 0) {
+		if len(bMap) > 0 && len(cMap) > 0 {
 			exclude(fmt.Sprintf("%s; %q requires all skills on one side and none on the other", summary, change))
 		}
-		if len(bMap) == 0 && bObs.known && len(bObs.values) > 0 {
-			exclude(fmt.Sprintf("%s; %q requires no skills on baseline, but observed [%s]", summary, change, strings.Join(bObs.values, ", ")))
+		checkAllSkillsAvailability := func(withoutLabel, withoutAdapter string, withoutObs observedSet, withLabel, withAdapter string, withObs observedSet, withSkills []savedSkill, expectedDiff, otherDiff []string) {
+			if withoutObs.known {
+				for _, sk := range withSkills {
+					if skillOrDuplicateObservedForAdapter(withoutObs.values, withSkills, sk.Name, withoutAdapter) {
+						exclude(fmt.Sprintf("%s; %q requires no skills on %s, but skill %q was still observed", summary, change, withoutLabel, sk.Name))
+						return
+					}
+				}
+				if withoutAdapter == claudecode.Name {
+					for _, entry := range withoutObs.values {
+						if strings.HasPrefix(entry, "s:") {
+							exclude(fmt.Sprintf("%s; %q requires no staged skills on %s, but observed [%s]", summary, change, withoutLabel, strings.Join(withoutObs.values, ", ")))
+							return
+						}
+					}
+					if len(otherDiff) > 0 {
+						exclude(fmt.Sprintf("%s; observed skill change does not match %q", summary, change))
+						return
+					}
+					for _, entry := range expectedDiff {
+						matched := false
+						for _, sk := range withSkills {
+							if skillObservedForAdapter([]string{entry}, withSkills, sk.Name, withoutAdapter) {
+								matched = true
+								break
+							}
+						}
+						if !matched {
+							exclude(fmt.Sprintf("%s; observed skill %q does not match any planned skill", summary, entry))
+							return
+						}
+					}
+				} else if len(withoutObs.values) > 0 {
+					exclude(fmt.Sprintf("%s; %q requires no skills on %s, but observed [%s]", summary, change, withoutLabel, strings.Join(withoutObs.values, ", ")))
+					return
+				}
+			}
+			if withObs.known {
+				for _, sk := range withSkills {
+					if !skillObservedForAdapter(withObs.values, withSkills, sk.Name, withAdapter) {
+						exclude(fmt.Sprintf("%s; %q requires skill %q on %s, but it was not observed", summary, change, sk.Name, withLabel))
+						return
+					}
+				}
+				if withAdapter != claudecode.Name {
+					for _, entry := range withObs.values {
+						matched := false
+						for _, sk := range withSkills {
+							if skillObservedForAdapter([]string{entry}, withSkills, sk.Name, withAdapter) {
+								matched = true
+								break
+							}
+						}
+						if !matched {
+							exclude(fmt.Sprintf("%s; observed skill %q on %s does not match any planned skill", summary, entry, withLabel))
+							return
+						}
+					}
+				}
+			}
 		}
-		if len(cMap) == 0 && cObs.known && len(cObs.values) > 0 {
-			exclude(fmt.Sprintf("%s; %q requires no skills on candidate, but observed [%s]", summary, change, strings.Join(cObs.values, ", ")))
+		if len(bMap) == 0 && len(cMap) > 0 {
+			checkAllSkillsAvailability("baseline", baseAdapter, bObs, "candidate", candAdapter, cObs, cSide.target.Skills, obsAdded, obsRemoved)
+		} else if len(cMap) == 0 && len(bMap) > 0 {
+			checkAllSkillsAvailability("candidate", candAdapter, cObs, "baseline", baseAdapter, bObs, bSide.target.Skills, obsRemoved, obsAdded)
+		} else if bObs.known && cObs.known && len(bObs.values) > 0 && len(cObs.values) > 0 {
+			exclude(fmt.Sprintf("%s; %q requires all skills on one side and none on the other", summary, change))
 		}
 	default:
 		if controlled {
 			exclude(fmt.Sprintf("%s, which isn't allowed by %q", summary, change))
 		}
 	}
+	if !isSkillAvailabilityChange(change) {
+		return
+	}
+	orient, ok := resolveAvailabilityOrientation(change, bSide.target.Skills, cSide.target.Skills)
+	if !ok {
+		exclude(fmt.Sprintf("%q requires a planned skill removal on exactly one side", change))
+		return
+	}
+	res.availability = &orient
+	withoutObs, withoutLabel := bObs, "baseline"
+	withObs, withLabel := cObs, "candidate"
+	without, with, adapterName := bSide, cSide, baseAdapter
+	if !orient.withoutIsBaseline {
+		withoutObs, withoutLabel = cObs, "candidate"
+		withObs, withLabel = bObs, "baseline"
+		without, with, adapterName = cSide, bSide, candAdapter
+	}
+	for _, skill := range with.target.Skills {
+		if !slices.Contains(orient.removedSkills, skill.Name) {
+			continue
+		}
+		for _, retained := range without.target.Skills {
+			if retained.RealPath == skill.RealPath || retained.SHA256 == skill.SHA256 {
+				exclude(fmt.Sprintf("%s retained a copy of skill %q as %q", withoutLabel, skill.Name, retained.Name))
+			}
+		}
+		for _, trial := range without.countable {
+			if trial.obs.unknownSkillLoad {
+				exclude(fmt.Sprintf("%s successfully loaded an unidentified skill", withoutLabel))
+			} else if skillOrDuplicateObservedForAdapter(trial.obs.loadedSkills, with.target.Skills, skill.Name, adapterName) {
+				exclude(fmt.Sprintf("%s successfully loaded removed skill %q", withoutLabel, skill.Name))
+			}
+		}
+	}
+	var note string
+	switch {
+	case !withoutObs.known:
+		note = fmt.Sprintf("contribution is inconclusive for %s: skill absence could not be verified on %s because observed skills were not reported", caseRef, withoutLabel)
+	case !withObs.known:
+		note = fmt.Sprintf("contribution is inconclusive for %s: skill availability could not be verified on %s because observed skills were not reported", caseRef, withLabel)
+	default:
+		return
+	}
+	res.absenceUnverifiedNote = note
+	res.unverifiable = append(res.unverifiable, note)
+	res.disclosures = append(res.disclosures, note)
+	res.caseDisclosures = append(res.caseDisclosures, note)
 }
 
 func sortedSkillSnapshots(m map[string]skillSnapshot) []skillSnapshot {
@@ -2320,7 +2566,8 @@ func compareSavedAddDirs(caseRef string, crossBatch, controlled bool, bNames, cN
 	}
 }
 
-func checkCaseInputs(caseRef string, crossBatch, controlled bool, bSide, cSide *sideCaseData, res *casePairCheck, exclude, excludeControlled func(string)) error {
+func checkCaseInputs(caseRef, change string, baseSrc, candSrc compareSource, legacy, controlled bool, bSide, cSide *sideCaseData, res *casePairCheck, exclude, excludeControlled func(string)) error {
+	crossBatch := baseSrc.batchID != candSrc.batchID
 	if crossBatch && ((bSide.savedCase.EnvNames != nil && len(*bSide.savedCase.EnvNames) > 0) || (cSide.savedCase.EnvNames != nil && len(*cSide.savedCase.EnvNames) > 0)) {
 		msg := fmt.Sprintf("case %s environment values cannot be verified across batches", caseRef)
 		res.unverifiable = append(res.unverifiable, msg)
@@ -2329,13 +2576,8 @@ func checkCaseInputs(caseRef string, crossBatch, controlled bool, bSide, cSide *
 			excludeControlled(msg)
 		}
 	}
-	if bSide.savedCase.Prompt != cSide.savedCase.Prompt {
-		res.changed = append(res.changed, ComparisonFact{
-			Field:   "prompt",
-			Summary: fmt.Sprintf("case %s prompt changed between baseline and candidate", caseRef),
-			Case:    caseRef,
-		})
-		exclude(fmt.Sprintf("case %s prompt changed between baseline and candidate", caseRef))
+	if !legacy {
+		checkPromptAndSharedTask(caseRef, change, baseSrc, candSrc, bSide, cSide, res, exclude)
 	}
 	compareSavedInputs(caseRef, crossBatch, controlled, bSide.savedCase.Inputs, cSide.savedCase.Inputs, res, excludeControlled)
 	compareSavedAddDirs(caseRef, crossBatch, controlled, bSide.savedCase.AddDirs, cSide.savedCase.AddDirs, bSide.savedCase.AddDirInputs, cSide.savedCase.AddDirInputs, res, excludeControlled)
@@ -2350,7 +2592,7 @@ func checkCaseInputs(caseRef string, crossBatch, controlled bool, bSide, cSide *
 	if err != nil {
 		return err
 	}
-	if bSig != cSig && bSide.savedCase.Prompt == cSide.savedCase.Prompt {
+	if bSig != cSig {
 		res.changed = append(res.changed, ComparisonFact{
 			Field:   "case",
 			Summary: fmt.Sprintf("case %s run settings changed between baseline and candidate", caseRef),
@@ -2481,6 +2723,7 @@ func compareCaseChecks(
 	baseSrc, candSrc compareSource,
 	bSide, cSide *sideCaseData,
 	change string,
+	orient *availabilityOrientation,
 	addUnverifiable func(string),
 	addFixed func(ComparisonFact),
 ) ([]ComparedCheck, []ExcludedPair, []CheckDifference, []CheckDifference, error) {
@@ -2597,6 +2840,46 @@ func compareCaseChecks(
 		bSum := summarizeCheckFindings(bSide, checkName)
 		cSum := summarizeCheckFindings(cSide, checkName)
 		status, summary := classifyCheckComparison(bSum, cSum)
+		scored := true
+		if orient != nil {
+			var rule checkAvailabilityRule
+			var err error
+			if baseSrc.plan == candSrc.plan && bSide.target.Baseline != nil && bSide.target.Baseline.Candidate == cSide.target.Name {
+				rule, err = baseSrc.plan.baselineRule(bSide.target.Name, caseRef, checkName)
+			} else {
+				removed, remaining := availabilitySkillPartitions(*orient, bSide.target.Skills, cSide.target.Skills)
+				rule, err = checkRuleForAvailability(bCh, removed, remaining)
+			}
+			if err != nil {
+				reason := fmt.Sprintf("grader error for %s: %v", caseRef, err)
+				addUnverifiable(reason)
+				compared = append(compared, ComparedCheck{
+					Check: checkName, Type: bCh.Type, Category: bCh.Category, Actor: bCh.Actor,
+					Status: CompareInconclusive, Summary: reason, GraderError: reason, Baseline: bSum, Candidate: cSum,
+				})
+				continue
+			}
+			scored = rule.scored
+			if orient.withoutIsBaseline {
+				bSum.Applies = boolPtr(rule.appliesWithoutSkill)
+				bSum.ApplicabilityReason = rule.withoutReason
+				cSum.Applies = boolPtr(rule.appliesWithSkill)
+				cSum.ApplicabilityReason = rule.withReason
+			} else {
+				bSum.Applies = boolPtr(rule.appliesWithSkill)
+				bSum.ApplicabilityReason = rule.withReason
+				cSum.Applies = boolPtr(rule.appliesWithoutSkill)
+				cSum.ApplicabilityReason = rule.withoutReason
+			}
+			bSum.Scored = boolPtr(rule.scored)
+			bSum.ScoringReason = rule.scoringReason
+			cSum.Scored = boolPtr(rule.scored)
+			cSum.ScoringReason = rule.scoringReason
+			if !rule.scored {
+				status = CompareNotScored
+				summary = fmt.Sprintf("baseline %s; candidate %s (%s)", formatOutcomeSummary(bSum), formatOutcomeSummary(cSum), rule.scoringReason)
+			}
+		}
 
 		cc := ComparedCheck{
 			Check:     checkName,
@@ -2609,7 +2892,7 @@ func compareCaseChecks(
 			Candidate: cSum,
 		}
 		compared = append(compared, cc)
-		if status == CompareRegression || status == CompareGain {
+		if scored && (status == CompareRegression || status == CompareGain) {
 			diff := CheckDifference{
 				Case:              caseRef,
 				CaseName:          bSide.caseName,
@@ -2722,7 +3005,12 @@ func formatOutcomeSummary(s CheckOutcomeSummary) string {
 
 func classifyCaseStatus(checks []ComparedCheck) CaseCompareStatus {
 	hasReg, hasGain, hasInc := false, false, false
+	scored := 0
 	for _, c := range checks {
+		if c.Status == CompareNotScored {
+			continue
+		}
+		scored++
 		switch c.Status {
 		case CompareRegression:
 			hasReg = true
@@ -2731,6 +3019,9 @@ func classifyCaseStatus(checks []ComparedCheck) CaseCompareStatus {
 		case CompareInconclusive:
 			hasInc = true
 		}
+	}
+	if scored == 0 {
+		return CaseInconclusive
 	}
 	switch {
 	case hasReg && hasGain:
@@ -2779,15 +3070,135 @@ func computeBatchComparisons(folder *home.Folder, r Result, sp *savedPlan, grade
 	reports := make([]ComparisonReport, 0, len(sp.comparisons))
 	summaries := make([]ComparisonSummary, 0, len(sp.comparisons))
 	assessors := indexAssessors(grades)
+	legacyBatch := len(r.Comparisons) != 0 && !batchUsesContributionSchema(r, sp)
 	for _, spec := range sp.comparisons {
-		rep, err := compareWithinBatch(folder, r, sp, assessors, spec)
+		var legacy *ComparisonCounts
+		if legacyBatch && isSkillAvailabilityChange(spec.Change) {
+			legacy = new(ComparisonCounts)
+		}
+		rep, err := compareWithinBatch(folder, r, sp, assessors, spec, legacy)
 		if err != nil {
 			return nil, nil, err
 		}
 		reports = append(reports, rep)
-		summaries = append(summaries, rep.Summary())
+		summary := rep.Summary()
+		if legacy != nil {
+			summary.Counts = *legacy
+			summary.ContributionStatus, summary.ContributionReason = "", ""
+		}
+		summaries = append(summaries, summary)
 	}
 	return reports, summaries, nil
+}
+
+func batchUsesContributionSchema(r Result, sp *savedPlan) bool {
+	for _, cmp := range r.Comparisons {
+		if cmp.ContributionStatus != "" || cmp.ContributionReason != "" || cmp.Counts.UnscoredChecks != 0 {
+			return true
+		}
+	}
+	if sp != nil {
+		for _, cmp := range sp.comparisons {
+			if cmp.GeneratedBaseline() {
+				return true
+			}
+		}
+	}
+	for _, e := range r.Evaluations {
+		if e.Baseline != nil {
+			return true
+		}
+		for _, t := range e.Trials {
+			if t.LaunchCheckSkills != nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func legacyAvailabilitySkillsMatch(change string, bSide, cSide *sideCaseData) bool {
+	pick := func(o trialObservation) *[]string { return o.skills }
+	bObs := collectObservedStringSets(bSide.countable, pick)
+	cObs := collectObservedStringSets(cSide.countable, pick)
+	if bObs.inconsistent || cObs.inconsistent || bObs.known != cObs.known {
+		return false
+	}
+	bMap, cMap := skillMap(bSide.target.Skills), skillMap(cSide.target.Skills)
+	added, removed, revised := diffNamedSnapshots(bMap, cMap, skillSnapshotEqual)
+	if len(added)+len(removed)+len(revised) == 0 && slices.Equal(bObs.values, cObs.values) {
+		return true
+	}
+	if change == "all-skills-availability" {
+		return (len(bMap) == 0 || len(cMap) == 0) &&
+			(len(bMap) != 0 || len(bObs.values) == 0) && (len(cMap) != 0 || len(cObs.values) == 0)
+	}
+	if len(revised) != 0 || len(added)+len(removed) != 1 {
+		return false
+	}
+	if len(removed) == 1 {
+		return legacyObservedSkillChange(removed[0], bSide.target.Skills, bObs.values, cObs.values)
+	}
+	return legacyObservedSkillChange(added[0], cSide.target.Skills, cObs.values, bObs.values)
+}
+
+func legacyObservedSkillChange(name string, skills []savedSkill, with, without []string) bool {
+	matches := func(observed string) bool {
+		return observed == name || slices.ContainsFunc(skills, func(s savedSkill) bool {
+			return s.Name == name && s.FrontmatterName != "" && s.FrontmatterName == observed
+		})
+	}
+	for _, observed := range without {
+		if matches(observed) || !slices.Contains(with, observed) {
+			return false
+		}
+	}
+	return len(with) == len(without) || len(with) == len(without)+1 && slices.ContainsFunc(with, matches)
+}
+
+func legacyAvailabilityCounts(change string, baseSrc, candSrc compareSource, cases []string, baseCases, candCases map[string]*sideCaseData) (ComparisonCounts, error) {
+	c := ComparisonCounts{Cases: len(cases)}
+	for _, ref := range cases {
+		b, cand := baseCases[ref], candCases[ref]
+		if b == nil || cand == nil {
+			c.ExcludedPairs++
+			continue
+		}
+		pair, err := evaluateCasePair(ref, change, baseSrc, candSrc, b, cand, true)
+		if err != nil {
+			return ComparisonCounts{}, err
+		}
+		if len(pair.excludeReasons) > 0 || !legacyAvailabilitySkillsMatch(change, b, cand) {
+			c.ExcludedPairs++
+			continue
+		}
+		checks, excluded, _, _, err := compareCaseChecks(ref, baseSrc, candSrc, b, cand, change, nil, func(string) {}, func(ComparisonFact) {})
+		if err != nil {
+			return ComparisonCounts{}, err
+		}
+		c.ExcludedPairs += len(excluded)
+		if len(checks) > 0 {
+			c.ComparedCases++
+		}
+		c.ComparedChecks += len(checks)
+		for _, cc := range checks {
+			status := cc.Status
+			if pair.originalSkillReadNote != "" {
+				status = CompareInconclusive
+			}
+			switch status {
+			case CompareRegression:
+				c.Regressions++
+			case CompareGain:
+				c.Gains++
+			case CompareUnchanged:
+				c.Unchanged++
+			case CompareInconclusive:
+				c.Inconclusive++
+			}
+		}
+	}
+	return c, nil
 }
 
 func validateBatchComparisons(folder *home.Folder, r Result, sp *savedPlan, grades []GradeRecord) ([]ComparisonReport, error) {
@@ -2837,9 +3248,15 @@ func validateResultComparisonsSummary(batchID string, r Result, sp *savedPlan) e
 		}
 		wantCmd := formatCompareCommand(baseEval.ID, candEval.ID, spec.Change, nil)
 		c := got.Counts
+		validContribStatus := got.ContributionStatus == "" ||
+			got.ContributionStatus == "verified" ||
+			got.ContributionStatus == "inconclusive" ||
+			got.ContributionStatus == "no_scored_checks" ||
+			got.ContributionStatus == "excluded"
 		if got.Change != spec.Change || got.Baseline != wantBase || got.Candidate != wantCand || got.CompareCommand != wantCmd ||
+			!validContribStatus ||
 			c.Cases < 0 || c.ComparedCases < 0 || c.ComparedCases > c.Cases ||
-			c.ComparedChecks < 0 || c.Regressions < 0 || c.Gains < 0 || c.Unchanged < 0 || c.Inconclusive < 0 || c.ExcludedPairs < 0 ||
+			c.ComparedChecks < 0 || c.UnscoredChecks < 0 || c.Regressions < 0 || c.Gains < 0 || c.Unchanged < 0 || c.Inconclusive < 0 || c.ExcludedPairs < 0 ||
 			c.Regressions+c.Gains+c.Unchanged+c.Inconclusive != c.ComparedChecks {
 			return fmt.Errorf("invalid result of batch %s: comparison summary doesn't match the saved plan", batchID)
 		}

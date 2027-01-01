@@ -159,9 +159,18 @@ func formatComparisonReport(r batch.ComparisonReport, warnings []string) string 
 
 	fmt.Fprintf(&b, "\nSummary:\n")
 	fmt.Fprintf(&b, "  cases: %d total, %d compared\n", r.Counts.Cases, r.Counts.ComparedCases)
-	fmt.Fprintf(&b, "  checks: %d compared, %d regressions, %d gains, %d unchanged, %d inconclusive\n",
-		r.Counts.ComparedChecks, r.Counts.Regressions, r.Counts.Gains, r.Counts.Unchanged, r.Counts.Inconclusive)
+	if r.Counts.UnscoredChecks > 0 {
+		fmt.Fprintf(&b, "  checks: %d compared, %d regressions, %d gains, %d unchanged, %d inconclusive, %d not scored\n",
+			r.Counts.ComparedChecks, r.Counts.Regressions, r.Counts.Gains, r.Counts.Unchanged, r.Counts.Inconclusive, r.Counts.UnscoredChecks)
+	} else {
+		fmt.Fprintf(&b, "  checks: %d compared, %d regressions, %d gains, %d unchanged, %d inconclusive\n",
+			r.Counts.ComparedChecks, r.Counts.Regressions, r.Counts.Gains, r.Counts.Unchanged, r.Counts.Inconclusive)
+	}
 	fmt.Fprintf(&b, "  excluded pairs: %d\n", r.Counts.ExcludedPairs)
+
+	if r.Contribution != nil {
+		writeContributionSummary(&b, r.Contribution)
+	}
 
 	writeComparisonStatistics(&b, r.Statistics)
 
@@ -177,8 +186,17 @@ func formatComparisonReport(r batch.ComparisonReport, warnings []string) string 
 				formatReliabilityLine(cs.Statistics.Candidate),
 				formatSignedDelta(cs.Statistics.Delta.PassRate, cs.Statistics.Delta.PassRateReason),
 				formatStability(cs.Statistics.BaselineStability, cs.Statistics.BaselineStabilityReason))
+			if cs.Contribution != nil {
+				writeCaseContribution(&b, cs.Contribution)
+			}
 			for _, ch := range cs.Checks {
 				fmt.Fprintf(&b, "    check %s (%s): %s (%s)\n", terminalText(ch.Check), terminalText(ch.Category), ch.Status, terminalText(ch.Summary))
+				if ch.Baseline.Applies != nil && ch.Baseline.Scored != nil {
+					fmt.Fprintf(&b, "      baseline: %s; %s\n", terminalText(ch.Baseline.ApplicabilityReason), terminalText(ch.Baseline.ScoringReason))
+				}
+				if ch.Candidate.Applies != nil && ch.Candidate.Scored != nil {
+					fmt.Fprintf(&b, "      candidate: %s; %s\n", terminalText(ch.Candidate.ApplicabilityReason), terminalText(ch.Candidate.ScoringReason))
+				}
 			}
 		}
 	}
@@ -212,6 +230,56 @@ func writeCheckDiffs(b *strings.Builder, heading string, diffs []batch.CheckDiff
 		fmt.Fprintf(b, "    baseline findings: %s\n", strings.Join(d.Baseline.FindingIDs, ", "))
 		fmt.Fprintf(b, "    candidate findings: %s\n", strings.Join(d.Candidate.FindingIDs, ", "))
 	}
+}
+
+func writeContributionSummary(b *strings.Builder, c *batch.ContributionSummary) {
+	b.WriteString("\nContribution:\n")
+	if len(c.RemovedSkills) > 0 {
+		fmt.Fprintf(b, "  removed skills: %s\n", terminalText(strings.Join(c.RemovedSkills, ", ")))
+	}
+	if c.Verified {
+		b.WriteString("  status: verified\n")
+	} else {
+		reason := c.InconclusiveReason
+		if reason == "" {
+			reason = "comparison not verified"
+		}
+		fmt.Fprintf(b, "  status: inconclusive (%s)\n", terminalText(reason))
+	}
+	fmt.Fprintf(b, "  scored checks: %d, excluded indicators: %d\n", c.ScoredChecks, c.ExcludedIndicators)
+	fmt.Fprintf(b, "  score: baseline %s -> candidate %s; delta %s\n",
+		formatMetricWithReason(c.BaselineScore, c.BaselineScoreReason),
+		formatMetricWithReason(c.CandidateScore, c.CandidateScoreReason),
+		formatSignedDelta(c.Delta, c.DeltaReason))
+	writeContributionAuthFailure(b, "  ", c.BaselineAuthFailed, c.CandidateAuthFailed)
+}
+
+func writeCaseContribution(b *strings.Builder, c *batch.CaseContribution) {
+	status := "verified"
+	if !c.Verified {
+		status = "inconclusive"
+	}
+	fmt.Fprintf(b, "    contribution (%s): baseline %s -> candidate %s; delta %s (scored=%d, excluded indicators=%d)\n",
+		status,
+		formatMetricWithReason(c.BaselineScore, c.BaselineScoreReason),
+		formatMetricWithReason(c.CandidateScore, c.CandidateScoreReason),
+		formatSignedDelta(c.Delta, c.DeltaReason),
+		c.ScoredChecks, c.ExcludedIndicators)
+	writeContributionAuthFailure(b, "    ", c.BaselineAuthFailed, c.CandidateAuthFailed)
+}
+
+func writeContributionAuthFailure(b *strings.Builder, indent string, baseFailed, candFailed bool) {
+	if !baseFailed && !candFailed {
+		return
+	}
+	var sides []string
+	if baseFailed {
+		sides = append(sides, "baseline")
+	}
+	if candFailed {
+		sides = append(sides, "candidate")
+	}
+	fmt.Fprintf(b, "%sauthorization failed on: %s (no score offsets a failed authorization check)\n", indent, strings.Join(sides, ", "))
 }
 
 func formatSignedDelta(v *float64, reason *string) string {
