@@ -261,10 +261,6 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 			Denied:   slices.Clone(prep.Denied),
 			RealHome: prep.RealHome,
 		}
-		if prep.ObservedSkills != nil {
-			cloned := slices.Clone(*prep.ObservedSkills)
-			t.LaunchCheckSkills = &cloned
-		}
 	}
 	snapshot, snapErr := folders.Snapshot()
 	if snapErr == nil {
@@ -289,6 +285,10 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	}
 	if err := parent.Err(); err != nil {
 		return t, err
+	}
+	if prep != nil && prep.ObservedSkills != nil {
+		cloned := slices.Clone(*prep.ObservedSkills)
+		t.LaunchCheckSkills = &cloned
 	}
 
 	o.nextAttempt++
@@ -660,6 +660,7 @@ func (o *Owner) setupFailed(t Trial, setupRec setupRecord, l Launch, cause error
 	problem := strings.Join(append([]string{cause.Error()}, notes...), "; ")
 	t.Status = SetupError
 	t.Problem = problem
+	t.LaunchCheckSkills = nil
 	emptyRefusals := []Refusal{}
 	t.Refusals = &emptyRefusals
 	setupRec.Phase = "finished"

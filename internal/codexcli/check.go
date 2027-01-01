@@ -345,10 +345,15 @@ func parseCodexSkillsInstructions(texts []string, trialHome string) ([]string, b
 		}
 		switch {
 		case strings.HasPrefix(line, "### "):
-			section = line
-			if section == "### Available skills" {
+			if line == "### Available skills" {
+				if sawAvailable {
+					return nil, false
+				}
 				sawAvailable = true
+			} else if line != "### Skill roots" && line != "### How to use skills" && strings.Contains(strings.ToLower(line), "skill") {
+				return nil, false
 			}
+			section = line
 			continue
 		case strings.HasPrefix(line, "## "):
 			section = ""
@@ -357,7 +362,7 @@ func parseCodexSkillsInstructions(texts []string, trialHome string) ([]string, b
 		switch section {
 		case "### Skill roots":
 			if !strings.HasPrefix(line, "- `") {
-				continue
+				return nil, false
 			}
 			rest := strings.TrimPrefix(line, "- `")
 			id, pathPart, ok := strings.Cut(rest, "` = `")
@@ -371,7 +376,7 @@ func parseCodexSkillsInstructions(texts []string, trialHome string) ([]string, b
 			roots[id] = filepath.Clean(rootPath)
 		case "### Available skills":
 			if !strings.HasPrefix(line, "- ") {
-				continue
+				return nil, false
 			}
 			entry := strings.TrimPrefix(line, "- ")
 			name, rest, ok := strings.Cut(entry, ":")

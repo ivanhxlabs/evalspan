@@ -1579,61 +1579,92 @@ func checkSkills(caseRef, change string, controlled bool, baseAdapter, candAdapt
 		if len(added)+len(removed) > 1 || len(obsAdded)+len(obsRemoved) > 1 {
 			exclude(fmt.Sprintf("%s; changing more than one skill's availability isn't allowed by %q", summary, change))
 		}
-		if len(added) == 1 && bObs.known && skillObservedForAdapter(bObs.values, cSide.target.Skills, added[0], baseAdapter) {
-			exclude(fmt.Sprintf("%s; skill %q was already observed on baseline", summary, added[0]))
+		if len(added) == 1 {
+			if bObs.known && skillOrDuplicateObservedForAdapter(bObs.values, cSide.target.Skills, added[0], baseAdapter) {
+				exclude(fmt.Sprintf("%s; skill %q was already observed on baseline", summary, added[0]))
+			}
+			if cObs.known && !skillObservedForAdapter(cObs.values, cSide.target.Skills, added[0], candAdapter) {
+				exclude(fmt.Sprintf("%s; skill %q was not observed on candidate", summary, added[0]))
+			}
 		}
-		if len(removed) == 1 && cObs.known && skillObservedForAdapter(cObs.values, bSide.target.Skills, removed[0], candAdapter) {
-			exclude(fmt.Sprintf("%s; skill %q was still observed on candidate", summary, removed[0]))
+		if len(removed) == 1 {
+			if cObs.known && skillOrDuplicateObservedForAdapter(cObs.values, bSide.target.Skills, removed[0], candAdapter) {
+				exclude(fmt.Sprintf("%s; skill %q was still observed on candidate", summary, removed[0]))
+			}
+			if bObs.known && !skillObservedForAdapter(bObs.values, bSide.target.Skills, removed[0], baseAdapter) {
+				exclude(fmt.Sprintf("%s; skill %q was not observed on baseline", summary, removed[0]))
+			}
 		}
 		checkAvailabilityObservedSkills(caseRef, change, bSide.target.Skills, cSide.target.Skills, bObs, cObs, res)
 	case "all-skills-availability":
 		if len(bMap) > 0 && len(cMap) > 0 {
 			exclude(fmt.Sprintf("%s; %q requires all skills on one side and none on the other", summary, change))
 		}
-		checkAllSkillsAbsence := func(withoutLabel, withoutAdapter string, withoutObs observedSet, withSkills []savedSkill, expectedDiff, otherDiff []string) {
-			if !withoutObs.known {
-				return
-			}
-			for _, sk := range withSkills {
-				if skillObservedForAdapter(withoutObs.values, withSkills, sk.Name, withoutAdapter) {
-					exclude(fmt.Sprintf("%s; %q requires no skills on %s, but skill %q was still observed", summary, change, withoutLabel, sk.Name))
-					return
-				}
-			}
-			if withoutAdapter == claudecode.Name {
-				for _, entry := range withoutObs.values {
-					if strings.HasPrefix(entry, "s:") {
-						exclude(fmt.Sprintf("%s; %q requires no staged skills on %s, but observed [%s]", summary, change, withoutLabel, strings.Join(withoutObs.values, ", ")))
+		checkAllSkillsAvailability := func(withoutLabel, withoutAdapter string, withoutObs observedSet, withLabel, withAdapter string, withObs observedSet, withSkills []savedSkill, expectedDiff, otherDiff []string) {
+			if withoutObs.known {
+				for _, sk := range withSkills {
+					if skillOrDuplicateObservedForAdapter(withoutObs.values, withSkills, sk.Name, withoutAdapter) {
+						exclude(fmt.Sprintf("%s; %q requires no skills on %s, but skill %q was still observed", summary, change, withoutLabel, sk.Name))
 						return
 					}
 				}
-				if len(otherDiff) > 0 {
-					exclude(fmt.Sprintf("%s; observed skill change does not match %q", summary, change))
-					return
-				}
-				for _, entry := range expectedDiff {
-					matched := false
-					for _, sk := range withSkills {
-						if skillObservedForAdapter([]string{entry}, withSkills, sk.Name, withoutAdapter) {
-							matched = true
-							break
+				if withoutAdapter == claudecode.Name {
+					for _, entry := range withoutObs.values {
+						if strings.HasPrefix(entry, "s:") {
+							exclude(fmt.Sprintf("%s; %q requires no staged skills on %s, but observed [%s]", summary, change, withoutLabel, strings.Join(withoutObs.values, ", ")))
+							return
 						}
 					}
-					if !matched {
-						exclude(fmt.Sprintf("%s; observed skill %q does not match any planned skill", summary, entry))
+					if len(otherDiff) > 0 {
+						exclude(fmt.Sprintf("%s; observed skill change does not match %q", summary, change))
+						return
+					}
+					for _, entry := range expectedDiff {
+						matched := false
+						for _, sk := range withSkills {
+							if skillObservedForAdapter([]string{entry}, withSkills, sk.Name, withoutAdapter) {
+								matched = true
+								break
+							}
+						}
+						if !matched {
+							exclude(fmt.Sprintf("%s; observed skill %q does not match any planned skill", summary, entry))
+							return
+						}
+					}
+				} else if len(withoutObs.values) > 0 {
+					exclude(fmt.Sprintf("%s; %q requires no skills on %s, but observed [%s]", summary, change, withoutLabel, strings.Join(withoutObs.values, ", ")))
+					return
+				}
+			}
+			if withObs.known {
+				for _, sk := range withSkills {
+					if !skillObservedForAdapter(withObs.values, withSkills, sk.Name, withAdapter) {
+						exclude(fmt.Sprintf("%s; %q requires skill %q on %s, but it was not observed", summary, change, sk.Name, withLabel))
 						return
 					}
 				}
-				return
-			}
-			if len(withoutObs.values) > 0 {
-				exclude(fmt.Sprintf("%s; %q requires no skills on %s, but observed [%s]", summary, change, withoutLabel, strings.Join(withoutObs.values, ", ")))
+				if withAdapter != claudecode.Name {
+					for _, entry := range withObs.values {
+						matched := false
+						for _, sk := range withSkills {
+							if skillObservedForAdapter([]string{entry}, withSkills, sk.Name, withAdapter) {
+								matched = true
+								break
+							}
+						}
+						if !matched {
+							exclude(fmt.Sprintf("%s; observed skill %q on %s does not match any planned skill", summary, entry, withLabel))
+							return
+						}
+					}
+				}
 			}
 		}
 		if len(bMap) == 0 && len(cMap) > 0 {
-			checkAllSkillsAbsence("baseline", baseAdapter, bObs, cSide.target.Skills, obsAdded, obsRemoved)
+			checkAllSkillsAvailability("baseline", baseAdapter, bObs, "candidate", candAdapter, cObs, cSide.target.Skills, obsAdded, obsRemoved)
 		} else if len(cMap) == 0 && len(bMap) > 0 {
-			checkAllSkillsAbsence("candidate", candAdapter, cObs, bSide.target.Skills, obsRemoved, obsAdded)
+			checkAllSkillsAvailability("candidate", candAdapter, cObs, "baseline", baseAdapter, bObs, bSide.target.Skills, obsRemoved, obsAdded)
 		} else if bObs.known && cObs.known && len(bObs.values) > 0 && len(cObs.values) > 0 {
 			exclude(fmt.Sprintf("%s; %q requires all skills on one side and none on the other", summary, change))
 		}
@@ -2966,13 +2997,84 @@ func computeBatchComparisons(folder *home.Folder, r Result, sp *savedPlan, grade
 	return reports, summaries, nil
 }
 
+func batchUsesContributionSchema(r Result, sp *savedPlan) bool {
+	if sp != nil {
+		for _, cmp := range sp.comparisons {
+			if cmp.GeneratedBaseline() {
+				return true
+			}
+		}
+	}
+	for _, e := range r.Evaluations {
+		if e.Baseline != nil {
+			return true
+		}
+		for _, t := range e.Trials {
+			if t.LaunchCheckSkills != nil {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func legacyAvailabilityCounts(rep ComparisonReport) ComparisonCounts {
+	c := ComparisonCounts{
+		Cases:         rep.Counts.Cases,
+		ComparedCases: rep.Counts.ComparedCases,
+		ExcludedPairs: rep.Counts.ExcludedPairs,
+	}
+	for _, cs := range rep.Cases {
+		hasOriginalRead := slices.ContainsFunc(cs.Disclosures, func(d string) bool {
+			return strings.Contains(d, "meant to run without original skill")
+		})
+		for _, cc := range cs.Checks {
+			c.ComparedChecks++
+			status := cc.Status
+			if status == CompareNotScored || (status == CompareInconclusive && !hasOriginalRead) {
+				status, _ = classifyCheckComparison(cc.Baseline, cc.Candidate)
+			}
+			switch status {
+			case CompareRegression:
+				c.Regressions++
+			case CompareGain:
+				c.Gains++
+			case CompareUnchanged:
+				c.Unchanged++
+			case CompareInconclusive:
+				c.Inconclusive++
+			}
+		}
+	}
+	return c
+}
+
+func comparisonSummaryMatches(got, want ComparisonSummary, rep ComparisonReport, allowLegacy bool) bool {
+	if got == want {
+		return true
+	}
+	if !allowLegacy || !isSkillAvailabilityChange(got.Change) || got.ContributionStatus != "" || got.ContributionReason != "" || got.Counts.UnscoredChecks != 0 {
+		return false
+	}
+	if got.Change != want.Change || got.Baseline != want.Baseline || got.Candidate != want.Candidate || got.CompareCommand != want.CompareCommand {
+		return false
+	}
+	return got.Counts == want.Counts || got.Counts == legacyAvailabilityCounts(rep)
+}
+
 func validateBatchComparisons(folder *home.Folder, r Result, sp *savedPlan, grades []GradeRecord) ([]ComparisonReport, error) {
 	reports, want, err := computeBatchComparisons(folder, r, sp, grades)
 	if err != nil {
 		return nil, err
 	}
-	if !slices.Equal(r.Comparisons, want) {
+	if len(r.Comparisons) != len(want) {
 		return nil, errors.New("comparison summary doesn't match the saved trials")
+	}
+	allowLegacy := !batchUsesContributionSchema(r, sp)
+	for i := range r.Comparisons {
+		if !comparisonSummaryMatches(r.Comparisons[i], want[i], reports[i], allowLegacy) {
+			return nil, errors.New("comparison summary doesn't match the saved trials")
+		}
 	}
 	return reports, nil
 }

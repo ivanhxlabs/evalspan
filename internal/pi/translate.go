@@ -302,7 +302,7 @@ func textPhase(raw json.RawMessage) (string, error) {
 func piContentContainsAvailableSkills(content json.RawMessage) bool {
 	trimmed := strings.TrimSpace(string(content))
 	if trimmed == "" || trimmed == "null" {
-		return false
+		return true
 	}
 	if strings.HasPrefix(trimmed, `"`) {
 		var text string
@@ -315,11 +315,14 @@ func piContentContainsAvailableSkills(content json.RawMessage) bool {
 		Type string  `json:"type"`
 		Text *string `json:"text"`
 	}
-	if err := json.Unmarshal(content, &parts); err != nil {
+	if err := json.Unmarshal(content, &parts); err != nil || len(parts) == 0 {
 		return true
 	}
 	for _, p := range parts {
-		if p.Type == "text" && p.Text != nil && strings.Contains(*p.Text, "<available_skills>") {
+		if p.Type != "text" || p.Text == nil {
+			return true
+		}
+		if strings.Contains(*p.Text, "<available_skills>") {
 			return true
 		}
 	}

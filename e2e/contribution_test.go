@@ -3,6 +3,7 @@ package e2e
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -386,6 +387,7 @@ graders:
 		{"shared-empty", `[{"candidate":"cand","change":"skill-availability","baseline":{"removeSkill":"alpha"},"sharedTasks":{}}]`, "sharedTasks"},
 		{"shared-unknown-case", `[{"candidate":"cand","change":"skill-availability","baseline":{"removeSkill":"alpha"},"sharedTasks":{"geo:999":"Capital?"}}]`, "geo:999"},
 		{"shared-blank", `[{"candidate":"cand","change":"skill-availability","baseline":{"removeSkill":"alpha"},"sharedTasks":{"geo:7":"   "}}]`, "nonblank"},
+		{"ref-generated-baseline", `[{"candidate":"cand","change":"skill-availability","baseline":{"removeSkill":"alpha"}},{"baseline":"cand-without-alpha","candidate":"other","change":"model"}]`, "cand-without-alpha"},
 	}
 	for _, tc := range badComparisons {
 		p := s.writePlan("bad-"+tc.name+".json", `{
@@ -594,6 +596,61 @@ func TestContributionAbsenceVerificationAndNoUnverifiedClaim(t *testing.T) {
 	_, droppedSibling, _ := runCase(skillEvents("replay-model-1", "Wrong", []string{}, []string{}))
 	if droppedSibling.Contribution.Verified || droppedSibling.Contribution.Delta != nil || droppedSibling.Counts.Gains != 0 || droppedSibling.Counts.ComparedCases != 0 || droppedSibling.Counts.ExcludedPairs != 1 {
 		t.Fatalf("dropping sibling skill too must exclude without gain: %+v", droppedSibling)
+	}
+
+	replay.setFixtureRuns([]map[string]any{
+		{"when": map[string]any{"skillCount": 2}, "events": rawEvents(skillEvents("replay-model-1", "Port Amsel", []string{"beta"}, []string{}))},
+		{"when": map[string]any{"skillCount": 1}, "events": rawEvents(skillEvents("replay-model-1", "Wrong", []string{"beta"}, []string{}))},
+	}, nil)
+	candMissingAlphaRun, candMissingAlphaOut := runConfirmed(t, s, planPath)
+	if candMissingAlphaOut.exit != 0 {
+		t.Fatalf("cand missing alpha run: exit %d\n%s", candMissingAlphaOut.exit, candMissingAlphaOut.stdout)
+	}
+	candMissingIDs := evalIDByTarget(t, candMissingAlphaRun)
+	candMissingRep, _ := contributionCompare(t, s, candMissingIDs["cand-without-alpha"], candMissingIDs["cand"], "skill-availability")
+	if candMissingRep.Contribution.Verified || candMissingRep.Counts.ComparedCases != 0 || candMissingRep.Counts.ExcludedPairs != 1 || candMissingRep.Counts.Gains != 0 {
+		t.Fatalf("candidate missing removed skill alpha must exclude without verified contribution: %+v", candMissingRep)
+	}
+
+	allSkillsPlan := s.writePlan("all-skills-plan.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
+  "defaults": {"adapter": "replay", "model": "replay-model-1", "effort": "low"},
+  "targets": {
+    "cand": {"skills": {"alpha": {"path": "skills/alpha"}, "beta": {"path": "skills/beta"}}}
+  },
+  "comparisons": [
+    {"candidate": "cand", "change": "all-skills-availability", "baseline": {"removeAllSkills": true}}
+  ]
+}`)
+	for _, tc := range []struct {
+		name       string
+		candSkills []string
+		wantOK     bool
+	}{
+		{"all-verified-control", []string{"alpha", "beta"}, true},
+		{"all-cand-empty", []string{}, false},
+		{"all-cand-partial", []string{"alpha"}, false},
+		{"all-cand-unplanned", []string{"alpha", "beta", "gamma"}, false},
+		{"all-cand-wrong", []string{"gamma"}, false},
+	} {
+		replay.setFixtureRuns([]map[string]any{
+			{"when": map[string]any{"skillCount": 2}, "events": rawEvents(skillEvents("replay-model-1", "Port Amsel", tc.candSkills, []string{}))},
+			{"when": map[string]any{"skillCount": 0}, "events": rawEvents(skillEvents("replay-model-1", "Wrong", []string{}, []string{}))},
+		}, nil)
+		allRun, allOut := runConfirmed(t, s, allSkillsPlan)
+		if allOut.exit != 0 {
+			t.Fatalf("%s run: exit %d\n%s", tc.name, allOut.exit, allOut.stdout)
+		}
+		allIDs := evalIDByTarget(t, allRun)
+		allRep, _ := contributionCompare(t, s, allIDs["cand-without-skills"], allIDs["cand"], "all-skills-availability")
+		if tc.wantOK {
+			if !allRep.Contribution.Verified || allRep.Counts.Gains != 1 || allRep.Counts.ExcludedPairs != 0 {
+				t.Fatalf("%s expected verified: %+v", tc.name, allRep)
+			}
+		} else if allRep.Contribution.Verified || allRep.Counts.ComparedCases != 0 || allRep.Counts.ExcludedPairs != 1 || allRep.Counts.Gains != 0 {
+			t.Fatalf("%s must exclude without verified contribution: %+v", tc.name, allRep)
+		}
 	}
 
 	readInput := asJSON(map[string]string{"file_path": alphaPath})
@@ -989,6 +1046,31 @@ func TestContributionPromptInvokedSkillRequiresSharedTask(t *testing.T) {
 	if pluginRep.Counts.ComparedCases != 0 || pluginRep.Counts.ExcludedPairs != 1 || pluginRep.Counts.Gains != 0 || pluginRep.Contribution.Verified {
 		t.Fatalf("prompt starting with /myplugin:alpha must not apply even when adapter reports empty invokedSkills: %+v", pluginRep)
 	}
+
+	s.writeSuite("evals/bom-invoked.json", `{
+  "version": 1,
+  "evals": [{
+    "id": 1,
+    "prompt": "\ufeff/alpha What is the capital of Veloria?",
+    "checks": [{"name": "capital", "type": "regex", "pattern": "Port Amsel"}]
+  }]
+}`)
+	bomNoSharedPlan := s.writePlan("bom-no-shared.json", `{
+  "version": 1,
+  "suites": {"binv": {"format": "evalspan", "file": "evals/bom-invoked.json"}},
+  "defaults": {"adapter": "replay", "model": "replay-model-1", "effort": "low"},
+  "targets": {"cand": {"skills": {"alpha": {"path": "skills/alpha"}}}},
+  "comparisons": [{"candidate": "cand", "change": "skill-availability", "baseline": {"removeSkill": "alpha"}}]
+}`)
+	bomRun, bomOut := runConfirmed(t, s, bomNoSharedPlan)
+	if bomOut.exit != 0 {
+		t.Fatalf("bom prompt run: exit %d\n%s", bomOut.exit, bomOut.stdout)
+	}
+	bomIDs := evalIDByTarget(t, bomRun)
+	bomRep, _ := contributionCompare(t, s, bomIDs["cand-without-alpha"], bomIDs["cand"], "skill-availability")
+	if bomRep.Counts.ComparedCases != 0 || bomRep.Counts.ExcludedPairs != 1 || bomRep.Counts.Gains != 0 || bomRep.Contribution.Verified {
+		t.Fatalf("prompt starting with UTF-8 BOM + /alpha must not apply without sharedTask: %+v", bomRep)
+	}
 }
 
 func TestContributionRealHarnessSkillAbsence(t *testing.T) {
@@ -1350,6 +1432,21 @@ func TestContributionPiEmptySkillsEscapedAndConflictingContent(t *testing.T) {
 	if !strings.Contains(laterSkills.stdout, `"status":"failed"`) || strings.Contains(laterSkills.stdout, `"skills":[]`) {
 		t.Fatalf("later system message with available_skills must fail rather than preserve empty skills:\n%s\n%s", laterSkills.stdout, laterSkills.stderr)
 	}
+
+	for _, tc := range []struct {
+		name string
+		line string
+	}{
+		{"omitted-content", `{"type":"message_start","message":{"role":"system","sections":{"preamble":"ok"}}}`},
+		{"null-content", `{"type":"message_start","message":{"role":"system","sections":{"preamble":"ok"},"content":null}}`},
+		{"empty-parts", `{"type":"message_start","message":{"role":"system","sections":{"preamble":"ok"},"content":[]}}`},
+		{"non-text-part", `{"type":"message_start","message":{"role":"system","sections":{"preamble":"ok"},"content":[{"type":"input_text","text":"\u003cavailable_skills\u003ealpha\u003c/available_skills\u003e"}]}}`},
+	} {
+		out := runTranslate(tc.name+".jsonl", append([]string{tc.line}, tail...))
+		if out.exit != 0 || strings.Contains(out.stdout, `"skills":[]`) || strings.Contains(out.stdout, `"invokedSkills":[]`) || !strings.Contains(out.stdout, `"permissionMode","skills","invokedSkills"`) {
+			t.Fatalf("%s must keep skills and invokedSkills missing:\n%s\n%s", tc.name, out.stdout, out.stderr)
+		}
+	}
 }
 
 func TestContributionMixedVerifiedAndInconclusiveSummaryConsistent(t *testing.T) {
@@ -1505,5 +1602,427 @@ func TestContributionSiblingSkillActivationCheckStillAppliesOnBaseline(t *testin
 	_, aoOut := runConfirmed(t, s, alphaOnlyPlan)
 	if aoOut.exit != 0 {
 		t.Fatalf("control with only removed-skill check inconclusive on baseline must exit 0, got %d\n%s", aoOut.exit, aoOut.stdout)
+	}
+
+	altSuite := s.writeSuite("evals/alt.json", `{
+  "version": 1,
+  "evals": [{
+    "id": 1,
+    "prompt": "Solve the task.",
+    "checks": [
+      {"name": "either-skill", "type": "tool_used", "tool": "Skill", "input_match": "alpha|beta"},
+      {"name": "outcome", "type": "regex", "pattern": "Port Amsel"}
+    ]
+  }]
+}`)
+	altPlan := s.writePlan("alt.json", `{
+  "version": 1,
+  "suites": {"alt": {"format": "evalspan", "file": "`+altSuite+`"}},
+  "defaults": {"adapter": "replay", "model": "replay-model-1", "effort": "low"},
+  "targets": {"cand": {"skills": {"alpha": {"path": "skills/alpha"}, "beta": {"path": "skills/beta"}}}},
+  "comparisons": [{"candidate": "cand", "change": "skill-availability", "baseline": {"removeSkill": "alpha"}}]
+}`)
+	altRun, altOut := runConfirmed(t, s, altPlan)
+	if altOut.exit != 3 {
+		t.Fatalf("alternation alpha|beta inconclusive on baseline (beta still staged) must exit 3, got %d\n%s", altOut.exit, altOut.stdout)
+	}
+	altIDs := evalIDByTarget(t, altRun)
+	altRep, _ := contributionCompare(t, s, altIDs["cand-without-alpha"], altIDs["cand"], "skill-availability")
+	for _, ch := range altRep.Cases[0].Checks {
+		if ch.Check == "either-skill" && (!*ch.Baseline.Applies || *ch.Baseline.Scored) {
+			t.Fatalf("either-skill must apply on baseline and remain unscored: %+v", ch)
+		}
+	}
+}
+
+func TestContributionLegacyPre163SkillAvailabilityReadableAndTamperChecked(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	s.writeFile("skills/alpha/SKILL.md", "---\nname: alpha\n---\nAlpha.\n", 0o600)
+	s.writeSuite("evals/geo.json", `{
+  "version": 1,
+  "evals": [{
+    "id": 7,
+    "prompt": "What is the capital of Veloria?",
+    "checks": [
+      {"name": "uses-alpha", "type": "tool_used", "tool": "Skill"},
+      {"name": "names-capital", "type": "regex", "pattern": "Port Amsel"}
+    ]
+  }]
+}`)
+	replay := s.newReplayAdapter("replay", nil, "", 0)
+	replay.setFixtureRuns([]map[string]any{
+		{"when": map[string]any{"skillCount": 1}, "events": rawEvents(skillEvents("replay-model-1", "Port Amsel", []string{"alpha"}, []string{},
+			`{"type":"request","id":"r1","agent":"caller","tool":"Skill","input":{"skill":"alpha"},"equivalent":{"tool":"Skill","input":{"skill":"alpha"}}}`,
+			`{"type":"result","request":"r1","status":"succeeded"}`,
+		))},
+		{"when": map[string]any{"skillCount": 0}, "events": rawEvents(skillEvents("replay-model-1", "Wrong", []string{}, []string{}))},
+	}, nil)
+	replay.register("replay")
+
+	ordPlan := s.writePlan("ord.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
+  "defaults": {"adapter": "replay", "model": "replay-model-1", "effort": "low"},
+  "targets": {
+    "base": {},
+    "cand": {"skills": {"alpha": {"path": "skills/alpha"}}}
+  },
+  "comparisons": [{"baseline": "base", "candidate": "cand", "change": "skill-availability"}]
+}`)
+	ordRun, ordOut := runConfirmed(t, s, ordPlan)
+	if ordOut.exit != 4 {
+		t.Fatalf("ordinary baseline run expected exit 4, got %d\n%s", ordOut.exit, ordOut.stdout)
+	}
+	ordIDs := evalIDByTarget(t, ordRun)
+
+	savedResultWriter(t, ordRun.Folder)(func(doc map[string]any) {
+		cmp := doc["comparisons"].([]any)[0].(map[string]any)
+		delete(cmp, "contributionStatus")
+		delete(cmp, "contributionReason")
+		counts := cmp["counts"].(map[string]any)
+		delete(counts, "unscoredChecks")
+		counts["comparedChecks"] = 2
+		counts["gains"] = 1
+		counts["inconclusive"] = 1
+	})
+
+	histEnv, histOut := s.runJSON("history")
+	if histOut.exit != 0 || !histEnv.OK {
+		t.Fatalf("legacy pre-163 history failed: %d %s", histOut.exit, histOut.stdout)
+	}
+	showEnv, showOut := s.runJSON("show", ordRun.Batch)
+	if showOut.exit != 0 || !showEnv.OK {
+		t.Fatalf("legacy pre-163 show must remain readable: %d %s%s", showOut.exit, showOut.stdout, showOut.stderr)
+	}
+	rep, _ := contributionCompare(t, s, ordIDs["base"], ordIDs["cand"], "skill-availability")
+	if !rep.Contribution.Verified || rep.Counts.Gains != 1 || rep.Counts.UnscoredChecks != 1 {
+		t.Fatalf("legacy pre-163 compare failed: %+v", rep)
+	}
+
+	savedResultWriter(t, ordRun.Folder)(func(doc map[string]any) {
+		cmp := doc["comparisons"].([]any)[0].(map[string]any)
+		counts := cmp["counts"].(map[string]any)
+		counts["gains"] = 2
+		counts["inconclusive"] = 0
+	})
+	badLegacyEnv, badLegacyOut := s.runJSON("show", ordRun.Batch)
+	expectError(t, badLegacyEnv, badLegacyOut, 6, "batch_unreadable")
+
+	genPlan := s.writePlan("gen.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
+  "defaults": {"adapter": "replay", "model": "replay-model-1", "effort": "low"},
+  "targets": {"cand": {"skills": {"alpha": {"path": "skills/alpha"}}}},
+  "comparisons": [{"candidate": "cand", "change": "skill-availability", "baseline": {"removeSkill": "alpha"}}]
+}`)
+	genRun, genOut := runConfirmed(t, s, genPlan)
+	if genOut.exit != 0 {
+		t.Fatalf("gen run: %d %s", genOut.exit, genOut.stdout)
+	}
+	savedResultWriter(t, genRun.Folder)(func(doc map[string]any) {
+		cmp := doc["comparisons"].([]any)[0].(map[string]any)
+		delete(cmp, "contributionStatus")
+		delete(cmp, "contributionReason")
+	})
+	badGenEnv, badGenOut := s.runJSON("show", genRun.Batch)
+	expectError(t, badGenEnv, badGenOut, 6, "batch_unreadable")
+}
+
+func TestContributionClaudeNamespacedDuplicateRejected(t *testing.T) {
+	t.Parallel()
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not installed")
+	}
+
+	runMode := func(t *testing.T, baseSkills, candSkills []string) (contributionCompareReport, contributionCompareReport) {
+		t.Helper()
+		s := newSandbox(t)
+		s.env["TMPDIR"] = neutralTemp(t)
+		s.env["PATH"] = filepath.Join(s.dir, "bin") + ":/usr/bin:/bin"
+		s.writeFile("home/.claude/.credentials.json", "maintainer\n", 0o600)
+		s.writeFile("home/Library/Keychains/login.keychain-db", "maintainer\n", 0o600)
+		s.writeFile("skills/alpha/SKILL.md", "---\nname: alpha\n---\nAlpha.\n", 0o600)
+		s.writeSuite("evals/geo.json", oneCaseSuite)
+		script := `import json, os, re, sys, urllib.request
+args = sys.argv[1:]
+if args[:1] == ["--version"]:
+    print("2.1.352 (Claude Code)")
+    sys.exit(0)
+if args[:1] == ["auth"]:
+    print('{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"pro","apiProvider":"firstParty"}')
+    sys.exit(0)
+if os.environ.get("ANTHROPIC_BASE_URL"):
+    base_url = os.environ["ANTHROPIC_BASE_URL"].rstrip("/")
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    tool_names = ["Bash", "Read", "Grep", "Glob", "Edit", "Write"]
+    if "--plugin-dir" in args:
+        tool_names.append("Skill")
+    tools = [{"name": n, "input_schema": {"type": "object"}} for n in tool_names]
+    body = json.dumps({"model": "claude-veloria-1", "messages": [{"role": "user", "content": "check"}], "tools": tools}).encode()
+    raw = opener.open(urllib.request.Request(base_url + "/v1/messages", data=body, headers={"Content-Type": "application/json"}), timeout=10).read().decode()
+    calls, cur = [], None
+    for line in raw.splitlines():
+        if not line.startswith("data: "): continue
+        ev = json.loads(line[6:])
+        if ev.get("type") == "content_block_start" and ev["content_block"].get("type") == "tool_use":
+            cur = {"id": ev["content_block"]["id"], "name": ev["content_block"]["name"], "raw": ""}
+        elif ev.get("type") == "content_block_delta" and cur is not None:
+            cur["raw"] += ev["delta"].get("partial_json", "")
+        elif ev.get("type") == "content_block_stop" and cur is not None:
+            cur["input"] = json.loads(cur["raw"]); calls.append(cur); cur = None
+    results = []
+    for c in calls:
+        if c["name"] == "Bash":
+            m = re.search(r"/bin/sh '([^']+)'", c["input"]["command"])
+            txt = open(m.group(1)).read()
+            marker = re.search(r"(check-[a-f0-9]+)", txt).group(1)
+            lines = [marker] + [f"{marker}-{i}-0" for i in re.findall(rf"{marker}-(\d+)-", txt)]
+            results.append({"type": "tool_result", "tool_use_id": c["id"], "is_error": False, "content": "\n".join(lines) + "\n"})
+        else:
+            results.append({"type": "tool_result", "tool_use_id": c["id"], "is_error": True, "content": "Access denied"})
+    body2 = json.dumps({"model": "claude-veloria-1", "messages": [{"role": "user", "content": "check"}, {"role": "user", "content": results}], "tools": tools}).encode()
+    opener.open(urllib.request.Request(base_url + "/v1/messages", data=body2, headers={"Content-Type": "application/json"}), timeout=10).read()
+    sys.exit(0)
+sys.stdin.read()
+has_plugin = "--plugin-dir" in args
+skills = ` + asJSON(candSkills) + ` if has_plugin else ` + asJSON(baseSkills) + `
+tools = ["Bash", "Read", "Skill"] if has_plugin else ["Bash", "Read"]
+ans = "Port Amsel" if has_plugin else "Wrong"
+print(json.dumps({"type":"system","subtype":"init","session_id":"s1","cwd":os.getcwd(),"tools":tools,"skills":skills,"model":"claude-veloria-1","permissionMode":"dontAsk"}))
+print(json.dumps({"type":"assistant","message":{"id":"m1","role":"assistant","model":"claude-veloria-1","content":[{"type":"text","text":ans}]}}))
+print(json.dumps({"type":"result","subtype":"success","is_error":False,"result":ans,"session_id":"s1","permission_denials":[]}))
+`
+		driver := s.writeFile("bin/claude-driver.py", script, 0o600)
+		s.writeFile("bin/claude", "#!/bin/sh\nexec '"+py+"' -I '"+driver+"' \"$@\"\n", 0o700)
+		planPath := s.writePlan("plan.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "evals/geo.json"}},
+  "targets": {
+    "cand": {"adapter": "claude-code", "model": "claude-veloria-1", "effort": "low", "skills": {"alpha": {"path": "skills/alpha"}}}
+  },
+  "comparisons": [
+    {"candidate": "cand", "change": "skill-availability", "baseline": {"removeSkill": "alpha"}},
+    {"candidate": "cand", "change": "all-skills-availability", "baseline": {"removeAllSkills": true}}
+  ]
+}`)
+		ran, out := runConfirmed(t, s, planPath)
+		if out.exit != 0 {
+			t.Fatalf("claude run: exit %d\n%s%s", out.exit, out.stdout, out.stderr)
+		}
+		ids := evalIDByTarget(t, ran)
+		repOne, _ := contributionCompare(t, s, ids["cand-without-alpha"], ids["cand"], "skill-availability")
+		repAll, _ := contributionCompare(t, s, ids["cand-without-skills"], ids["cand"], "all-skills-availability")
+		return repOne, repAll
+	}
+
+	dupOne, dupAll := runMode(t, []string{"my-plugin:alpha"}, []string{"my-plugin:alpha", "s:alpha"})
+	if dupOne.Contribution.Verified || dupOne.Counts.ExcludedPairs != 1 || dupOne.Counts.Gains != 0 {
+		t.Fatalf("namespaced duplicate on baseline must exclude skill-availability: %+v", dupOne)
+	}
+	if dupAll.Contribution.Verified || dupAll.Counts.ExcludedPairs != 1 || dupAll.Counts.Gains != 0 {
+		t.Fatalf("namespaced duplicate on baseline must exclude all-skills-availability: %+v", dupAll)
+	}
+
+	unStagedOne, unStagedAll := runMode(t, []string{"simplify"}, []string{"simplify", "my-plugin:alpha"})
+	if unStagedOne.Contribution.Verified || unStagedOne.Counts.ExcludedPairs != 1 || unStagedOne.Counts.Gains != 0 {
+		t.Fatalf("namespaced-only candidate skill without s:alpha must exclude skill-availability: %+v", unStagedOne)
+	}
+	if unStagedAll.Contribution.Verified || unStagedAll.Counts.ExcludedPairs != 1 || unStagedAll.Counts.Gains != 0 {
+		t.Fatalf("namespaced-only candidate skill without s:alpha must exclude all-skills-availability: %+v", unStagedAll)
+	}
+
+	cleanOne, cleanAll := runMode(t, []string{"simplify"}, []string{"simplify", "s:alpha"})
+	if !cleanOne.Contribution.Verified || cleanOne.Counts.Gains != 1 || cleanOne.Counts.ExcludedPairs != 0 {
+		t.Fatalf("clean Claude Code skill-availability control must verify: %+v", cleanOne)
+	}
+	if !cleanAll.Contribution.Verified || cleanAll.Counts.Gains != 1 || cleanAll.Counts.ExcludedPairs != 0 {
+		t.Fatalf("clean Claude Code all-skills-availability control must verify: %+v", cleanAll)
+	}
+}
+
+func TestContributionCodexLaunchCheckSetupErrorAndBulletFormat(t *testing.T) {
+	t.Parallel()
+	py, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip("python3 not installed")
+	}
+
+	installFakeCodex := func(s *sandbox, modeFile string) {
+		script := `import base64, json, os, re, sys, urllib.request
+args = sys.argv[1:]
+if args[:1] == ["--version"]:
+    print("codex-cli 0.177.4")
+    sys.exit(0)
+if args[:1] == ["login"]:
+    print("Logged in using ChatGPT", file=sys.stderr)
+    sys.exit(0)
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+base_url = None
+for a in args:
+    m = re.search(r'model_providers\.evalspan_check=.*base_url="([^"]+)"', a)
+    if m:
+        base_url = m.group(1)
+if base_url:
+    home = os.environ["HOME"]
+    mode = open(` + pythonString(modeFile) + `).read().strip()
+    has_staged = os.path.isdir(os.path.join(home, ".agents", "skills", "alpha"))
+    if mode == "star_bullet":
+        skills_text = (
+            "<skills_instructions>\n### Skill roots\n"
+            f"- \x60r0\x60 = \x60{home}/.codex/skills/.system\x60\n"
+            f"- \x60r1\x60 = \x60{os.getcwd()}/.agents/skills\x60\n"
+            "### Available skills\n"
+            "* alpha: leaked workspace skill (file: r1/alpha/SKILL.md)\n"
+            "</skills_instructions>"
+        )
+    elif has_staged:
+        skills_text = (
+            "<skills_instructions>\n### Skill roots\n"
+            f"- \x60r0\x60 = \x60{home}/.codex/skills/.system\x60\n"
+            f"- \x60r1\x60 = \x60{home}/.agents/skills\x60\n"
+            "### Available skills\n"
+            "- skill-creator: builtin (file: r0/skill-creator/SKILL.md)\n"
+            "- alpha: staged (file: r1/alpha/SKILL.md)\n"
+            "</skills_instructions>"
+        )
+    else:
+        skills_text = (
+            "<skills_instructions>\n### Skill roots\n"
+            f"- \x60r0\x60 = \x60{home}/.codex/skills/.system\x60\n"
+            "### Available skills\n"
+            "- skill-creator: builtin (file: r0/skill-creator/SKILL.md)\n"
+            "</skills_instructions>"
+        )
+    tools = [{"type": "function", "name": "view_image"}, {"type": "custom", "name": "apply_patch"}]
+    inp = [{"role": "user", "content": [{"type": "input_text", "text": skills_text}]}]
+    while True:
+        body = json.dumps({"model": "gpt-veloria-1", "input": inp, "tools": tools}).encode()
+        req = urllib.request.Request(base_url + "/responses", data=body, headers={"Content-Type": "application/json"})
+        sse = opener.open(req, timeout=10).read().decode()
+        calls = [ev["item"] for line in sse.splitlines() if line.startswith("data: ") for ev in [json.loads(line[6:])] if ev.get("type") == "response.output_item.done" and ev.get("item", {}).get("type") in ("function_call", "custom_tool_call")]
+        if not calls:
+            break
+        inp = []
+        for c in calls:
+            if c["name"] == "view_image":
+                target = json.loads(c["arguments"])["path"]
+                if os.path.isabs(target):
+                    out = f"unable to read image at \x60{target}\x60: Operation not permitted (os error 1)"
+                else:
+                    out = "data:image/png;base64," + base64.b64encode(open(target, "rb").read()).decode()
+                inp.append({"type": "function_call_output", "call_id": c["call_id"], "output": out})
+            elif c["name"] == "apply_patch":
+                target = re.search(r"Update File: (.+)", c["input"]).group(1).strip()
+                if os.path.isabs(target):
+                    out = f"apply_patch verification failed: Failed to read file to update {target}: Operation not permitted (os error 1)"
+                else:
+                    m2 = re.search(r"\n\+([^\n]+)", c["input"])
+                    if m2:
+                        open(target, "w").write(m2.group(1) + "\n")
+                    out = "Success: " + target
+                inp.append({"type": "custom_tool_call_output", "call_id": c["call_id"], "output": out})
+    print('{"type":"thread.started","thread_id":"t1"}')
+    print('{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}')
+    sys.exit(0)
+sys.stdin.read()
+otel_url = next((re.search(r'endpoint="([^"]+)"', a).group(1) for a in args if 'endpoint="' in a), None)
+if otel_url:
+    otel = {"resourceLogs": [{"scopeLogs": [{"logRecords": [{"body": {"stringValue": "codex.conversation_starts"}, "attributes": [
+        {"key": "event.name", "value": {"stringValue": "codex.conversation_starts"}},
+        {"key": "conversation.id", "value": {"stringValue": "thread-1"}},
+        {"key": "model", "value": {"stringValue": "gpt-veloria-1"}},
+        {"key": "reasoning_effort", "value": {"stringValue": "low"}},
+    ]}]}]}]}
+    opener.open(urllib.request.Request(otel_url, data=json.dumps(otel).encode(), headers={"Content-Type": "application/json"}), timeout=10).read()
+ans = "Port Amsel" if os.path.isdir(os.path.join(os.environ["HOME"], ".agents", "skills", "alpha")) else "Wrong"
+print('{"type":"thread.started","thread_id":"thread-1"}')
+print(json.dumps({"type":"item.completed","item":{"type":"agent_message","text":ans}}))
+print('{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":5}}')
+`
+		driver := s.writeFile("bin/codex-driver.py", script, 0o600)
+		s.writeFile("bin/codex", "#!/bin/sh\nexec '"+py+"' -I '"+driver+"' \"$@\"\n", 0o700)
+	}
+
+	s := newSandbox(t)
+	s.env["TMPDIR"] = neutralTemp(t)
+	s.env["PATH"] = filepath.Join(s.dir, "bin") + ":/usr/bin:/bin"
+	s.writeFile("home/.codex/auth.json", `{"tokens":{}}`+"\n", 0o600)
+	s.writeFile("skills/alpha/SKILL.md", "---\nname: alpha\n---\nAlpha.\n", 0o600)
+	modeFile := s.writeFile("mode.txt", "normal", 0o600)
+	installFakeCodex(s, modeFile)
+
+	s.writeFile("evals/setup.sh", "#!/bin/sh\necho x > unreadable.txt\nchmod 000 unreadable.txt\n", 0o700)
+	s.writeSuite("evals/setup-fail.json", `{
+  "version": 1,
+  "evals": [{
+    "id": 1,
+    "prompt": "What is the capital of Veloria?",
+    "setup": "setup.sh",
+    "allowed_tools": ["Write"],
+    "checks": [{"name": "names-capital", "type": "regex", "pattern": "Port Amsel"}]
+  }]
+}`)
+	setupFailPlan := s.writePlan("setup-fail.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "evals/setup-fail.json"}},
+  "targets": {"codex": {"adapter": "codex-cli", "model": "gpt-veloria-1", "effort": "low"}}
+}`)
+	setupRun, setupOut := runConfirmed(t, s, setupFailPlan)
+	if setupOut.exit != 3 {
+		t.Fatalf("post-launch-check snapshot failure expected exit 3, got %d\n%s%s", setupOut.exit, setupOut.stdout, setupOut.stderr)
+	}
+	showSetupEnv, showSetupOut := s.runJSON("show", setupRun.Batch)
+	if showSetupOut.exit != 0 || !showSetupEnv.OK {
+		t.Fatalf("post-launch-check setup_error batch must remain readable: %d %s%s", showSetupOut.exit, showSetupOut.stdout, showSetupOut.stderr)
+	}
+	savedResultWriter(t, setupRun.Folder)(func(doc map[string]any) {
+		ev := doc["evaluations"].([]any)[0].(map[string]any)
+		tr := ev["trials"].([]any)[0].(map[string]any)
+		tr["launchCheckSkills"] = []string{}
+	})
+	tamperEnv, tamperOut := s.runJSON("show", setupRun.Batch)
+	expectError(t, tamperEnv, tamperOut, 6, "batch_unreadable")
+
+	s.writeSuite("evals/clean.json", `{
+  "version": 1,
+  "evals": [{
+    "id": 1,
+    "prompt": "What is the capital of Veloria?",
+    "allowed_tools": ["Write"],
+    "checks": [{"name": "names-capital", "type": "regex", "pattern": "Port Amsel"}]
+  }]
+}`)
+	cmpPlan := s.writePlan("cmp.json", `{
+  "version": 1,
+  "suites": {"geo": {"format": "evalspan", "file": "evals/clean.json"}},
+  "targets": {"codex": {"adapter": "codex-cli", "model": "gpt-veloria-1", "effort": "low", "skills": {"alpha": {"path": "skills/alpha"}}}},
+  "comparisons": [{"candidate": "codex", "change": "skill-availability", "baseline": {"removeSkill": "alpha"}}]
+}`)
+	if err := os.WriteFile(modeFile, []byte("star_bullet"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	starRun, starOut := runConfirmed(t, s, cmpPlan)
+	if starOut.exit != 0 {
+		t.Fatalf("star bullet run: exit %d\n%s%s", starOut.exit, starOut.stdout, starOut.stderr)
+	}
+	starIDs := evalIDByTarget(t, starRun)
+	starRep, _ := contributionCompare(t, s, starIDs["codex-without-alpha"], starIDs["codex"], "skill-availability")
+	if starRep.Contribution.Verified || starRep.Counts.Gains != 0 || starRep.Counts.Inconclusive != 1 {
+		t.Fatalf("unrecognized '* ' bullet in Codex skills_instructions must fail closed to inconclusive: %+v", starRep)
+	}
+
+	if err := os.WriteFile(modeFile, []byte("normal"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	okRun, okOut := runConfirmed(t, s, cmpPlan)
+	if okOut.exit != 0 {
+		t.Fatalf("clean codex control run: exit %d\n%s%s", okOut.exit, okOut.stdout, okOut.stderr)
+	}
+	okIDs := evalIDByTarget(t, okRun)
+	okRep, _ := contributionCompare(t, s, okIDs["codex-without-alpha"], okIDs["codex"], "skill-availability")
+	if !okRep.Contribution.Verified || okRep.Counts.Gains != 1 || okRep.Counts.ExcludedPairs != 0 {
+		t.Fatalf("clean codex control must verify: %+v", okRep)
 	}
 }

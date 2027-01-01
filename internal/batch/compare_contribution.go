@@ -64,11 +64,15 @@ func isSkillAvailabilityChange(change string) bool {
 	return change == "skill-availability" || change == "all-skills-availability"
 }
 
-func skillMatcherTargetsRemoved(pattern *string, removed, remaining []savedSkill) bool {
-	if pattern == nil || strings.TrimSpace(*pattern) == "" || len(remaining) == 0 {
-		return true
+func skillMatcherMatchSets(pattern *string, removed, remaining []savedSkill) (targetsRemoved, targetsRemaining, resolved bool) {
+	if pattern == nil || strings.TrimSpace(*pattern) == "" {
+		return true, false, true
 	}
-	matchesAny := func(skills []savedSkill) (bool, bool) {
+	if len(remaining) == 0 {
+		return true, false, true
+	}
+	marshalCandidates := func(skills []savedSkill) ([]string, bool) {
+		inputs := make([]string, 0, len(skills)*2)
 		for _, sk := range skills {
 			candidates := []string{sk.Name, "s:" + sk.Name}
 			if sk.FrontmatterName != "" && sk.FrontmatterName != sk.Name {
@@ -77,28 +81,35 @@ func skillMatcherTargetsRemoved(pattern *string, removed, remaining []savedSkill
 			for _, name := range candidates {
 				raw, err := json.Marshal(map[string]string{"skill": name})
 				if err != nil {
-					return false, false
+					return nil, false
 				}
-				matched, err := check.MatchInputPattern(*pattern, string(raw))
-				if err != nil {
-					return false, false
-				}
-				if matched {
-					return true, true
-				}
+				inputs = append(inputs, string(raw))
 			}
 		}
-		return false, true
+		return inputs, true
 	}
-	hitRemoved, ok := matchesAny(removed)
-	if !ok || hitRemoved {
-		return true
-	}
-	hitRemaining, ok := matchesAny(remaining)
+	removedInputs, ok := marshalCandidates(removed)
 	if !ok {
-		return true
+		return false, false, false
 	}
-	return !hitRemaining
+	remainingInputs, ok := marshalCandidates(remaining)
+	if !ok {
+		return false, false, false
+	}
+	hitRemaining, err := check.MatchInputPatternAny(*pattern, remainingInputs)
+	if err != nil {
+		return false, false, false
+	}
+	hitRemoved, err := check.MatchInputPatternAny(*pattern, removedInputs)
+	if err != nil {
+		return false, false, false
+	}
+	return hitRemoved, hitRemaining, true
+}
+
+func skillMatcherTargetsOnlyRemoved(pattern *string, removed, remaining []savedSkill) bool {
+	hitRemoved, hitRemaining, ok := skillMatcherMatchSets(pattern, removed, remaining)
+	return ok && hitRemoved && !hitRemaining
 }
 
 func availabilitySkillPartitions(orient availabilityOrientation, bSkills, cSkills []savedSkill) (removed, remaining []savedSkill) {
@@ -143,7 +154,7 @@ func checkRuleForAvailability(ch savedCheck, removed, remaining []savedSkill) ch
 	}
 	if ch.Type == "tool_used" && ch.Tool == "Skill" {
 		if ch.Min != nil && *ch.Min >= 1 {
-			if skillMatcherTargetsRemoved(ch.InputMatch, removed, remaining) {
+			if skillMatcherTargetsOnlyRemoved(ch.InputMatch, removed, remaining) {
 				return checkAvailabilityRule{
 					appliesWithSkill:    true,
 					withReason:          "applies on the with-skill side (requires skill activation)",
@@ -172,9 +183,19 @@ func checkRuleForAvailability(ch savedCheck, removed, remaining []savedSkill) ch
 		}
 	}
 	if ch.Type == "tool_order" && (ch.Before.Tool == "Skill" || ch.After.Tool == "Skill") {
-		targetsRemoved := (ch.Before.Tool == "Skill" && skillMatcherTargetsRemoved(ch.Before.InputMatch, removed, remaining)) ||
-			(ch.After.Tool == "Skill" && skillMatcherTargetsRemoved(ch.After.InputMatch, removed, remaining))
-		if targetsRemoved {
+		beforeOnlyRemoved, beforeAnyRemoved := false, false
+		if ch.Before.Tool == "Skill" {
+			hr, hrem, ok := skillMatcherMatchSets(ch.Before.InputMatch, removed, remaining)
+			beforeOnlyRemoved = ok && hr && !hrem
+			beforeAnyRemoved = !ok || hr || !hrem
+		}
+		afterOnlyRemoved, afterAnyRemoved := false, false
+		if ch.After.Tool == "Skill" {
+			hr, hrem, ok := skillMatcherMatchSets(ch.After.InputMatch, removed, remaining)
+			afterOnlyRemoved = ok && hr && !hrem
+			afterAnyRemoved = !ok || hr || !hrem
+		}
+		if beforeOnlyRemoved || afterOnlyRemoved {
 			return checkAvailabilityRule{
 				appliesWithSkill:    true,
 				withReason:          "applies on the with-skill side (requires skill activation)",
@@ -182,6 +203,16 @@ func checkRuleForAvailability(ch savedCheck, removed, remaining []savedSkill) ch
 				withoutReason:       "does not apply without the skill (requires skill activation)",
 				scored:              false,
 				scoringReason:       "excluded from both scores (requires skill activation)",
+			}
+		}
+		if beforeAnyRemoved || afterAnyRemoved {
+			return checkAvailabilityRule{
+				appliesWithSkill:    true,
+				withReason:          "applies on both sides (can match a skill staged on both sides)",
+				appliesWithoutSkill: true,
+				withoutReason:       "applies on both sides (can match a skill staged on both sides)",
+				scored:              false,
+				scoringReason:       "excluded from both scores (matches a removed skill)",
 			}
 		}
 		return checkAvailabilityRule{
@@ -271,6 +302,27 @@ func skillObservedForAdapter(observed []string, targetSkills []savedSkill, skill
 	return false
 }
 
+func skillOrDuplicateObservedForAdapter(observed []string, targetSkills []savedSkill, skillName, adapterName string) bool {
+	if skillObservedForAdapter(observed, targetSkills, skillName, adapterName) {
+		return true
+	}
+	if adapterName != claudecode.Name {
+		return false
+	}
+	bare := []string{skillName}
+	for _, sk := range targetSkills {
+		if sk.Name == skillName && sk.FrontmatterName != "" && !slices.Contains(bare, sk.FrontmatterName) {
+			bare = append(bare, sk.FrontmatterName)
+		}
+	}
+	for _, entry := range observed {
+		if idx := strings.LastIndexByte(entry, ':'); idx > 0 && slices.Contains(bare, entry[idx+1:]) {
+			return true
+		}
+	}
+	return false
+}
+
 func skillsOnlyDifferBySkillTool(bSkills, cSkills []savedSkill, bTools, cTools []string) bool {
 	if (len(bSkills) == 0) == (len(cSkills) == 0) {
 		return false
@@ -312,7 +364,7 @@ func invokedRemovedSkills(trials []observedTrial, targetSkills []savedSkill, rem
 }
 
 func promptCommandToken(prompt string) string {
-	trimmed := strings.TrimLeftFunc(prompt, unicode.IsSpace)
+	trimmed := strings.TrimLeftFunc(prompt, func(r rune) bool { return unicode.IsSpace(r) || r == '\ufeff' })
 	if trimmed == "" {
 		return ""
 	}

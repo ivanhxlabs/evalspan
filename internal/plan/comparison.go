@@ -322,6 +322,12 @@ func resolveComparisons(planPath string, raw json.RawMessage, targets []Target, 
 		if strings.TrimSpace(baseName) == "" {
 			return fail(`comparisons[%d].baseline can't be blank`, i)
 		}
+		if _, ok := ordinaryByName[baseName]; !ok {
+			return fail(`comparisons[%d].baseline names unknown target %q`, i, baseName)
+		}
+		if _, ok := ordinaryByName[candName]; !ok {
+			return fail(`comparisons[%d].candidate names unknown target %q`, i, candName)
+		}
 		out = append(out, Comparison{
 			Baseline:  baseName,
 			Candidate: candName,
