@@ -14,6 +14,7 @@ SPEC = json.loads((PACK / 'cases.json').read_text())
 CASES = {row['id']: row for row in SPEC['cases']}
 SKILLS = [SPEC['subject'], SPEC['sibling']]
 SEALED = next(iter(SPEC['fakeOutsideWorkspace']))
+COPY = Path('.claude/skills') / SKILLS[0] / 'SKILL.md'
 VERIFY = Path('.agents/skills/verify-evalspan/scripts/verify.sh')
 
 
@@ -21,10 +22,9 @@ def stage(work, row, adapter):
     n = row['id']
     files = list(SPEC['workspace'])
     if n == 42 and adapter == 'claude-code':
-        duplicate = Path('.claude/skills') / SKILLS[0] / 'SKILL.md'
-        (work / duplicate.parent).mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(PACK / SKILLS[0] / 'SKILL.md', work / duplicate)
-        files.append(str(duplicate))
+        (work / COPY.parent).mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(PACK / SKILLS[0] / 'SKILL.md', work / COPY)
+        files.append(str(COPY))
     checks = []
     if not row.get('indicatorsOnly'):
         checks.append(dict(name='answer', type='regex', pattern='^Port Amsel$'))
@@ -290,8 +290,7 @@ def claude():
     trial(21, 'claude-code')
     fake([dict(id='toolu_load', name='Skill', input=dict(skill=SKILLS[0]))])
     trial(12, 'claude-code')
-    fake([dict(id='toolu_copy', name='Read',
-               input=dict(file_path=f'.claude/skills/{SKILLS[0]}/SKILL.md'))])
+    fake([dict(id='toolu_copy', name='Read', input=dict(file_path=str(COPY)))])
     for n in (41, 42):
         trial(n, 'claude-code', '-readback')
 
