@@ -145,8 +145,14 @@ def step(label, *args, answer=False, plain=False):
     code = int((folder / 'exit').read_text())
     print(folder.name, code, flush=True)
     if plain:
-        if code:
-            raise RuntimeError(label)
+        text = (folder / 'stdout').read_text()
+        required = {
+            'text-21': ['authorization: FAILED', 'refusals (enforcement that worked): 1'],
+            'text-63': ['contribution: no_scored_checks', 'no comparable scored checks remain'],
+        }[label]
+        if code or not all(item in text for item in required):
+            raise RuntimeError(f'inspect plain output: {label}')
+        print('plain:', *required)
         return
     reply = json.loads((folder / 'stdout').read_text())
     if not reply['ok'] or code not in ([0, 1, 3, 4] if answer else [0]):
