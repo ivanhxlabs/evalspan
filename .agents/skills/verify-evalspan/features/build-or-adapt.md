@@ -38,16 +38,18 @@ git status --short -- docs/experiments/build-or-adapt/v1
 
 ### Decision record
 
-For #334 only, use this recipe instead of repeating the experiments. In each checkout use a fresh `launch` and `doctor`, then record the following with `verify.sh exec` from the checkout root. An absent baseline ADR is not a harness failure.
+For #334 only, use this recipe instead of repeating the experiments. Set `base` to the supplied baseline commit ID. In each checkout set `revision` to its pinned commit ID, use a fresh `launch` and `doctor`, then record the following with `verify.sh exec` from the checkout root. An absent baseline ADR is not a harness failure.
 
 ```sh
 v=.agents/skills/verify-evalspan/scripts/verify.sh
 "$v" exec "$RUN" record -- /bin/cat "$PWD/docs/adr/0015-narrow-runner.md"
-"$v" exec "$RUN" changes -- git -C "$PWD" diff --name-status main --
+"$v" exec "$RUN" changes -- git -C "$PWD" diff --name-status "$base" "$revision" --
+"$v" exec "$RUN" local -- git -C "$PWD" diff --name-status "$revision" --
+"$v" exec "$RUN" untracked -- git -C "$PWD" ls-files --others --exclude-standard
 ```
 
 1. For each repository evidence link, set `rev` and `path` from its commit and repository-relative path. Record `"$v" exec "$RUN" LABEL -- git -C "$PWD" show "$rev:$path"` with unique labels. For the fixture directory, use `"$v" exec "$RUN" fixture-tree -- git -C "$PWD" rev-parse "$rev:$path"` instead. Require the exact tree ID in the pinned experiment and read the linked answer key. Match each group in each column to the pinned report, including stronger settings, wrong failures, missing observations, conversion steps and patches. Keep installed observations separate from replay. Check 41/42 readbacks against the evidence even when a tool says the pair was valid.
-2. Trace the stated shipping decision to the refused, clean and missing-visibility controls. Check the record distinguishes personal utility from wider demand, working settings from proposed changes, and responsibilities retired from those still needed. Compare the stated sign-in and safety trade-offs with the reports. Require an explicit choice, limits, next step and evidence that would reverse it. Check the changed paths for product, spec or dependency changes. Clean up each sandbox.
+2. Trace the stated shipping decision to the refused, clean and missing-visibility controls. Check the record distinguishes personal utility from wider demand, working settings from proposed changes, and responsibilities retired from those still needed. Compare the stated sign-in and safety trade-offs with the reports. Require an explicit choice, limits, next step and evidence that would reverse it. Check the changed paths for product, spec or dependency changes. Report local and untracked files separately from the pinned diff; identify any uncommitted ADR used for the record. Clean up each sandbox.
 3. Report what the record says separately from what this inspection cannot establish: maintainer intent, the update on #330, past actions outside the checkout or future work. Never use document inspection as a new execution result.
 
 ## Gotchas
