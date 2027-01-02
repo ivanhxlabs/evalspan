@@ -166,22 +166,11 @@ func omitBaselineInventory(t *testing.T, w *claudeWorld) {
 	if err := os.Rename(path, path+"-spy"); err != nil {
 		t.Fatal(err)
 	}
-	filter := `#!/usr/bin/python3 -I
-import json, os, subprocess, sys
-args = [__file__ + '-spy', *sys.argv[1:]]
-if args[1:2] != ['-p'] or os.getenv('ANTHROPIC_BASE_URL'):
-    os.execv(args[0], args)
-with subprocess.Popen(args, stdout=subprocess.PIPE) as p:
-    for line in p.stdout:
-        event = json.loads(line)
-        if event.get('subtype') == 'init' and not any(s.split(':')[-1] == 'atlas-guide' for s in event['skills']):
-            del event['skills']
-            line = (json.dumps(event) + '\n').encode()
-        sys.stdout.buffer.write(line)
-        sys.stdout.buffer.flush()
-sys.exit(p.returncode)
-`
-	if err := os.WriteFile(path, []byte(filter), 0700); err != nil {
+	filter, err := os.ReadFile("testdata/omit-baseline-inventory.py")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, filter, 0700); err != nil {
 		t.Fatal(err)
 	}
 }
