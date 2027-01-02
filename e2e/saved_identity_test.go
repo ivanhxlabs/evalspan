@@ -16,6 +16,7 @@ func TestSavedPlanIdentityRejectsUnknownCasesAndChecks(t *testing.T) {
 	s.writeFile("identity/case.yaml", `schema_version: "1.1"
 name: identity-case
 runs: 1
+plugins: []
 execution:
   prompt: Capital of Veloria?
 graders:

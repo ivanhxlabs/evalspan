@@ -147,6 +147,7 @@ func runBrokenSettings(t *testing.T, cases []brokenSetting) {
 				w.writeFile("evals/case.yaml", `schema_version: "1.1"
 name: one-turn
 runs: 1
+plugins: []
 execution:
   prompt: Name the capital of Veloria.
   max_turns: 1

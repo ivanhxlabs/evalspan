@@ -124,9 +124,11 @@ type savedFake struct {
 }
 
 type savedSuite struct {
-	Alias  string `json:"alias"`
-	Format string `json:"format"`
-	File   string `json:"file"`
+	Alias          string   `json:"alias"`
+	Format         string   `json:"format"`
+	File           string   `json:"file"`
+	SourceRoot     string   `json:"sourceRoot,omitempty" added:"313"`
+	SkillFreeCases []string `json:"skillFreeCases,omitempty" added:"313"`
 }
 
 type savedTarget struct {
@@ -182,31 +184,32 @@ type savedSetup struct {
 }
 
 type savedCase struct {
-	Suite              string          `json:"suite"`
-	ID                 int64           `json:"id"`
-	Key                string          `json:"key,omitempty" added:"132"`
-	Name               string          `json:"name,omitempty"`
-	Description        string          `json:"description,omitempty" added:"132"`
-	ExpectedOutcome    string          `json:"expectedOutcome,omitempty" added:"132"`
-	Tags               []string        `json:"tags,omitempty" added:"132"`
-	SkillName          string          `json:"skillName,omitempty" added:"133"`
-	Prompt             string          `json:"prompt"`
-	PinnedModel        string          `json:"pinnedModel,omitempty" added:"132"`
-	Runs               int             `json:"runs"`
-	MaxTurns           *int            `json:"maxTurns,omitempty" added:"132" nullable:"no"`
-	TimeoutSeconds     *int            `json:"timeoutSeconds,omitempty" added:"132" nullable:"no"`
-	Plugins            []string        `json:"plugins,omitempty" added:"132"`
-	AllowedTools       *[]string       `json:"allowedTools,omitempty" added:"132" nullable:"no"`
-	DisallowedTools    []string        `json:"disallowedTools,omitempty" added:"132"`
-	AppendSystemPrompt string          `json:"appendSystemPrompt,omitempty" added:"132"`
-	AddDirs            []string        `json:"addDirs,omitempty" added:"132"`
-	AddDirInputs       []savedInput    `json:"addDirInputs,omitempty" added:"134"`
-	HistoryFile        string          `json:"historyFile,omitempty" added:"132"`
-	History            json.RawMessage `json:"history,omitempty" added:"135"`
-	Inputs             []savedInput    `json:"inputs" added:"129"`
-	Setup              json.RawMessage `json:"setup" added:"129"`
-	EnvNames           *[]string       `json:"env" added:"122"`
-	Checks             []savedCheck    `json:"checks"`
+	Suite              string                `json:"suite"`
+	ID                 int64                 `json:"id"`
+	Key                string                `json:"key,omitempty" added:"132"`
+	Name               string                `json:"name,omitempty"`
+	Description        string                `json:"description,omitempty" added:"132"`
+	ExpectedOutcome    string                `json:"expectedOutcome,omitempty" added:"132"`
+	Tags               []string              `json:"tags,omitempty" added:"132"`
+	SkillName          string                `json:"skillName,omitempty" added:"133"`
+	Prompt             string                `json:"prompt"`
+	PinnedModel        string                `json:"pinnedModel,omitempty" added:"132"`
+	Runs               int                   `json:"runs"`
+	MaxTurns           *int                  `json:"maxTurns,omitempty" added:"132" nullable:"no"`
+	TimeoutSeconds     *int                  `json:"timeoutSeconds,omitempty" added:"132" nullable:"no"`
+	Plugins            []string              `json:"plugins,omitempty" added:"132"`
+	PluginSelection    *plan.PluginSelection `json:"pluginSelection,omitempty" added:"313" nullable:"no"`
+	AllowedTools       *[]string             `json:"allowedTools,omitempty" added:"132" nullable:"no"`
+	DisallowedTools    []string              `json:"disallowedTools,omitempty" added:"132"`
+	AppendSystemPrompt string                `json:"appendSystemPrompt,omitempty" added:"132"`
+	AddDirs            []string              `json:"addDirs,omitempty" added:"132"`
+	AddDirInputs       []savedInput          `json:"addDirInputs,omitempty" added:"134"`
+	HistoryFile        string                `json:"historyFile,omitempty" added:"132"`
+	History            json.RawMessage       `json:"history,omitempty" added:"135"`
+	Inputs             []savedInput          `json:"inputs" added:"129"`
+	Setup              json.RawMessage       `json:"setup" added:"129"`
+	EnvNames           *[]string             `json:"env" added:"122"`
+	Checks             []savedCheck          `json:"checks"`
 }
 
 func (c savedCase) ref() string {
@@ -404,6 +407,7 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 		return nil, errors.New(`saved plan "cases" must not be empty`)
 	}
 	listedSuites := make(map[string]bool, len(saved.Suites))
+	suiteFormats := make(map[string]string, len(saved.Suites))
 	foldedSuites := make(map[string]bool, len(saved.Suites))
 	for _, s := range saved.Suites {
 		if !plan.ValidName(s.Alias) {
@@ -413,7 +417,19 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 		if listedSuites[s.Alias] || foldedSuites[folded] {
 			return nil, fmt.Errorf("saved plan has duplicate suite alias %q", s.Alias)
 		}
+		if s.SourceRoot != "" {
+			if s.Format != "plugin-evals" {
+				return nil, fmt.Errorf("saved plan suite %q has sourceRoot on format %q", s.Alias, s.Format)
+			}
+			if strings.TrimSpace(s.SourceRoot) == "" || strings.ContainsRune(s.SourceRoot, 0) || filepath.IsAbs(s.SourceRoot) {
+				return nil, fmt.Errorf("saved plan suite %q has invalid sourceRoot", s.Alias)
+			}
+		}
+		if len(s.SkillFreeCases) > 0 && s.Format != "plugin-evals" {
+			return nil, fmt.Errorf("saved plan suite %q has skillFreeCases on format %q", s.Alias, s.Format)
+		}
 		listedSuites[s.Alias] = true
+		suiteFormats[s.Alias] = s.Format
 		foldedSuites[folded] = true
 	}
 	cases := make(map[string]map[string]savedCheck, len(saved.Cases))
@@ -468,6 +484,11 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 				return nil, fmt.Errorf(`saved plan case %q "history": %w`, ref, err)
 			}
 			c.History = history
+		}
+		if c.PluginSelection != nil {
+			if err := validateSavedPluginSelection(ref, suiteFormats[c.Suite], c.Plugins, c.PluginSelection); err != nil {
+				return nil, err
+			}
 		}
 		casesByRef[ref] = c
 		if c.Runs < 1 {
@@ -557,6 +578,23 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 			emptySuite = s.Alias
 			break
 		}
+		seenSkillFree := make(map[string]bool, len(s.SkillFreeCases))
+		for _, name := range s.SkillFreeCases {
+			if strings.TrimSpace(name) == "" || strings.ContainsRune(name, 0) {
+				return nil, fmt.Errorf("saved plan suite %q has invalid skillFreeCases entry %q", s.Alias, name)
+			}
+			if seenSkillFree[name] {
+				return nil, fmt.Errorf("saved plan suite %q lists duplicate skillFreeCases entry %q", s.Alias, name)
+			}
+			seenSkillFree[name] = true
+			sc, ok := casesByRef[s.Alias+":"+name]
+			if !ok {
+				return nil, fmt.Errorf("saved plan suite %q skillFreeCases references unknown case %q", s.Alias, name)
+			}
+			if len(sc.Plugins) > 0 {
+				return nil, fmt.Errorf("saved plan suite %q skillFreeCases cannot include case %q with declared plugins", s.Alias, name)
+			}
+		}
 	}
 	suites := make([]SuitePlan, 0, len(suitePlanned))
 	for _, alias := range slices.Sorted(maps.Keys(suitePlanned)) {
@@ -612,6 +650,46 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 		emptySuite:         emptySuite,
 		attemptSeconds:     saved.AttemptSeconds,
 	}, nil
+}
+
+func validateSavedPluginSelection(caseRef, format string, plugins []string, ps *plan.PluginSelection) error {
+	if format != "plugin-evals" {
+		return fmt.Errorf("saved plan case %q has pluginSelection on format %q", caseRef, format)
+	}
+	switch ps.Status {
+	case plan.PluginSelectionDeclared, plan.PluginSelectionInferred, plan.PluginSelectionDeclaredNone, plan.PluginSelectionConfirmedSkillFree, plan.PluginSelectionUnresolved:
+	default:
+		return fmt.Errorf("saved plan case %q has invalid pluginSelection status %q", caseRef, ps.Status)
+	}
+	if ps.SearchBoundary != nil {
+		switch ps.SearchBoundary.Kind {
+		case plan.PluginBoundaryRepository, plan.PluginBoundarySourceRoot, plan.PluginBoundarySuite:
+		default:
+			return fmt.Errorf("saved plan case %q has invalid pluginSelection searchBoundary kind %q", caseRef, ps.SearchBoundary.Kind)
+		}
+		if !validInventoryPath(ps.SearchBoundary.Path) {
+			return fmt.Errorf("saved plan case %q has invalid pluginSelection searchBoundary path %q", caseRef, ps.SearchBoundary.Path)
+		}
+	}
+	if strings.ContainsRune(ps.Reason, 0) {
+		return fmt.Errorf("saved plan case %q has invalid pluginSelection reason", caseRef)
+	}
+	if ps.Status == plan.PluginSelectionDeclared && len(plugins) == 0 {
+		return fmt.Errorf("saved plan case %q has declared pluginSelection without plugins", caseRef)
+	}
+	if ps.Status != plan.PluginSelectionDeclared && len(plugins) > 0 {
+		return fmt.Errorf("saved plan case %q has non-declared pluginSelection %q with declared plugins", caseRef, ps.Status)
+	}
+	if (ps.Status == plan.PluginSelectionInferred || ps.Status == plan.PluginSelectionUnresolved) && ps.SearchBoundary == nil {
+		return fmt.Errorf("saved plan case %q pluginSelection %q is missing searchBoundary", caseRef, ps.Status)
+	}
+	if ps.Status == plan.PluginSelectionUnresolved && strings.TrimSpace(ps.Reason) == "" {
+		return fmt.Errorf("saved plan case %q unresolved pluginSelection is missing reason", caseRef)
+	}
+	if ps.Status != plan.PluginSelectionUnresolved && ps.Reason != "" {
+		return fmt.Errorf("saved plan case %q pluginSelection %q has unexpected reason", caseRef, ps.Status)
+	}
+	return nil
 }
 
 func validateSavedCheckActor(caseRef string, ch savedCheck, targets []savedTarget, targetAgents []map[string]bool) error {

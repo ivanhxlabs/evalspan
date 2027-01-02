@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -11,10 +12,13 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"unicode"
 	"unicode/utf8"
 
 	"github.com/ivanhxlabs/evalspan/internal/check"
+	"github.com/ivanhxlabs/evalspan/internal/fileio"
+	"github.com/ivanhxlabs/evalspan/internal/home"
 	"github.com/ivanhxlabs/evalspan/internal/strictjson"
 	"github.com/ivanhxlabs/evalspan/internal/strictyaml"
 )
@@ -75,7 +79,7 @@ type pluginPromptFrontmatter struct {
 	Env                *map[string]string `json:"env"`
 }
 
-func (r sourceReader) readPluginEvalsSuite(alias, relFile, suitePath, planDir string) ([]Case, []SuiteSource, []os.FileInfo, []string, error) {
+func (r sourceReader) readPluginEvalsSuite(alias, relFile, suitePath, planDir string, sourceRoot *string, getenv func(string) string) ([]Case, []SuiteSource, []os.FileInfo, []string, error) {
 	info, err := os.Stat(suitePath)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -83,8 +87,9 @@ func (r sourceReader) readPluginEvalsSuite(alias, relFile, suitePath, planDir st
 		}
 		return nil, nil, nil, nil, &Error{Code: "case_unreadable", Message: fmt.Sprintf("can't read suite %q at %s: %v", alias, relFile, err)}
 	}
-	isCase := !info.IsDir()
-	if isCase {
+	isFileSuite := !info.IsDir()
+	isCase := isFileSuite
+	if isFileSuite {
 		if !info.Mode().IsRegular() {
 			return nil, nil, nil, nil, &Error{Code: "case_unreadable", Message: fmt.Sprintf("can't read suite %q at %s: not a regular file or folder", alias, relFile)}
 		}
@@ -99,11 +104,15 @@ func (r sourceReader) readPluginEvalsSuite(alias, relFile, suitePath, planDir st
 			return nil, nil, nil, nil, err
 		}
 	}
+	boundary, err := r.resolvePluginSearchBoundary(alias, relFile, suitePath, planDir, isFileSuite, sourceRoot, getenv)
+	if err != nil {
+		return nil, nil, nil, nil, err
+	}
 	if err := rejectSharedMocks(suitePath, planDir, relFile); err != nil {
 		return nil, nil, nil, nil, err
 	}
 	if isCase {
-		c, sources, protected, extraDenied, err := r.readPluginEvalsCase(alias, relFile, suitePath, "")
+		c, sources, protected, extraDenied, err := r.readPluginEvalsCase(alias, relFile, suitePath, "", boundary)
 		if err != nil {
 			return nil, nil, nil, nil, err
 		}
@@ -127,7 +136,7 @@ func (r sourceReader) readPluginEvalsSuite(alias, relFile, suitePath, planDir st
 	for _, relDir := range caseDirs {
 		dir := filepath.Join(suitePath, filepath.FromSlash(relDir))
 		where := path.Join(filepath.ToSlash(relFile), relDir)
-		c, sources, protected, _, err := r.readPluginEvalsCase(alias, where, dir, relDir)
+		c, sources, protected, _, err := r.readPluginEvalsCase(alias, where, dir, relDir, boundary)
 		if err != nil {
 			return nil, nil, nil, nil, err
 		}
@@ -140,6 +149,242 @@ func (r sourceReader) readPluginEvalsSuite(alias, relFile, suitePath, planDir st
 		allProtected = append(allProtected, protected...)
 	}
 	return cases, allSources, allProtected, nil, nil
+}
+
+func (r sourceReader) resolvePluginSearchBoundary(alias, relFile, suiteDir, planDir string, isFileSuite bool, sourceRoot *string, getenv func(string) string) (PluginSearchBoundary, error) {
+	realSuiteDir, err := home.RealPath(suiteDir)
+	if err != nil {
+		return PluginSearchBoundary{}, &Error{Code: "case_unreadable", Message: fmt.Sprintf("suite %q (%s): can't resolve suite folder: %v", alias, relFile, err)}
+	}
+	var realHome string
+	if h := getenv("HOME"); h != "" && filepath.IsAbs(h) {
+		realHome, err = home.RealPath(h)
+		if err != nil {
+			return PluginSearchBoundary{}, &Error{Code: "plan_invalid", Message: fmt.Sprintf("suite %q: can't resolve HOME: %v", alias, err)}
+		}
+	}
+	if sourceRoot != nil {
+		fail := func(format string, args ...any) (PluginSearchBoundary, error) {
+			return PluginSearchBoundary{}, &Error{Code: "plan_invalid", Message: fmt.Sprintf("suite %q: sourceRoot: ", alias) + fmt.Sprintf(format, args...)}
+		}
+		if strings.TrimSpace(*sourceRoot) == "" {
+			return fail("can't be blank")
+		}
+		if strings.ContainsRune(*sourceRoot, 0) {
+			return fail("contains a NUL character")
+		}
+		if filepath.IsAbs(*sourceRoot) {
+			return fail("%q must be relative to the plan", *sourceRoot)
+		}
+		realRoot, err := home.RealPath(planDir + "/" + *sourceRoot)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return fail("%q doesn't exist", *sourceRoot)
+			}
+			return fail("%q can't be resolved: %v", *sourceRoot, err)
+		}
+		info, err := os.Lstat(realRoot)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return fail("%q doesn't exist", *sourceRoot)
+			}
+			return fail("%q can't be inspected: %v", *sourceRoot, err)
+		}
+		if !info.IsDir() {
+			return fail("%q must be a folder", *sourceRoot)
+		}
+		if realRoot == "/" || (realHome != "" && isSameOrAncestor(realRoot, realHome)) {
+			return fail("%q resolves to your home folder or an ancestor of it", *sourceRoot)
+		}
+		evalPaths, err := evalspanBoundaryPaths(realHome, getenv)
+		if err != nil {
+			return fail("can't check EvalSpan's folder: %v", err)
+		}
+		for _, evPath := range evalPaths {
+			if isSameOrAncestor(evPath, realRoot) || isSameOrAncestor(realRoot, evPath) {
+				return fail("%q overlaps EvalSpan's folder %s", *sourceRoot, evPath)
+			}
+		}
+		if !isSameOrAncestor(realRoot, realSuiteDir) {
+			return fail("%q does not enclose suite %q", *sourceRoot, relFile)
+		}
+		return PluginSearchBoundary{Kind: PluginBoundarySourceRoot, Path: realRoot}, nil
+	}
+
+	realPlanDir, err := home.RealPath(planDir)
+	if err != nil {
+		return PluginSearchBoundary{}, &Error{Code: "case_unreadable", Message: fmt.Sprintf("suite %q (%s): can't resolve plan folder: %v", alias, relFile, err)}
+	}
+	logicalSuitePath := filepath.Clean(filepath.Join(realPlanDir, relFile))
+	logicalSuiteDir := logicalSuitePath
+	if isFileSuite {
+		logicalSuiteDir = filepath.Dir(logicalSuitePath)
+	}
+	if repoRoot, found, err := r.findEnclosingGitRoot(logicalSuiteDir, realHome); err != nil {
+		return PluginSearchBoundary{}, &Error{Code: "case_unreadable", Message: fmt.Sprintf("suite %q (%s): can't inspect repository boundary: %v", alias, relFile, err)}
+	} else if found {
+		return PluginSearchBoundary{Kind: PluginBoundaryRepository, Path: repoRoot}, nil
+	}
+	return PluginSearchBoundary{Kind: PluginBoundarySuite, Path: realSuiteDir}, nil
+}
+
+func evalspanBoundaryPaths(realHome string, getenv func(string) string) ([]string, error) {
+	var raw []string
+	if dir := getenv(home.EnvVar); filepath.IsAbs(dir) {
+		raw = append(raw, dir)
+	}
+	if realHome != "" {
+		raw = append(raw, filepath.Join(realHome, ".evalspan"))
+	}
+	var out []string
+	for _, dir := range raw {
+		realDir, err := home.RealPath(dir)
+		if err != nil {
+			return nil, err
+		}
+		if !slices.Contains(out, realDir) {
+			out = append(out, realDir)
+		}
+	}
+	return out, nil
+}
+
+func (r sourceReader) findEnclosingGitRoot(logicalStart, realHome string) (string, bool, error) {
+	for cur := logicalStart; ; cur = filepath.Dir(cur) {
+		realCur, err := home.RealPath(cur)
+		if err != nil {
+			return "", false, err
+		}
+		if realCur == "/" || (realHome != "" && isSameOrAncestor(realCur, realHome)) {
+			return "", false, nil
+		}
+		skipSelfLink := false
+		if cur == logicalStart {
+			if linfo, lerr := os.Lstat(cur); lerr == nil && linfo.Mode()&os.ModeSymlink != 0 {
+				skipSelfLink = true
+			}
+		}
+		if !skipSelfLink {
+			ok, err := r.isEligibleGitRoot(cur)
+			if err != nil {
+				return "", false, err
+			}
+			if ok {
+				return realCur, true, nil
+			}
+		}
+		if filepath.Dir(cur) == cur {
+			return "", false, nil
+		}
+	}
+}
+
+func (r sourceReader) isEligibleGitRoot(dir string) (bool, error) {
+	gitPath := filepath.Join(dir, ".git")
+	info, err := os.Lstat(gitPath)
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		info, err = os.Stat(gitPath)
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+	}
+	if info.IsDir() {
+		return true, nil
+	}
+	if !info.Mode().IsRegular() {
+		return false, nil
+	}
+	if r.isSignIn(info) {
+		return false, nil
+	}
+	f, err := fileio.OpenRegularPath(gitPath)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	const limit = 64 << 10
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if cerr := errors.Join(err, f.Close()); cerr != nil {
+		return false, cerr
+	}
+	if len(data) > limit {
+		return false, nil
+	}
+	target, ok := strings.CutPrefix(strings.TrimRight(string(data), "\r\n"), "gitdir: ")
+	if !ok || strings.TrimSpace(target) == "" || strings.ContainsAny(target, "\x00\r\n") {
+		return false, nil
+	}
+	return true, nil
+}
+
+func hasEnclosingManifest(dir string) (bool, error) {
+	_, err := os.Lstat(filepath.Join(dir, ".claude-plugin", "plugin.json"))
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		return false, nil
+	}
+	return false, fmt.Errorf(".claude-plugin/plugin.json: %w", err)
+}
+
+func (r sourceReader) findEnclosingPlugin(caseDir string, boundary PluginSearchBoundary) ([]Plugin, *PluginSelection, error) {
+	realCaseDir, err := home.RealPath(caseDir)
+	if err != nil {
+		return nil, nil, fmt.Errorf("can't resolve case folder: %w", err)
+	}
+	b := boundary
+	if !isSameOrAncestor(b.Path, realCaseDir) {
+		return nil, &PluginSelection{
+			Status:         PluginSelectionUnresolved,
+			SearchBoundary: &b,
+			Reason:         fmt.Sprintf("case folder resolves outside the %s search boundary %s", b.Kind, b.Path),
+		}, nil
+	}
+	for cur := realCaseDir; ; cur = filepath.Dir(cur) {
+		found, err := hasEnclosingManifest(cur)
+		if err != nil {
+			return nil, nil, err
+		}
+		if found {
+			rel, err := filepath.Rel(realCaseDir, cur)
+			if err != nil {
+				return nil, nil, err
+			}
+			entry := filepath.ToSlash(rel)
+			info, err := os.Lstat(cur)
+			if err != nil {
+				return nil, nil, err
+			}
+			pl, err := r.inspectPluginDir(entry, PluginSelectionInferred, cur, info, true)
+			if err != nil {
+				return nil, nil, err
+			}
+			return []Plugin{pl}, &PluginSelection{
+				Status:         PluginSelectionInferred,
+				SearchBoundary: &b,
+			}, nil
+		}
+		if cur == b.Path || filepath.Dir(cur) == cur {
+			break
+		}
+	}
+	return nil, &PluginSelection{
+		Status:         PluginSelectionUnresolved,
+		SearchBoundary: &b,
+		Reason:         fmt.Sprintf("no enclosing .claude-plugin/plugin.json found within the %s search boundary %s", b.Kind, b.Path),
+	}, nil
 }
 
 func hasCaseFile(dir, where string) (bool, error) {
@@ -296,7 +541,7 @@ func isSameOrAncestor(dir, target string) bool {
 	return err == nil && (rel == "." || filepath.IsLocal(rel))
 }
 
-func (r sourceReader) readPluginEvalsCase(alias, where, caseDir, sourcePrefix string) (Case, []SuiteSource, []os.FileInfo, []string, error) {
+func (r sourceReader) readPluginEvalsCase(alias, where, caseDir, sourcePrefix string, boundary PluginSearchBoundary) (Case, []SuiteSource, []os.FileInfo, []string, error) {
 	fail := func(format string, args ...any) (Case, []SuiteSource, []os.FileInfo, []string, error) {
 		return Case{}, nil, nil, nil, &Error{Code: "case_invalid", Message: where + ": " + fmt.Sprintf(format, args...)}
 	}
@@ -428,7 +673,11 @@ func (r sourceReader) readPluginEvalsCase(alias, where, caseDir, sourcePrefix st
 	description, _ := mergeString(yc.Description, fm.Description, "")
 	expectedOutcome, _ := mergeString(yc.ExpectedOutcome, fm.ExpectedOutcome, "")
 	tags := mergeStringSlice(yc.Tags, fm.Tags)
-	plugins := mergeStringSlice(yc.Plugins, fm.Plugins)
+	mergedPlugins := mergeOptionalSlice(yc.Plugins, fm.Plugins)
+	var plugins []string
+	if mergedPlugins != nil && len(*mergedPlugins) > 0 {
+		plugins = *mergedPlugins
+	}
 	runs, runsSet := mergeInt(yc.Runs, fm.Runs, pluginEvalsDefaultRuns)
 	pinnedModel, _ := mergeString(ex.Model, fm.Model, "")
 	maxTurnsVal, maxTurnsSet := mergeInt(ex.MaxTurns, fm.MaxTurns, pluginEvalsDefaultMaxTurns)
@@ -575,12 +824,25 @@ func (r sourceReader) readPluginEvalsCase(alias, where, caseDir, sourcePrefix st
 	}
 
 	var pluginInfos []Plugin
-	for _, entry := range plugins {
-		pl, err := r.inspectPlugin(caseDir, entry)
+	var pluginSelection *PluginSelection
+	switch {
+	case mergedPlugins != nil && len(plugins) > 0:
+		for _, entry := range plugins {
+			pl, err := r.inspectPlugin(caseDir, entry)
+			if err != nil {
+				return fail("%s: %v", at, err)
+			}
+			pluginInfos = append(pluginInfos, pl)
+		}
+		pluginSelection = &PluginSelection{Status: PluginSelectionDeclared}
+	case mergedPlugins != nil:
+		pluginSelection = &PluginSelection{Status: PluginSelectionDeclaredNone}
+	default:
+		var err error
+		pluginInfos, pluginSelection, err = r.findEnclosingPlugin(caseDir, boundary)
 		if err != nil {
 			return fail("%s: %v", at, err)
 		}
-		pluginInfos = append(pluginInfos, pl)
 	}
 	c := Case{
 		Suite:              alias,
@@ -598,6 +860,7 @@ func (r sourceReader) readPluginEvalsCase(alias, where, caseDir, sourcePrefix st
 		TimeoutSeconds:     &timeoutVal,
 		TimeoutSet:         timeoutSet,
 		Plugins:            plugins,
+		PluginSelection:    pluginSelection,
 		PluginInfos:        pluginInfos,
 		AllowedTools:       allowedTools,
 		DisallowedTools:    disallowedTools,

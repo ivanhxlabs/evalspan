@@ -87,10 +87,12 @@ func (g *GitHistoryPolicy) AppliesTo(caseRef string) bool {
 }
 
 type suiteEntry struct {
-	Format       *string            `json:"format"`
-	File         *string            `json:"file"`
-	Cases        json.RawMessage    `json:"cases"`
-	Destinations *map[string]string `json:"destinations"`
+	Format         *string            `json:"format"`
+	File           *string            `json:"file"`
+	Cases          json.RawMessage    `json:"cases"`
+	Destinations   *map[string]string `json:"destinations"`
+	SourceRoot     *string            `json:"sourceRoot"`
+	SkillFreeCases *[]string          `json:"skillFreeCases"`
 }
 
 type targetEntry struct {
@@ -153,12 +155,14 @@ type SuiteSource struct {
 }
 
 type Suite struct {
-	Alias       string        `json:"alias"`
-	Format      string        `json:"format"`
-	File        string        `json:"file"`
-	Path        string        `json:"-"`
-	Source      []byte        `json:"-"`
-	SourceFiles []SuiteSource `json:"-"`
+	Alias          string        `json:"alias"`
+	Format         string        `json:"format"`
+	File           string        `json:"file"`
+	SourceRoot     string        `json:"sourceRoot,omitempty"`
+	SkillFreeCases []string      `json:"skillFreeCases,omitempty"`
+	Path           string        `json:"-"`
+	Source         []byte        `json:"-"`
+	SourceFiles    []SuiteSource `json:"-"`
 }
 
 type Source string
@@ -267,7 +271,7 @@ func (p *Plan) Select(cases, targets, skills, agents, tags []string) error {
 	hasCaseSkills := false
 	hasCaseAgents := false
 	for _, c := range p.Cases {
-		if c.SkillName != "" || len(c.PluginInfos) > 0 {
+		if c.SkillName != "" || (len(c.PluginInfos) > 0 && !c.IsSkillFree()) {
 			hasCaseSkills = true
 		}
 		for _, ch := range c.Checks {
@@ -276,7 +280,7 @@ func (p *Plan) Select(cases, targets, skills, agents, tags []string) error {
 				break
 			}
 		}
-		if !hasCaseAgents {
+		if !hasCaseAgents && !c.IsSkillFree() {
 			for _, pl := range c.PluginInfos {
 				if len(pl.Agents) > 0 {
 					hasCaseAgents = true
@@ -366,12 +370,26 @@ func (p *Plan) Select(cases, targets, skills, agents, tags []string) error {
 		}
 	}
 	usedSuites := map[string]bool{}
+	keptKeysBySuite := map[string]map[string]bool{}
 	for _, c := range p.Cases {
 		usedSuites[c.Suite] = true
+		if keptKeysBySuite[c.Suite] == nil {
+			keptKeysBySuite[c.Suite] = map[string]bool{}
+		}
+		keptKeysBySuite[c.Suite][c.Key] = true
 	}
 	var keptSuites []Suite
 	for _, s := range p.Suites {
 		if usedSuites[s.Alias] {
+			if len(s.SkillFreeCases) > 0 {
+				var kept []string
+				for _, name := range s.SkillFreeCases {
+					if keptKeysBySuite[s.Alias][name] {
+						kept = append(kept, name)
+					}
+				}
+				s.SkillFreeCases = kept
+			}
 			keptSuites = append(keptSuites, s)
 		}
 	}
@@ -550,15 +568,17 @@ func caseMatchesAgent(c Case, targets []Target, wanted []string) bool {
 			}
 		}
 	}
-	for _, pl := range c.PluginInfos {
-		for _, pa := range pl.Agents {
-			if slices.Contains(wanted, pa.Name) {
-				return true
-			}
-			for _, t := range targets {
-				for _, a := range t.Agents {
-					if os.SameFile(pa.fileInfo, a.info) && targetAgentMatches(a, wanted) {
-						return true
+	if !c.IsSkillFree() {
+		for _, pl := range c.PluginInfos {
+			for _, pa := range pl.Agents {
+				if slices.Contains(wanted, pa.Name) {
+					return true
+				}
+				for _, t := range targets {
+					for _, a := range t.Agents {
+						if os.SameFile(pa.fileInfo, a.info) && targetAgentMatches(a, wanted) {
+							return true
+						}
 					}
 				}
 			}
@@ -580,15 +600,17 @@ func caseMatchesSkill(c Case, targets []Target, wanted []string) bool {
 	if c.SkillName != "" && slices.Contains(wanted, c.SkillName) {
 		return true
 	}
-	for _, pl := range c.PluginInfos {
-		for _, ps := range pl.Skills {
-			if slices.Contains(wanted, ps.Name) {
-				return true
-			}
-			for _, t := range targets {
-				for _, s := range t.Skills {
-					if os.SameFile(ps.dirInfo, s.dirInfo) && (slices.Contains(wanted, s.Name) || (s.FrontmatterName != "" && slices.Contains(wanted, s.FrontmatterName))) {
-						return true
+	if !c.IsSkillFree() {
+		for _, pl := range c.PluginInfos {
+			for _, ps := range pl.Skills {
+				if slices.Contains(wanted, ps.Name) {
+					return true
+				}
+				for _, t := range targets {
+					for _, s := range t.Skills {
+						if os.SameFile(ps.dirInfo, s.dirInfo) && (slices.Contains(wanted, s.Name) || (s.FrontmatterName != "" && slices.Contains(wanted, s.FrontmatterName))) {
+							return true
+						}
 					}
 				}
 			}
@@ -789,6 +811,12 @@ func Read(path string, getenv func(string) string) (*Plan, error) {
 		var cases []Case
 		var suite Suite
 		if *entry.Format == "evalspan" {
+			if entry.SourceRoot != nil {
+				return fail(`suite %q: "sourceRoot" is only allowed on plugin-evals suites`, alias)
+			}
+			if entry.SkillFreeCases != nil {
+				return fail(`suite %q: "skillFreeCases" is only allowed on plugin-evals suites`, alias)
+			}
 			source, suiteInfo, err := reader.readRegular(suitePath)
 			if err != nil {
 				return nil, &Error{Code: "case_unreadable", Message: fmt.Sprintf("plan %s: can't read suite %q at %s: %v", path, alias, *entry.File, err)}
@@ -825,7 +853,7 @@ func Read(path string, getenv func(string) string) (*Plan, error) {
 			var suiteProtected []os.FileInfo
 			var extraDenied []string
 			var err error
-			cases, sources, suiteProtected, extraDenied, err = reader.readPluginEvalsSuite(alias, *entry.File, suitePath, dir)
+			cases, sources, suiteProtected, extraDenied, err = reader.readPluginEvalsSuite(alias, *entry.File, suitePath, dir, entry.SourceRoot, getenv)
 			if err != nil {
 				var pe *Error
 				if errors.As(err, &pe) {
@@ -834,11 +862,16 @@ func Read(path string, getenv func(string) string) (*Plan, error) {
 				}
 				return nil, err
 			}
+			allCases := cases
 			if entry.Cases != nil {
 				cases, err = selectSuiteCases(alias, entry.Cases, cases, func(c Case) string { return c.Key }, func(name string) string { return fmt.Sprintf("named %q", name) })
 				if err != nil {
 					return fail("%v", err)
 				}
+			}
+			skillFreeCases, err := applySkillFreeCases(alias, allCases, cases, entry.SkillFreeCases)
+			if err != nil {
+				return fail("%v", err)
 			}
 			protected = append(protected, suiteProtected...)
 			if len(extraDenied) > 0 {
@@ -847,7 +880,11 @@ func Read(path string, getenv func(string) string) (*Plan, error) {
 				}
 				p.suiteExtraDenied[suitePath] = append(p.suiteExtraDenied[suitePath], extraDenied...)
 			}
-			suite = Suite{Alias: alias, Format: *entry.Format, File: *entry.File, Path: suitePath, SourceFiles: sources}
+			sourceRoot := ""
+			if entry.SourceRoot != nil {
+				sourceRoot = *entry.SourceRoot
+			}
+			suite = Suite{Alias: alias, Format: *entry.Format, File: *entry.File, SourceRoot: sourceRoot, SkillFreeCases: skillFreeCases, Path: suitePath, SourceFiles: sources}
 		}
 		if err := place(cases, entry.Destinations); err != nil {
 			return fail("suite %q: %v", alias, err)
@@ -1142,6 +1179,54 @@ func selectSuiteCases[K comparable](alias string, raw json.RawMessage, cases []C
 		selected = append(selected, c)
 	}
 	return selected, nil
+}
+
+func applySkillFreeCases(alias string, allCases, selected []Case, raw *[]string) ([]string, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	if len(*raw) == 0 {
+		return nil, fmt.Errorf(`suite %q: "skillFreeCases" lists no case; omit it instead`, alias)
+	}
+	allSet := make(map[string]bool, len(allCases))
+	for _, c := range allCases {
+		allSet[c.Key] = true
+	}
+	selectedIdx := make(map[string]int, len(selected))
+	for i, c := range selected {
+		selectedIdx[c.Key] = i
+	}
+	seen := make(map[string]bool, len(*raw))
+	for _, name := range *raw {
+		if strings.TrimSpace(name) == "" {
+			return nil, fmt.Errorf(`suite %q: "skillFreeCases" can't contain a blank case name`, alias)
+		}
+		if strings.ContainsRune(name, 0) {
+			return nil, fmt.Errorf(`suite %q: "skillFreeCases" contains a NUL character`, alias)
+		}
+		if seen[name] {
+			return nil, fmt.Errorf(`suite %q lists case %q twice in "skillFreeCases"`, alias, name)
+		}
+		seen[name] = true
+		idx, ok := selectedIdx[name]
+		if !ok {
+			if allSet[name] {
+				return nil, fmt.Errorf(`suite %q: "skillFreeCases" names unselected case %q`, alias, name)
+			}
+			return nil, fmt.Errorf(`suite %q: "skillFreeCases" names unknown case %q`, alias, name)
+		}
+		if len(selected[idx].Plugins) > 0 {
+			return nil, fmt.Errorf(`suite %q: "skillFreeCases" can't include case %q because it declares "plugins"`, alias, name)
+		}
+		var sel PluginSelection
+		if selected[idx].PluginSelection != nil {
+			sel = *selected[idx].PluginSelection
+		}
+		sel.Status = PluginSelectionConfirmedSkillFree
+		sel.Reason = ""
+		selected[idx].PluginSelection = &sel
+	}
+	return slices.Clone(*raw), nil
 }
 
 func resolveTarget(name string, entry targetEntry, defaults *defaultsEntry) (Target, error) {
