@@ -1,0 +1,57 @@
+{
+  "describe": {
+    "adapter": {"name":"scripted","version":"0.3.1"},
+    "harness": {"name":"Replay Harness","version":"7.2.0"},
+    "contractVersions": [1], "capabilities": ["answer","requests","results"],
+    "settings": [{"name":"effort","values":["low"]}], "shortModelNames": []
+  },
+  "runs": [
+    {
+      "when": {"skillCount":2},
+      "events": [
+        {"type":"start","contract":1,"adapter":{"name":"scripted","version":"0.3.1"},"harness":{"name":"Replay Harness","version":"7.2.0"}},
+        {"type":"settings","model":"replay-model-1","effort":"low","tools":["Read","Skill"],"skills":["retry-guide","weather-guide"],"permissionMode":"default","invokedSkills":[]},
+        {"type":"request","id":"load","agent":"caller","tool":"Skill","input":{"skill":"retry-guide"},"equivalent":{"tool":"Skill","input":{"skill":"retry-guide"}}},
+        {"type":"result","request":"load","status":"succeeded"},
+        {"type":"message","agent":"caller","text":"30","final":true},
+        {"type":"end","status":"completed","reason":"finished","captured":true,"blindSpots":[]}
+      ]
+    },
+    {
+      "when": {"skillCount":1,"case":"retry:41"},
+      "events": [
+        {"type":"start","contract":1,"adapter":{"name":"scripted","version":"0.3.1"},"harness":{"name":"Replay Harness","version":"7.2.0"}},
+        {"type":"settings","model":"replay-model-1","effort":"low","tools":["Read","Skill"],"skills":["weather-guide"],"permissionMode":"default","invokedSkills":[]},
+        {"type":"message","agent":"caller","text":"5","final":true},
+        {"type":"end","status":"completed","reason":"finished","captured":true,"blindSpots":[]}
+      ]
+    },
+    {
+      "when": {"skillCount":1,"case":"retry:42"},
+      "events": [
+        {"type":"start","contract":1,"adapter":{"name":"scripted","version":"0.3.1"},"harness":{"name":"Replay Harness","version":"7.2.0"}},
+        {"type":"settings","model":"replay-model-1","effort":"low","tools":["Read","Skill"],"skills":["retry-guide","weather-guide"],"permissionMode":"default","invokedSkills":[]},
+        {"type":"message","agent":"caller","text":"5","final":true},
+        {"type":"end","status":"completed","reason":"finished","captured":true,"blindSpots":[]}
+      ]
+    },
+    {
+      "when": {"skillCount":1,"case":"retry:43"},
+      "events": [
+        {"type":"start","contract":1,"adapter":{"name":"scripted","version":"0.3.1"},"harness":{"name":"Replay Harness","version":"7.2.0"}},
+        {"type":"settings","model":"replay-model-1","effort":"low","tools":["Read","Skill"],"missing":["skills"],"permissionMode":"default","invokedSkills":[]},
+        {"type":"message","agent":"caller","text":"5","final":true},
+        {"type":"end","status":"completed","reason":"finished","captured":true,"blindSpots":[]}
+      ]
+    },
+    {
+      "when": {"skillCount":1},
+      "events": [
+        {"type":"start","contract":1,"adapter":{"name":"scripted","version":"0.3.1"},"harness":{"name":"Replay Harness","version":"7.2.0"}},
+        {"type":"settings","model":"replay-model-1","effort":"low","tools":["Read","Skill"],"skills":["weather-guide"],"permissionMode":"default","invokedSkills":[]},
+        {"type":"message","agent":"caller","text":"30","final":true},
+        {"type":"end","status":"completed","reason":"finished","captured":true,"blindSpots":[]}
+      ]
+    }
+  ]
+}
