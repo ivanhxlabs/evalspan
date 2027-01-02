@@ -81,6 +81,14 @@ input=$(printf '%s' "$input" | sed "s|TRIAL_HOME|$HOME|g;s|WORKSPACE|$PWD|g")`
 			if out.exit != 0 {
 				t.Fatalf("run: exit %d\n%s%s", out.exit, out.stdout, out.stderr)
 			}
+			for _, ev := range ran.Evaluations {
+				if ev.Target == "codex-without-alpha" {
+					skills := ev.Trials[0].LaunchCheckSkills
+					if (skills != nil) != tc.inventoryKnown || skills != nil && len(*skills) != 0 {
+						t.Fatalf("only distinct roots may produce an observed empty inventory: %+v", ev)
+					}
+				}
+			}
 			ids := evalIDByTarget(t, ran)
 			rep, _ := contributionCompare(t, w.sandbox, ids["codex-without-alpha"], ids["codex"], "skill-availability")
 			want := "observed skills were not reported"
