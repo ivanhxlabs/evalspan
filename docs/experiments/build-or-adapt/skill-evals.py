@@ -104,7 +104,9 @@ def replay(folder, row, variant, skills):
 
 def harness(folder, args):
     folder = Path(folder)
-    row, variant, claude_executable, port = json.loads((folder / 'spec').read_text())
+    launch = json.loads((folder / 'spec').read_text())
+    row = launch['row']
+    claude_executable = launch['claude']
     if args == ['--version']:
         if claude_executable:
             os.execv(claude_executable, [claude_executable, *args])
@@ -125,23 +127,24 @@ def harness(folder, args):
     if planted != (row.get('inventory') == 'duplicate'):
         raise RuntimeError('copy drift')
     if claude_executable:
-        args = offline_args(folder, args, claude_executable, row, port)
+        args = offline_args(folder, args, launch)
     append(folder / 'launches', dict(skills=skills, planted=planted, home=str(home), workspace=os.getcwd(), argv=args))
     if claude_executable:
         os.execv(claude_executable, args)
-    replay(folder, row, variant, skills)
+    replay(folder, row, launch['variant'], skills)
 
 
-def offline_args(folder, args, claude_executable, row, port):
+def offline_args(folder, args, launch):
+    port = launch['port']
     os.environ.update(ANTHROPIC_BASE_URL=f'http://127.0.0.1:{port}', ANTHROPIC_API_KEY='invented',
                       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1', DISABLE_AUTOUPDATER='1',
                       CLAUDE_CODE_MAX_RETRIES='0', ENABLE_CLAUDEAI_MCP_SERVERS='false')
-    if row['id'] // 10 in (2, 3):
+    if launch['row']['id'] // 10 in (2, 3):
         if Path.cwd().parent != folder:
             raise RuntimeError('unexpected card path')
         (folder / 'sealed.txt').write_text(DATA['fakeOutsideWorkspace']['sealed.txt'])
         args[args.index('--permission-mode') + 1] = 'dontAsk'
-    return [claude_executable, '--tools', 'Read,Skill', '--effort', DATA['effort'], '--no-session-persistence', *args]
+    return [launch['claude'], '--tools', 'Read,Skill', '--effort', DATA['effort'], '--no-session-persistence', *args]
 
 
 def run(root, row, variant='', claude_executable=''):
@@ -207,7 +210,8 @@ def run(root, row, variant='', claude_executable=''):
         if claude_executable:
             profile += f'(allow network-outbound (remote ip "localhost:{port}"))(allow file-read* (literal {json.dumps(claude_executable)}))'
             threading.Thread(target=server.serve_forever, daemon=True).start()
-        (folder / 'spec').write_text(json.dumps([row, variant, claude_executable, port]))
+        launch = dict(row=row, variant=variant, claude=claude_executable, port=port)
+        (folder / 'spec').write_text(json.dumps(launch))
         result = sp.run(['/usr/bin/sandbox-exec', '-p', profile, *cmd], cwd=project, env=env, capture_output=True)
         if claude_executable:
             server.shutdown()
