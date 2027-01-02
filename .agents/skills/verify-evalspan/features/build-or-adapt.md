@@ -9,6 +9,7 @@ For #331 the deliverable is reproducible evidence, not a change to the executabl
 - `offline-evidence`: real Claude Code with the guarded fake, independent trial counts, duplicate readback, unsupported and unverified paths.
 - `decision-record`: for #334 check the published comparison against the frozen evidence, not the underlying tools again.
 - `preview-scope`: for #335 verify the documentation proposal against the CLI surface, decision and existing release gates.
+- `alpha-sequencing`: for #336 compare the [handoff](https://github.com/ivanhxlabs/evalspan/issues/330#issuecomment-8304247408) with native GitHub dependencies and the reviewed scope.
 
 ## How to get to it (user POV)
 
@@ -16,7 +17,7 @@ Use the [experiment](../../../../docs/experiments/build-or-adapt/README.md) to r
 
 ## Driving it with verify.sh
 
-Preconditions: for #335 go directly to [Developer preview scope](#developer-preview-scope). For #334 go directly to [Decision record](#decision-record). For #331 read the experiment's prerequisites and [frozen controls](../../../../docs/experiments/build-or-adapt/v1/README.md). Use the head pack for both revisions; set `pack` to its absolute directory from the head repository root:
+Preconditions: for #336 go directly to [Alpha sequencing](#alpha-sequencing). For #335 go directly to [Developer preview scope](#developer-preview-scope). For #334 go directly to [Decision record](#decision-record). For #331 read the experiment's prerequisites and [frozen controls](../../../../docs/experiments/build-or-adapt/v1/README.md). Use the head pack for both revisions; set `pack` to its absolute directory from the head repository root:
 
 ```sh
 pack="$PWD/docs/experiments/build-or-adapt"
@@ -72,6 +73,71 @@ done
 3. Walk the proposed alpha path on paper from clean installation to the same saved finding. Compare each command with help or the full spec; distinguish proposals from available commands. For each harness find required observations, controls, gaps and protections. Compare full release acceptance with baseline, including exclusions, privacy and approval rules. Check ADR 0015 for the decision prerequisite and the path diff for any implementation.
 4. Follow roadmap links to the decision, validation track, earlier research and deferred tickets. For each investment find a measurable reason to revisit it rather than an unconditional commitment.
 5. Check every relative link in the changed documents against tracked targets and heading fragments, including inbound links to renamed headings. Use offline Lychee with fragments if available, otherwise enumerate links and match targets and headings directly. Run `git diff --check "$base"` and the [staged local check](local-check.md#how-to-get-to-it-user-pov) from each checkout. Report missing tools and skips. These checks show the local proposal and check results, not whether a PR was reviewed, when someone else ran checks or whether a future release works.
+
+### Alpha sequencing
+
+For #336 only, use `launch` and `doctor` in each checkout. Both see **today's tracker**. A Git worktree cannot restore yesterday's issues. From the repository root use the [tracker guide](../../../../docs/agents/issue-tracker.md) and read-only `gh` outside the sandbox. Record only public fields under `$RUN/fixtures`; never pass credentials to `verify.sh`. Stop on request errors, missing pages or incomplete blocker lists and report the affected check as inconclusive.
+
+```sh
+v=.agents/skills/verify-evalspan/scripts/verify.sh
+r=repos/ivanhxlabs/evalspan
+f=$RUN/fixtures
+gh api "$r/issues/comments/8304247408" --jq '.created_at, .body' > "$f/order.txt"
+gh api "$r/milestones/5" --jq '[.title,.created_at,.due_on,.open_issues,.closed_issues]' > "$f/milestone.json"
+gh api graphql --paginate --slurp -f query='query($endCursor:String){
+  repository(owner:"ivanhxlabs",name:"evalspan"){issues(first:60,after:$endCursor){
+    totalCount pageInfo{hasNextPage endCursor} nodes{number state body parent{number} milestone{title}
+      blockedBy(first:50){totalCount nodes{number}}}}}}' > "$f/issues.json"
+"$v" exec "$RUN" planning-record -- /bin/cat "$f/order.txt" "$f/milestone.json"
+"$v" exec "$RUN" native-graph -- python3 -c '
+import graphlib, json, re, sys
+graph, open_issues, members, totals = {}, set(), set(), set()
+for page in json.load(open(sys.argv[1])):
+    issues = page["data"]["repository"]["issues"]
+    totals.add(issues["totalCount"])
+    for issue in issues["nodes"]:
+        n, deps = issue["number"], issue["blockedBy"]
+        if len(deps["nodes"]) != deps["totalCount"] or n in graph:
+            sys.exit("incomplete or duplicate issue")
+        graph[n] = {b["number"] for b in deps["nodes"]}
+        for line in issue["body"].splitlines():
+            if line.strip().lower().startswith("blocked by:"):
+                refs = line.split(":", 1)[1].strip()
+                if not re.fullmatch(r"#\d+(?:\s*,\s*#\d+)*", refs):
+                    sys.exit(f"check body blockers manually on #{n}")
+                graph[n].update(map(int, re.findall(r"#(\d+)", refs)))
+        if issue["state"] == "OPEN":
+            open_issues.add(n)
+        if (issue["milestone"] or {}).get("title") == "v0.1.0-alpha.1":
+            members.add(n)
+        print(n, issue["state"], issue["parent"], sorted(graph[n]))
+if totals != {len(graph)}:
+    sys.exit("incomplete or changing roster")
+if len(list(graphlib.TopologicalSorter(graph).static_order())) != len(graph):
+    sys.exit("unresolved prerequisite")
+graph = {n: deps & open_issues for n, deps in graph.items()}
+needed = {340}
+while extra := set.union(*(graph[n] for n in needed)) - needed:
+    needed.update(extra)
+print("members", sorted(members), "missing", sorted(needed-members), "extra", sorted(members-needed))
+if needed != members or graph[310]:
+    sys.exit("graph differs from handoff; check history")
+' "$f/issues.json"
+```
+
+1. Check #334's decision on #330 and the merge of #347 for #335 before sequencing. Compare #117 and the checkout's preview proposal with the handoff: account for merged work (#328/#329), remaining gaps and spec PR triggers. Require a replan if the decision changes. Check the experiment tree for changes against the supplied baseline.
+2. Compare the milestone and graph with the approved list. At handoff, expect 17 members including #340 and its open prerequisites, no cycle and no open blocker on #310. Trace the examples, installed readback, safety and bundle gates to #340. Check parents, distinct #170–#173 proofs and deferred work against the original issues. Later closures can change the open graph; report drift separately.
+3. For history, set `page=1` and record each page, incrementing `page` until the evidence covers #336's claim through the handoff. Missing either endpoint leaves history inconclusive. Check for removals, parent changes, closures and relabeling, distinguishing new tickets from existing ones. Compare with any pre-change snapshot and maintainer agreement available. A current roster alone proves neither consent nor absence of past changes.
+
+   ```sh
+   gh api "$r/issues/events?per_page=100&page=$page" \
+     --jq '.[] | [.created_at, .event, .issue.number, .label.name, .milestone.title] | @tsv' > "$f/events-$page.tsv" &&
+     "$v" exec "$RUN" "tracker-history-$page" -- /bin/cat "$f/events-$page.tsv"
+   ```
+
+   Use the UTC timestamp from `planning-record` as the upper bound. Comments need not appear in the issue event feed.
+
+4. Check the handoff for gate owners, unresolved risks, privacy, launch and platform requirements, installed Claude Code and Pi rather than claimed parity, no deadline or paid testing approval, and revisit triggers including attribution and subjective checks after #341. Report future decisions and private evidence as out of reach. Clean up each run.
 
 ## Gotchas
 
