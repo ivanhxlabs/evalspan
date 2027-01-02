@@ -565,6 +565,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	if accessErr != nil {
 		return t, accessErr
 	}
+	inventory.Complete = inventory.Complete && t.Status == Completed && !access.Incomplete
 	if access.Incomplete {
 		problems = append(problems, "protected-read evidence was malformed, missing or exceeded the processing limit")
 		if t.Status == Completed {

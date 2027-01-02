@@ -180,6 +180,13 @@ func (c *casePairCheck) checkFileInventory(base, candidate *sideCaseData) {
 	if shellCanReadOutside(without) {
 		c.inventoryGap(fmt.Sprintf("%s shell access can expose copies outside the inventoried trial files", label))
 	}
+	for _, side := range []*sideCaseData{without, with} {
+		for _, t := range side.countable {
+			if t.trial.Status != Completed {
+				c.inventoryGap("incomplete trial evidence cannot establish skill availability")
+			}
+		}
+	}
 	for _, retained := range without.target.Skills {
 		for _, side := range []*sideCaseData{without, with} {
 			for _, t := range side.countable {

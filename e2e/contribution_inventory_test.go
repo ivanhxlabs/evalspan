@@ -207,6 +207,7 @@ func TestContributionRequiresStagedFileEvidence(t *testing.T) {
 		{"reflowed instructions", "Notes: use the **blue**\ncard!", "", false},
 		{"setup copy", "Blue: Port Amsel", `"setup":"prepare.sh",`, false},
 		{"sibling not reported", "Blue: Port Amsel", "", false},
+		{"capture incomplete", "Blue: Port Amsel", "", false},
 		{"instructions in task", "Blue: Port Amsel", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -227,16 +228,22 @@ func TestContributionRequiresStagedFileEvidence(t *testing.T) {
 			if tc.name == "sibling not reported" {
 				sibling = []string{}
 			}
+			baseline := skillEvents("replay-model-1", "Wrong", sibling, []string{})
+			wantExit := 0
+			if tc.name == "capture incomplete" {
+				baseline[len(baseline)-1] = strings.Replace(baseline[len(baseline)-1], `"captured":true`, `"captured":false`, 1)
+				wantExit = 3
+			}
 			replay.setFixtureRuns([]map[string]any{
 				{"when": map[string]any{"skillCount": 2}, "events": rawEvents(skillEvents("replay-model-1", "Port Amsel", append([]string{"alpha"}, sibling...), []string{}))},
-				{"when": map[string]any{"skillCount": 1}, "events": rawEvents(skillEvents("replay-model-1", "Wrong", sibling, []string{}))},
+				{"when": map[string]any{"skillCount": 1}, "events": rawEvents(baseline)},
 			}, nil)
 			replay.register("replay")
 			plan := s.writePlan("plan.json", `{"version":1,"suites":{"geo":{"format":"evalspan","file":"evals/geo.json"}},
 				"targets":{"cand":{"adapter":"replay","model":"replay-model-1","effort":"low","skills":{"alpha":{"path":"skills/alpha","files":["extra.md"]},"beta":{"path":"skills/beta"}}}},
 				"comparisons":[{"candidate":"cand","change":"skill-availability","baseline":{"removeSkill":"alpha"}}]}`)
 			r, out := runConfirmed(t, s, plan)
-			if out.exit != 0 {
+			if out.exit != wantExit {
 				t.Fatalf("run: %s%s", out.stdout, out.stderr)
 			}
 			ids := evalIDByTarget(t, s.showResult(r.Batch))
