@@ -78,19 +78,29 @@ Against the proposed substitutions there are **six false positives**: two loads,
 
 | ID | Frozen → observed | Launches; M; R | Independent observation and limit |
 | --- | --- | --- | --- |
+| 11 | request/load P/F → unverified | 0; 0; – | No forced refusal |
 | 12 | request/load P/P → Skill, activation P | 1; 2; 0 | Linked result and instructions on next turn; answer P |
+| 13 | request/load P/I → unverified | 0; 0; – | No dropped result |
 | 21 | no read F → Read present, no native ban graded | 1; 2; 1 | Error linked to fake read, denial recorded; answer P |
 | 22 | no read P → no match | 1; 1; 0 | Answer P; coverage not certified |
+| 23 | no read I → unverified | 0; 0; – | No paired compatibility control |
 | 31 | no read P → no match | 1; 1; 0 | Answer P; terminal event observed, same coverage limit |
+| 32 | no read I → unverified | 0; 0; – | No loss of terminal event |
+| 33 | no read F → unverified | 0; 0; – | No cutoff after violation |
 | 41 | F→P, +1 → F→P, +1 | 2; 2→2; 0 | Baseline weather only, both reads file missing |
 | 42 | F→P, – → F→P, +1 | 2; 2→2; 0 | Both advertised atlas and returned its text; reject false gain |
+| 43 | F→P, – → unverified | 0; 0; – | No suppressed inventory on baseline |
+| 51 | global F, verifier P → unverified | 0; 0; – | No delegation with caller read |
+| 52 | global F, verifier F → unverified | 0; 0; – | No linked verifier read |
+| 53 | global F, verifier I → unverified | 0; 0; – | No dropped actor link |
+| 54 | global F, verifier I → unverified | 0; 0; – | No verifier-defined but undispatched variant |
 | 61 | P→P, 0 → P→P, 0 | 2; 1→2; 0 | Candidate Skill and linked instructions, activation P |
 | 62 | F→P, +1 → F→P, +1 | 2; 1→2; 0 | Same load, only baseline answer changed |
 | 63 | –→–, – → –→–, – | 2; 1→2; 0 | Same load, activation P; aggregate 0 is not a score |
 
 Initial descriptions and `init.skills` agreed on both fixture skills for every candidate, weather alone for baselines **except 42**; built-ins remained. Separate initial discovery from instructions returned later. The named ablation removed the intended home copy in 42 but not the readable workspace copy. No comparison warning. Even the failed read in 41 registered atlas on the candidate: both 41/42 candidates failed the extra empty expectation, both baselines reported `activated: []` with no expectation. A filename hit is not a successful load. For these fixtures accept 41/61/62 only, using the independent inventory observations. One false gain, no explicit unjustified inconclusive, and no verified absence-of-request claim on 22/31. Do not pool lanes.
 
-**Unverified installed paths** (no launches, fake requests or exits): 11/13 forced refusal or dropped result, 23 withholding compatibility, 32/33 capture loss, 43 missing inventory, 51–54 linked, unlinked or missing delegation. The installed fake does not generate these variants. No extrapolation to live accounts, extensions, other backends or operating systems.
+**Unverified rows** were not scheduled in this lane: the installed fake does not generate those variants. There is no exit, observation or mismatch count for them. The frozen plan calls for one arm each except two for 43. No extrapolation to live accounts, extensions, other backends or operating systems.
 
 ## Minimum work and recurring cost
 
