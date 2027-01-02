@@ -1,6 +1,6 @@
 # Reference suite: offline pilot
 
-**Four of 25 cases hit an unsupported subjective check on every target. None of the 75 case–target pairs has proof of preservation.** This is a preview-only result, not 75 observed failures. The maintainer chose to report blockers before local setup and fake review. No setup, verification command, trial, sign-in, provider or judge ran in the pilot.
+**EvalSpan’s reader rejected four of 25 cases at a subjective check on every target. None of the 75 case–target pairs has proof of preservation.** This is a preview-only result, not 75 observed failures. The maintainer chose to report blockers before local setup and fake review. No setup, verification command, trial, sign-in, provider or judge ran in the pilot.
 
 [The pilot](https://github.com/ivanhxlabs/evalspan/issues/341) sits between the [initial inventory](https://github.com/ivanhxlabs/evalspan/issues/309#issuecomment-8216699621) and the [full offline recount](https://github.com/ivanhxlabs/evalspan/issues/171). The source snapshot, sample and adapter configuration differ from that inventory. Don't interpret the counts as a trend.
 
@@ -49,7 +49,7 @@ Use [EvalSpan at the assessed revision](https://github.com/ivanhxlabs/evalspan/t
 
 Count each pair once. Per target:
 
-- **Unsupported:** 4 stopped at `llm` (`check_type_not_built`), not malformed input. The history case is among these; a first rejection can mask later blockers.
+- **Unsupported by the reader:** 4 stopped at `llm` (`check_type_not_built`). This pilot disposition identifies an EvalSpan implementation gap, not an unsupported finding from a harness or malformed input. The history case is among these; a first rejection can mask later blockers.
 - **Unavailable:** 6 still had plugin blockers and 4 had neither a verified subject nor confirmation that no subject was intended. These are preparation gaps, not proof the harness lacks a capability.
 - **Inconclusive:** 11 had candidate skills but all required unreviewed setup. Confirm subjects, files, effective grants and launch settings locally. Review setup and verification code and verify required fakes before execution. A missing fake blocks the case.
 
