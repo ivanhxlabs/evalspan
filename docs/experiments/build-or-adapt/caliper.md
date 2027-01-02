@@ -22,7 +22,7 @@ curl -qfsSL https://github.com/edonadei/caliper/releases/download/v0.27.5/calipe
 (cd "$d" && echo '98808160f231aa88c97888ef83d5068b888412542b72b627fa60aab20ed96db2  caliper.tgz' | shasum -a 256 -c - && tar -xzf caliper.tgz caliper)
 ```
 
-Then offline, with Python outside the user home, `sandbox-exec` and, only for the second lane, standalone Claude Code 2.1.356 on PATH. The driver checks binary digests. Stop the affected path on missing prerequisites, fake, guard or evidence; mark it **unverified**, never substitute a login or real endpoint.
+Then offline, with Python outside the user home, `sandbox-exec` and, only for the second lane, standalone Claude Code 2.1.356 on PATH. The driver checks binary digests. Both `Atlas replay 1` and the installed lane's loopback `Endpoint` come from [skill-evals.py](skill-evals.py), Git blob `a0cc7b5a0d7611a01b8dc25b631c6e3833d9f117` (`git hash-object "$d/skill-evals.py"`). Stop the affected path on missing prerequisites, fake, guard or evidence; mark it **unverified**, never substitute a login or real endpoint.
 
 ```sh
 python3 -I "$d/caliper.py" replay
