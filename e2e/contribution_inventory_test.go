@@ -202,6 +202,7 @@ func TestContributionRequiresStagedFileEvidence(t *testing.T) {
 		{"unreadable encoding", "\xff\xfeA\x00", "", false},
 		{"NUL-padded text", "A\x00B\x00", "", false},
 		{"wrapped copy", "Notes:\n" + alpha + "End of notes.\n", "", false},
+		{"adjacent letters", "prefixUse the blue cardSuffix", "", false},
 		{"instructions without title or frontmatter", "Notes: Use the blue card. End of notes.", "", false},
 		{"reflowed instructions", "Notes: use the **blue**\ncard!", "", false},
 		{"setup copy", "Blue: Port Amsel", `"setup":"prepare.sh",`, false},

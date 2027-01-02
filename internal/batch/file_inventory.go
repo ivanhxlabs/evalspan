@@ -42,7 +42,7 @@ func planInstructions(p *plan.Plan) map[string][]string {
 				if len(words) > len(longest) {
 					longest = words
 				}
-				if strings.Count(words, " ") >= 5 {
+				if strings.Count(words, " ") >= 3 {
 					parts = append(parts, words)
 				}
 			}
@@ -71,7 +71,7 @@ func normalizedInstructions(text string) string {
 	if word {
 		b.WriteByte(' ')
 	}
-	return b.String()
+	return strings.TrimSpace(b.String())
 }
 
 func (o *Owner) stagedFileInventory(l Launch) *FileInventory {
