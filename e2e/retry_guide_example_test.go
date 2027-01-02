@@ -30,30 +30,43 @@ func TestRetryGuideContributionExample(t *testing.T) {
 	launches := replay.launches()
 	batch := decodeResult(t, run.stdout).Batch
 	saved := s.showResult(batch)
+	controls := map[string]struct {
+		baselineAnswer string
+		status         string
+		indicators     bool
+		noOutcome      bool
+		delta          *float64
+	}{
+		"retry:41": {baselineAnswer: "5", status: "gained", delta: new(1.0)},
+		"retry:42": {baselineAnswer: "5", status: "excluded"},
+		"retry:43": {baselineAnswer: "5", status: "inconclusive"},
+		"retry:61": {baselineAnswer: "30", status: "unchanged", indicators: true, delta: new(0.0)},
+		"retry:63": {baselineAnswer: "30", status: "inconclusive", indicators: true, noOutcome: true},
+	}
 	for _, ev := range saved.Evaluations {
-		if len(ev.Trials) != 5 {
+		if len(ev.Trials) != len(controls) {
 			t.Fatalf("%s: expected five saved trials", ev.Target)
 		}
 		for _, trial := range ev.Trials {
-			baseline := ev.Target == "candidate-without-retry-guide"
-			if trial.Case == "retry:61" || trial.Case == "retry:63" {
-				want := "passed"
-				if baseline {
-					want = "inconclusive"
-				}
+			control := controls[trial.Case]
+			answer, indicator := "30", "passed"
+			if ev.Target == "candidate-without-retry-guide" {
+				answer, indicator = control.baselineAnswer, "inconclusive"
+			}
+			if trial.Answer == nil || *trial.Answer != answer {
+				t.Errorf("%s %s: want answer %s", ev.Target, trial.Case, answer)
+			}
+			if control.indicators {
 				for _, check := range []string{"requested", "loaded"} {
-					if f := findingByName(t, trial, check); f.Outcome != want {
+					if f := findingByName(t, trial, check); f.Outcome != indicator {
 						t.Errorf("%s %s: %+v", ev.Target, trial.Case, f)
 					}
 				}
 			}
-			if trial.Case != "retry:63" {
-				answer, outcome := "30", "passed"
-				if baseline && trial.Case != "retry:61" {
-					answer, outcome = "5", "failed"
-				}
-				if trial.Answer == nil || *trial.Answer != answer || findingByName(t, trial, "delay").Outcome != outcome {
-					t.Errorf("%s %s: want %s (%s)", ev.Target, trial.Case, answer, outcome)
+			if !control.noOutcome {
+				want := map[string]string{"30": "passed", "5": "failed"}[answer]
+				if f := findingByName(t, trial, "delay"); f.Outcome != want {
+					t.Errorf("%s %s: %+v", ev.Target, trial.Case, f)
 				}
 			}
 		}
@@ -61,39 +74,34 @@ func TestRetryGuideContributionExample(t *testing.T) {
 	ids := evalIDByTarget(t, saved)
 	report, _ := contributionCompare(t, s, ids["candidate-without-retry-guide"], ids["candidate"], "skill-availability")
 	if report.Counts.Gains != 1 || len(report.Gains) != 1 || report.Gains[0].Case != "retry:41" ||
-		report.Counts.ExcludedPairs != 1 || len(report.Excluded) != 1 || report.Excluded[0].Case != "retry:42" ||
+		report.Counts.ExcludedPairs != 1 || len(report.Excluded) != 1 || controls[report.Excluded[0].Case].status != "excluded" ||
+		!strings.Contains(strings.Join(report.Excluded[0].Reasons, " "), `skill "retry-guide" was already observed on baseline`) ||
 		report.Counts.Inconclusive != 1 || report.Contribution == nil || report.Contribution.Verified || report.Contribution.Delta != nil {
 		t.Fatalf("unexpected comparison: %+v", report)
 	}
-	wantStatus := map[string]string{"retry:41": "gained", "retry:43": "inconclusive", "retry:61": "unchanged", "retry:63": "inconclusive"}
+	delete(controls, report.Excluded[0].Case)
 	for _, row := range report.Cases {
-		if row.Status != wantStatus[row.Case] {
-			t.Errorf("%s: unexpected status %s", row.Case, row.Status)
-		}
-		delete(wantStatus, row.Case)
+		want, ok := controls[row.Case]
 		c := row.Contribution
-		switch row.Case {
-		case "retry:41", "retry:61":
-			if c == nil || !c.Verified || c.ScoredChecks != 1 {
-				t.Fatalf("%s: %+v", row.Case, c)
-			}
-			want := 1.0
-			if row.Case == "retry:61" {
-				want = 0
-			}
-			assertNear(t, row.Case, c.Delta, want, 0)
-		case "retry:43":
-			if c == nil || c.Verified || c.Delta != nil || !strings.Contains(c.InconclusiveReason, "observed skills were not reported") {
-				t.Errorf("missing inventory: %+v", row)
-			}
-		case "retry:63":
-			if c == nil || c.ScoredChecks != 0 || c.ExcludedIndicators != 2 || c.BaselineScore != nil || c.CandidateScore != nil || c.Delta != nil || c.DeltaReason == nil {
+		if !ok || row.Status != want.status || c == nil || c.Verified != (want.delta != nil) {
+			t.Fatalf("unexpected comparison for %s: %s %+v", row.Case, row.Status, c)
+		}
+		delete(controls, row.Case)
+		if want.delta != nil {
+			assertNear(t, row.Case, c.Delta, *want.delta, 0)
+		} else if c.Delta != nil || c.DeltaReason == nil {
+			t.Errorf("%s: expected no delta with a reason: %+v", row.Case, c)
+		}
+		if want.noOutcome {
+			if c.ScoredChecks != 0 || c.ExcludedIndicators != 2 || c.BaselineScore != nil || c.CandidateScore != nil {
 				t.Errorf("indicators alone: %+v", c)
 			}
+		} else if c.ScoredChecks != 1 || (!c.Verified && !strings.Contains(c.InconclusiveReason, "observed skills were not reported")) {
+			t.Errorf("%s: unexpected shared outcome: %+v", row.Case, c)
 		}
 	}
-	if len(wantStatus) != 0 {
-		t.Errorf("missing compared cases: %v", wantStatus)
+	if len(controls) != 0 {
+		t.Errorf("missing compared cases: %v", controls)
 	}
 	if replay.launches() != launches {
 		t.Fatal("saved investigation launched the adapter")
