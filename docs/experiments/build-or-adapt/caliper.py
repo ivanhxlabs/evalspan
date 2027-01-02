@@ -8,7 +8,7 @@ import subprocess as sp
 import sys
 import tempfile
 import threading
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 from http.server import HTTPServer
 from pathlib import Path
 
@@ -125,9 +125,11 @@ def run(root, row, installed, variant=''):
         env = stage(folder, row, variant)
         baseline = arm == 'baseline'
         guard = GUARD
-        with HTTPServer(('127.0.0.1', 0), SHARED['Endpoint']) as server:
-            port = server.server_port
-            if installed:
+        endpoint = HTTPServer(('127.0.0.1', 0), SHARED['Endpoint']) if installed else nullcontext()
+        with endpoint as server:
+            port = None
+            if server is not None:
+                port = server.server_port
                 server.folder, server.row, server.variant = folder, row, ''
                 server.candidate = not baseline
                 guard += f'(allow network-outbound (remote ip "localhost:{port}"))(allow file-read* (literal {json.dumps(installed)}))'
@@ -139,7 +141,7 @@ def run(root, row, installed, variant=''):
             if baseline:
                 cmd.extend(['--ablate', f'skill:{ATLAS}'])
             status = invoke(folder, env, guard, 'run', *cmd)
-            if installed:
+            if server is not None:
                 server.shutdown()
         for name in ['launch', 'stream', 'result.json']:
             require((folder / name).is_file(), f'missing {name}')
