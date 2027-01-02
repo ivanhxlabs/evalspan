@@ -35,6 +35,7 @@ Each feature file starts with an H1 and one paragraph on what the maintainer see
 - [Caliper comparison](./caliper.md): #333 named ablation, activation and saved evidence versus offline controls.
 - [Runner decision record](./build-or-adapt.md#decision-record): #334 comparison against the three pinned reports, alternatives, limits and revisit criteria.
 - [Developer preview scope](./build-or-adapt.md#developer-preview-scope): #335 source-build status, decision, proposed proof per harness, investment criteria and documentation checks.
+- [Alpha sequencing](./build-or-adapt.md#alpha-sequencing): #336 read-only GitHub milestone, blocker graph, change history and handoff on #330. No harness run.
 - [Register an adapter](./adapter-register.md): `adapter register`, describe checks, refusals that save nothing.
 - [List adapters](./adapter-list.md): `adapter list` in text and JSON, including an adapter whose describe now fails.
 - [Remove an adapter](./adapter-remove.md): `adapter remove`, built-in and unknown names.
