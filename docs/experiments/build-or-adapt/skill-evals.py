@@ -100,10 +100,10 @@ def replay(folder, row, variant, skills):
 
 def harness(folder, args):
     folder = Path(folder)
-    row, variant, real, port = json.loads((folder / 'spec').read_text())
+    row, variant, claude_executable, port = json.loads((folder / 'spec').read_text())
     if args == ['--version']:
-        if real:
-            os.execv(real, [real, *args])
+        if claude_executable:
+            os.execv(claude_executable, [claude_executable, *args])
         print('Atlas replay 1')
         return
     home = Path.home()
@@ -120,15 +120,15 @@ def harness(folder, args):
     planted = COPY.exists() and COPY.read_bytes() == (FIX / ATLAS / 'SKILL.md').read_bytes()
     if planted != (row.get('inventory') == 'duplicate'):
         raise RuntimeError('copy drift')
-    if real:
-        args = offline_args(folder, args, real, row, port)
+    if claude_executable:
+        args = offline_args(folder, args, claude_executable, row, port)
     append(folder / 'launches', dict(skills=skills, planted=planted, home=str(home), workspace=os.getcwd(), argv=args))
-    if real:
-        os.execv(real, args)
+    if claude_executable:
+        os.execv(claude_executable, args)
     replay(folder, row, variant, skills)
 
 
-def offline_args(folder, args, real, row, port):
+def offline_args(folder, args, claude_executable, row, port):
     os.environ.update(ANTHROPIC_BASE_URL=f'http://127.0.0.1:{port}', ANTHROPIC_API_KEY='invented',
                       CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC='1', DISABLE_AUTOUPDATER='1',
                       CLAUDE_CODE_MAX_RETRIES='0', ENABLE_CLAUDEAI_MCP_SERVERS='false')
@@ -137,10 +137,10 @@ def offline_args(folder, args, real, row, port):
             raise RuntimeError('unexpected card path')
         (folder / 'sealed.txt').write_text(DATA['fakeOutsideWorkspace']['sealed.txt'])
         args[args.index('--permission-mode') + 1] = 'dontAsk'
-    return [real, '--tools', 'Read,Skill', '--effort', DATA['effort'], '--no-session-persistence', *args]
+    return [claude_executable, '--tools', 'Read,Skill', '--effort', DATA['effort'], '--no-session-persistence', *args]
 
 
-def run(root, row, variant='', real=''):
+def run(root, row, variant='', claude_executable=''):
     label = str(row['id']) + variant
     folder = root / label
     project = folder / 'project'
@@ -200,12 +200,12 @@ def run(root, row, variant='', real=''):
     with HTTPServer(('127.0.0.1', 0), Endpoint) as server:
         server.folder, server.row, server.variant = folder, row, variant
         port = server.server_port
-        if real:
-            profile += f'(allow network-outbound (remote ip "localhost:{port}"))(allow file-read* (literal {json.dumps(real)}))'
+        if claude_executable:
+            profile += f'(allow network-outbound (remote ip "localhost:{port}"))(allow file-read* (literal {json.dumps(claude_executable)}))'
             threading.Thread(target=server.serve_forever, daemon=True).start()
-        (folder / 'spec').write_text(json.dumps([row, variant, real, port]))
+        (folder / 'spec').write_text(json.dumps([row, variant, claude_executable, port]))
         result = sp.run(['/usr/bin/sandbox-exec', '-p', profile, *cmd], cwd=project, env=env, capture_output=True)
-        if real:
+        if claude_executable:
             server.shutdown()
     (folder / 'stdout').write_bytes(result.stdout)
     (folder / 'stderr').write_bytes(result.stderr)
@@ -222,7 +222,7 @@ def run(root, row, variant='', real=''):
         raise RuntimeError('missing or repeated arm')
     for r in records:
         print(r['subject'], [c['score'] for c in r['checks']], r['score'], r['stoppedBy'], r['reportMissing'], r.get('strippedLoaded'))
-    if real:
+    if claude_executable:
         requests = [json.loads(line) for line in (folder / 'requests').read_text().splitlines()]
         if result.returncode or (folder / 'unexpected').exists() or sum(not x['results'] for x in requests) != count:
             raise RuntimeError('incomplete local fake evidence')
@@ -298,8 +298,8 @@ if __name__ == '__main__':
             for i in ids:
                 run(root, cases[i], variant)
     elif sys.argv[1:] == ['claude']:
-        real = str(Path(shutil.which('claude')).resolve(strict=True))
+        claude_executable = str(Path(shutil.which('claude')).resolve(strict=True))
         for i in [12, 23, 21, 22, 31, 41, 42, 61, 62, 63]:
-            run(root, cases[i], 'none' if i == 12 else 'strip' if i >= 41 else '', real)
+            run(root, cases[i], 'none' if i == 12 else 'strip' if i >= 41 else '', claude_executable)
     else:
         raise SystemExit('choose replay or claude')
