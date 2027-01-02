@@ -20,7 +20,7 @@ From 262 tracked YAML cases, freeze 25 distinct cases with 143 checks. Assign on
 
 Only two cases paired required and prohibited skill requests with distinct input patterns. Before preview, substitute one required request plus a negative skill-related trace pattern with multiple skills available. The proxy isn't equivalent to a second tool check. No invented cases entered the sample.
 
-Across groups, 21 cases matched multiple selection rules. There were 24 with setup, 3 with fake-related text in setup (not verified fakes), 1 history, 4 subjective cases and 10 with trace checks. Keep source identities, fingerprints, intended subjects, declared settings, failure conditions and observations private. Failure conditions come from the checks, not observed historical failures. Prior command-line grants, setup opt-in, model, effort and judge were unverified.
+Across groups, 21 cases matched multiple selection rules. There were 24 with setup, 3 with fake-related text in setup (not verified fakes), 1 history, 4 subjective cases and 10 with trace checks. At least one of the 10 explicitly matched source-specific tool event fields; portability of the others is unverified. Keep source identities, fingerprints, intended subjects, declared settings, failure conditions and observations private. Failure conditions come from the checks, not observed historical failures. Prior command-line grants, setup opt-in, model, effort and judge were unverified.
 
 ## What the previews measured
 
