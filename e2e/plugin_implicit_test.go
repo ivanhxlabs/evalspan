@@ -202,7 +202,7 @@ Answer Veloria.
 	if omittedPl[0].Selection != "inferred" || declaredPl[0].Selection != "declared" {
 		t.Fatalf("selection mismatch: omitted=%q declared=%q", omittedPl[0].Selection, declaredPl[0].Selection)
 	}
-	if omittedPl[0].Entry != "../.."+"" || omittedPl[0].Name != "enclosing-plugin" || omittedPl[0].Path != repoDir || omittedPl[0].Loaded {
+	if omittedPl[0].Entry != "../.." || omittedPl[0].Name != "enclosing-plugin" || omittedPl[0].Path != repoDir || omittedPl[0].Loaded {
 		t.Fatalf("omitted plugin = %+v", omittedPl[0])
 	}
 	if !slices.Equal(omittedPl[0].LeftOutSkills, []string{"alpha", "beta"}) || !slices.Equal(omittedPl[0].LeftOutAgents, []string{"verifier"}) {
@@ -826,13 +826,6 @@ graders:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(savedBytes), `"plugins"`) {
-		t.Fatalf("saved plan.json must keep Case.Plugins omitted when inferred:\n%s", savedBytes)
-	}
-	if !strings.Contains(string(savedBytes), `"confirmed-skill-free"`) || !strings.Contains(string(savedBytes), `"sourceRoot"`) {
-		t.Fatalf("saved plan.json missing #313 metadata:\n%s", savedBytes)
-	}
-
 	var rawPlan map[string]any
 	if err := json.Unmarshal(savedBytes, &rawPlan); err != nil {
 		t.Fatal(err)
@@ -856,13 +849,38 @@ graders:
 	if legacyShow := s.run("--json", "1", "show", batchID); legacyShow.exit != 0 {
 		t.Fatalf("legacy pre-313 plan.json must remain readable: exit=%d\n%s%s", legacyShow.exit, legacyShow.stdout, legacyShow.stderr)
 	}
-	tampered := strings.Replace(string(savedBytes), `"confirmed-skill-free"`, `"bogus-status"`, 1)
-	if err := os.WriteFile(savedPlanPath, []byte(tampered), 0o600); err != nil {
-		t.Fatal(err)
+
+	tamperPlan := func(name string, mutate func(map[string]any)) {
+		t.Helper()
+		var copyPlan map[string]any
+		if err := json.Unmarshal(savedBytes, &copyPlan); err != nil {
+			t.Fatal(err)
+		}
+		mutate(copyPlan)
+		out, err := json.MarshalIndent(copyPlan, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(savedPlanPath, append(out, '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if badShow := s.run("--json", "1", "show", batchID); badShow.exit == 0 {
+			t.Fatalf("%s: tampered plan.json must fail show: %s", name, badShow.stdout)
+		}
 	}
-	if badShow := s.run("--json", "1", "show", batchID); badShow.exit == 0 {
-		t.Fatalf("tampered pluginSelection status must fail show: %s", badShow.stdout)
-	}
+	tamperPlan("bogus status", func(m map[string]any) {
+		m["cases"].([]any)[0].(map[string]any)["pluginSelection"].(map[string]any)["status"] = "bogus-status"
+	})
+	tamperPlan("null searchBoundary", func(m map[string]any) {
+		m["cases"].([]any)[0].(map[string]any)["pluginSelection"].(map[string]any)["searchBoundary"] = nil
+	})
+	tamperPlan("declared-none with searchBoundary", func(m map[string]any) {
+		delete(m["suites"].([]any)[0].(map[string]any), "skillFreeCases")
+		m["cases"].([]any)[0].(map[string]any)["pluginSelection"].(map[string]any)["status"] = "declared-none"
+	})
+	tamperPlan("confirmed-skill-free missing from skillFreeCases", func(m map[string]any) {
+		delete(m["suites"].([]any)[0].(map[string]any), "skillFreeCases")
+	})
 	if err := os.WriteFile(savedPlanPath, savedBytes, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -888,6 +906,7 @@ esac
 `, 0o700)
 	origPath := s.env["PATH"]
 	s.env["PATH"] = binDir + ":" + origPath
+	t.Cleanup(func() { s.env["PATH"] = origPath })
 	ccNoDenyPlan := s.writePlan("cc-no-deny.json", `{
   "version": 1,
   "suites": {"pe": {"format": "plugin-evals", "file": "plug/evals/inf/case.yaml", "sourceRoot": "plug"}},

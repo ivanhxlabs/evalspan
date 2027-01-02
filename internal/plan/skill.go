@@ -82,7 +82,7 @@ type PluginSearchBoundary struct {
 
 type PluginSelection struct {
 	Status         string                `json:"status"`
-	SearchBoundary *PluginSearchBoundary `json:"searchBoundary,omitempty"`
+	SearchBoundary *PluginSearchBoundary `json:"searchBoundary,omitempty" nullable:"no"`
 	Reason         string                `json:"reason,omitempty"`
 }
 

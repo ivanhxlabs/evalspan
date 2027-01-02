@@ -573,10 +573,10 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 		}
 	}
 	emptySuite := ""
+	skillFreeByRef := make(map[string]bool)
 	for _, s := range saved.Suites {
-		if suitePlanned[s.Alias] < 1 {
+		if suitePlanned[s.Alias] < 1 && emptySuite == "" {
 			emptySuite = s.Alias
-			break
 		}
 		seenSkillFree := make(map[string]bool, len(s.SkillFreeCases))
 		for _, name := range s.SkillFreeCases {
@@ -587,13 +587,23 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 				return nil, fmt.Errorf("saved plan suite %q lists duplicate skillFreeCases entry %q", s.Alias, name)
 			}
 			seenSkillFree[name] = true
-			sc, ok := casesByRef[s.Alias+":"+name]
+			ref := s.Alias + ":" + name
+			sc, ok := casesByRef[ref]
 			if !ok {
 				return nil, fmt.Errorf("saved plan suite %q skillFreeCases references unknown case %q", s.Alias, name)
 			}
 			if len(sc.Plugins) > 0 {
 				return nil, fmt.Errorf("saved plan suite %q skillFreeCases cannot include case %q with declared plugins", s.Alias, name)
 			}
+			if sc.PluginSelection != nil && sc.PluginSelection.Status != plan.PluginSelectionConfirmedSkillFree {
+				return nil, fmt.Errorf("saved plan suite %q skillFreeCases lists case %q with pluginSelection status %q", s.Alias, name, sc.PluginSelection.Status)
+			}
+			skillFreeByRef[ref] = true
+		}
+	}
+	for _, c := range saved.Cases {
+		if c.PluginSelection != nil && c.PluginSelection.Status == plan.PluginSelectionConfirmedSkillFree && !skillFreeByRef[c.ref()] {
+			return nil, fmt.Errorf("saved plan case %q has confirmed-skill-free pluginSelection without suite skillFreeCases entry", c.ref())
 		}
 	}
 	suites := make([]SuitePlan, 0, len(suitePlanned))
@@ -679,6 +689,9 @@ func validateSavedPluginSelection(caseRef, format string, plugins []string, ps *
 	}
 	if ps.Status != plan.PluginSelectionDeclared && len(plugins) > 0 {
 		return fmt.Errorf("saved plan case %q has non-declared pluginSelection %q with declared plugins", caseRef, ps.Status)
+	}
+	if (ps.Status == plan.PluginSelectionDeclared || ps.Status == plan.PluginSelectionDeclaredNone) && ps.SearchBoundary != nil {
+		return fmt.Errorf("saved plan case %q pluginSelection %q has unexpected searchBoundary", caseRef, ps.Status)
 	}
 	if (ps.Status == plan.PluginSelectionInferred || ps.Status == plan.PluginSelectionUnresolved) && ps.SearchBoundary == nil {
 		return fmt.Errorf("saved plan case %q pluginSelection %q is missing searchBoundary", caseRef, ps.Status)
