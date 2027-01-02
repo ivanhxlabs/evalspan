@@ -26,12 +26,23 @@ func TestContributionClaudeReadback(t *testing.T) {
 	p := w.writePlan("plan.json", `{"version":1,"suites":{"card":{"format":"evalspan","file":"evals/card.json"}},
 		"targets":{"cand":{"adapter":"claude-code","model":"claude-veloria-1","effort":"low","skills":{"atlas-guide":{"path":"atlas-guide"},"weather-guide":{"path":"weather-guide"}}}},
 		"comparisons":[{"candidate":"cand","change":"skill-availability","baseline":{"removeSkill":"atlas-guide"}}]}`)
-	for i, variant := range []string{"clean", "duplicate", "shell access", "UTF-16", "lost inventory"} {
+	var cleanCandidate string
+	for i, variant := range []struct {
+		file, reply, gap     string
+		shell, dropInventory bool
+	}{
+		{},
+		{reply: "Lindmark"},
+		{file: path},
+		{shell: true, gap: "shell"},
+		{file: "guide.txt"},
+		{dropInventory: true, gap: "observed skills were not reported"},
+	} {
 		var extra string
-		if variant == "duplicate" {
-			extra = `,"` + path + `"`
+		if variant.file != "" {
+			extra = `,"` + variant.file + `"`
 		}
-		if variant == "UTF-16" {
+		if variant.file == "guide.txt" {
 			var encoded strings.Builder
 			encoded.WriteString("\xff\xfe")
 			for _, c := range []byte(instructions) {
@@ -39,24 +50,35 @@ func TestContributionClaudeReadback(t *testing.T) {
 				encoded.WriteByte(0)
 			}
 			w.writeFile("evals/guide.txt", encoded.String(), 0600)
-			extra = `,"guide.txt"`
-			w.service = startFakeService(t, t.TempDir(), "--reply", "Port Amsel", "--tool-calls", w.writeFile("guide-call.json", `[[{"id":"toolu_copy","name":"Read","input":{"file_path":"guide.txt"}}]]`, 0600))
+		}
+		wantExit := 0
+		reply := "Port Amsel"
+		if variant.reply != "" {
+			reply, wantExit = variant.reply, 1
+		}
+		if i > 0 {
+			readPath := path
+			if variant.file != "" {
+				readPath = variant.file
+			}
+			requests := w.writeFile("read.json", `[[{"id":"toolu_copy","name":"Read","input":{"file_path":"`+readPath+`"}}]]`, 0600)
+			w.service = startFakeService(t, t.TempDir(), "--reply", reply, "--tool-calls", requests)
 			w.env["HTTPS_PROXY"] = w.service.proxy
 			w.env["NODE_EXTRA_CA_CERTS"] = w.service.ca
 			w.signIn(false)
 		}
-		if variant == "lost inventory" {
+		if variant.dropInventory {
 			omitBaselineInventory(t, w)
 		}
 		before := len(w.service.modelCalls())
 		tools := `["Read"]`
-		if variant == "shell access" {
+		if variant.shell {
 			tools = `["Read","Bash"]`
 			w.writeFile("loose-guide.txt", instructions, 0600)
 		}
 		w.writeSuite("evals/card.json", `{"version":1,"evals":[{"id":1,"prompt":"Name the capital of Veloria.","allowed_tools":`+tools+`,"files":["atlas.txt"`+extra+`],"checks":[{"name":"answer","type":"regex","pattern":"^Port Amsel$"}]}]}`)
 		r, out := runConfirmed(t, w.sandbox, p)
-		if out.exit != 0 {
+		if out.exit != wantExit {
 			t.Fatalf("run: %s%s", out.stdout, out.stderr)
 		}
 		ids := evalIDByTarget(t, w.showResult(r.Batch))
@@ -97,7 +119,7 @@ func TestContributionClaudeReadback(t *testing.T) {
 			linked := false
 			for _, b := range blocks {
 				if b.ID == "toolu_copy" {
-					missing := variant != "duplicate" && variant != "UTF-16"
+					missing := variant.file == ""
 					linked = b.Failed == missing && strings.Contains(string(b.Content), "does not exist") == missing && strings.Contains(string(b.Content), "Return just the city") != missing
 				}
 			}
@@ -108,25 +130,33 @@ func TestContributionClaudeReadback(t *testing.T) {
 		if len(seen) != 2 {
 			t.Fatal("expected both initial inventories")
 		}
-		if variant == "lost inventory" {
-			if rep.Contribution.Verified || rep.Contribution.Delta != nil || rep.Counts.Inconclusive != 1 || !strings.Contains(plain, "observed skills were not reported") {
-				t.Errorf("lost inventory: %s", plain)
-			}
-		} else if variant == "shell access" {
-			if rep.Contribution.Verified || rep.Contribution.Delta != nil || rep.Counts.Inconclusive != 1 || !strings.Contains(plain, "shell") {
-				t.Errorf("unbounded reads via shell: %s", plain)
-			}
-		} else if variant == "UTF-16" {
+		switch {
+		case variant.gap != "":
+			assertContributionGap(t, rep, plain, variant.gap)
+		case variant.file == "guide.txt":
 			if rep.Contribution.Verified || rep.Contribution.Delta != nil || rep.Counts.Gains != 0 {
 				t.Errorf("unsupported encoding: %s", plain)
 			}
-		} else if variant == "clean" {
+		case variant.reply != "":
+			gain, _ := contributionCompare(t, w.sandbox, ids["cand-without-atlas-guide"], cleanCandidate, "skill-availability")
+			if !gain.Contribution.Verified || gain.Counts.Gains != 1 || gain.Contribution.Delta == nil || *gain.Contribution.Delta != 1 {
+				t.Errorf("planted improvement across clean batches: %+v", gain)
+			}
+		case variant.file == "":
+			cleanCandidate = ids["cand"]
 			if !rep.Contribution.Verified || rep.Contribution.Delta == nil || *rep.Contribution.Delta != 0 {
 				t.Errorf("clean equal answers: %+v", rep)
 			}
-		} else if rep.Contribution.Verified || rep.Contribution.Delta != nil || rep.Counts.ExcludedPairs != 1 || !strings.Contains(plain, "workspace") {
+		case rep.Contribution.Verified || rep.Contribution.Delta != nil || rep.Counts.ExcludedPairs != 1 || !strings.Contains(plain, "workspace"):
 			t.Errorf("readable duplicate: %s", plain)
 		}
+	}
+}
+
+func assertContributionGap(t *testing.T, rep contributionCompareReport, plain, reason string) {
+	t.Helper()
+	if rep.Contribution.Verified || rep.Contribution.Delta != nil || rep.Counts.Inconclusive != 1 || !strings.Contains(plain, reason) {
+		t.Errorf("expected inconclusive contribution (%s): %s", reason, plain)
 	}
 }
 

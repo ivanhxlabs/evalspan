@@ -1259,9 +1259,7 @@ func TestContributionRealHarnessSkillAbsence(t *testing.T) {
 		}
 		ids := evalIDByTarget(t, clean)
 		rep, plain := contributionCompare(t, w.sandbox, ids["cand-without-alpha"], ids["cand"], "skill-availability")
-		if rep.Contribution.Verified || rep.Contribution.Delta != nil || rep.Counts.Inconclusive != 1 || !strings.Contains(plain, "original skill") {
-			t.Errorf("Pi cannot deny the original skill: %s", plain)
-		}
+		assertContributionGap(t, rep, plain, "original skill")
 	})
 
 	t.Run("codex-cli", func(t *testing.T) {
@@ -1299,9 +1297,7 @@ func TestContributionRealHarnessSkillAbsence(t *testing.T) {
 			"alpha/SKILL.md", "beta/SKILL.md")
 		ids := evalIDByTarget(t, ran)
 		shell, plain := contributionCompare(t, w.sandbox, ids["cand-without-alpha"], ids["cand"], "skill-availability")
-		if shell.Contribution.Verified || shell.Contribution.Delta != nil || shell.Counts.Inconclusive != 1 || !strings.Contains(plain, "shell") {
-			t.Errorf("unbounded reads via Codex shell: %s", plain)
-		}
+		assertContributionGap(t, shell, plain, "shell")
 		w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "disallowed_tools": ["Bash"],`, 1))
 		noShell, out := runConfirmed(t, w.sandbox, planPath)
 		if out.exit != 0 {
