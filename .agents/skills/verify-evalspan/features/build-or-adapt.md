@@ -86,11 +86,11 @@ gh api "$r/issues/comments/8304247408" --jq '.body' > "$f/order.txt"
 gh api "$r/milestones/5" --jq '[.title,.created_at,.due_on,.open_issues,.closed_issues]' > "$f/milestone.json"
 gh api graphql --paginate --slurp -f query='query($endCursor:String){
   repository(owner:"ivanhxlabs",name:"evalspan"){issues(first:60,after:$endCursor){
-    totalCount pageInfo{hasNextPage endCursor} nodes{number state parent{number} milestone{title}
+    totalCount pageInfo{hasNextPage endCursor} nodes{number state body parent{number} milestone{title}
       blockedBy(first:50){totalCount nodes{number}}}}}}' > "$f/issues.json"
 "$v" exec "$RUN" planning-record -- /bin/cat "$f/order.txt" "$f/milestone.json"
 "$v" exec "$RUN" native-graph -- python3 -c '
-import graphlib, json, sys
+import graphlib, json, re, sys
 graph, open_issues, members, totals = {}, set(), set(), set()
 for page in json.load(open(sys.argv[1])):
     issues = page["data"]["repository"]["issues"]
@@ -100,6 +100,12 @@ for page in json.load(open(sys.argv[1])):
         if len(deps["nodes"]) != deps["totalCount"] or n in graph:
             sys.exit("incomplete or duplicate issue")
         graph[n] = {b["number"] for b in deps["nodes"]}
+        for line in issue["body"].splitlines():
+            if line.strip().lower().startswith("blocked by:"):
+                refs = line.split(":", 1)[1].strip()
+                if not re.fullmatch(r"#\d+(?:\s*,\s*#\d+)*", refs):
+                    sys.exit(f"check body blockers manually on #{n}")
+                graph[n].update(map(int, re.findall(r"#(\d+)", refs)))
         if issue["state"] == "OPEN":
             open_issues.add(n)
         if (issue["milestone"] or {}).get("title") == "v0.1.0-alpha.1":
