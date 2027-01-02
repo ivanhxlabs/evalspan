@@ -8,6 +8,7 @@ For #331 the deliverable is reproducible evidence, not a change to the executabl
 - `replay-evidence`: request versus result, coverage, cutoffs, inventories, actors and shared scoring across all 19 IDs.
 - `offline-evidence`: real Claude Code with the guarded fake, independent trial counts, duplicate readback, unsupported and unverified paths.
 - `decision-record`: for #334 check the published comparison against the frozen evidence, not the underlying tools again.
+- `preview-scope`: for #335 verify the documentation proposal against the CLI surface, decision and existing release gates.
 
 ## How to get to it (user POV)
 
@@ -15,7 +16,7 @@ Use the [experiment](../../../../docs/experiments/build-or-adapt/README.md) to r
 
 ## Driving it with verify.sh
 
-Preconditions: for #334 go directly to [Decision record](#decision-record). For #331 read the experiment's prerequisites and [frozen controls](../../../../docs/experiments/build-or-adapt/v1/README.md). Use the head pack for both revisions; set `pack` to its absolute directory from the head repository root:
+Preconditions: for #335 go directly to [Developer preview scope](#developer-preview-scope). For #334 go directly to [Decision record](#decision-record). For #331 read the experiment's prerequisites and [frozen controls](../../../../docs/experiments/build-or-adapt/v1/README.md). Use the head pack for both revisions; set `pack` to its absolute directory from the head repository root:
 
 ```sh
 pack="$PWD/docs/experiments/build-or-adapt"
@@ -51,6 +52,26 @@ v=.agents/skills/verify-evalspan/scripts/verify.sh
 1. For each repository evidence link, set `rev` and `path` from its commit and repository-relative path. Record `"$v" exec "$RUN" LABEL -- git -C "$PWD" show "$rev:$path"` with unique labels. For the fixture directory, use `"$v" exec "$RUN" fixture-tree -- git -C "$PWD" rev-parse "$rev:$path"` instead. Require the exact tree ID in the pinned experiment and read the linked answer key. Match each group in each column to the pinned report, including stronger settings, wrong failures, missing observations, conversion steps and patches. Keep installed observations separate from replay. Check 41/42 readbacks against the evidence even when a tool says the pair was valid.
 2. Trace the stated shipping decision to the refused, clean and missing-visibility controls. Check the record distinguishes personal utility from wider demand, working settings from proposed changes, and responsibilities retired from those still needed. Compare the stated sign-in and safety trade-offs with the reports. Require an explicit choice, limits, next step and evidence that would reverse it. Check the changed paths for product, spec or dependency changes. Report local and untracked files separately from the pinned diff; identify any uncommitted ADR used for the record. Clean up each sandbox.
 3. Report what the record says separately from what this inspection cannot establish: maintainer intent, the update on #330, past actions outside the checkout or future work. Never use document inspection as a new execution result.
+
+### Developer preview scope
+
+For #335 use this recipe instead of repeating the experiments. In a detached baseline worktree and at head (including staged edits), run `launch` and `doctor` from that checkout. Set `base` to the supplied merge-base. Record the current CLI surface and documents, then clean up:
+
+```sh
+v=.agents/skills/verify-evalspan/scripts/verify.sh
+"$v" run "$RUN" help -- --help
+"$v" run "$RUN" builtins -- --json 1 adapter list
+"$v" exec "$RUN" scope -- git -C "$PWD" diff --name-status "$base" --
+for doc in README.md GLOSSARY.md docs/{product-brief,first-release-spec,roadmap-spec}.md docs/adr/0015-narrow-runner.md docs/experiments/build-or-adapt/README.md; do
+  "$v" exec "$RUN" "doc-$(echo "$doc" | tr / -)" -- /bin/cat "$PWD/$doc"
+done
+```
+
+1. Compare README status and build instructions with the built help and adapters. Trace the example to the report's installed settings, outcomes and limits. Look for an audience, a distinction between observed and supported combinations and future plans, and any unearned parity or billing claim.
+2. Follow the brief from a change through a shipping decision. Contrast correctness, activation, adherence and authorization with the glossary. Check the baseline requirement against installed 41/42, not just replay. Separate personal use from independent repeat use.
+3. Walk the proposed alpha path on paper from clean installation to the same saved finding. Compare each command with help or the full spec; distinguish proposals from available commands. For each harness find required observations, controls, gaps and protections. Compare full release acceptance with baseline, including exclusions, privacy and approval rules. Check ADR 0015 for the decision prerequisite and the path diff for any implementation.
+4. Follow roadmap links to the decision, validation track, earlier research and deferred tickets. For each investment find a measurable reason to revisit it rather than an unconditional commitment.
+5. Check every relative link in the changed documents against tracked targets and heading fragments, including inbound links to renamed headings. Use offline Lychee with fragments if available, otherwise enumerate links and match targets and headings directly. Run `git diff --check "$base"` and the [staged local check](local-check.md#how-to-get-to-it-user-pov) from each checkout. Report missing tools and skips. These checks show the local proposal and check results, not whether a PR was reviewed, when someone else ran checks or whether a future release works.
 
 ## Gotchas
 
