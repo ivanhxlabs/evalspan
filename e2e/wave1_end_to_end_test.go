@@ -264,6 +264,7 @@ func writeWave1SkillAndSuites(s *sandbox, includeThirdNative bool, importedNeeds
 	s.writeFile("evals/imported/case.yaml", `schema_version: "1.1"
 name: release-check
 runs: 3
+plugins: []
 tags:
   - imported
   - smoke
@@ -717,6 +718,7 @@ esac
 	s.writeFile("pe/case.yaml", `schema_version: "1.1"
 name: release-check
 runs: 3
+plugins: []
 execution:
   prompt: Confirm the release status.
   max_turns: 4
@@ -1581,6 +1583,7 @@ func TestWave1EndToEndMultiSuiteScriptedAndClaudeCode(t *testing.T) {
 	wMaxTurns.writeFile("pe-cap/case.yaml", `schema_version: "1.1"
 name: capped-turns
 runs: 1
+plugins: []
 execution:
   prompt: Apply retry-guide.
   max_turns: 1
@@ -1611,6 +1614,7 @@ graders:
 	wMaxTurns.writeFile("pe-cap-viol/case.yaml", `schema_version: "1.1"
 name: capped-violation
 runs: 1
+plugins: []
 execution:
   prompt: Apply retry-guide.
   max_turns: 1

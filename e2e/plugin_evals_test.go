@@ -31,6 +31,7 @@ func TestPluginEvalsThreeInputFormsAndExactIdentity(t *testing.T) {
 	s.writeFile("evals/yaml-only/case.yaml", `schema_version: "1.1"
 name: yaml-only-case
 runs: 1
+plugins: []
 execution:
   prompt: What is the capital of Veloria?
 graders:
@@ -41,6 +42,7 @@ graders:
 
 	s.writeFile("evals/md-dir-name/prompt.md", `---
 runs: 1
+plugins: []
 ---
 Which river crosses Veloria?
 `, 0o600)
@@ -53,6 +55,7 @@ pattern: River Orin
 	s.writeFile("evals/combined/case.yaml", `schema_version: "1.1"
 name: combined-case
 runs: 1
+plugins: []
 execution:
   prompt: Unused base prompt
 graders:
@@ -228,6 +231,7 @@ func TestPluginEvalsMergeRulesAndCollisions(t *testing.T) {
 	s.writeFile("override/case.yaml", `schema_version: "1.1"
 name: base-name
 runs: 2
+plugins: []
 execution:
   prompt: Base prompt from YAML
 graders:
@@ -317,6 +321,7 @@ pattern: duplicate
 
 	s.writeFile("disallowed/case.yaml", `schema_version: "1.1"
 name: tool-deny
+plugins: []
 execution:
   prompt: Base
   disallowed_tools:
@@ -364,6 +369,7 @@ func TestPluginEvalsDefaultsAndOverrides(t *testing.T) {
 	s.writeFile("defaults/setup.sh", "#!/bin/sh\necho seeded > seeded.txt\n", 0o700)
 	s.writeFile("defaults/case.yaml", `schema_version: "1.1"
 name: default-limits
+plugins: []
 execution:
   prompt: Capital of Veloria?
 context:
@@ -471,6 +477,7 @@ sleep 5
 	s.writeFile("timeout/case.yaml", `schema_version: "1.1"
 name: short-timeout
 runs: 1
+plugins: []
 execution:
   prompt: Capital?
   timeout_seconds: 1
@@ -755,7 +762,7 @@ graders:
 	}
 
 	const uffff = "\uFFFF"
-	s.writeFile("uffff/case.yaml", "schema_version: \"1.1\"\nname: uffff-case\nruns: 1\nexecution:\n  prompt: Emit sentinel\ngraders:\n  - name: literal-ffff\n    type: regex\n    pattern: 'sentinel"+uffff+"end'\n", 0o600)
+	s.writeFile("uffff/case.yaml", "schema_version: \"1.1\"\nname: uffff-case\nruns: 1\nplugins: []\nexecution:\n  prompt: Emit sentinel\ngraders:\n  - name: literal-ffff\n    type: regex\n    pattern: 'sentinel"+uffff+"end'\n", 0o600)
 	uffffPlan := s.writePlan("uffff.json", pluginEvalsPlan("uffff/case.yaml"))
 	envU, resU := s.runJSON("preview", uffffPlan)
 	if resU.exit != 0 {
@@ -1059,6 +1066,7 @@ func TestPluginEvalsWeightAndArmAreReadAndKept(t *testing.T) {
 	s.writeFile("weighted/case.yaml", `schema_version: "1.1"
 name: weighted-case
 runs: 1
+plugins: []
 execution:
   prompt: Capital?
 graders:
@@ -1184,6 +1192,7 @@ func TestPluginEvalsPinnedModelShownBesideTargetModel(t *testing.T) {
 	s.writeFile("pinned/case.yaml", `schema_version: "1.1"
 name: pinned-case
 runs: 1
+plugins: []
 execution:
   prompt: Capital of Veloria?
   model: pinned-model-x
@@ -1341,6 +1350,7 @@ func TestPluginEvalsUnappliedFieldsBlockByName(t *testing.T) {
 	s.writeFile("suite/clean/case.yaml", `schema_version: "1.1"
 name: clean-case
 runs: 1
+plugins: []
 execution:
   prompt: Capital of Veloria?
 graders:
@@ -1365,6 +1375,7 @@ graders:
 `},
 		{"allowed_tools", `schema_version: "1.1"
 name: blk-allowed
+plugins: []
 execution:
   prompt: Capital?
   allowed_tools: [Read, Skill]
@@ -1375,6 +1386,7 @@ graders:
 `},
 		{"disallowed_tools", `schema_version: "1.1"
 name: blk-disallowed
+plugins: []
 execution:
   prompt: Capital?
   disallowed_tools: [Bash]
@@ -1385,6 +1397,7 @@ graders:
 `},
 		{"append_system_prompt", `schema_version: "1.1"
 name: blk-append
+plugins: []
 execution:
   prompt: Capital?
   append_system_prompt: Be brief.
@@ -1395,6 +1408,7 @@ graders:
 `},
 		{"add_dirs", `schema_version: "1.1"
 name: blk-add-dirs
+plugins: []
 execution:
   prompt: Capital?
 context:
@@ -1406,6 +1420,7 @@ graders:
 `},
 		{"history_file", `schema_version: "1.1"
 name: blk-history
+plugins: []
 execution:
   prompt: Capital?
 context:

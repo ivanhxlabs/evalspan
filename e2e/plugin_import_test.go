@@ -11,6 +11,7 @@ import (
 const pluginCase = `schema_version: "1.1"
 name: capital
 runs: 1
+plugins: []
 execution:
   prompt: Name the capital.
 graders:

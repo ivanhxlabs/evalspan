@@ -81,6 +81,7 @@ type previewBlocker struct {
 
 type previewPlugin struct {
 	Entry          string   `json:"entry"`
+	Selection      string   `json:"selection,omitempty"`
 	Name           string   `json:"name"`
 	Path           string   `json:"path,omitempty"`
 	Missing        bool     `json:"missing,omitempty"`
@@ -128,30 +129,31 @@ type previewAgent struct {
 }
 
 type previewCase struct {
-	Case               string             `json:"case"`
-	Name               string             `json:"name,omitempty"`
-	Tags               []string           `json:"tags,omitempty"`
-	SkillName          string             `json:"skillName,omitempty"`
-	Prompt             string             `json:"prompt"`
-	PinnedModel        string             `json:"pinnedModel,omitempty"`
-	Trials             int                `json:"trials"`
-	TrialsSource       plan.Source        `json:"trialsSource"`
-	MaxTurns           *int               `json:"maxTurns,omitempty"`
-	MaxTurnsSource     plan.Source        `json:"maxTurnsSource,omitempty"`
-	TimeoutSeconds     *int               `json:"timeoutSeconds,omitempty"`
-	TimeoutSource      plan.Source        `json:"timeoutSource,omitempty"`
-	Plugins            []string           `json:"plugins,omitempty"`
-	AllowedTools       *[]string          `json:"allowedTools,omitempty"`
-	DisallowedTools    []string           `json:"disallowedTools,omitempty"`
-	AppendSystemPrompt string             `json:"appendSystemPrompt,omitempty"`
-	AddDirs            []string           `json:"addDirs,omitempty"`
-	EnvNames           []string           `json:"env,omitempty"`
-	HistoryFile        string             `json:"historyFile,omitempty"`
-	SanitizeGitHistory bool               `json:"sanitizeGitHistory,omitempty"`
-	Blockers           []plan.CaseBlocker `json:"blockers,omitempty"`
-	Inputs             []previewInput     `json:"inputs"`
-	Setup              *previewSetup      `json:"setup"`
-	Checks             []check.Check      `json:"checks"`
+	Case               string                `json:"case"`
+	Name               string                `json:"name,omitempty"`
+	Tags               []string              `json:"tags,omitempty"`
+	SkillName          string                `json:"skillName,omitempty"`
+	Prompt             string                `json:"prompt"`
+	PinnedModel        string                `json:"pinnedModel,omitempty"`
+	Trials             int                   `json:"trials"`
+	TrialsSource       plan.Source           `json:"trialsSource"`
+	MaxTurns           *int                  `json:"maxTurns,omitempty"`
+	MaxTurnsSource     plan.Source           `json:"maxTurnsSource,omitempty"`
+	TimeoutSeconds     *int                  `json:"timeoutSeconds,omitempty"`
+	TimeoutSource      plan.Source           `json:"timeoutSource,omitempty"`
+	Plugins            []string              `json:"plugins,omitempty"`
+	PluginSelection    *plan.PluginSelection `json:"pluginSelection,omitempty"`
+	AllowedTools       *[]string             `json:"allowedTools,omitempty"`
+	DisallowedTools    []string              `json:"disallowedTools,omitempty"`
+	AppendSystemPrompt string                `json:"appendSystemPrompt,omitempty"`
+	AddDirs            []string              `json:"addDirs,omitempty"`
+	EnvNames           []string              `json:"env,omitempty"`
+	HistoryFile        string                `json:"historyFile,omitempty"`
+	SanitizeGitHistory bool                  `json:"sanitizeGitHistory,omitempty"`
+	Blockers           []plan.CaseBlocker    `json:"blockers,omitempty"`
+	Inputs             []previewInput        `json:"inputs"`
+	Setup              *previewSetup         `json:"setup"`
+	Checks             []check.Check         `json:"checks"`
 }
 
 type previewInput struct {
@@ -507,6 +509,7 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 			TimeoutSeconds:     &timeoutSecs,
 			TimeoutSource:      p.TimeoutSource(cs),
 			Plugins:            slices.Clone(cs.Plugins),
+			PluginSelection:    cs.PluginSelection,
 			DisallowedTools:    slices.Clone(cs.DisallowedTools),
 			AppendSystemPrompt: cs.AppendSystemPrompt,
 			AddDirs:            slices.Clone(cs.AddDirs),
@@ -589,6 +592,7 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 				incSkills, leftSkills, incAgents, leftAgents := pl.MatchTarget(t.Skills, t.Agents)
 				pair.Plugins = append(pair.Plugins, previewPlugin{
 					Entry:          pl.Entry,
+					Selection:      pl.Selection,
 					Name:           pl.Name,
 					Path:           pl.Path,
 					Missing:        pl.Missing,
@@ -598,8 +602,8 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 					LeftOutAgents:  leftAgents,
 					Loaded:         false,
 				})
-				if len(incSkills) == 0 && len(incAgents) == 0 && t.Baseline == nil {
-					reason := fmt.Sprintf("target %q lists no skill or agent from plugin %q (%s); EvalSpan never loads plugins directly", t.Name, pl.Name, pl.Entry)
+				if len(incSkills) == 0 && len(incAgents) == 0 && t.Baseline == nil && !rawCase.ConfirmedSkillFree() {
+					reason := fmt.Sprintf("target %q lists no skill or agent from %s plugin %q (%s); EvalSpan never loads plugins directly", t.Name, pl.Selection, pl.Name, pl.Entry)
 					if pl.Missing {
 						reason = fmt.Sprintf("plugin %q wasn't found and target %q lists no skill or agent from it; EvalSpan never loads plugins directly", pl.Entry, t.Name)
 					}
@@ -610,6 +614,15 @@ func prepare(c commandContext, usage string) (_ *prepared, failure *Error) {
 						Reason: reason,
 					})
 				}
+			}
+			if rawCase.PluginSelection != nil && rawCase.PluginSelection.Status == plan.PluginSelectionUnresolved && t.Baseline == nil {
+				reason := fmt.Sprintf("target %q has an unresolved plugin subject for %s (%s); declare plugins, set sourceRoot, or confirm it with skillFreeCases or plugins: []", t.Name, cs.Case, rawCase.PluginSelection.Reason)
+				preview.Blockers = append(preview.Blockers, previewBlocker{
+					Case:   cs.Case,
+					Target: t.Name,
+					Field:  "plugins",
+					Reason: reason,
+				})
 			}
 			if cs.MaxTurns != nil {
 				switch t.TurnLimit {
@@ -1162,6 +1175,28 @@ func formatPreview(p previewData) string {
 		if len(cs.Plugins) > 0 {
 			fmt.Fprintf(&b, "  plugins: %s\n", terminalText(strings.Join(cs.Plugins, ", ")))
 		}
+		if cs.PluginSelection != nil {
+			switch cs.PluginSelection.Status {
+			case plan.PluginSelectionUnresolved:
+				fmt.Fprintf(&b, "  plugin selection: unresolved (%s)\n", terminalText(cs.PluginSelection.Reason))
+			case plan.PluginSelectionInferred:
+				if cs.PluginSelection.SearchBoundary != nil {
+					fmt.Fprintf(&b, "  plugin selection: inferred (searched %s boundary %s)\n", terminalText(cs.PluginSelection.SearchBoundary.Kind), terminalText(cs.PluginSelection.SearchBoundary.Path))
+				} else {
+					b.WriteString("  plugin selection: inferred\n")
+				}
+			case plan.PluginSelectionConfirmedSkillFree:
+				if cs.PluginSelection.SearchBoundary != nil {
+					fmt.Fprintf(&b, "  plugin selection: confirmed-skill-free (searched %s boundary %s)\n", terminalText(cs.PluginSelection.SearchBoundary.Kind), terminalText(cs.PluginSelection.SearchBoundary.Path))
+				} else {
+					b.WriteString("  plugin selection: confirmed-skill-free\n")
+				}
+			case plan.PluginSelectionDeclaredNone:
+				b.WriteString("  plugin selection: declared-none\n")
+			case plan.PluginSelectionDeclared:
+				b.WriteString("  plugin selection: declared\n")
+			}
+		}
 		if cs.AllowedTools != nil {
 			fmt.Fprintf(&b, "  allowed tools: %s\n", terminalText(strings.Join(*cs.AllowedTools, ", ")))
 		}
@@ -1251,8 +1286,8 @@ func formatPreview(p previewData) string {
 				fmt.Fprintf(&b, "    tools granted: %s\n", terminalText(pair.ToolsGranted))
 			}
 			for _, pl := range pair.Plugins {
-				fmt.Fprintf(&b, "    plugin %s (%s, never loaded): included skills: %s; left-out skills: %s; included agents: %s; left-out agents: %s\n",
-					terminalText(pl.Name), terminalText(pl.Entry),
+				fmt.Fprintf(&b, "    plugin %s (%s, %s, never loaded): included skills: %s; left-out skills: %s; included agents: %s; left-out agents: %s\n",
+					terminalText(pl.Name), terminalText(pl.Entry), terminalText(pl.Selection),
 					terminalText(orNone(pl.IncludedSkills)),
 					terminalText(orNone(pl.LeftOutSkills)),
 					terminalText(orNone(pl.IncludedAgents)),

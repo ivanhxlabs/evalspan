@@ -10,6 +10,7 @@ func aliasCase(name string) string {
 	return `schema_version: "1.1"
 name: ` + name + `
 runs: 1
+plugins: []
 execution:
   prompt: Capital of Veloria?
 graders:

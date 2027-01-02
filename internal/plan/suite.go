@@ -106,6 +106,7 @@ type Case struct {
 	TimeoutSeconds     *int               `json:"timeoutSeconds,omitempty"`
 	TimeoutSet         bool               `json:"-"`
 	Plugins            []string           `json:"plugins,omitempty"`
+	PluginSelection    *PluginSelection   `json:"pluginSelection,omitempty"`
 	PluginInfos        []Plugin           `json:"-"`
 	AllowedTools       *[]string          `json:"allowedTools,omitempty"`
 	DisallowedTools    []string           `json:"disallowedTools,omitempty"`
@@ -227,6 +228,14 @@ func (c Case) Ref() string {
 		return c.Suite + ":" + c.Key
 	}
 	return c.Suite + ":" + strconv.FormatInt(c.ID, 10)
+}
+
+func (c Case) ConfirmedSkillFree() bool {
+	return c.PluginSelection != nil && c.PluginSelection.Status == PluginSelectionConfirmedSkillFree
+}
+
+func (c Case) IsSkillFree() bool {
+	return c.PluginSelection != nil && (c.PluginSelection.Status == PluginSelectionConfirmedSkillFree || c.PluginSelection.Status == PluginSelectionDeclaredNone)
 }
 
 func readSuite(alias, where, dir string, data []byte) ([]Case, error) {

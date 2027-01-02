@@ -1090,6 +1090,7 @@ func TestCodexTurnLimitOptInAndPluginEvalsCarrySettings(t *testing.T) {
 	w.writeFile("pe/case.yaml", `schema_version: "1.1"
 name: pe-settings
 runs: 1
+plugins: []
 execution:
   prompt: Name the capital of Veloria.
   max_turns: 4

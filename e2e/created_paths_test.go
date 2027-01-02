@@ -129,7 +129,7 @@ func TestPluginEvalsCreatedPathsComparison(t *testing.T) {
 	t.Parallel()
 	s, replay, plan := workspaceSetup(t)
 	s.writePlan("plan.json", pluginEvalsPlan("evals/report"))
-	s.writeFile("evals/report/prompt.md", "---\nruns: 1\n---\nWrite a report.\n", 0o600)
+	s.writeFile("evals/report/prompt.md", "---\nruns: 1\nplugins: []\n---\nWrite a report.\n", 0o600)
 	replay.recordWorkspace(answerEvents("done"), map[string]string{"report.txt": "done"})
 	run := func(target, outcome string) string {
 		t.Helper()

@@ -63,14 +63,38 @@ type Skill struct {
 	files   []SkillFile
 }
 
+const (
+	PluginSelectionDeclared           = "declared"
+	PluginSelectionInferred           = "inferred"
+	PluginSelectionDeclaredNone       = "declared-none"
+	PluginSelectionConfirmedSkillFree = "confirmed-skill-free"
+	PluginSelectionUnresolved         = "unresolved"
+
+	PluginBoundaryRepository = "repository"
+	PluginBoundarySourceRoot = "sourceRoot"
+	PluginBoundarySuite      = "suite"
+)
+
+type PluginSearchBoundary struct {
+	Kind string `json:"kind"`
+	Path string `json:"path"`
+}
+
+type PluginSelection struct {
+	Status         string                `json:"status"`
+	SearchBoundary *PluginSearchBoundary `json:"searchBoundary,omitempty" nullable:"no"`
+	Reason         string                `json:"reason,omitempty"`
+}
+
 type Plugin struct {
-	Entry    string        `json:"entry"`
-	Name     string        `json:"name"`
-	Path     string        `json:"path,omitempty"`
-	RealPath string        `json:"-"`
-	Missing  bool          `json:"missing,omitempty"`
-	Skills   []PluginSkill `json:"skills"`
-	Agents   []PluginAgent `json:"agents"`
+	Entry     string        `json:"entry"`
+	Selection string        `json:"selection,omitempty"`
+	Name      string        `json:"name"`
+	Path      string        `json:"path,omitempty"`
+	RealPath  string        `json:"-"`
+	Missing   bool          `json:"missing,omitempty"`
+	Skills    []PluginSkill `json:"skills"`
+	Agents    []PluginAgent `json:"agents"`
 }
 
 type PluginSkill struct {
@@ -567,21 +591,25 @@ func (r sourceReader) inspectPlugin(caseDir, entry string) (Plugin, error) {
 	realDir, err := home.RealPath(caseDir + "/" + entry)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return Plugin{Entry: entry, Name: base, Missing: true, Skills: []PluginSkill{}, Agents: []PluginAgent{}}, nil
+			return Plugin{Entry: entry, Selection: PluginSelectionDeclared, Name: base, Missing: true, Skills: []PluginSkill{}, Agents: []PluginAgent{}}, nil
 		}
 		return Plugin{}, fmt.Errorf("plugin %q can't be resolved: %w", entry, err)
 	}
 	info, err := os.Lstat(realDir)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
-			return Plugin{Entry: entry, Name: base, Missing: true, Skills: []PluginSkill{}, Agents: []PluginAgent{}}, nil
+			return Plugin{Entry: entry, Selection: PluginSelectionDeclared, Name: base, Missing: true, Skills: []PluginSkill{}, Agents: []PluginAgent{}}, nil
 		}
 		return Plugin{}, fmt.Errorf("plugin %q can't be inspected: %w", entry, err)
 	}
 	if !info.IsDir() {
-		return Plugin{Entry: entry, Name: base, Missing: true, Skills: []PluginSkill{}, Agents: []PluginAgent{}}, nil
+		return Plugin{Entry: entry, Selection: PluginSelectionDeclared, Name: base, Missing: true, Skills: []PluginSkill{}, Agents: []PluginAgent{}}, nil
 	}
-	manifest, err := r.readPluginManifest(realDir)
+	return r.inspectPluginDir(entry, PluginSelectionDeclared, realDir, info, false)
+}
+
+func (r sourceReader) inspectPluginDir(entry, selection, realDir string, info os.FileInfo, requireManifest bool) (Plugin, error) {
+	manifest, err := r.readPluginManifest(realDir, requireManifest)
 	if err != nil {
 		return Plugin{}, fmt.Errorf("plugin %q: %w", entry, err)
 	}
@@ -598,21 +626,28 @@ func (r sourceReader) inspectPlugin(caseDir, entry string) (Plugin, error) {
 		return Plugin{}, fmt.Errorf("plugin %q: %w", entry, err)
 	}
 	return Plugin{
-		Entry:    entry,
-		Name:     name,
-		Path:     realDir,
-		RealPath: realDir,
-		Skills:   skills,
-		Agents:   agents,
+		Entry:     entry,
+		Selection: selection,
+		Name:      name,
+		Path:      realDir,
+		RealPath:  realDir,
+		Skills:    skills,
+		Agents:    agents,
 	}, nil
 }
 
-func (r sourceReader) readPluginManifest(realDir string) (pluginManifest, error) {
-	manifestPath, err := withinFolder(realDir, ".claude-plugin/plugin.json", "plugin")
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
+func (r sourceReader) readPluginManifest(realDir string, require bool) (pluginManifest, error) {
+	if _, err := os.Lstat(filepath.Join(realDir, ".claude-plugin", "plugin.json")); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			if require {
+				return pluginManifest{}, errors.New(".claude-plugin/plugin.json: no such file")
+			}
 			return pluginManifest{}, nil
 		}
+		return pluginManifest{}, fmt.Errorf(".claude-plugin/plugin.json: %w", err)
+	}
+	manifestPath, err := withinFolder(realDir, ".claude-plugin/plugin.json", "plugin")
+	if err != nil {
 		return pluginManifest{}, err
 	}
 	data, _, err := r.readRegular(manifestPath)
