@@ -4,7 +4,7 @@ After editing a skill, should I ship it if the answer is right but I cannot tell
 
 ## What changed the decision
 
-The strongest evidence is **21–23 on installed Claude Code**. EvalSpan failed the refused request, passed the clean control after `adapter check` and left the same silence before that check inconclusive. Skill-evals caught the refusal too, but passed both silences. Caliper recorded the read; its installed trial did not grade the prohibition. Treating every silent trial as inconclusive would also lose a useful result: the clean control after verified capture.
+The strongest evidence is **21–23 on installed Claude Code**. EvalSpan failed the refused request, passed the clean control after `adapter check` and left the same silence before that check inconclusive. Skill-evals caught the refusal too, but passed both silences. Caliper recorded the refused read in 21 but did not grade the prohibition. It saw no matching request in 22 and never ran installed control 23, so its response to missing visibility is unverified on this harness. Treating every silent trial as inconclusive would also lose a useful result: the clean control after verified capture.
 
 A refused skill request is not activation. A missing result or a cut-off trace is not proof of good behavior. And a baseline that can read the removed skill cannot establish contribution. These are reasons to withhold a claim regardless of the answer or aggregate score. **All three tools accepted a contaminated baseline**; keeping EvalSpan does not solve that problem.
 
