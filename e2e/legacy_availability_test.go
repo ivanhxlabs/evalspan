@@ -94,6 +94,15 @@ func TestContributionBeforeFileInventory(t *testing.T) {
 	}
 	seed(func(doc map[string]any) {
 		withoutInventory(doc)
+		cmp := doc["comparisons"].([]any)[0].(map[string]any)
+		delete(cmp, "contributionStatus")
+		cmp["counts"] = json.RawMessage(legacyAvailabilityGain)
+	})
+	if err := json.Unmarshal(s.showResult(ran.Batch).rawData, &shown); err != nil || shown.Comparisons[0].Counts.Gains != 0 {
+		t.Fatalf("gain predating contribution summaries: %+v, %v", shown, err)
+	}
+	seed(func(doc map[string]any) {
+		withoutInventory(doc)
 		doc["comparisons"].([]any)[0].(map[string]any)["counts"] = json.RawMessage(legacyAvailabilityExcluded)
 	})
 	env, out := s.runJSON("show", ran.Batch)

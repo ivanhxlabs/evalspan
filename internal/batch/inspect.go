@@ -157,7 +157,7 @@ func Open(h *home.Folder, batchID string) (*SavedBatch, error) {
 	}
 
 	for i, report := range comparisons {
-		if isSkillAvailabilityChange(report.Change) && r.Comparisons[i].ContributionStatus != "" {
+		if report.Contribution != nil && (r.Comparisons[i].ContributionStatus != "" || !report.Contribution.Verified) {
 			r.Comparisons[i] = report.Summary()
 		}
 	}
