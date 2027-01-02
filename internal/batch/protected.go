@@ -73,6 +73,11 @@ func assessAccess(
 	if err != nil {
 		return res, err
 	}
+	if t.FileInventory != nil && len(t.FileInventory.instructions) > 0 {
+		for _, output := range toolOutputs {
+			t.FileInventory.scan([]byte(output), "")
+		}
+	}
 	toolHits := make([][]pathHit, len(tools))
 	for i, call := range tools {
 		hits, malformed := classifier.hitsForTool(call)

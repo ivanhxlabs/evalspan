@@ -44,6 +44,62 @@ func seedAvailabilitySummary00c2fc8(t *testing.T, ran runResult, counts string) 
 	})
 }
 
+func TestContributionBeforeFileInventory(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	ran := runOrdinaryAvailability(t, s, "skill-availability", []string{}, skillEvents("replay-model-1", "Port Amsel", []string{"alpha"}, []string{}))
+	ids := evalIDByTarget(t, ran)
+	compare := func() contributionCompareReport {
+		t.Helper()
+		rep, _ := contributionCompare(t, s, ids["base"], ids["cand"], "skill-availability")
+		return rep
+	}
+	if rep := compare(); !rep.Contribution.Verified || rep.Counts.Gains != 1 {
+		t.Fatalf("current evidence: %+v", rep)
+	}
+	seed := savedResultWriter(t, ran.Folder)
+	seed(func(doc map[string]any) {
+		for _, ev := range doc["evaluations"].([]any) {
+			if ev.(map[string]any)["target"] == "base" {
+				trial := ev.(map[string]any)["trials"].([]any)[0].(map[string]any)
+				files := trial["fileInventory"].(map[string]any)
+				files["copies"] = map[string]bool{"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": false}
+			}
+		}
+	})
+	bad, cmd := s.runJSON("show", ran.Batch)
+	expectError(t, bad, cmd, 6, "batch_unreadable")
+	withoutInventory := func(doc map[string]any) {
+		for _, ev := range doc["evaluations"].([]any) {
+			for _, trial := range ev.(map[string]any)["trials"].([]any) {
+				delete(trial.(map[string]any), "fileInventory")
+			}
+		}
+	}
+	seed(withoutInventory)
+	var shown struct {
+		Comparisons []struct {
+			Status string              `json:"contributionStatus"`
+			Counts struct{ Gains int } `json:"counts"`
+		} `json:"comparisons"`
+	}
+	if err := json.Unmarshal(s.showResult(ran.Batch).rawData, &shown); err != nil {
+		t.Fatal(err)
+	}
+	if len(shown.Comparisons) != 1 || shown.Comparisons[0].Status != "inconclusive" || shown.Comparisons[0].Counts.Gains != 0 {
+		t.Fatalf("stale gain in show: %+v", shown)
+	}
+	if rep := compare(); rep.Contribution.Verified || rep.Contribution.Delta != nil || rep.Counts.Gains != 0 || rep.Counts.Inconclusive != 1 {
+		t.Fatalf("missing inventory: %+v", rep)
+	}
+	seed(func(doc map[string]any) {
+		withoutInventory(doc)
+		doc["comparisons"].([]any)[0].(map[string]any)["counts"] = json.RawMessage(legacyAvailabilityExcluded)
+	})
+	env, out := s.runJSON("show", ran.Batch)
+	expectError(t, env, out, 6, "batch_unreadable")
+}
+
 func TestLegacyAvailabilityPromptInvocation(t *testing.T) {
 	t.Parallel()
 	s := newSandbox(t)

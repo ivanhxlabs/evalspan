@@ -51,7 +51,7 @@ func TestCodexAmbiguousInventoryCannotVerifySkillAbsence(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, baseline string
-		verified       bool
+		inventoryKnown bool
 	}{
 		{"distinct roots", roots + workspace + system + available + end, true},
 		{"unexpected heading hides workspace skill", roots + workspace + system + available + "### More entries\n- alpha: workspace (file: r1/alpha/SKILL.md)\n" + end, false},
@@ -83,8 +83,12 @@ input=$(printf '%s' "$input" | sed "s|TRIAL_HOME|$HOME|g;s|WORKSPACE|$PWD|g")`
 			}
 			ids := evalIDByTarget(t, ran)
 			rep, _ := contributionCompare(t, w.sandbox, ids["codex-without-alpha"], ids["codex"], "skill-availability")
-			if rep.Contribution == nil || rep.Contribution.Verified != tc.verified || (tc.verified && rep.Counts.Gains != 1) || (!tc.verified && (rep.Counts.Gains != 0 || rep.Counts.Inconclusive != 1)) {
-				t.Fatalf("verified = %v wanted; got %+v, counts %+v", tc.verified, rep.Contribution, rep.Counts)
+			want := "observed skills were not reported"
+			if tc.inventoryKnown {
+				want = "shell access"
+			}
+			if rep.Contribution == nil || rep.Contribution.Verified || rep.Counts.Gains != 0 || rep.Counts.Inconclusive != 1 || !strings.Contains(rep.Contribution.InconclusiveReason, want) {
+				t.Fatalf("expected %q; got %+v, counts %+v", want, rep.Contribution, rep.Counts)
 			}
 		})
 	}

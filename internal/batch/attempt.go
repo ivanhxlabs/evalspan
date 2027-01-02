@@ -262,7 +262,12 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 			RealHome: prep.RealHome,
 		}
 	}
-	snapshot, snapErr := folders.Snapshot()
+	inventory := o.stagedFileInventory(l)
+	var observe func(string, []byte)
+	if len(o.instructions) > 0 {
+		observe = inventory.observe
+	}
+	snapshot, snapErr := folders.Snapshot(observe)
 	if snapErr == nil {
 		snapErr = folders.VerifyStagedSkills(l.Target.Skills, skillsSubdir)
 	}
@@ -286,6 +291,9 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	if err := parent.Err(); err != nil {
 		return t, err
 	}
+	inventory.WorkspaceEmpty = snapshot.Empty
+	inventory.Complete = inventory.Complete && snapshot.Complete
+	t.FileInventory = inventory
 	if prep != nil && prep.ObservedSkills != nil {
 		cloned := slices.Clone(*prep.ObservedSkills)
 		t.LaunchCheckSkills = &cloned
@@ -665,6 +673,7 @@ func (o *Owner) setupFailed(t Trial, setupRec setupRecord, l Launch, cause error
 	problem := strings.Join(append([]string{cause.Error()}, notes...), "; ")
 	t.Status = SetupError
 	t.Problem = problem
+	t.FileInventory = nil
 	t.LaunchCheckSkills = nil
 	emptyRefusals := []Refusal{}
 	t.Refusals = &emptyRefusals

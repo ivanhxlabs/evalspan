@@ -372,6 +372,7 @@ type Trial struct {
 	Effort             *string         `json:"effort" added:"122"`
 	EffortSource       *string         `json:"effortSource" added:"122"`
 	DeniedReads        *[]string       `json:"deniedReads" added:"125"`
+	FileInventory      *FileInventory  `json:"fileInventory,omitempty" added:"348" nullable:"no"`
 	LaunchCheckSkills  *[]string       `json:"launchCheckSkills,omitempty" added:"163" nullable:"no"`
 	OverlayRead        string          `json:"overlayRead,omitempty" added:"241"`
 	ProtectedReads     []ProtectedRead `json:"protectedReads,omitempty" added:"141"`
@@ -868,6 +869,9 @@ func (r *Result) validate(id string, loadPlan func() (*savedPlan, error)) error 
 			} else if t.SignInWarning != "" {
 				return fmt.Errorf("unexpected signInWarning without unstopped sign-in read at trial %d", recorded)
 			}
+			if t.FileInventory != nil && (t.Status == SetupError || !t.FileInventory.valid()) {
+				return fmt.Errorf("invalid fileInventory at trial %d", recorded)
+			}
 			if t.LaunchCheckSkills != nil {
 				if e.Adapter != codexcli.Name || t.Status == SetupError {
 					return fmt.Errorf("unexpected launchCheckSkills at trial %d", recorded)
@@ -938,6 +942,9 @@ func (r *Result) validate(id string, loadPlan func() (*savedPlan, error)) error 
 				return fmt.Errorf("invalid overlayRead at trial %d", recorded)
 			}
 			if sp != nil {
+				if t.FileInventory != nil && !t.FileInventory.matchesSkills(sp) {
+					return fmt.Errorf("fileInventory at trial %d does not match the saved skills", recorded)
+				}
 				if t.LimitReached == "turns" {
 					target := sp.targetsByName[e.Target]
 					if target.Adapter != e.Adapter || target.TurnLimit != nil || sp.casesByRef[t.Case].MaxTurns == nil {

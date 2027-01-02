@@ -36,15 +36,16 @@ func NewID(now time.Time) (string, error) {
 }
 
 type Owner struct {
-	ID          string
-	folder      *home.Folder
-	unlock      func()
-	reg         *home.Folder
-	getenv      func(string) string
-	nextSetup   int
-	nextAttempt int
-	plan        *savedPlan
-	planDigest  [sha256.Size]byte
+	ID           string
+	folder       *home.Folder
+	unlock       func()
+	reg          *home.Folder
+	getenv       func(string) string
+	nextSetup    int
+	nextAttempt  int
+	plan         *savedPlan
+	planDigest   [sha256.Size]byte
+	instructions map[string][]string
 }
 
 func Begin(h *home.Folder, p *plan.Plan, catalog denied.Catalog, getenv func(string) string) (*Owner, error) {
@@ -64,7 +65,7 @@ func Begin(h *home.Folder, p *plan.Plan, catalog denied.Catalog, getenv func(str
 	if err != nil {
 		return nil, err
 	}
-	o := &Owner{ID: id, folder: folder, reg: h, getenv: getenv}
+	o := &Owner{ID: id, folder: folder, reg: h, getenv: getenv, instructions: planInstructions(p)}
 	if o.unlock, err = folder.Lock(); err != nil {
 		_ = folder.Close()
 		return nil, err

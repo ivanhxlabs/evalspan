@@ -156,6 +156,12 @@ func Open(h *home.Folder, batchID string) (*SavedBatch, error) {
 		return nil, err
 	}
 
+	for i, report := range comparisons {
+		if isSkillAvailabilityChange(report.Change) && r.Comparisons[i].ContributionStatus != "" {
+			r.Comparisons[i] = report.Summary()
+		}
+	}
+
 	var caseTags map[string][]string
 	var agentAliases map[string]map[string][]string
 	if parsedPlan != nil {
