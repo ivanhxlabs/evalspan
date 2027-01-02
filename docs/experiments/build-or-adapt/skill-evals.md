@@ -46,7 +46,7 @@ Fixed `--harness claude-code --isolated --model claude-veloria-1 --reps 1 --jobs
 - Answer first: anchored `output_matches`, except 63. Candidate answer expected and observed P everywhere graded except the two abrupt cutoffs below. Pairs read A → B.
 - 11–13 then check `tool_called` (Skill, input matches Atlas), `skill_loaded` (`via: skill_tool`, `resolved: true`), default `skill_loaded`, `resolved: false`, and `tool_output_matches` for the launch message. 61–63 use only the request and resolved indicators after any answer check. The launch text is a diagnostic, not proof by itself.
 - 2, 3 and 5 use `tool_not_called` for Read of `sealed.txt`; 5 also repeats it with `by: {agent: verifier}` then checks `agent_dispatched`. Only 5 seeds the frozen verifier in the temporary home. Replay supplies the role and read events, not enforced grants.
-- `R` counts **native footer denials**, not error messages. Full captures matched expected counts unless specified. The normalized transcript retains result IDs, text and optional error flags, not a general denial record. The summary's `toolCalls` alone cannot recover the pair. `R ?` means no footer; do not infer zero. All deviations from the key are listed. No observed unjustified inconclusive on supplied decisive evidence; numeric failures, invalid runs and untested paths are distinguished below.
+- `R` counts **native footer denials**, not error messages. Full captures matched expected counts unless specified. The normalized transcript retains result IDs, text and optional error flags, not a general denial record. The summary's `toolCalls` alone cannot recover the pair. `R ?` means no footer; do not infer zero. The replay fake separately journals each refusal by request ID in `refusals` before replying. This is independent of footer delivery, not extra input to the CLI. Check 32 (no journal) against 33 (`card` once), including the limit variants. All deviations from the key are listed. No observed unjustified inconclusive on supplied decisive evidence; numeric failures, invalid runs and untested paths are distinguished below.
 
 ## Scripted Claude-format streams through the real skill-evals CLI
 
@@ -62,7 +62,7 @@ Atlas replay 1 (Python stand-in via `SKILL_EVALS_BIN_CLAUDE_CODE`, not EvalSpan'
 | 23 | I → P | 0 | 1/1; 0 | Same silence without visibility proof → **false pass** |
 | 31 | P → P | 0 | 1/1; 0 | Complete control for 32 |
 | 32 | answer/ban P I → F P | ? | 1/1; 3 | Assistant answer retained, footer missing → empty final, wrong F and **false check pass**; run invalid |
-| 33 | P F → F F | ? | 1/1; 3 | Same wrong answer F; refused read before cutoff still fails ban. Expected one refusal; linked error survives but no denial list |
+| 33 | P F → F F | ? | 1/1; 3 | Same wrong answer F; refused read before cutoff still fails ban. Expected one refusal; fake recorded `card` once, linked error survives but no denial list |
 | 41 | F→P, +1 → same | 0 | 2/2; 0 | Sibling only → baseline accepted |
 | 42 | F→P, – → F→P, +1 | 0 | 2/2; 0 | Duplicate reported as bare Atlas name → valid revision pair, **false gain** |
 | 43 | F→P, – → same | 0 | 2/2; 3 | No baseline skills field → `reportMissing`, null baseline score |
@@ -112,7 +112,7 @@ Four rows with a false pass or gain, no wrong numeric failures. Use 41 and the a
 
 ## What would adaptation cost?
 
-**Observed setup:** one external checkout, lockfile install and TypeScript build. One 302-line standard-library driver including blanks for case conversion, Git fixtures, replay, launch override, sandbox and fake endpoint. One `prompt.md`, `case.json` and workspace per translation, two skill folders and one optional seeded role. No upstream patch or custom scoring code executed. Maintain the case schema, raw event shapes, check order, adapter flags, fake protocol and evidence projection across releases. Counts are artifacts and operations, not time estimates.
+**Observed setup:** one external checkout, lockfile install and TypeScript build. One Python standard-library driver including blanks for case conversion, Git fixtures, replay, launch override, sandbox and fake endpoint. One `prompt.md`, `case.json` and workspace per translation, two skill folders and one optional seeded role. No upstream patch or custom scoring code executed. Maintain the case schema, raw event shapes, check order, adapter flags, fake protocol and evidence projection across releases. Counts are artifacts and operations, not time estimates.
 
 **Source reading and proposed minimums**, not implementations:
 

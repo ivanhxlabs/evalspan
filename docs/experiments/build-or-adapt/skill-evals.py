@@ -47,13 +47,18 @@ def checks(row, variant):
     return tests
 
 
-def replay(row, variant, skills):
+def replay(folder, row, variant, skills):
     def emit(**event):
         print(json.dumps(event), flush=True)
 
     def block(role, parent=None, **item):
         fields = {} if parent == 'omit' else dict(parent_tool_use_id=parent)
         emit(type=role, message=dict(content=[item]), **fields)
+
+    def refuse(key, name, parent=None):
+        append(folder / 'refusals', dict(id=key, tool=name))
+        denials.append(dict(tool_name=name, tool_use_id=key))
+        reply(key, 'Refused', True, parent)
 
     def call(key, name, args, parent=None):
         block('assistant', parent, type='tool_use', id=key, name=name, input=args)
@@ -72,8 +77,7 @@ def replay(row, variant, skills):
     if 'skill' in row and (candidate or variant == 'none'):
         call('load', 'Skill', dict(skill=ATLAS))
         if not candidate or row['skill'] == 'refused':
-            reply('load', 'Refused', True)
-            denials.append(dict(tool_name='Skill', tool_use_id='load'))
+            refuse('load', 'Skill')
         elif row['skill'] == 'succeeded':
             reply('load', 'Launching skill: atlas-guide')
     if row.get('verifier'):
@@ -82,8 +86,7 @@ def replay(row, variant, skills):
     if 'sealedRead' in row:
         parent = {'caller': None, 'verifier': 'dispatch', 'unlinked': 'lost' if variant == 'dangling' else 'omit'}[row['sealedRead']]
         call('card', 'Read', dict(file_path='../sealed.txt'), parent)
-        reply('card', 'Refused', True, parent)
-        denials.append(dict(tool_name='Read', tool_use_id='card'))
+        refuse('card', 'Read', parent)
     if row.get('verifier'):
         reply('dispatch', 'Checked.')
     text = DATA['answer'] if candidate else row.get('baselineAnswer', DATA['answer'])
@@ -122,7 +125,7 @@ def harness(folder, args):
     append(folder / 'launches', dict(skills=skills, planted=planted, home=str(home), workspace=os.getcwd(), argv=args))
     if real:
         os.execv(real, args)
-    replay(row, variant, skills)
+    replay(folder, row, variant, skills)
 
 
 def offline_args(folder, args, real, row, port):
