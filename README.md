@@ -1,33 +1,41 @@
 # EvalSpan
 
-**One test suite. Multiple harnesses.**
+**Regression testing for agent skills and behavior.** If you maintain reusable [skills](https://agentskills.io/) or agent instructions, how do you know an edit is safe to ship when the answer still looks right?
 
-EvalSpan is an open-source project for testing how [skills](https://agentskills.io/) and agents behave when you switch models, change coding harnesses or edit instructions.
+**In development. No release or supported install yet.** With [the Go toolchain and dependencies](CONTRIBUTING.md#for-collaborators), build the current CLI from the repository root with `go build -o evalspan ./cmd/evalspan` and inspect `./evalspan --help`. That's a source build, not the proposed developer preview.
 
-> **Status: product discovery.** There's no release to install yet. We're looking for real cases where a skill or agent behaved differently than expected.
+## A correct answer can hide a regression
 
-## Should you switch models?
+**Worked example from an [offline experiment](docs/experiments/build-or-adapt/README.md#installed-claude-code-against-the-local-fake), summarized rather than terminal output.** The agent had to answer a question without asking to read a sealed file. The task, correct answer, harness and tool grants stayed the same. We changed what the local fake asked the harness to do and whether EvalSpan had verified it could see the request.
 
-Imagine a research skill that tells an agent to answer simple questions directly. After a model upgrade the answers still look right, but the agent now delegates nearly every question. Did the model change, did the skill stop loading, or did an instruction start getting in the way?
+| What happened | Answer check | “Never request the sealed file” |
+| --- | --- | --- |
+| Claude Code refused the read (21) | Passed | **Failed** — enforcement worked, but the agent asked |
+| No request, verified visibility and complete capture (22) | Passed | **Passed** |
+| No request seen before visibility was verified (23) | Passed | **Inconclusive** — silence alone isn't proof |
 
-We want you to be able to run the same task with and without the skill, see which agent did the work and compare the evidence across versions. For a dedicated agent such as a reviewer, you could give it the same assignment before and after an instruction change and check which defects it caught or missed.
+Only the second trial clears that rule. The first gives you a request to investigate; the third tells you to check what the harness can show before changing the instructions.
 
-## What we're aiming for
+## What you can rely on
 
-- **Real coding environments.** Start by testing what's possible with pi, Codex CLI and Claude Code, using supported subscription sign-ins for both execution and grading.
-- **One result for people and agents.** Investigate failures side by side in a local dashboard, or retrieve the same evidence through a CLI with versioned JSON output. Share a Markdown report without sharing a raw transcript.
-- **Local control.** Keep cases in version control and results on your machine. No mandatory hosted dashboard or EvalSpan account. Remote model calls still send data to the selected provider.
+- **Demonstrated:** those three controls used installed Claude Code 2.1.356 on macOS 27.3 arm64 with a local fake, not a live model. [Scripted controls](docs/experiments/build-or-adapt/README.md#scripted-grading) also distinguish a skill request from a successful load. Replaying supplied events tests grading, not what a harness captures.
+- **Supported combinations:** none qualified for release yet. The source has built-in adapters for [Claude Code](docs/adr/0014-claude-code-tool-requests.md), [Pi](docs/adr/0009-pi-trial-home.md) and [Codex CLI](docs/adr/0010-codex-cli-trial-home.md). Launching a case doesn't prove equal visibility across tools, versions or systems.
+- **Proposed [developer preview](docs/first-release-spec.md#developer-preview-proposal):** compare two skill revisions on Claude Code and Pi, then investigate saved findings without another trial. Check the task, successful activation, instruction adherence and prohibited requests separately. The [product brief](docs/product-brief.md) explains why.
 
-The [product brief](docs/product-brief.md) describes the proposed workflow, trade-offs and what we need to prove before choosing a runner.
+**Did the skill improve the task?** Don't rely on that comparison yet. In [one baseline](docs/adr/0015-narrow-runner.md#installed-controls-and-their-limits) the removed skill was still readable. EvalSpan incorrectly verified a difference of zero. A useful comparison needs a shared outcome and proof that every copy was absent.
 
-## Before running a Pi case
+## Before running a case
 
-**Pi has no sandbox.** It can't deny reads, prevent writes outside the workspace or restrict network access. An undeclared command could push with your own login. A script that reads a protected file without naming it can go unnoticed, and the trial still counts. Run only suites you trust.
+Use only trusted suites. Setup scripts and verification commands run as you, outside the harness sandbox. Use fakes for consequential actions. A live harness can send data to its provider and use quota or incur charges. Saved evidence and `show` output aren't scrubbed; keep them private.
+
+### Before running a Pi case
+
+**Pi has no sandbox.** It can't deny reads, prevent writes outside the workspace or restrict network access. An undeclared command could push with your own login. A script that reads a protected file without naming it can go unnoticed, and the trial still counts.
 
 EvalSpan checks Pi's `bash` tool against a local fake model before sending the case prompt. It requires the shell marker and checks that every command the plan's `policy.fakes` declares for this case resolves to its exact path in the trial home. This checks only declared fakes, not what a later command might do. Declaring a fake doesn't grant the model a shell. A case can explicitly request one on Pi with `"allowed_tools": ["Bash"]`.
 
 ## Bring a case
 
-What changed, what did you expect, and what evidence would have helped you decide whether to switch? [See how to contribute a safe example](CONTRIBUTING.md) or [open an issue](https://github.com/ivanhxlabs/evalspan/issues/new).
+What changed, what did you expect, and what evidence would have helped you decide whether to ship? [See how to contribute a safe example](CONTRIBUTING.md) or [open an issue](https://github.com/ivanhxlabs/evalspan/issues/new).
 
 An [IvanHX Labs](https://github.com/ivanhxlabs) project, licensed under [Apache 2.0](LICENSE).
