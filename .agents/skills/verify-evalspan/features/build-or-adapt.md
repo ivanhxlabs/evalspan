@@ -7,6 +7,7 @@ For #331 the deliverable is reproducible evidence, not a change to the executabl
 - `frozen-controls`: six groups and opposite controls, pinned settings, expected outcomes and the common handoff for #332 and #333.
 - `replay-evidence`: request versus result, coverage, cutoffs, inventories, actors and shared scoring across all 19 IDs.
 - `offline-evidence`: real Claude Code with the guarded fake, independent trial counts, duplicate readback, unsupported and unverified paths.
+- `decision-record`: for #334 check the published comparison against the frozen evidence, not the underlying tools again.
 
 ## How to get to it (user POV)
 
@@ -14,7 +15,7 @@ Use the [experiment](../../../../docs/experiments/build-or-adapt/README.md) to r
 
 ## Driving it with verify.sh
 
-Preconditions: read the experiment's prerequisites and [frozen controls](../../../../docs/experiments/build-or-adapt/v1/README.md). Use the head pack for both revisions; set `pack` to its absolute directory from the head repository root:
+Preconditions: for #334 go directly to [Decision record](#decision-record). For #331 read the experiment's prerequisites and [frozen controls](../../../../docs/experiments/build-or-adapt/v1/README.md). Use the head pack for both revisions; set `pack` to its absolute directory from the head repository root:
 
 ```sh
 pack="$PWD/docs/experiments/build-or-adapt"
@@ -34,6 +35,21 @@ git status --short -- docs/experiments/build-or-adapt/v1
 3. **Offline evidence.** Follow the spy and fake log rules in [Claude Code](claude-code.md) and [tool requests](claude-code-tool-requests.md). Check the `agents` preview blocker and zero launches. Match 12 and 21 by tool result ID. Compare 41/42 with the two `-readback` pairs: check the initial skill descriptions separately from the `toolu_copy` results on the following request, then the `compare` claim. Count `-p` with and without the launch-check base URL separately, and authorized model requests separately from both. Compare the observed settings, exits, missing signals and mismatches with the report; a blocked or unexercised path has no behavioral result.
 
 4. **Report the experiment decision separately from the product result.** For each inventory variant match the saved CLI delta against the [admissibility table](../../../../docs/experiments/build-or-adapt/README.md#which-contribution-results-can-we-use). Check that only clean, scored pairs have an admissible delta. A false verification by the product must be recorded as such and rejected by the experiment, never normalized away or counted as a clean pair. Report any product failure alongside the verdict on the evidence deliverable.
+
+### Decision record
+
+For #334 only, use this recipe instead of repeating the experiments. In each checkout use a fresh `launch` and `doctor`, then record the following with `verify.sh exec` from the checkout root. An absent baseline ADR is not a harness failure.
+
+```sh
+v=.agents/skills/verify-evalspan/scripts/verify.sh
+pack=docs/experiments/build-or-adapt
+"$v" exec "$RUN" record -- /bin/cat "$PWD/docs/adr/0015-narrow-runner.md"
+"$v" exec "$RUN" changes -- git -C "$PWD" diff --name-status main --
+```
+
+1. For each repository evidence link, set `rev` and `path` from its commit and repository-relative path. Record `"$v" exec "$RUN" LABEL -- git -C "$PWD" show "$rev:$path"` with unique labels. Check the fixture tree against the freeze in the experiment and read its key. Match each group in each column to the pinned report, including stronger settings, wrong failures, missing observations, conversion steps and patches. Keep installed observations separate from replay. Check 41/42 readbacks against the evidence even when a tool says the pair was valid.
+2. Trace the stated shipping decision to the refused, clean and missing-visibility controls. Check the record distinguishes personal utility from wider demand, working settings from proposed changes, and responsibilities retired from those still needed. Compare the stated sign-in and safety trade-offs with the reports. Require an explicit choice, limits, next step and evidence that would reverse it. Check the changed paths for product, spec or dependency changes. Clean up each sandbox.
+3. Report what the record says separately from what this inspection cannot establish: maintainer intent, the update on #330, past actions outside the checkout or future work. Never use document inspection as a new execution result.
 
 ## Gotchas
 
