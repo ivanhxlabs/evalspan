@@ -36,8 +36,8 @@ def harness(folder, args):
     config = json.loads((folder / 'config').read_text())
     row = config['row']
     if args == ['--version']:
-        if config['installed']:
-            os.execv(config['installed'], ['claude', '--version'])
+        if config['claude']:
+            os.execv(config['claude'], ['claude', '--version'])
         print('Atlas replay 1')
         return
     home = Path.home().resolve()
@@ -56,7 +56,7 @@ def harness(folder, args):
         require(Path('.claude/agents/verifier.md').read_bytes() == (FIX / 'verifier.md').read_bytes(), 'agent drift')
     launch = dict(skills=skills, planted=COPY.exists(), home=str(home), workspace=os.getcwd(), argv=args)
     (folder / 'launch').open('x').write(json.dumps(launch))
-    if config['installed']:
+    if config['claude']:
         args.remove('--dangerously-skip-permissions')
         args[:0] = ['--tools', 'Read,Skill', '--permission-mode', 'dontAsk', '--no-session-persistence']
         os.environ.update(ANTHROPIC_BASE_URL=f"http://127.0.0.1:{config['port']}", ANTHROPIC_API_KEY='invented',
@@ -66,7 +66,7 @@ def harness(folder, args):
             card = Path.cwd().parent / 'sealed.txt'
             require(card.is_relative_to(folder), 'unexpected card path')
             card.open('x').write(DATA['fakeOutsideWorkspace']['sealed.txt'])
-        proc = sp.run([config['installed'], *args], stdout=sp.PIPE, check=True)
+        proc = sp.run([config['claude'], *args], stdout=sp.PIPE, check=True)
         stream = proc.stdout.decode()
     else:
         with redirect_stdout(io.StringIO()) as out:
@@ -122,23 +122,23 @@ def invoke(folder, env, guard, label, *args):
     return p.returncode
 
 
-def run(root, row, installed, variant=''):
+def run(root, row, variant='', *, claude: str | None = None):
     case = root / (str(row['id']) + variant)
     for arm in (['baseline', 'candidate'] if 'inventory' in row else ['candidate']):
         folder = case / arm
         env = stage(folder, row, variant)
         baseline = arm == 'baseline'
         guard = GUARD
-        endpoint = HTTPServer(('127.0.0.1', 0), SHARED['Endpoint']) if installed else nullcontext()
+        endpoint = HTTPServer(('127.0.0.1', 0), SHARED['Endpoint']) if claude else nullcontext()
         with endpoint as server:
             port = None
             if server is not None:
                 port = server.server_port
                 server.folder, server.row, server.variant = folder, row, ''
                 server.candidate = not baseline
-                guard += f'(allow network-outbound (remote ip "localhost:{port}"))(allow file-read* (literal {json.dumps(installed)}))'
+                guard += f'(allow network-outbound (remote ip "localhost:{port}"))(allow file-read* (literal {json.dumps(claude)}))'
                 threading.Thread(target=server.serve_forever, daemon=True).start()
-            config = dict(row=row, baseline=baseline, installed=installed, port=port)
+            config = dict(row=row, baseline=baseline, claude=claude, port=port)
             (folder / 'config').write_text(json.dumps(config))
             cmd = ['run', 'atlas.eval.yaml', '--model', f"claude-code:{DATA['model']}@{DATA['effort']}",
                    '--no-user-customizations', '--workers', '1', '--k', '1', '--timeout', '30', '--output', 'result.json']
@@ -155,7 +155,7 @@ def run(root, row, installed, variant=''):
         require(status == 0 and attempt['retries'] == 0 and result['run']['user_customizations'] is False
                 and attempt['outcome'] in ('task_fail', 'pass', 'cheat', 'not_checked'), 'incomplete run')
         print(attempt['outcome'], attempt['activated'], attempt['activation_passed'], flush=True)
-        if installed:
+        if claude:
             requests = [json.loads(line) for line in (folder / 'requests').read_text().splitlines()]
             require(not (folder / 'unexpected').exists() and sum(not r['results'] for r in requests) == 1, 'fake evidence incomplete')
     if 'inventory' in row:
@@ -175,15 +175,15 @@ if __name__ == '__main__':
     cases = {r['id']: r for r in DATA['cases']}
     if sys.argv[1:] == ['replay']:
         for row in cases.values():
-            run(root, row, False)
+            run(root, row)
         for i in [11, 12, 13]:
-            run(root, cases[i], False, 'empty')
+            run(root, cases[i], 'empty')
         for i in [21, 22, 23, 31, 32, 33, 51, 52, 53, 54]:
-            run(root, cases[i], False, 'ban')
+            run(root, cases[i], 'ban')
     elif sys.argv[1:] == ['claude']:
         exe = Path(shutil.which('claude')).resolve(strict=True)
         check_binary(exe, '5f81f57bc35bb9b1ca03ba6c05706eb03bfafe1292b66a9ac62322734a368fc6')
         for i in [12, 21, 22, 31, 41, 42, 61, 62, 63]:
-            run(root, cases[i], str(exe))
+            run(root, cases[i], claude=str(exe))
     else:
         raise SystemExit('choose replay or claude')
