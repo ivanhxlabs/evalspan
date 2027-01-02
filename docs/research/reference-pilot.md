@@ -24,10 +24,10 @@ Across groups, 21 cases matched multiple selection rules. There were 24 with set
 
 ## What the previews measured
 
-Use [EvalSpan at the assessed revision](https://github.com/ivanhxlabs/evalspan/tree/e5b735479e261114e9d3a67ddecc5182b83c2c49) on macOS, one unedited source and one built-in target per `--json 1 preview`. Only local stubs answered version, status and model-list probes. No installed harness behavior was tested. Separate invented controls accepted a valid case and rejected an unknown field on each target.
+Use [EvalSpan at the assessed revision](https://github.com/ivanhxlabs/evalspan/tree/e5b735479e261114e9d3a67ddecc5182b83c2c49) on macOS, one unedited source and one built-in target per `--json 1 preview`. Only local fakes answered version, status and model-list probes. No installed harness behavior was tested. Separate invented controls accepted a valid case and rejected an unknown field on each target.
 
 1. **Initial plan:** no staged subjects, mappings or turn-limit substitutions. On each target 21 cases parsed (110 checks); 17 had plugin blockers. All 21 had turn-limit blockers on Pi and Codex CLI. Four Claude Code previews had no listed blocker, but their intended subjects were unresolved.
-2. **Diagnostic plan:** repeat only the 63 parsed pairs. Keep the sources, prompts, checks, target models and stubs fixed. List candidate skill definitions only where a request pattern identified a unique available name and directory. On Pi and Codex CLI also accept time instead of turns. These changes do not preserve grants, file availability or limits by construction. No check was mapped. Each target now had 15 previews with no listed blocker, including the same four unresolved cases. No preview exit established launchability.
+2. **Diagnostic plan:** repeat only the 63 parsed pairs. Keep the sources, prompts, checks, target models and fakes fixed. List candidate skill definitions only where a request pattern identified a unique available name and directory. On Pi and Codex CLI also accept time instead of turns. These changes do not preserve grants, file availability or limits by construction. No check was mapped. Each target now had 15 previews with no listed blocker, including the same four unresolved cases. No preview exit established launchability.
 
 ### Cumulative stages
 
