@@ -2060,11 +2060,17 @@ print('{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":5}}')
 		t.Fatalf("post-launch-check snapshot failure expected exit 3, got %d\n%s%s", setupOut.exit, setupOut.stdout, setupOut.stderr)
 	}
 	failed := setupRun.onlyTrial(t)
+	if !strings.Contains(setupOut.stdout, `"fileInventory":null`) {
+		t.Errorf("setup error must disclose unavailable file inventory")
+	}
 	if failed.Status != "setup error" || !strings.Contains(failed.Problem, "before the trial") || !strings.Contains(failed.Problem, "unreadable.txt") || countLaunches(t, modeFile+".checks") != 1 {
 		t.Fatalf("expected a workspace snapshot failure after the fake launch check: %+v", failed)
 	}
 	s.writeFile("evals/setup.sh", "#!/bin/sh\necho x > unreadable.txt\nchmod 600 unreadable.txt\n", 0o700)
 	readable, controlOut := runConfirmed(t, s, setupFailPlan)
+	if !strings.Contains(controlOut.stdout, `"fileInventory":{`) {
+		t.Errorf("completed control must include the inventory")
+	}
 	if controlOut.exit != 1 || readable.onlyTrial(t).Status != "completed" || countLaunches(t, modeFile+".checks") != 2 {
 		t.Fatalf("readable control should launch and fail the answer check: %d %s", controlOut.exit, controlOut.stdout)
 	}

@@ -372,7 +372,7 @@ type Trial struct {
 	Effort             *string         `json:"effort" added:"122"`
 	EffortSource       *string         `json:"effortSource" added:"122"`
 	DeniedReads        *[]string       `json:"deniedReads" added:"125"`
-	FileInventory      *FileInventory  `json:"fileInventory,omitempty" added:"348" nullable:"no"`
+	FileInventory      *FileInventory  `json:"fileInventory" added:"348"`
 	LaunchCheckSkills  *[]string       `json:"launchCheckSkills,omitempty" added:"163" nullable:"no"`
 	OverlayRead        string          `json:"overlayRead,omitempty" added:"241"`
 	ProtectedReads     []ProtectedRead `json:"protectedReads,omitempty" added:"141"`
