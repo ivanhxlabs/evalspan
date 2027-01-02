@@ -2,6 +2,8 @@
 
 [Issue #331](https://github.com/ivanhxlabs/evalspan/issues/331), offline experiment only. **All 19 scripted controls matched. Claude Code exposed a limit the replay did not:** the baseline could read an identical workspace copy of the removed skill, but `compare` still verified the comparison. Both answers were correct. This is a false verification of absence, **not** an observed positive gain. No product fix, competitor run or runner recommendation here.
 
+See the separate [skill-evals comparison for #332](skill-evals.md) for the same controls through the upstream CLI, including the duplicate readback.
+
 ## Frozen handoff
 
 **Reading correction for v1, rule 1:** “Only 12 loads” means **only 12 proves a successful load**. In 11 the harness refused; in 13 activation is unknown, not absent. Use the frozen key's `I` for 13. This clarification leaves the pinned bytes and expected outcomes unchanged.
