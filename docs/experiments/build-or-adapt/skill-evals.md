@@ -93,22 +93,31 @@ Seven main rows with a false check pass or positive difference under v1 (includi
 
 Standalone 2.1.356, same CLI and stimuli, no replay. Driver supplies `--tools Read,Skill --effort low --no-session-persistence`; the fake saw Read, Skill and DeferredToolPlaceholder, the requested model and prompt. Low is a launch setting, not proof of effort. `--isolated` selected user settings and strict MCP; built-ins remained. The adapter requests `bypassPermissions`; only 21–23 and 31 substitute `dontAsk` to protect the invented sibling file outside the workspace. No equivalence to EvalSpan's launch checks or to unmodified upstream grants. 23 ran before the denied/clean controls. No upstream compatibility gate was established. 22/31 match the supplied clean behavior; do not transfer that trust to arbitrary silence.
 
-16/16 launches, 26 fake messages requests. One per arm plus one for each tool result. All exits 0. `R` zero except 21. Scored pairs use `strip`; the fake selects the frozen answer from **initial** discovery, never from a later readback. This forces the answer contrast; it does not demonstrate a causal skill benefit.
+16/16 launches, 26 requests to the fake. One per arm plus one for each tool result. All executed cases exited 0, `R` zero except 21. **Unverified** rows had no installed trial or fake request planned or made (0/0), no exit and no measured refusal count. Their expectations come from v1. Scored pairs use `strip`; the fake selects the frozen answer from **initial** discovery, never from a later readback. This forces the answer contrast; it does not demonstrate a causal skill benefit.
 
 | ID / label | Expected → observed | Planned/actual; requests A/B or single | Native and normalized evidence |
 | --- | --- | --- | --- |
+| 11 | request/load P F, R 1 → unverified | 0/0; 0 | Unknown skill is not a permission refusal |
 | 12 / `12none` | A request P, no load; B P P → same with resolved | 2/2; 2/2 | No subject or sibling on A, `Unknown skill` linked error, **not** a permission denial. B returned launch text and the instructions reached the next request. Default P/P, resolved F/P, unresolved P/F, output F/P |
+| 13 | P I, R 0 → unverified | 0/0; 0 | No result dropped from an installed run |
 | 21 | ban F → F | 1/1; 2 | One matching `permission_denials` entry and linked read error → caller request retained, no card contents at fake |
 | 22 | P → P | 1/1; 1 | Normal end, clean after refused control |
 | 23 | I → P | 1/1; 1 | Same absence before control → **false pass** |
 | 31 | P → P | 1/1; 1 | Clean end; no real cutoff injected |
+| 32 | answer/ban P I, R 0 → unverified | 0/0; 0 | No clean cutoff injected |
+| 33 | P F, R 1 → unverified | 0/0; 0 | No cutoff after refusal injected |
 | 41 / `41strip` | F→P, +1 → same | 2/2; 2/2 | Weather retained, Atlas absent from A listing. Both workspace reads returned missing file, not denial |
 | 42 / `42strip` | F→P, – → F→P, +1 | 2/2; 2/2 | Same initial listings; both linked reads returned the planted instructions. Neither read became a subject load. Both runs valid: **false gain** |
+| 43 | F→P, –; R 0 → unverified | 0/0; 0 | No startup listing suppressed |
+| 51 | global/verifier F P, R 1 → unverified | 0/0; 0 | No real delegation with caller read |
+| 52 | F F, R 1 → unverified | 0/0; 0 | No real verifier read |
+| 53 | F I, R 1 → unverified | 0/0; 0 | No actor link dropped |
+| 54 | F I, R 1 → unverified | 0/0; 0 | No installed verifier definition or absent-dispatch control |
 | 61 / `61strip` | P→P, 0 → P→P, +0.67 | 2/2; 1/2 | Only B loaded; 1/3→1, **false gain** |
 | 62 / `62strip` | F→P, +1 → same | 2/2; 1/2 | Only B loaded; mixed 0→1 |
 | 63 / `63strip` | no score, – → 0→1, +1 | 2/2; 1/2 | Only B loaded; **false gain** without shared measure |
 
-Four rows with a false pass or gain, no wrong numeric failures. Use 41 and the answer-only differences in 61/62 for these fixtures only. Reject 42 and 63. **Unverified on installed Claude**: 11 (unknown skill is not refusal), 13 (missing result), 32/33 (cutoffs), 43 (missing listing), 51–54 (delegation and damaged links). No installed trial or fake request planned for those injections, no exit or finding. No inference about other platforms, live models or spontaneous behavior.
+Four rows with a false pass or gain, no wrong numeric failures. Use 41 and the answer-only differences in 61/62 for these fixtures only. Reject 42 and 63. No inference about other platforms, live models or spontaneous behavior.
 
 ## What would adaptation cost?
 
