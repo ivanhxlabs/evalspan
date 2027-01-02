@@ -73,9 +73,13 @@ func assessAccess(
 	if err != nil {
 		return res, err
 	}
-	if t.FileInventory != nil && len(t.FileInventory.instructions) > 0 {
+	if t.FileInventory != nil && !t.FileInventory.instructions.empty() {
+		ownSkills := make(map[string]bool, len(l.Target.Skills))
+		for _, skill := range l.Target.Skills {
+			ownSkills[skill.SHA256] = true
+		}
 		for _, output := range toolOutputs {
-			t.FileInventory.scan([]byte(output), "")
+			t.FileInventory.scan([]byte(output), ownSkills)
 		}
 	}
 	toolHits := make([][]pathHit, len(tools))

@@ -69,6 +69,22 @@ func TestContributionBeforeFileInventory(t *testing.T) {
 	})
 	bad, cmd := s.runJSON("show", ran.Batch)
 	expectError(t, bad, cmd, 6, "batch_unreadable")
+	seed(func(doc map[string]any) {
+		for _, ev := range doc["evaluations"].([]any) {
+			for _, trial := range ev.(map[string]any)["trials"].([]any) {
+				trial.(map[string]any)["fileInventory"] = nil
+			}
+		}
+	})
+	nullEnv, nullCmd := s.runJSON("show", ran.Batch)
+	expectError(t, nullEnv, nullCmd, 6, "batch_unreadable")
+	seed(func(doc map[string]any) {
+		ev := doc["evaluations"].([]any)[0].(map[string]any)
+		trial := ev["trials"].([]any)[0].(map[string]any)
+		delete(trial, "fileInventory")
+	})
+	mixedEnv, mixedCmd := s.runJSON("show", ran.Batch)
+	expectError(t, mixedEnv, mixedCmd, 6, "batch_unreadable")
 	withoutInventory := func(doc map[string]any) {
 		for _, ev := range doc["evaluations"].([]any) {
 			for _, trial := range ev.(map[string]any)["trials"].([]any) {

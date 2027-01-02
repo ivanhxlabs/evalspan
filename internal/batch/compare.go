@@ -824,7 +824,7 @@ func compareSources(baseSrc, candSrc compareSource, opts CompareOptions, include
 			return ComparisonReport{}, err
 		}
 		if !validation.preInventory && evalResult.availability != nil {
-			evalResult.checkFileInventory(bSide, cSide)
+			evalResult.checkFileInventory(baseSrc, candSrc, bSide, cSide)
 		}
 		for _, ch := range evalResult.changed {
 			ch.Case = caseRef
@@ -861,8 +861,11 @@ func compareSources(baseSrc, candSrc compareSource, opts CompareOptions, include
 			continue
 		}
 		inconclusiveNote := evalResult.inconclusiveReason()
+		var outcomeGap string
+		var indicatorChecks map[string]bool
 		if inconclusiveNote == "" && evalResult.availability != nil && !validation.preInventory {
-			inconclusiveNote = sharedOutcomeGap(comparedChecks, baseSrc.plan.checks[caseRef])
+			removed, remaining := availabilitySkillPartitions(*evalResult.availability, bSide.target.Skills, cSide.target.Skills)
+			outcomeGap, indicatorChecks = sharedOutcomeGap(comparedChecks, baseSrc.plan.checks[caseRef], removed, remaining)
 		}
 		for _, cc := range comparedChecks {
 			if cc.GraderError != "" {
@@ -880,6 +883,21 @@ func compareSources(baseSrc, candSrc compareSource, opts CompareOptions, include
 			}
 			caseRegressions = nil
 			caseGains = nil
+		} else if outcomeGap != "" {
+			for i := range comparedChecks {
+				if !indicatorChecks[comparedChecks[i].Check] || comparedChecks[i].Status == CompareNotScored || comparedChecks[i].GraderError != "" {
+					continue
+				}
+				comparedChecks[i].Status = CompareInconclusive
+				comparedChecks[i].Summary = fmt.Sprintf("%s (%s)", comparedChecks[i].Summary, outcomeGap)
+			}
+			caseRegressions = slices.DeleteFunc(caseRegressions, func(d CheckDifference) bool { return indicatorChecks[d.Check] })
+			caseGains = slices.DeleteFunc(caseGains, func(d CheckDifference) bool { return indicatorChecks[d.Check] })
+		}
+
+		caseInconclusive := inconclusiveNote
+		if caseInconclusive == "" {
+			caseInconclusive = outcomeGap
 		}
 
 		caseName := bSide.caseName
@@ -892,7 +910,7 @@ func compareSources(baseSrc, candSrc compareSource, opts CompareOptions, include
 		var caseContrib *CaseContribution
 		if isSkillAvailabilityChange(opts.Change) {
 			var bTot, cTot weightedTotals
-			caseContrib, bTot, cTot = computeCaseContribution(bSide, cSide, comparedChecks, inconclusiveNote)
+			caseContrib, bTot, cTot = computeCaseContribution(bSide, cSide, comparedChecks, caseInconclusive)
 			contribBaseTotals = append(contribBaseTotals, bTot)
 			contribCandTotals = append(contribCandTotals, cTot)
 		}
@@ -913,7 +931,7 @@ func compareSources(baseSrc, candSrc compareSource, opts CompareOptions, include
 				baseUsage:      trialUsageForSide(bSide, baseDurations),
 				candUsage:      trialUsageForSide(cSide, candDurations),
 			}
-			statsInconclusive := inconclusiveNote
+			statsInconclusive := caseInconclusive
 			if isSkillAvailabilityChange(opts.Change) && len(scoredCheckSet) == 0 {
 				statsInconclusive = NoComparableScoredChecksReason
 			}

@@ -45,7 +45,7 @@ type Owner struct {
 	nextAttempt  int
 	plan         *savedPlan
 	planDigest   [sha256.Size]byte
-	instructions map[string][]string
+	instructions instructionIndex
 }
 
 func Begin(h *home.Folder, p *plan.Plan, catalog denied.Catalog, getenv func(string) string) (*Owner, error) {
@@ -439,6 +439,9 @@ func decodeAndValidateResultWithPlan(id string, data []byte, loadPlan func() (*s
 	}
 	if r.Format != FormatVersion {
 		return Result{}, fmt.Errorf("batch %s has format %d, which this EvalSpan can't read", id, r.Format)
+	}
+	if err := validateNullFileInventory(data); err != nil {
+		return Result{}, fmt.Errorf("invalid result of batch %s: %w", id, err)
 	}
 	if err := r.validate(id, loadPlan); err != nil {
 		return Result{}, fmt.Errorf("invalid result of batch %s: %w", id, err)

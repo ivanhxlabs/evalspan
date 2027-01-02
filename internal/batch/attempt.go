@@ -264,7 +264,7 @@ func (o *Owner) Run(parent context.Context, l Launch) (result Trial, err error) 
 	}
 	inventory := o.stagedFileInventory(l)
 	var observe func(string, []byte)
-	if len(o.instructions) > 0 {
+	if !o.instructions.empty() {
 		observe = inventory.observe
 	}
 	snapshot, snapErr := folders.Snapshot(observe)

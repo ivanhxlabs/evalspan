@@ -753,6 +753,7 @@ func (r *Result) validate(id string, loadPlan func() (*savedPlan, error)) error 
 	}
 	hasSummary := r.Categories != nil
 	hasSuites := r.Evaluations[0].Suites != nil
+	hasAnyInventory := hasFileInventory(*r)
 	if hasSuites && !hasSummary {
 		return errors.New(`saved "suites" requires summary fields`)
 	}
@@ -871,6 +872,9 @@ func (r *Result) validate(id string, loadPlan func() (*savedPlan, error)) error 
 			}
 			if t.FileInventory != nil && (t.Status == SetupError || !t.FileInventory.valid()) {
 				return fmt.Errorf("invalid fileInventory at trial %d", recorded)
+			}
+			if hasAnyInventory && t.Status != SetupError && t.FileInventory == nil {
+				return fmt.Errorf("missing fileInventory at trial %d", recorded)
 			}
 			if t.LaunchCheckSkills != nil {
 				if e.Adapter != codexcli.Name || t.Status == SetupError {
