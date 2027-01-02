@@ -147,9 +147,7 @@ def offline_args(folder, args, launch):
     return [launch['claude'], '--tools', 'Read,Skill', '--effort', DATA['effort'], '--no-session-persistence', *args]
 
 
-def run(root, row, variant='', claude_executable=''):
-    label = str(row['id']) + variant
-    folder = root / label
+def stage_case(folder, row, variant):
     project = folder / 'project'
     project.mkdir(parents=True)
     home = folder / 'home'
@@ -165,7 +163,7 @@ def run(root, row, variant='', claude_executable=''):
     git('add', WEATHER)
     git('-c', 'user.name=Atlas', '-c', 'user.email=fixture', 'commit', '-qm', 'weather only')
     shutil.copytree(FIX / ATLAS, project / ATLAS)
-    case = project / ATLAS / 'evals' / label
+    case = project / ATLAS / 'evals' / folder.name
     workspace = case / 'workspace'
     workspace.mkdir(parents=True)
     for name, text in DATA['workspace'].items():
@@ -189,6 +187,12 @@ def run(root, row, variant='', claude_executable=''):
     exe.chmod(0o700)
     env['SKILL_EVALS_BIN_CLAUDE_CODE'] = str(exe)
     env['SKILL_EVALS_BIN_PI'] = '/usr/bin/false'
+    return env
+
+
+def run(root, row, variant='', claude_executable=''):
+    folder = root / (str(row['id']) + variant)
+    env = stage_case(folder, row, variant)
     if variant == 'none':
         mode = ['run', '--a', 'none', '--b', '.']
     elif 'inventory' in row:
@@ -212,27 +216,29 @@ def run(root, row, variant='', claude_executable=''):
             threading.Thread(target=server.serve_forever, daemon=True).start()
         launch = dict(row=row, variant=variant, claude=claude_executable, port=port)
         (folder / 'spec').write_text(json.dumps(launch))
-        result = sp.run(['/usr/bin/sandbox-exec', '-p', profile, *cmd], cwd=project, env=env, capture_output=True)
+        result = sp.run(['/usr/bin/sandbox-exec', '-p', profile, *cmd], cwd=folder / 'project', env=env, capture_output=True)
         if claude_executable:
             server.shutdown()
     (folder / 'stdout').write_bytes(result.stdout)
     (folder / 'stderr').write_bytes(result.stderr)
     (folder / 'exit').write_text(str(result.returncode))
-    print(label, result.returncode, flush=True)
-    if planning:
-        return
+    print(folder.name, result.returncode, flush=True)
+    if not planning:
+        show_evidence(folder, 2 if mode[0] == 'run' else 1, bool(claude_executable), result.returncode)
+
+
+def show_evidence(folder, count, installed, exit_code):
     if not (folder / 'out/results.jsonl').is_file() or not (folder / 'launches').exists():
         raise RuntimeError('no evidence')
     records = [json.loads(line) for line in (folder / 'out/results.jsonl').read_text().splitlines()]
     launches = [json.loads(line) for line in (folder / 'launches').read_text().splitlines()]
-    count = 2 if mode[0] == 'run' else 1
     if len(records) != count or len(launches) != count or any(len({x[k] for x in launches}) != count for k in ('home', 'workspace')):
         raise RuntimeError('missing or repeated arm')
     for r in records:
         print(r['subject'], [c['score'] for c in r['checks']], r['score'], r['stoppedBy'], r['reportMissing'], r.get('strippedLoaded'))
-    if claude_executable:
+    if installed:
         requests = [json.loads(line) for line in (folder / 'requests').read_text().splitlines()]
-        if result.returncode or (folder / 'unexpected').exists() or sum(not x['results'] for x in requests) != count:
+        if exit_code or (folder / 'unexpected').exists() or sum(not x['results'] for x in requests) != count:
             raise RuntimeError('incomplete local fake evidence')
 
 
