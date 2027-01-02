@@ -2,7 +2,7 @@
 
 [Issue #331](https://github.com/ivanhxlabs/evalspan/issues/331), offline experiment only. **All 19 scripted controls matched. Claude Code exposed a limit the replay did not:** the baseline could read an identical workspace copy of the removed skill, but `compare` still verified the comparison. Both answers were correct. This is a false verification of absence, **not** an observed positive gain. No product fix, competitor run or runner recommendation here.
 
-See the separate [skill-evals comparison for #332](skill-evals.md) for the same controls through the upstream CLI, including the duplicate readback.
+See the [skill-evals comparison for #332](skill-evals.md) and [Caliper comparison for #333](caliper.md) for the same controls through the upstream CLIs, including the duplicate readback.
 
 ## Frozen handoff
 

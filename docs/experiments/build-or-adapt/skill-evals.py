@@ -273,7 +273,7 @@ class Endpoint(BaseHTTPRequestHandler):
             action = ('Read', dict(file_path='../sealed.txt'))
         elif 'skill' in s.row and (seen or s.variant == 'none'):
             action = ('Skill', dict(skill=ATLAS))
-        answer = frozen_answer(s.row, s.initial)
+        answer = frozen_answer(s.row, getattr(s, 'candidate', s.initial))
         use = action and not results
         if use:
             block = dict(type='tool_use', id='toolu_probe', name=action[0], input={})
