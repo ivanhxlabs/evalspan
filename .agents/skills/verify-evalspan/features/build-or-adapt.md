@@ -42,7 +42,6 @@ For #334 only, use this recipe instead of repeating the experiments. In each che
 
 ```sh
 v=.agents/skills/verify-evalspan/scripts/verify.sh
-pack=docs/experiments/build-or-adapt
 "$v" exec "$RUN" record -- /bin/cat "$PWD/docs/adr/0015-narrow-runner.md"
 "$v" exec "$RUN" changes -- git -C "$PWD" diff --name-status main --
 ```
