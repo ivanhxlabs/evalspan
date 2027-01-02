@@ -51,7 +51,7 @@ func TestCodexAmbiguousInventoryCannotVerifySkillAbsence(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name, baseline string
-		verified       bool
+		inventoryKnown bool
 	}{
 		{"distinct roots", roots + workspace + system + available + end, true},
 		{"unexpected heading hides workspace skill", roots + workspace + system + available + "### More entries\n- alpha: workspace (file: r1/alpha/SKILL.md)\n" + end, false},
@@ -81,10 +81,22 @@ input=$(printf '%s' "$input" | sed "s|TRIAL_HOME|$HOME|g;s|WORKSPACE|$PWD|g")`
 			if out.exit != 0 {
 				t.Fatalf("run: exit %d\n%s%s", out.exit, out.stdout, out.stderr)
 			}
+			for _, ev := range ran.Evaluations {
+				if ev.Target == "codex-without-alpha" {
+					skills := ev.Trials[0].LaunchCheckSkills
+					if (skills != nil) != tc.inventoryKnown || skills != nil && len(*skills) != 0 {
+						t.Fatalf("only distinct roots may produce an observed empty inventory: %+v", ev)
+					}
+				}
+			}
 			ids := evalIDByTarget(t, ran)
 			rep, _ := contributionCompare(t, w.sandbox, ids["codex-without-alpha"], ids["codex"], "skill-availability")
-			if rep.Contribution == nil || rep.Contribution.Verified != tc.verified || (tc.verified && rep.Counts.Gains != 1) || (!tc.verified && (rep.Counts.Gains != 0 || rep.Counts.Inconclusive != 1)) {
-				t.Fatalf("verified = %v wanted; got %+v, counts %+v", tc.verified, rep.Contribution, rep.Counts)
+			want := "observed skills were not reported"
+			if tc.inventoryKnown {
+				want = "shell access"
+			}
+			if rep.Contribution == nil || rep.Contribution.Verified || rep.Counts.Gains != 0 || rep.Counts.Inconclusive != 1 || !strings.Contains(rep.Contribution.InconclusiveReason, want) {
+				t.Fatalf("expected %q; got %+v, counts %+v", want, rep.Contribution, rep.Counts)
 			}
 		})
 	}

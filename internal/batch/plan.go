@@ -45,6 +45,7 @@ type savedPlan struct {
 	tags               map[string][]string
 	targets            []string
 	targetsByName      map[string]savedTarget
+	skillDigests       map[string]bool
 	casesByRef         map[string]savedCase
 	comparisons        []plan.Comparison
 	fakes              []plan.Fake
@@ -295,6 +296,7 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 	targetAgents := make([]map[string]bool, len(saved.Targets))
 	targetNames := make([]string, 0, len(saved.Targets))
 	targetsByName := make(map[string]savedTarget, len(saved.Targets))
+	skillDigests := map[string]bool{}
 	agentAliases := make(map[string]map[string][]string, len(saved.Targets))
 	foldedTargets := make(map[string]bool, len(saved.Targets))
 	for i, target := range saved.Targets {
@@ -323,6 +325,7 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 			if !plan.ValidName(skill.Name) || !plan.IsValidSHA256(skill.SHA256) || strings.ContainsRune(skill.FrontmatterName, 0) {
 				return nil, fmt.Errorf("saved plan target %q has invalid skill %q", target.Name, skill.Name)
 			}
+			skillDigests[skill.SHA256] = true
 			foldedSkill := strings.ToLower(skill.Name)
 			if seenSkills[foldedSkill] {
 				return nil, fmt.Errorf("saved plan target %q has duplicate skill %q", target.Name, skill.Name)
@@ -597,6 +600,7 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 		tags:               tagsByCase,
 		targets:            targetNames,
 		targetsByName:      targetsByName,
+		skillDigests:       skillDigests,
 		casesByRef:         casesByRef,
 		comparisons:        slices.Clone(saved.Comparisons),
 		fakes:              savedFakes,

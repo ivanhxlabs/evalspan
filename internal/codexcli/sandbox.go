@@ -115,6 +115,10 @@ func toolPolicy(req harness.Request) codexPolicy {
 	}
 }
 
+func ShellEnabled(req harness.Request) bool {
+	return !toolPolicy(req).disableShell
+}
+
 func profileConfig(req harness.Request) string {
 	policy := toolPolicy(req)
 	modes := map[string]fsMode{

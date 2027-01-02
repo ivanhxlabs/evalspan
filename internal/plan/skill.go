@@ -495,6 +495,18 @@ func (s Skill) Walk(visit func(rel string, file *os.File, mode fs.FileMode) erro
 	return nil
 }
 
+func SkillBody(text string) string {
+	_, _, body, _ := splitFrontmatter(text)
+	if strings.TrimSpace(body) == "" {
+		return text
+	}
+	return body
+}
+
+func (s Skill) Instructions() string {
+	return SkillBody(string(s.files[0].data))
+}
+
 func (s Skill) ArchiveSources() []SuiteSource {
 	out := make([]SuiteSource, 0, len(s.files))
 	for _, f := range s.files {

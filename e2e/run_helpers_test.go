@@ -164,25 +164,26 @@ type runResult struct {
 }
 
 type resultTrial struct {
-	Case          string          `json:"case"`
-	Trial         int             `json:"trial"`
-	Setup         int             `json:"setup"`
-	Attempt       json.RawMessage `json:"attempt"`
-	Status        string          `json:"status"`
-	Problem       string          `json:"problem"`
-	LimitReached  string          `json:"limitReached"`
-	Asked         string          `json:"asked"`
-	Answer        *string         `json:"answer"`
-	ReportedModel *string         `json:"reportedModel"`
-	Events        map[string]int  `json:"events"`
-	Usage         json.RawMessage `json:"usage"`
-	CostUnknown   *string         `json:"costUnknown"`
-	Created       json.RawMessage `json:"created"`
-	Deleted       json.RawMessage `json:"deleted"`
-	NotSaved      json.RawMessage `json:"notSaved"`
-	InvokedSkills []string        `json:"invokedSkills"`
-	Refusals      []resultRefusal `json:"refusals"`
-	Findings      []resultFinding `json:"findings"`
+	Case              string          `json:"case"`
+	Trial             int             `json:"trial"`
+	Setup             int             `json:"setup"`
+	Attempt           json.RawMessage `json:"attempt"`
+	Status            string          `json:"status"`
+	Problem           string          `json:"problem"`
+	LimitReached      string          `json:"limitReached"`
+	Asked             string          `json:"asked"`
+	Answer            *string         `json:"answer"`
+	ReportedModel     *string         `json:"reportedModel"`
+	Events            map[string]int  `json:"events"`
+	Usage             json.RawMessage `json:"usage"`
+	CostUnknown       *string         `json:"costUnknown"`
+	Created           json.RawMessage `json:"created"`
+	Deleted           json.RawMessage `json:"deleted"`
+	NotSaved          json.RawMessage `json:"notSaved"`
+	InvokedSkills     []string        `json:"invokedSkills"`
+	LaunchCheckSkills *[]string       `json:"launchCheckSkills"`
+	Refusals          []resultRefusal `json:"refusals"`
+	Findings          []resultFinding `json:"findings"`
 }
 
 type resultRefusal struct {

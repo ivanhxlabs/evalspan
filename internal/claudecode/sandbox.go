@@ -65,6 +65,11 @@ func effectiveTools(req harness.Request) (builtIn []string, specs []harness.Tool
 	return builtIn, specs, deny
 }
 
+func ShellEnabled(req harness.Request) bool {
+	tools, _, _ := effectiveTools(req)
+	return slices.Contains(tools, "Bash")
+}
+
 func sharedTemps() []string {
 	uid := strconv.Itoa(os.Getuid())
 	if runtime.GOOS == "darwin" {

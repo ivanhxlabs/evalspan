@@ -543,6 +543,48 @@ func sideAuthorizationFailed(side *sideCaseData) bool {
 	return false
 }
 
+func isSkillIndicatorCheck(ch savedCheck, removed, remaining []savedSkill) bool {
+	if ch.Category == "activation" || (ch.Type == "tool_used" && ch.Tool == "Skill") {
+		return true
+	}
+	if ch.Type == "tool_order" && (ch.Before.Tool == "Skill" || ch.After.Tool == "Skill") {
+		unforced := ch
+		unforced.Arm = ""
+		rule, err := checkRuleForAvailability(unforced, removed, remaining)
+		return err != nil || !rule.scored
+	}
+	return false
+}
+
+func sharedOutcomeGap(compared []ComparedCheck, checks map[string]savedCheck, removed, remaining []savedSkill) (string, map[string]bool) {
+	var indicator, shared bool
+	var indicatorGain, indicatorLoss, sharedGain, sharedLoss bool
+	indicators := map[string]bool{}
+	for _, cc := range compared {
+		if cc.Status == CompareNotScored || cc.GraderError != "" {
+			continue
+		}
+		ch := checks[cc.Check]
+		if isSkillIndicatorCheck(ch, removed, remaining) {
+			indicator = true
+			indicators[cc.Check] = true
+			indicatorGain = indicatorGain || cc.Status == CompareGain
+			indicatorLoss = indicatorLoss || cc.Status == CompareRegression
+		} else {
+			shared = true
+			sharedGain = sharedGain || cc.Status == CompareGain
+			sharedLoss = sharedLoss || cc.Status == CompareRegression
+		}
+	}
+	if indicator && !shared {
+		return "scored skill indicators alone do not measure a shared task outcome", indicators
+	}
+	if indicatorGain && (!sharedGain || sharedLoss) || indicatorLoss && (!sharedLoss || sharedGain) {
+		return "the change in scored skill indicators is not supported by the shared task outcomes", indicators
+	}
+	return "", nil
+}
+
 func computeCaseContribution(
 	bSide, cSide *sideCaseData,
 	comparedChecks []ComparedCheck,

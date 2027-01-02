@@ -53,25 +53,30 @@ type fileState struct {
 }
 
 type Snapshot struct {
-	f      *Folders
-	before map[string]fileState
+	f        *Folders
+	before   map[string]fileState
+	Empty    bool
+	Complete bool
 }
 
-func (f *Folders) Snapshot() (*Snapshot, error) {
-	files, err := f.list()
+func (f *Folders) Snapshot(observe func(string, []byte)) (*Snapshot, error) {
+	files, nonRegular, err := f.list()
 	if err != nil {
 		return nil, &WorkspaceError{Before: true, Err: err}
 	}
-	o := &Snapshot{f: f, before: make(map[string]fileState, len(files))}
+	o := &Snapshot{f: f, before: make(map[string]fileState, len(files)), Empty: len(files) == 0, Complete: !nonRegular && len(files) <= 4096}
+	if !o.Complete {
+		observe = nil
+	}
 	for _, p := range files {
-		if o.before[p], err = f.fileState(p); err != nil {
+		if o.before[p], err = f.fileState(p, observe); err != nil {
 			return nil, &WorkspaceError{Before: true, Err: err}
 		}
 	}
 	return o, nil
 }
 
-func (f *Folders) fileState(path string) (fileState, error) {
+func (f *Folders) fileState(path string, observe func(string, []byte)) (fileState, error) {
 	file, err := fileio.OpenRegular(f.work, path)
 	if err != nil {
 		return fileState{}, err
@@ -81,6 +86,17 @@ func (f *Folders) fileState(path string) (fileState, error) {
 		return fileState{}, errors.Join(err, file.Close())
 	}
 	h := sha256.New()
+	if observe != nil {
+		const limit = 8 << 20
+		data, err := io.ReadAll(io.LimitReader(io.TeeReader(file, h), limit+1))
+		if err != nil {
+			return fileState{}, errors.Join(err, file.Close())
+		}
+		if len(data) > limit {
+			data = nil
+		}
+		observe(path, data)
+	}
 	_, err = io.Copy(h, file)
 	return fileState{digest: [sha256.Size]byte(h.Sum(nil)), mode: info.Mode().Perm()}, errors.Join(err, file.Close())
 }
@@ -93,7 +109,7 @@ type Changes struct {
 }
 
 func (o *Snapshot) Changes(keep func(path string, contents io.Reader) (tooLarge bool, err error)) (Changes, error) {
-	files, err := o.f.list()
+	files, _, err := o.f.list()
 	if err != nil {
 		return Changes{}, &WorkspaceError{Err: err}
 	}
@@ -101,7 +117,7 @@ func (o *Snapshot) Changes(keep func(path string, contents io.Reader) (tooLarge 
 	var changed []string
 	for _, p := range files {
 		if before, exists := o.before[p]; exists {
-			after, err := o.f.fileState(p)
+			after, err := o.f.fileState(p, nil)
 			if err != nil {
 				return Changes{}, &WorkspaceError{Err: err}
 			}
@@ -138,11 +154,12 @@ func (o *Snapshot) Changes(keep func(path string, contents io.Reader) (tooLarge 
 	return c, nil
 }
 
-func (f *Folders) list() ([]string, error) {
+func (f *Folders) list() ([]string, bool, error) {
 	if err := f.verify(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var files []string
+	var nonRegular bool
 	err := fs.WalkDir(f.work.FS(), ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -152,9 +169,11 @@ func (f *Folders) list() ([]string, error) {
 				return fmt.Errorf("path %q isn't valid UTF-8", p)
 			}
 			files = append(files, p)
+		} else if !d.IsDir() {
+			nonRegular = true
 		}
 		return nil
 	})
 	slices.Sort(files)
-	return files, err
+	return files, nonRegular, err
 }

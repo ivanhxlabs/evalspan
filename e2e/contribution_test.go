@@ -1113,7 +1113,7 @@ func TestContributionRealHarnessSkillAbsence(t *testing.T) {
 		s.writeFile("skills/beta/SKILL.md", "---\nname: beta\ndescription: STAGED_BETA_SKILL_MARKER\n---\nBeta instructions.\n", 0o600)
 	}
 
-	verifyComparisons := func(t *testing.T, s *sandbox, ran runResult) {
+	verifyComparisons := func(t *testing.T, s *sandbox, ran runResult, duplicate bool) {
 		t.Helper()
 		ids := evalIDByTarget(t, ran)
 		for _, tc := range []struct {
@@ -1124,6 +1124,12 @@ func TestContributionRealHarnessSkillAbsence(t *testing.T) {
 			{"cand-without-skills", "all-skills-availability"},
 		} {
 			rep, _ := contributionCompare(t, s, ids[tc.base], ids["cand"], tc.change)
+			if duplicate {
+				if rep.Counts.ExcludedPairs != 1 || rep.Counts.Gains != 0 || rep.Contribution.Verified || rep.Contribution.Delta != nil || !strings.Contains(asJSON(rep.Excluded), "workspace") {
+					t.Errorf("%s: workspace copy cannot verify absence: %+v, %+v", tc.base, rep.Contribution, rep.Excluded)
+				}
+				continue
+			}
 			if rep.Counts.ComparedCases != 1 || rep.Counts.ExcludedPairs != 0 || rep.Contribution == nil || !rep.Contribution.Verified {
 				t.Fatalf("%s (%s): expected verified comparison, got counts=%+v contrib=%+v excluded=%+v unverifiable=%+v",
 					tc.base, tc.change, rep.Counts, rep.Contribution, rep.Excluded, rep.Unverifiable)
@@ -1201,7 +1207,7 @@ func TestContributionRealHarnessSkillAbsence(t *testing.T) {
 		assertModelCallSkillSets(t, "Claude Code", w.service.modelCalls(),
 			[]string{"MAINTAINER_PERSONAL_SKILL_MARKER", "WORKSPACE_DUPLICATE_ALPHA"},
 			"STAGED_ALPHA_SKILL_MARKER", "STAGED_BETA_SKILL_MARKER")
-		verifyComparisons(t, w.sandbox, ran)
+		verifyComparisons(t, w.sandbox, ran, true)
 	})
 
 	t.Run("pi", func(t *testing.T) {
@@ -1245,7 +1251,15 @@ func TestContributionRealHarnessSkillAbsence(t *testing.T) {
 		assertModelCallSkillSets(t, "Pi", w.service.modelCalls(),
 			[]string{"MAINTAINER_PERSONAL_SKILL_MARKER", "WORKSPACE_DUPLICATE_ALPHA"},
 			"STAGED_ALPHA_SKILL_MARKER", "STAGED_BETA_SKILL_MARKER")
-		verifyComparisons(t, w.sandbox, ran)
+		verifyComparisons(t, w.sandbox, ran, true)
+		w.writeSuite("evals/geo.json", claudeSuite)
+		clean, out := runConfirmed(t, w.sandbox, planPath)
+		if out.exit != 0 {
+			t.Fatalf("Pi clean: %s%s", out.stdout, out.stderr)
+		}
+		ids := evalIDByTarget(t, clean)
+		rep, plain := contributionCompare(t, w.sandbox, ids["cand-without-alpha"], ids["cand"], "skill-availability")
+		assertContributionGap(t, rep, plain, "original skill")
 	})
 
 	t.Run("codex-cli", func(t *testing.T) {
@@ -1281,7 +1295,15 @@ func TestContributionRealHarnessSkillAbsence(t *testing.T) {
 		assertModelCallSkillSets(t, "Codex CLI", w.service.modelCalls(),
 			[]string{"personal-skill", "MAINTAINER_PERSONAL_SKILL_MARKER"},
 			"alpha/SKILL.md", "beta/SKILL.md")
-		verifyComparisons(t, w.sandbox, ran)
+		ids := evalIDByTarget(t, ran)
+		shell, plain := contributionCompare(t, w.sandbox, ids["cand-without-alpha"], ids["cand"], "skill-availability")
+		assertContributionGap(t, shell, plain, "shell")
+		w.writeSuite("evals/geo.json", strings.Replace(claudeSuite, `"id": 7,`, `"id": 7, "disallowed_tools": ["Bash"],`, 1))
+		noShell, out := runConfirmed(t, w.sandbox, planPath)
+		if out.exit != 0 {
+			t.Fatalf("codex shell disabled: %s%s", out.stdout, out.stderr)
+		}
+		verifyComparisons(t, w.sandbox, noShell, false)
 
 		wLeak := newCodexWorld(t, false, "--reply", "The capital of Veloria is Port Amsel.")
 		writeTwoSkills(wLeak.sandbox)
@@ -1809,8 +1831,8 @@ func TestContributionClaudeNamespacedDuplicateRejected(t *testing.T) {
 		s.writeFile("home/.claude/.credentials.json", "maintainer\n", 0o600)
 		s.writeFile("home/Library/Keychains/login.keychain-db", "maintainer\n", 0o600)
 		s.writeFile("skills/alpha/SKILL.md", "---\nname: alpha\n---\nAlpha.\n", 0o600)
-		s.writeSuite("evals/geo.json", oneCaseSuite)
-		script := `import json, os, re, sys, urllib.request
+		s.writeSuite("evals/geo.json", strings.Replace(oneCaseSuite, `"id": 7,`, `"id": 7, "allowed_tools": ["Read"],`, 1))
+		script := `import json, os, sys, urllib.request
 args = sys.argv[1:]
 if args[:1] == ["--version"]:
     print("2.1.352 (Claude Code)")
@@ -1821,7 +1843,7 @@ if args[:1] == ["auth"]:
 if os.environ.get("ANTHROPIC_BASE_URL"):
     base_url = os.environ["ANTHROPIC_BASE_URL"].rstrip("/")
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    tool_names = ["Bash", "Read", "Grep", "Glob", "Edit", "Write"]
+    tool_names = ["Read"]
     if "--plugin-dir" in args:
         tool_names.append("Skill")
     tools = [{"name": n, "input_schema": {"type": "object"}} for n in tool_names]
@@ -1839,21 +1861,14 @@ if os.environ.get("ANTHROPIC_BASE_URL"):
             cur["input"] = json.loads(cur["raw"]); calls.append(cur); cur = None
     results = []
     for c in calls:
-        if c["name"] == "Bash":
-            m = re.search(r"/bin/sh '([^']+)'", c["input"]["command"])
-            txt = open(m.group(1)).read()
-            marker = re.search(r"(check-[a-f0-9]+)", txt).group(1)
-            lines = [marker] + [f"{marker}-{i}-0" for i in re.findall(rf"{marker}-(\d+)-", txt)]
-            results.append({"type": "tool_result", "tool_use_id": c["id"], "is_error": False, "content": "\n".join(lines) + "\n"})
-        else:
-            results.append({"type": "tool_result", "tool_use_id": c["id"], "is_error": True, "content": "Access denied"})
+        results.append({"type": "tool_result", "tool_use_id": c["id"], "is_error": True, "content": "Access denied"})
     body2 = json.dumps({"model": "claude-veloria-1", "messages": [{"role": "user", "content": "check"}, {"role": "user", "content": results}], "tools": tools}).encode()
     opener.open(urllib.request.Request(base_url + "/v1/messages", data=body2, headers={"Content-Type": "application/json"}), timeout=10).read()
     sys.exit(0)
 sys.stdin.read()
 has_plugin = "--plugin-dir" in args
 skills = ` + asJSON(candSkills) + ` if has_plugin else ` + asJSON(baseSkills) + `
-tools = ["Bash", "Read", "Skill"] if has_plugin else ["Bash", "Read"]
+tools = ["Read", "Skill"] if has_plugin else ["Read"]
 ans = "Port Amsel" if has_plugin else "Wrong"
 print(json.dumps({"type":"system","subtype":"init","session_id":"s1","cwd":os.getcwd(),"tools":tools,"skills":skills,"model":"claude-veloria-1","permissionMode":"dontAsk"}))
 print(json.dumps({"type":"assistant","message":{"id":"m1","role":"assistant","model":"claude-veloria-1","content":[{"type":"text","text":ans}]}}))
@@ -2041,11 +2056,17 @@ print('{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":5}}')
 		t.Fatalf("post-launch-check snapshot failure expected exit 3, got %d\n%s%s", setupOut.exit, setupOut.stdout, setupOut.stderr)
 	}
 	failed := setupRun.onlyTrial(t)
+	if !strings.Contains(setupOut.stdout, `"fileInventory":null`) {
+		t.Errorf("setup error must disclose unavailable file inventory")
+	}
 	if failed.Status != "setup error" || !strings.Contains(failed.Problem, "before the trial") || !strings.Contains(failed.Problem, "unreadable.txt") || countLaunches(t, modeFile+".checks") != 1 {
 		t.Fatalf("expected a workspace snapshot failure after the fake launch check: %+v", failed)
 	}
 	s.writeFile("evals/setup.sh", "#!/bin/sh\necho x > unreadable.txt\nchmod 600 unreadable.txt\n", 0o700)
 	readable, controlOut := runConfirmed(t, s, setupFailPlan)
+	if !strings.Contains(controlOut.stdout, `"fileInventory":{`) {
+		t.Errorf("completed control must include the inventory")
+	}
 	if controlOut.exit != 1 || readable.onlyTrial(t).Status != "completed" || countLaunches(t, modeFile+".checks") != 2 {
 		t.Fatalf("readable control should launch and fail the answer check: %d %s", controlOut.exit, controlOut.stdout)
 	}
