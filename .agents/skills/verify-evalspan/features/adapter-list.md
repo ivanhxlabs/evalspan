@@ -8,6 +8,7 @@ A maintainer lists the built-in `claude-code`, `pi` and `codex-cli` adapters fir
 - `list-empty` with no registrations, lists only `claude-code`, `pi` and `codex-cli` and says `No adapters are registered.`
 - `list-described` shows each adapter's fresh description, sorted by name.
 - `list-describe-fails` keeps listing when one adapter's describe now fails, marking that entry with an error.
+- `list-removed` skips an adapter removed before its turn, without launching it.
 - `list-registry-corrupt` refuses the whole list when the saved registrations can't be read (exit 6).
 
 ## How to get to it (user POV)
@@ -26,10 +27,10 @@ Preconditions:
 - **Two adapters.** Copy the fixture to `$RUN/fixtures/broken.json` (`verify.sh exec "$RUN" copy -- /bin/cp "$F" "$RUN/fixtures/broken.json"`), register `working` with `$F` and `broken` with `broken.json`.
 - **Described.** `verify.sh run "$RUN" list -- --json 1 adapter list`. After the three built-ins, both registered entries have `describe` and no `error`, `broken` before `working`.
 - **Describe now fails.** Overwrite `broken.json` with `{"describe": "not a description"}` (`verify.sh exec "$RUN" break -- /bin/sh -c 'echo "{\"describe\": \"not a description\"}" > "$0"' "$RUN/fixtures/broken.json"`). Then `verify.sh run "$RUN" list-broken -- --json 1 adapter list`: exit 0, `ok:true`, `broken` has `error.code` `adapter_describe_invalid` and no `describe`, `working` still has its `describe`. The plain list shows `describe failed:` under `broken`.
+- **Removed during listing.** In a fresh sandbox register `first` as a shell wrapper that forwards its arguments to `scripted-adapter --fixture "$F"`, then `second` as a scripted adapter with its own `--log`. Expand `$RUN` and `$F` to absolute sandbox paths when writing the wrapper. Run `--json 1 adapter list`: both appear and the second log gains one `describe`. Adapters do not inherit `EVALSPAN_HOME`, so have the wrapper run `EVALSPAN_HOME="$RUN/sandbox/evalspan-home" "$RUN/bin/evalspan" adapter remove second >/dev/null` before forwarding, again substituting the absolute paths. Repeat the list: exit 0, `first` still described, `second` absent from both stdout and `adapters.json.after`, and no new line in the second log.
 - **Corrupt registry.** `verify.sh exec "$RUN" corrupt -- /bin/sh -c 'echo "{" > "$0"' "$RUN/sandbox/evalspan-home/adapters.json"`, then `verify.sh run "$RUN" list-corrupt -- --json 1 adapter list`. Exit 6, `registrations_unreadable`. Use a new run afterwards.
 
 ## Gotchas
 
-- `list` launches every registered adapter, so each list adds a line to every adapter's `--log`. Count launches per step, not overall.
-- An adapter removed while `list` is running is skipped, not reported as an error.
+- Count `describe` launches per step, not overall: registration also writes to the log.
 - The description is fresh on every list, not saved at register time. Changing a fixture changes the next list.
