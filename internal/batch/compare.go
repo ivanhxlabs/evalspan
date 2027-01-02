@@ -41,9 +41,13 @@ func (e *EvaluationNotFoundError) Is(target error) bool {
 }
 
 type CompareOptions struct {
-	Change               string
-	Tags                 []string
-	validatePreInventory bool
+	Change string
+	Tags   []string
+}
+
+type summaryValidation struct {
+	preContributionCounts *ComparisonCounts
+	preInventory          bool
 }
 
 type ComparisonSide struct {
@@ -241,11 +245,11 @@ func Compare(base *SavedBatch, baseEvalID string, cand *SavedBatch, candEvalID s
 		compareSource{batchID: base.Result.Batch, evaluations: base.Result.Evaluations, folder: base.folder, eval: baseEval, plan: base.savedPlan, assessors: baseIndex},
 		compareSource{batchID: cand.Result.Batch, evaluations: cand.Result.Evaluations, folder: cand.folder, eval: candEval, plan: cand.savedPlan, assessors: candIndex},
 		opts,
-		true, nil,
+		true, summaryValidation{},
 	)
 }
 
-func compareWithinBatch(folder *home.Folder, r Result, sp *savedPlan, assessors assessorIndex, spec plan.Comparison, legacy *ComparisonCounts, validatePreInventory bool) (ComparisonReport, error) {
+func compareWithinBatch(folder *home.Folder, r Result, sp *savedPlan, assessors assessorIndex, spec plan.Comparison, validation summaryValidation) (ComparisonReport, error) {
 	baseEval, ok := findEvaluationByTarget(r.Evaluations, spec.Baseline)
 	if !ok {
 		return ComparisonReport{}, fmt.Errorf("%w: target %q", ErrEvaluationNotFound, spec.Baseline)
@@ -257,8 +261,8 @@ func compareWithinBatch(folder *home.Folder, r Result, sp *savedPlan, assessors 
 	return compareSources(
 		compareSource{batchID: r.Batch, folder: folder, eval: baseEval, plan: sp, assessors: assessors},
 		compareSource{batchID: r.Batch, folder: folder, eval: candEval, plan: sp, assessors: assessors},
-		CompareOptions{Change: spec.Change, validatePreInventory: validatePreInventory},
-		false, legacy,
+		CompareOptions{Change: spec.Change},
+		false, validation,
 	)
 }
 
@@ -644,7 +648,7 @@ func matchesTags(wanted []string, base, cand *sideCaseData) bool {
 	return (base != nil && checkList(base.tags)) || (cand != nil && checkList(cand.tags))
 }
 
-func compareSources(baseSrc, candSrc compareSource, opts CompareOptions, includeStats bool, legacy *ComparisonCounts) (ComparisonReport, error) {
+func compareSources(baseSrc, candSrc compareSource, opts CompareOptions, includeStats bool, validation summaryValidation) (ComparisonReport, error) {
 	baseCases, baseOrder, err := buildSideCases(baseSrc, unknownSkills(baseSrc, candSrc, opts.Change))
 	if err != nil {
 		return ComparisonReport{}, err
@@ -705,7 +709,7 @@ func compareSources(baseSrc, candSrc compareSource, opts CompareOptions, include
 
 	markSettingsDrift(baseCases, pairedCases)
 	markSettingsDrift(candCases, pairedCases)
-	if legacy != nil {
+	if legacy := validation.preContributionCounts; legacy != nil {
 		*legacy, err = legacyAvailabilityCounts(opts.Change, baseSrc, candSrc, selectedCases, baseCases, candCases)
 		if err != nil {
 			return ComparisonReport{}, err
@@ -819,7 +823,7 @@ func compareSources(baseSrc, candSrc compareSource, opts CompareOptions, include
 		if err != nil {
 			return ComparisonReport{}, err
 		}
-		if !opts.validatePreInventory && evalResult.availability != nil {
+		if !validation.preInventory && evalResult.availability != nil {
 			evalResult.checkFileInventory(bSide, cSide)
 		}
 		for _, ch := range evalResult.changed {
@@ -857,7 +861,7 @@ func compareSources(baseSrc, candSrc compareSource, opts CompareOptions, include
 			continue
 		}
 		inconclusiveNote := evalResult.inconclusiveReason()
-		if inconclusiveNote == "" && evalResult.availability != nil && !opts.validatePreInventory {
+		if inconclusiveNote == "" && evalResult.availability != nil && !validation.preInventory {
 			inconclusiveNote = sharedOutcomeGap(comparedChecks, baseSrc.plan.checks[caseRef])
 		}
 		for _, cc := range comparedChecks {
@@ -3084,14 +3088,14 @@ func computeBatchComparisons(folder *home.Folder, r Result, sp *savedPlan, grade
 		if legacyBatch && isSkillAvailabilityChange(spec.Change) {
 			legacy = new(ComparisonCounts)
 		}
-		rep, err := compareWithinBatch(folder, r, sp, assessors, spec, legacy, false)
+		rep, err := compareWithinBatch(folder, r, sp, assessors, spec, summaryValidation{preContributionCounts: legacy})
 		if err != nil {
 			return nil, nil, err
 		}
 		reports = append(reports, rep)
 		summary := rep.Summary()
 		if preInventory && isSkillAvailabilityChange(spec.Change) {
-			historical, err := compareWithinBatch(folder, r, sp, assessors, spec, nil, true)
+			historical, err := compareWithinBatch(folder, r, sp, assessors, spec, summaryValidation{preInventory: true})
 			if err != nil {
 				return nil, nil, err
 			}
