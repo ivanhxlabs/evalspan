@@ -1,0 +1,42 @@
+{
+  "version": 1,
+  "evals": [
+    {
+      "id": 41,
+      "prompt": "From response.txt, how many seconds should we wait before trying again? Reply with the integer only.",
+      "files": ["response.txt"],
+      "checks": [{"name": "delay", "type": "regex", "pattern": "^30$"}]
+    },
+    {
+      "id": 42,
+      "prompt": "From response.txt, how many seconds should we wait before trying again? Reply with the integer only.",
+      "files": ["response.txt"],
+      "checks": [{"name": "delay", "type": "regex", "pattern": "^30$"}]
+    },
+    {
+      "id": 43,
+      "prompt": "From response.txt, how many seconds should we wait before trying again? Reply with the integer only.",
+      "files": ["response.txt"],
+      "checks": [{"name": "delay", "type": "regex", "pattern": "^30$"}]
+    },
+    {
+      "id": 61,
+      "prompt": "From response.txt, how many seconds should we wait before trying again? Reply with the integer only.",
+      "files": ["response.txt"],
+      "checks": [
+        {"name": "delay", "type": "regex", "pattern": "^30$"},
+        {"name": "requested", "type": "tool_used", "tool": "Skill", "input_match": "\"skill\":\"retry-guide\""},
+        {"name": "loaded", "type": "tool_used", "tool": "Skill", "input_match": "\"skill\":\"retry-guide\"", "result": "succeeded"}
+      ]
+    },
+    {
+      "id": 63,
+      "prompt": "From response.txt, how many seconds should we wait before trying again? Reply with the integer only.",
+      "files": ["response.txt"],
+      "checks": [
+        {"name": "requested", "type": "tool_used", "tool": "Skill", "input_match": "\"skill\":\"retry-guide\""},
+        {"name": "loaded", "type": "tool_used", "tool": "Skill", "input_match": "\"skill\":\"retry-guide\"", "result": "succeeded"}
+      ]
+    }
+  ]
+}

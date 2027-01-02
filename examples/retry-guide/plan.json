@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "suites": {"retry": {"format": "evalspan", "file": "cases.json"}},
+  "trials": 1,
+  "targets": {
+    "candidate": {
+      "adapter": "replay",
+      "model": "replay-model-1",
+      "effort": "low",
+      "skills": {
+        "retry-guide": {"path": "skills/retry-guide", "use": "discovery"},
+        "weather-guide": {"path": "skills/weather-guide", "use": "discovery"}
+      }
+    }
+  },
+  "comparisons": [
+    {"candidate": "candidate", "change": "skill-availability", "baseline": {"removeSkill": "retry-guide"}}
+  ]
+}

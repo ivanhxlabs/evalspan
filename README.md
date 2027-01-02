@@ -22,7 +22,7 @@ Only the second trial clears that rule. The first gives you a request to investi
 - **Supported combinations:** none qualified for release yet. The source has built-in adapters for [Claude Code](docs/adr/0014-claude-code-tool-requests.md), [Pi](docs/adr/0009-pi-trial-home.md) and [Codex CLI](docs/adr/0010-codex-cli-trial-home.md). Launching a case doesn't prove equal visibility across tools, versions or systems.
 - **Proposed [developer preview](docs/first-release-spec.md#developer-preview-proposal):** compare two skill revisions on Claude Code and Pi, then investigate saved findings without another trial. Check the task, successful activation, instruction adherence and prohibited requests separately. The [product brief](docs/product-brief.md) explains why.
 
-**Did the skill improve the task?** Don't rely on that comparison yet. In [one baseline](docs/adr/0015-narrow-runner.md#installed-controls-and-their-limits) the removed skill was still readable. EvalSpan incorrectly verified a difference of zero. A useful comparison needs a shared outcome and proof that every copy was absent.
+**Did the skill improve the task?** Don't rely on that comparison yet. In [one baseline](docs/adr/0015-narrow-runner.md#installed-controls-and-their-limits) the removed skill was still readable. EvalSpan incorrectly verified a difference of zero. A useful comparison needs a shared outcome and proof that every copy was absent. [Try the offline retry-guide example](examples/retry-guide/README.md) to see why three identical answer changes produce only one verified difference in replay.
 
 ## Before running a case
 
