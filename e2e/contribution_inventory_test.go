@@ -166,13 +166,21 @@ func TestContributionNeedsMoreThanScoredActivation(t *testing.T) {
 		{"when": map[string]any{"skillCount": 1}, "events": rawEvents(skillEvents("replay-model-1", "Port Amsel", []string{"alpha"}, []string{}, request, result))},
 		{"when": map[string]any{"skillCount": 0}, "events": rawEvents(skillEvents("replay-model-1", "Wrong", []string{}, []string{}))},
 	}, nil)
-	for _, answer := range []string{"", `,{"name":"answer","type":"regex","pattern":"Port Amsel"}`} {
-		s.writeSuite("geo.json", `{"version":1,"evals":[{"id":1,"prompt":"Name the capital.","checks":[{"name":"activated","type":"tool_used","tool":"Skill","result":"succeeded","arm":"both"}`+answer+`]}]}`)
+	for _, pattern := range []string{"", "Port Amsel", "Wrong", "Port Amsel|Wrong"} {
+		answer := ""
+		if pattern != "" {
+			answer = fmt.Sprintf(`,{"name":"answer","type":"regex","pattern":%q}`, pattern)
+		}
+		s.writeSuite("geo.json", `{"version":1,"evals":[{"id":1,"prompt":"Name the capital.","checks":[{"name":"activated","type":"tool_used","tool":"Skill","result":"succeeded","arm":"both","weight":5}`+answer+`]}]}`)
 		p := s.writePlan("plan.json", `{"version":1,"suites":{"geo":{"format":"evalspan","file":"geo.json"}},
 			"targets":{"cand":{"adapter":"replay","model":"replay-model-1","effort":"low","skills":{"alpha":{"path":"skills/alpha"}}}},
 			"comparisons":[{"candidate":"cand","change":"skill-availability","baseline":{"removeSkill":"alpha"}}]}`)
 		r, out := runConfirmed(t, s, p)
-		if out.exit != 0 {
+		wantExit := 0
+		if pattern == "Wrong" {
+			wantExit = 1
+		}
+		if out.exit != wantExit {
 			t.Fatalf("run: %s%s", out.stdout, out.stderr)
 		}
 		ids := evalIDByTarget(t, r)
@@ -180,7 +188,7 @@ func TestContributionNeedsMoreThanScoredActivation(t *testing.T) {
 		if ch := rep.Cases[0].Checks[0]; !*ch.Baseline.Scored || ch.Baseline.Failed != 1 || ch.Candidate.Passed != 1 {
 			t.Fatalf("missing scored indicator: %+v", ch)
 		}
-		if answer == "" {
+		if pattern != "Port Amsel" {
 			if rep.Contribution.Verified || rep.Contribution.Delta != nil || rep.Counts.Gains != 0 || !strings.Contains(rep.Contribution.InconclusiveReason, "shared") {
 				t.Errorf("activation alone: %+v, %+v", rep.Contribution, rep.Counts)
 			}

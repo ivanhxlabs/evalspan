@@ -544,26 +544,28 @@ func sideAuthorizationFailed(side *sideCaseData) bool {
 }
 
 func sharedOutcomeGap(compared []ComparedCheck, checks map[string]savedCheck) string {
-	var indicator, shared, indicatorChanged, sharedChanged bool
+	var indicator, shared bool
+	var indicatorGain, indicatorLoss, sharedGain, sharedLoss bool
 	for _, cc := range compared {
 		if cc.Status == CompareNotScored || cc.GraderError != "" {
 			continue
 		}
 		ch := checks[cc.Check]
-		changed := cc.Status == CompareGain || cc.Status == CompareRegression
 		if ch.Category == "activation" || ch.Tool == "Skill" || ch.Before.Tool == "Skill" || ch.After.Tool == "Skill" {
 			indicator = true
-			indicatorChanged = indicatorChanged || changed
+			indicatorGain = indicatorGain || cc.Status == CompareGain
+			indicatorLoss = indicatorLoss || cc.Status == CompareRegression
 		} else {
 			shared = true
-			sharedChanged = sharedChanged || changed
+			sharedGain = sharedGain || cc.Status == CompareGain
+			sharedLoss = sharedLoss || cc.Status == CompareRegression
 		}
 	}
 	if indicator && !shared {
 		return "scored skill indicators alone do not measure a shared task outcome"
 	}
-	if indicatorChanged && !sharedChanged {
-		return "only skill indicators changed, not a shared task outcome"
+	if indicatorGain && (!sharedGain || sharedLoss) || indicatorLoss && (!sharedLoss || sharedGain) {
+		return "the change in scored skill indicators is not supported by the shared task outcomes"
 	}
 	return ""
 }
