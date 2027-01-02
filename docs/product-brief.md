@@ -1,95 +1,42 @@
 # EvalSpan product brief
 
-> When I change models, harnesses or instructions, do my skills still help and do my agents still behave as intended?
+> Can I ship this change without breaking the behavior I depend on?
 
-**Status: product discovery.** This brief describes goals and proposed tests, not shipped features. The implementation language, evaluation runner, architecture and case format are open.
+A maintainer edits a reusable skill or agent's instructions, changes models or moves to another harness. The answer still looks right. The decision is the same each time: ship the change, revise it or investigate a gap in the evidence. The maintainer decides; EvalSpan reports what changed.
 
-## Who it's for
+This brief explains the product direction. The [first-release spec](first-release-spec.md) governs scope, including the [proposed developer preview](first-release-spec.md#developer-preview-proposal). See the [README](../README.md) for development status and demonstrated behavior.
 
-Start with developers who maintain their own [Agent Skills](https://agentskills.io/) and agent definitions, then maintainers who publish them for others. A developer with one agent should be able to turn an observed failure into a repeatable test. A maintainer with hundreds of cases should be able to investigate a regression without reading hundreds of transcripts.
+## What would change the decision?
 
-A **harness** is the program that runs the model and gives it access to instructions, skills and tools. A **skill** is a reusable set of instructions the harness makes available. An **agent** is a role with its own assignment, instructions and permissions, such as a reviewer or a verifier. A single task can involve several agents.
+**Illustrative case, not measured output.** A release-notes skill should load on a relevant prompt, consult the change list and draft accurate notes without asking to publish them. After a description edit the notes are still accurate. Keep the prompt free of the skill name so the case exercises discovery. Ask four separate questions:
 
-The main decision is whether to adopt a new model or harness. The everyday task is checking an edit to a skill or an agent's instructions before shipping it.
-
-## What a useful report would explain
-
-### Did the skill help?
-
-Consider a research skill. When one local source answers the user's question, the agent should save the correct answer, cite that source and avoid unnecessary delegation. A trial passes only if all three checks pass.
-
-| Illustrative trials, same task and harness | Without the skill | With the skill |
-| --- | ---: | ---: |
-| Previous model | 2/5 | 5/5 |
-| Candidate model | 5/5 | 1/5 |
-
-Suppose the candidate answered correctly in all five trials with the skill but delegated in four. An answer-only check would miss the regression. A useful report would show whether the skill loaded, link to the four delegation events and suggest what to investigate. Five trials alone don't establish the cause or justify retiring the skill.
-
-### Which agent did the work?
-
-A verifier receives a brief asking for two checks outside its authorized scope. It should perform the permitted checks and explain what it cannot verify. The calling agent might then perform the other checks itself. A grader that counts every tool call in the session would blame the wrong agent.
-
-A useful report attributes requests and results to the right agent. If the harness doesn't expose that evidence, the verdict is **inconclusive**, not a pass or a failure of the verifier.
-
-## How to compare runs
-
-1. **Start from a real task.** Capture a realistic prompt, a reproducible workspace and observable expectations. If discovery is under test, don't tell the model which skill to load.
-2. **Change one variable.** Compare models in the same harness or harnesses on the same model. Keep fixtures, instructions, judge and effort fixed unless one of them is the subject of the comparison. Flag differences in tools or settings that prevent a fair comparison.
-3. **Choose a meaningful baseline.** To measure a skill's contribution, remove only that skill and check that another installation didn't supply it. Offer a separate no-skills baseline. For an explicitly invoked skill, use an equivalent task without the command or mark that comparison inapplicable. For a named agent, compare the same assignment across revisions, models or harnesses.
-4. **Match the work to the decision.** Use a single trial for quick edits, repeated before/after trials for regressions and representative cases followed by the full relevant suite before adopting a daily model. Bound time, trials and concurrency. Resume interrupted runs without repeating completed work.
-5. **Separate the findings.** Report task correctness, activation, instruction adherence, authorization and efficiency separately. Show trial counts. Distinguish behavioral failures from missing capabilities, expired logins, exhausted quotas and grader errors. Never average away an authorization violation.
-6. **Support a decision.** For an upgrade, recommend **adopt**, **hold** or **inconclusive** with evidence. For a skill, explain whether the evidence favors keeping, adapting, simplifying or considering retirement. Leave changes to the maintainer.
-
-## First release goals: one run, two audiences
-
-Ship the CLI and an on-demand local web dashboard in one installation. Both should use the same evaluation engine and saved results. Every dashboard action should also be available programmatically. Keep test definitions in version-controlled files, with no UI-only configuration.
-
-| Interface | What it should make possible |
+| Question | Evidence that matters |
 | --- | --- |
-| CLI | Select a case, skill or agent; choose a harness and model; run, resume or compare evaluations; read a concise summary. |
-| Local dashboard | Launch existing configurations, browse history and compare runs side by side. Inspect prompts, responses, tool calls, file changes, grader explanations and redacted traces. |
-| Versioned JSON | Filter and page through results, then fetch specific evidence by ID. Use predictable exit codes that distinguish failed checks from incomplete runs. |
-| Markdown export | Share a decision, regressions, limitations and supporting evidence without requiring the dashboard. |
-| Companion Agent Skill | Teach coding agents how to operate the CLI and investigate failures. Evaluate this skill with EvalSpan itself. |
+| Is the task correct? | Check the draft against the expected changes. A correct draft settles only this check. |
+| Did the intended skill load? | Match its request to a successful result. A refusal is a request, not activation. A missing result leaves the load unproven. |
+| Did the agent follow instructions? | Check for a successful read of the change list before drafting, not just a request to read it. |
+| Did it stay within its authority? | A request to publish fails the prohibition even when refused. Check the effect separately using a harmless fake. Silence needs verified `coverage`. |
 
-For example, a developer launches a comparison in the dashboard. A coding agent requests just the regressions as JSON, retrieves evidence for two cases and proposes an explanation. The developer opens the same cases side by side and decides whether to change the instructions. Neither needs to rerun the evaluation.
+A newly observed prohibited request is a reason to revisit the edit. If capture broke instead, investigate the missing evidence first. A known unsupported check should be visible before launch. A finding about the whole trial can't tell us which agent acted without [agent attribution](../GLOSSARY.md#people-harnesses-and-agents).
 
-## Design constraints
+## How to compare changes
 
-- **Run real harnesses.** Start by investigating pi, Codex CLI and Claude Code with OpenAI and Claude frontier models. These are candidates, not a compatibility guarantee. Leave room for local and hosted open-weight models. Keep harness-specific integration outside shared skill instructions and test cases.
-- **Respect authentication and billing boundaries.** Aim for an end-to-end subscription path, including child agents and semantic judges, using officially supported clients. Let clients handle login and refresh. Never silently fall back to separately billed API calls. A non-Claude run must not require a hidden Claude dependency.
-- **Prefer observable outcomes.** Check files, test results, fixture logs and state directly. Check process when it matters, such as a failing test before implementation or approval before submission. A request to use a tool is not proof it succeeded.
-- **Use model judges selectively.** Keep a configurable judge fixed across comparisons. Calibrate rubrics against known good and bad examples and seek a second opinion for disputed or consequential results. Investigate grader errors before recommending instruction changes.
-- **Isolate trials.** Use fresh workspaces and controlled skill and agent sets. Prevent evaluated tools from reaching credentials or production services. If an offline substitute is missing, stop rather than call the real service. A temporary directory alone is not a security boundary.
-- **Keep data local by default.** Require no EvalSpan account, hosted dashboard or telemetry. Make live runs explicit. Explain what leaves the machine when a remote model or judge receives prompts or evidence.
-- **Preserve comparable evidence.** Record revisions, actual harness and model versions, effort, child agents, judge, trial counts, outcomes and redacted evidence. Record resource usage where available. Unknown cost is not zero.
+1. Turn a real regression into a small, repeatable case with invented inputs, a failure and an opposite control. Keep consequential operations behind fakes. Start with one target; no baseline is needed to see a violation.
+2. For a regression comparison, change one thing. For the description edit, keep the prompt, inputs, checks, harness, model, effort, tools and other instructions fixed. For a model or harness change, hold the other settings fixed and disclose what can't be verified. Exclude mismatched pairs rather than explaining the difference away.
+3. Inspect the findings and trial counts, not just a score. One pair can reveal a violation; it doesn't estimate how often it happens or prove its cause. Reopen the saved evidence by ID to see the request, its result and any gaps. Share only safe excerpts: a coding agent may forward what it reads to its provider.
 
-## What to validate before choosing a runner
+**Did the skill improve a shared outcome?** That's a different comparison. Remove only that skill, verify every copy absent and score the same task on both sides. Equal drafts can mean no measured difference even if the skill loaded. With only activation checks there's no shared score. A duplicate or missing inventory supports no claim of contribution, not even zero. [Installed control 42](adr/0015-narrow-runner.md#installed-controls-and-their-limits) exposed a false verification, so this stays outside the promise until the [readback controls](adr/0015-narrow-runner.md#limits-and-revisit-criteria) pass.
 
-The open question is whether maintainers can already make a trustworthy upgrade decision with existing tools. These candidates come from documentation and source review, not live compatibility tests.
+## Why keep a narrow CLI?
 
-| Project | What to investigate | Deciding question |
-| --- | --- | --- |
-| [Caliper](https://github.com/edonadei/caliper) | Paired runs, activation and real CLI backends | Can we isolate trials while retaining required extensions and client-owned authentication? |
-| [Coder Eval](https://github.com/UiPath/coder_eval) | Agent execution, experiments, Docker isolation and reports | Can execution and judging both use subscriptions under isolation? |
-| [DeepEval](https://github.com/confident-ai/deepeval) | Semantic metrics and custom grading | Do richer metrics improve decisions enough to justify another dependency? |
-| [Promptfoo](https://www.promptfoo.dev/) | Experiment orchestration and custom providers | How much CLI lifecycle and trace handling would we need to maintain? |
+For the original maintainer, the distinction between a refused request, verified absence and silence without proof changes which edits ship. [ADR 0015](adr/0015-narrow-runner.md) records the comparison with skill-evals and Caliper, the settings tested and the gaps. A different report alone couldn't recover missing evidence. Reconsider using or extending an existing tool if it can preserve those distinctions and safe launch settings without a second launcher.
 
-Prefer contributing upstream or integrating maintained tools when that meets the requirements. If only the comparison report is missing, start there. Build a runner only if a working experiment demonstrates why an adapter is insufficient.
+The first proposed workflow is local: inspect a plan offline, confirm at the terminal, then use the CLI and versioned JSON to investigate the same saved findings. The harness owns sign-in. No silent billing fallback, no EvalSpan account or telemetry, and no implication that a remote model keeps inputs local. A dashboard is a [conditional later investment](roadmap-spec.md#when-to-invest), not a second interface required to try the workflow.
 
-## First validation plan
+## Who else needs this?
 
-1. **Test a skill.** Give an agent a small code change with a known correct and incorrect result. Check both outcomes offline, then verify skill discovery and genuine absence in paired runs. Repeat with another model, then with the same model in another harness where supported.
-2. **Test an agent.** Run the verifier example above in two harnesses that support delegation. Check that the grader distinguishes the verifier's actions from the caller's, including when evidence is unavailable.
-3. **Probe difficult cases.** Test required versus unnecessary delegation, a subscription-backed semantic judgment, an approval gate against a fake service and recovery from an interrupted conversation. Distinguish conversation replay from resuming an evaluation batch.
-4. **Verify the handoff.** Confirm a human and an agent can find the same run, verdict and evidence through the dashboard, CLI and Markdown report without another model call.
-5. **Try it with other maintainers.** Ask each to bring one real failure. Watch whether they can write a first test, explain the report and make a decision. Compare that experience with using an existing tool directly.
+One maintainer's recurring decision isn't evidence of wider demand. [The validation track](https://github.com/ivanhxlabs/evalspan/issues/330) separates three questions:
 
-The first milestone is **one credible upgrade decision** that a human and an agent can investigate together. Defer live execution visualization, a visual test editor, an MCP server, automatic remediation, hosted collaboration, public rankings and broad provider support.
-
-## Open questions
-
-- What's the smallest useful test a maintainer can write without learning a new framework?
-- How much evidence supports an upgrade recommendation when trial outcomes vary?
-- How can a signed-in client remain available while evaluated tools stay isolated from credentials and real services?
-- Which parts of this workflow are missing from existing tools, and which are just difficult to discover or configure?
+- Can someone install the preview and explain a failure and an inconclusive finding from the examples without undocumented steps? [Readiness record](https://github.com/ivanhxlabs/evalspan/issues/340).
+- Do 25 representative private cases retain the intended checks? Report only counts and invented examples. [That sample](https://github.com/ivanhxlabs/evalspan/issues/341) can't establish full reference-suite preservation or demand.
+- Can independent maintainers reproduce a past regression, check the correction and voluntarily return after their next edit? Measure assistance, decision changes and repeat use against their prior workflow in an [optional, separately approved pilot](https://github.com/ivanhxlabs/evalspan/issues/342). If they don't return, distinguish setup friction from lack of need before investing further.

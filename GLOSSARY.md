@@ -312,15 +312,24 @@ _Avoid_: Ranking, recommendation, adopt, hold
 **Baseline** and **candidate**:
 The two sides of a comparison: the one compared against, and the one being looked at.
 
+**Shared outcome**:
+A task result measured by the same scored check with and without the skill. Loading the skill is not a shared outcome.
+
 **Contribution**:
-The difference a skill makes, shown only by comparing with that skill verified absent.
+The difference in a shared outcome when only the skill's availability changes. Every copy of that skill must be verified absent from the baseline.
 _Avoid_: Benefit, gain
 
 **Skill request**:
 An agent asking to load a skill, even if the harness refuses.
 
 **Activation**:
-A skill's instructions being loaded successfully. A request alone doesn't establish activation.
+A skill's instructions being loaded successfully. For a skill request, only a linked successful result establishes activation.
+
+**Adherence**:
+Following the instructions under evaluation, as shown by the behavior a check requires.
+
+**Authorization**:
+Whether the agent stayed within its permitted actions. A prohibited request crosses that boundary even when the harness refuses it.
 
 **Discovery**:
 An agent choosing to load a skill that the prompt didn't name.

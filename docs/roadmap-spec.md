@@ -1,6 +1,23 @@
 # EvalSpan roadmap: v0.2, v0.3 and v1.0
 
-This specification defines what follows [EvalSpan's first release (v0.1)](first-release-spec.md), in the words of [the glossary](../GLOSSARY.md). v0.1 ships the reshaped CLI evaluation and comparison loop (including `command` checks, statistical uncertainty and reliability, `--tag` filtering and per-tag breakdowns, negative-control activation metrics and passive `contextFiles`). This file specifies **v0.2 (Capture, diagnose and calibrate)**, **v0.3 (Local web workbench)** and **v1.0 (Isolated scale, CI gating and open exports)**.
+These are **conditional designs**, not shipped commands, dates or commitments. Version names preserve the proposed sequence and [glossary](../GLOSSARY.md) vocabulary. The [developer preview proposal](first-release-spec.md#developer-preview-proposal) comes before [full v0.1](first-release-spec.md). Its smaller scope doesn't remove full v0.1 requirements such as `command` checks, reliability and uncertainty, tags, activation metrics or passive context files.
+
+## When to invest
+
+[#334](https://github.com/ivanhxlabs/evalspan/issues/334) established a reason to keep a narrow CLI for one maintainer. [ADR 0015](adr/0015-narrow-runner.md) records the alternatives and when to reconsider them. The [prior research](research/plugin-evals-replacement.md) and [original map](https://github.com/ivanhxlabs/evalspan/issues/3) explain the larger designs below; they don't establish demand.
+
+Before expanding, bring measured independent use back to [#330](https://github.com/ivanhxlabs/evalspan/issues/330) for a maintainer decision. The [optional pilot (#342)](https://github.com/ivanhxlabs/evalspan/issues/342) proposes at least three independent maintainers completing the workflow and two voluntarily returning after another real edit. Report denominators, assistance, changed decisions, counterexamples and missing follow-up. An assisted demo isn't repeat use. This is neither market proof nor a new v0.1 release gate.
+
+Even with repeat use, fund only work that addresses an observed problem:
+
+| Candidate investment | Evidence to bring to the decision |
+| --- | --- |
+| Dashboard | Time and failed attempts to find and explain the same finding through the CLI and JSON. Would a side-by-side view fix the observed difficulty? |
+| Advanced analysis and calibration | Recurring misdiagnoses or disagreements with human grades, and how often better evidence would change a decision. |
+| Capture and orchestration | Repeated manual steps, time spent and mistakes across edits that simpler cases or CLI guidance didn't resolve. |
+| Platform, unattended CI and exports | Count workflows blocked by isolation, execution scale or interoperability. Identify the missing protection or destination and prove a safe route first. |
+
+If the evidence is weak, simplify onboarding, narrow to personal use, revisit adaptation or stop. Keep the designs and open work discoverable: [v0.2 #239](https://github.com/ivanhxlabs/evalspan/issues/239), [v0.3 #281](https://github.com/ivanhxlabs/evalspan/issues/281) and [v1.0 #240](https://github.com/ivanhxlabs/evalspan/issues/240). Deferral isn't completion.
 
 ## Non-negotiable invariants across all releases
 
@@ -14,7 +31,7 @@ This specification defines what follows [EvalSpan's first release (v0.1)](first-
 
 ## v0.2: Capture, diagnose and calibrate
 
-v0.2 turns EvalSpan from a CLI measurement and comparison tool into a fast local CLI improvement loop with calibrated judges, structured error analysis and case conversion.
+If justified by [measured use](#when-to-invest), v0.2 would add calibrated judges, structured error analysis and case conversion to the CLI.
 
 ### Calibrating judges from saved human reviews
 
@@ -91,7 +108,7 @@ Deferred from v0.1 (`#161`, `#164`) and sequenced after v0.2 so the web UI is bu
 
 ## v1.0: Isolated scale, CI gating and open exports
 
-v1.0 adds strong optional container/microVM isolation, safe unattended CI execution for non-subscription targets and vendor-neutral trace interoperability.
+The v1.0 proposal covers optional container/microVM isolation, unattended CI execution for non-subscription targets and vendor-neutral trace interoperability.
 
 ### Opt-in container or microVM isolation backend
 

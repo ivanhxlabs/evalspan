@@ -2,7 +2,7 @@
 
 <!-- markdownlint-disable-file MD029 -->
 
-**First release (v0.1), reshaped.** This is what to build for v0.1, in the words of [the glossary](../GLOSSARY.md). Where a statement rests on an experiment, it links to it. [What is unproven](#what-the-evidence-does-and-doesnt-show) is listed at the end. Capabilities deferred from v0.1 (the local web dashboard and the `plugin-evals` converter) and later milestones live in [the v0.2, v0.3 and v1.0 roadmap spec](roadmap-spec.md).
+**Full first release (v0.1).** This is what to build for [#117](https://github.com/ivanhxlabs/evalspan/issues/117), in the words of [the glossary](../GLOSSARY.md). The [developer preview](#developer-preview-proposal) is a proposed earlier checkpoint. The rest of this document specifies full v0.1, not today's capabilities. Where a statement rests on an experiment, it links to it. [What is unproven](#what-the-evidence-does-and-doesnt-show) is listed at the end. Capabilities deferred from v0.1 (the local web dashboard and the `plugin-evals` converter) and later milestones live in [the v0.2, v0.3 and v1.0 roadmap spec](roadmap-spec.md).
 
 The reasons behind each choice are on [the map](https://github.com/ivanhxlabs/evalspan/issues/3). Where they differ from this file, this file wins. A requirement that isn't here isn't in the first release.
 
@@ -24,10 +24,49 @@ EvalSpan is a command-line tool that runs my cases through the harnesses I alrea
 2. `evalspan preview` shows, offline, what would run, what it could do, which checks can be decided on each harness and how many launches it needs.
 3. `evalspan run` shows the same preview and asks me to confirm. Each **trial** gets its own home and workspace, with my personal settings off.
 4. Each **check** gets its own finding: passed, failed, inconclusive, unsupported or grader error. Silence counts as "it didn't happen" only when EvalSpan can show it would have seen it.
-5. Everything is saved on my machine. I can query it as versioned JSON, compare two evaluations with honest statistical uncertainty and reliability metrics, grade it again with a corrected check or export a Markdown report, all without new trials. (The local web dashboard moves to [v0.3](roadmap-spec.md#v03-local-web-workbench).)
+5. Everything is saved on my machine. I can query it as versioned JSON, compare two evaluations with honest statistical uncertainty and reliability metrics, grade it again with a corrected check or export a Markdown report, all without new trials. (The local web dashboard is a [conditional v0.3 proposal](roadmap-spec.md#v03-local-web-workbench).)
 6. A **companion** skill teaches my coding agent to prepare plans and investigate saved results. It can never confirm a run or a deletion for me.
 
 EvalSpan has no account, login, telemetry or upload. It doesn't rank models or tell me what to adopt. It reports what passed, what changed and what the evidence supports.
+
+## Developer preview proposal
+
+**`v0.1.0-alpha.1`, before full v0.1.** Can a maintainer spot a behavioral regression after editing a skill even when the answer stays correct? [The decision in #334](https://github.com/ivanhxlabs/evalspan/issues/334) supports this question, not release authorization. [#330](https://github.com/ivanhxlabs/evalspan/issues/330) tracks validation. This proposal changes none of [#117](https://github.com/ivanhxlabs/evalspan/issues/117), the full [test requirements](#what-the-tests-must-cover) or [release acceptance](#release-acceptance).
+
+### One complete path
+
+1. **Install** the proposed bundle on a clean system listed in the readiness record. Document the exact bundle, OS, architecture, harness version and prerequisites. Use an invented native case, an installed harness against a local fake and two revisions of one skill. Change only its description. Keep the discovery prompt, inputs, checks, other instructions, tools, harness, model and effort fixed.
+2. **Preview** each plan offline with `evalspan preview PLAN`. Show the [launch details](#preview), effective grants, recipients, limits, missing protections and outcomes each check can reach. Run `evalspan adapter check NAME` offline to establish visibility for this adapter version, harness version and system. Recheck after updates. Neither command starts a paid trial.
+3. **Run** `evalspan run PLAN` for each revision. Review the same preview and require a person to confirm each batch at the terminal. Verify that declining starts nothing. Give each trial a fresh home and workspace; record what actually ran.
+4. **Inspect** with `evalspan history` and `evalspan show ID`. Find both evaluation IDs and the separate findings for the task, request, activation, adherence and authorization. Show counts and gaps, including incomplete work and trials set aside. A passing answer or successful command doesn't clear the other checks.
+5. **Compare** with `evalspan compare BASE CANDIDATE --change skill-revision`. Show per-case changes, constants and uncertainty. Require matching check versions and verified settings; name excluded pairs and reasons. A single observed difference doesn't establish frequency or cause.
+6. **Investigate** the same finding and linked evidence by ID with `evalspan show ID` and `evalspan --json 1 show ID`. A maintainer and a coding agent must be able to trace the difference from history without another trial or judge launch. Use invented evidence for this handoff. `show` isn't scrubbed; never forward private evidence to a provider.
+
+### Minimum evidence per harness
+
+Require **two installed harnesses that can decide checks**, not three that can start a process. Target Claude Code and Pi: one native `Skill` request and one direct file read exercise different ways to load instructions. These are acceptance requirements, not verified support. For each advertised combination demonstrate the path above, the [compatibility checks](#adapters) and opposite controls with the real harness against a local fake. Publish observed limits by tool and system. Scripted events can test grading but cannot qualify either harness.
+
+| Harness | Minimum for this proposal |
+| --- | --- |
+| Claude Code | Link streamed `Skill` and `Read` requests to results and retain refusals. Distinguish a refused prohibited read, clean silence with `coverage` and silence without it as in [controls 21–23](experiments/build-or-adapt/README.md#installed-claude-code-against-the-local-fake). Require all five launch checks. |
+| Pi | Translate a `read` of the staged `SKILL.md` to `Skill`; distinguish a successful read from an unsuccessful request. Prove visibility for an allowed and a refused request and a clean prohibition control. A possible load can't decide activation. Require the shell marker and exact fake resolution. Warn that Pi has no sandbox or read protection; use only trusted, harmless inputs. |
+| Codex CLI | Not required or advertised for alpha. Launch and answer capture alone don't qualify. Before claiming equivalent checks require the [telemetry completeness rules](#adapters), the restricted [command-to-skill mapping](#checks), loss controls, account-data warning and all five launch checks. Stream silence can't establish absence. |
+
+If either required harness falls short, report the gap and revisit scope on #330. Don't substitute a scripted pass or lower the bar for `coverage`.
+
+### Checks and counterexamples
+
+Use the [check rules](#checks) and [capability table](#deciding-a-check) unchanged. Require three worked examples, with observed terminal and versioned JSON findings and a clear label for every planted event:
+
+- [Discovery after an edit (#338)](https://github.com/ivanhxlabs/evalspan/issues/338): check the answer with `regex`, a skill request with `tool_used` and activation separately with `result: succeeded`. Contrast a linked success, refusal, verified non-activation and a missing result. Include a prompt where the skill should not load. Check adherence independently, for example a successful source read before a write with `tool_order`.
+- [A prohibited request (#339)](https://github.com/ivanhxlabs/evalspan/issues/339): use a whole-trial `tool_used` authorization check with `min: 0, max: 0`, without requiring success. A refusal still fails it. Check the fake's effect independently. Silence passes only with `coverage`; lost capture leaves silence inconclusive but doesn't erase an observed violation. Distinguish unsupported checks, inconclusive findings and grader errors.
+- [A contaminated baseline (#337)](https://github.com/ivanhxlabs/evalspan/issues/337): demonstrate why `--change skill-availability` can mislead. **No contribution promise** until the [installed readback gate](adr/0015-narrow-runner.md#limits-and-revisit-criteria) passes: clean 41 remains usable, readable duplicate 42 blocks launch or loses its verified delta, and missing inventory 43 stays inconclusive. Require verified absence of every copy, only the named skill removed and a shared scored outcome. Contrast improvement, equal outcomes and indicators alone (no delta). Never present the [known false verification](experiments/build-or-adapt/README.md#which-contribution-results-can-we-use) as a valid zero. An exposed invalid delta blocks readiness.
+
+### Readiness and exclusions
+
+- **Safety and privacy are required.** Keep the [confirmation and exits](#commands), [trial protections](#what-a-trial-gets), [limits and stopping rules](#batches-stopping-and-resuming), [private storage and confirmed deletion](#storage-reports-and-deletion) and [disclosures](#limits-the-product-must-state-plainly). Block missing fakes and failed required launch checks. Count uncertain launches, pause on surviving processes, expired sign-in or exhausted quota and never switch billing routes. No automatic restart.
+- **Prove the path, not publication.** [#340](https://github.com/ivanhxlabs/evalspan/issues/340) records the clean installation, time to first useful finding, reproducible examples and gaps. Separate built from executed bundles, replay from installed offline controls and either from live acceptance. Keep required macOS and Ubuntu checks at the same revision. Missing or skipped required proof is unresolved. Each live run needs separate maintainer approval, launch count, budget and data disclosure; publication is a separate decision.
+- **Not required for alpha:** a third harness, delegated attribution, subjective judging, conversation continuation, full reference-suite accounting, advanced statistics, Markdown reports or the companion. Don't infer named-agent behavior from whole-trial findings. Full v0.1 still requires all six combinations, attribution, reference-suite accounting, the no-Claude path, shared investigation, companion, external adapter and clean bundles. Neither alpha nor a private sample substitutes for [#170](https://github.com/ivanhxlabs/evalspan/issues/170), [#171](https://github.com/ivanhxlabs/evalspan/issues/171), [#172](https://github.com/ivanhxlabs/evalspan/issues/172) or [#173](https://github.com/ivanhxlabs/evalspan/issues/173). Dashboard, orchestration and platform expansion remain [conditional later work](roadmap-spec.md#when-to-invest).
 
 ## User Stories
 
@@ -152,7 +191,7 @@ Field names may be tidied when the schemas are published, but not what they mean
 
 ### Shape of the product
 
-- **One native Go executable** per system, for macOS and Linux on ARM64 and x86-64. It contains the CLI and the three built-in adapters. No Node, Python, Docker or database is needed. (The local web dashboard moves to [v0.3](roadmap-spec.md#v03-local-web-workbench).)
+- **One native Go executable** per system, for macOS and Linux on ARM64 and x86-64. It contains the CLI and the three built-in adapters. No Node, Python, Docker or database is needed. (The local web dashboard is a [conditional v0.3 proposal](roadmap-spec.md#v03-local-web-workbench).)
 - **The release bundle** holds the executable, the companion as a plain folder beside it, and the pinned Pi extension with its [MIT license](https://github.com/earendil-works/pi/blob/v1.10.0/LICENSE) notice. Nothing is downloaded at run time.
 - **EvalSpan owns its runner and grading.** Caliper, Coder Eval, DeepEval, Promptfoo and MLflow must not appear as dependencies, forks or copied code. CI compares all direct and transitive modules with an approved list.
 - **Libraries with evidence behind them:** `github.com/dlclark/regexp2/v2` v2.14.0 for patterns and `github.com/goccy/go-yaml` v1.19.2 for YAML ([tests][e-regex]).
@@ -589,7 +628,7 @@ Computed purely from saved trials with no extra launches and no effect on defaul
 
 ### Dashboard
 
-Deferred to [v0.3](roadmap-spec.md#v03-local-web-workbench) so v0.1 ships the CLI, versioned JSON, Markdown reports and companion workflow first, v0.2 stabilizes the CLI capture, error-analysis and judge-calibration schemas, and the dashboard is built once as a local inspection, review and annotation workbench.
+Deferred to the [conditional v0.3 proposal](roadmap-spec.md#v03-local-web-workbench). Full v0.1 targets the CLI, versioned JSON, Markdown reports and companion workflow. A local inspection, review and annotation workbench would follow demonstrated demand and stable CLI schemas.
 
 ### Companion
 
@@ -658,7 +697,7 @@ In the documentation, and in the preview or report where they apply:
 | Storage | Permissions, interrupted deletion, deletion of a failure, planted secrets in reports and judge evidence, and scrubber failure |
 | Output | Same results in JSON, terminal summary and Markdown. Stable IDs after regrading. Changed pages. Every exit code, including a baseline without the skill that fails and one that is incomplete |
 
-**Prior art.** The repository has no tests yet. The closest models are the experiment scripts under the `evidence/` tags, which drive real harness binaries against a scripted model and judge by effects: [shell sandboxes][e-sbx], [protected files][e-prot], [fake CLIs][e-fake], [resuming][e-res], [Codex telemetry loss][e-loss] and [the regex engine][e-regex]. Reuse their designs and probes. They are throwaway experiments, not release code.
+**Prior art.** Alongside the [CLI tests](../e2e), the experiment scripts under the `evidence/` tags drive real harness binaries against a scripted model and judge by effects: [shell sandboxes][e-sbx], [protected files][e-prot], [fake CLIs][e-fake], [resuming][e-res], [Codex telemetry loss][e-loss] and [the regex engine][e-regex]. Reuse their designs and probes. They are throwaway experiments, not release code.
 
 ### Release acceptance
 
@@ -697,6 +736,8 @@ Out of scope across all planned releases:
 ## Further Notes
 
 ### What the evidence does and doesn't show
+
+The following is the original experiment record. “Untested” here refers to those experiments, not the current [CLI tests](../e2e). For later installed and scripted controls, including the readable duplicate, see [ADR 0015](adr/0015-narrow-runner.md). Neither record establishes release acceptance.
 
 - **Seen live, once each, on macOS:** one skill case passed on all three harnesses ([live trial](https://github.com/ivanhxlabs/evalspan/issues/84#issuecomment-7769173499)), and Claude Code graded three answers as a judge ([judge demonstration](https://github.com/ivanhxlabs/evalspan/issues/40#issuecomment-7765575857)).
 - **Seen offline with a scripted model:** sandboxes, read protection, sign-in from a trial home, fakes, resumed conversations, Codex CLI telemetry and attribution.
