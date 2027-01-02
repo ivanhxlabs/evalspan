@@ -104,7 +104,7 @@ func (r sourceReader) readPluginEvalsSuite(alias, relFile, suitePath, planDir st
 			return nil, nil, nil, nil, err
 		}
 	}
-	boundary, err := r.resolvePluginSearchBoundary(alias, relFile, suitePath, planDir, isFileSuite, sourceRoot, getenv)
+	boundary, realHome, err := r.resolvePluginSearchBoundary(alias, relFile, suitePath, planDir, sourceRoot, getenv)
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
@@ -112,7 +112,7 @@ func (r sourceReader) readPluginEvalsSuite(alias, relFile, suitePath, planDir st
 		return nil, nil, nil, nil, err
 	}
 	if isCase {
-		c, sources, protected, extraDenied, err := r.readPluginEvalsCase(alias, relFile, suitePath, "", boundary)
+		c, sources, protected, extraDenied, err := r.readPluginEvalsCase(alias, relFile, suitePath, "", realHome, boundary)
 		if err != nil {
 			return nil, nil, nil, nil, err
 		}
@@ -136,7 +136,7 @@ func (r sourceReader) readPluginEvalsSuite(alias, relFile, suitePath, planDir st
 	for _, relDir := range caseDirs {
 		dir := filepath.Join(suitePath, filepath.FromSlash(relDir))
 		where := path.Join(filepath.ToSlash(relFile), relDir)
-		c, sources, protected, _, err := r.readPluginEvalsCase(alias, where, dir, relDir, boundary)
+		c, sources, protected, _, err := r.readPluginEvalsCase(alias, where, dir, relDir, realHome, boundary)
 		if err != nil {
 			return nil, nil, nil, nil, err
 		}
@@ -151,21 +151,21 @@ func (r sourceReader) readPluginEvalsSuite(alias, relFile, suitePath, planDir st
 	return cases, allSources, allProtected, nil, nil
 }
 
-func (r sourceReader) resolvePluginSearchBoundary(alias, relFile, suiteDir, planDir string, isFileSuite bool, sourceRoot *string, getenv func(string) string) (PluginSearchBoundary, error) {
+func (r sourceReader) resolvePluginSearchBoundary(alias, relFile, suiteDir, planDir string, sourceRoot *string, getenv func(string) string) (PluginSearchBoundary, string, error) {
 	realSuiteDir, err := home.RealPath(suiteDir)
 	if err != nil {
-		return PluginSearchBoundary{}, &Error{Code: "case_unreadable", Message: fmt.Sprintf("suite %q (%s): can't resolve suite folder: %v", alias, relFile, err)}
+		return PluginSearchBoundary{}, "", &Error{Code: "case_unreadable", Message: fmt.Sprintf("suite %q (%s): can't resolve suite folder: %v", alias, relFile, err)}
 	}
 	var realHome string
 	if h := getenv("HOME"); h != "" && filepath.IsAbs(h) {
 		realHome, err = home.RealPath(h)
 		if err != nil {
-			return PluginSearchBoundary{}, &Error{Code: "plan_invalid", Message: fmt.Sprintf("suite %q: can't resolve HOME: %v", alias, err)}
+			return PluginSearchBoundary{}, "", &Error{Code: "plan_invalid", Message: fmt.Sprintf("suite %q: can't resolve HOME: %v", alias, err)}
 		}
 	}
 	if sourceRoot != nil {
-		fail := func(format string, args ...any) (PluginSearchBoundary, error) {
-			return PluginSearchBoundary{}, &Error{Code: "plan_invalid", Message: fmt.Sprintf("suite %q: sourceRoot: ", alias) + fmt.Sprintf(format, args...)}
+		fail := func(format string, args ...any) (PluginSearchBoundary, string, error) {
+			return PluginSearchBoundary{}, "", &Error{Code: "plan_invalid", Message: fmt.Sprintf("suite %q: sourceRoot: ", alias) + fmt.Sprintf(format, args...)}
 		}
 		if strings.TrimSpace(*sourceRoot) == "" {
 			return fail("can't be blank")
@@ -208,37 +208,39 @@ func (r sourceReader) resolvePluginSearchBoundary(alias, relFile, suiteDir, plan
 		if !isSameOrAncestor(realRoot, realSuiteDir) {
 			return fail("%q does not enclose suite %q", *sourceRoot, relFile)
 		}
-		return PluginSearchBoundary{Kind: PluginBoundarySourceRoot, Path: realRoot}, nil
+		return PluginSearchBoundary{Kind: PluginBoundarySourceRoot, Path: realRoot}, realHome, nil
 	}
 
-	realPlanDir, err := home.RealPath(planDir)
+	anchorDir, err := firstNonSymlinkAnchor(planDir, suiteDir)
 	if err != nil {
-		return PluginSearchBoundary{}, &Error{Code: "case_unreadable", Message: fmt.Sprintf("suite %q (%s): can't resolve plan folder: %v", alias, relFile, err)}
-	}
-	anchorDir, err := firstNonSymlinkAnchor(realPlanDir, relFile, isFileSuite)
-	if err != nil {
-		return PluginSearchBoundary{}, &Error{Code: "case_unreadable", Message: fmt.Sprintf("suite %q (%s): can't inspect suite path: %v", alias, relFile, err)}
+		return PluginSearchBoundary{}, "", &Error{Code: "case_unreadable", Message: fmt.Sprintf("suite %q (%s): can't inspect suite path: %v", alias, relFile, err)}
 	}
 	if repoRoot, found, err := r.findEnclosingGitRoot(anchorDir, realHome); err != nil {
-		return PluginSearchBoundary{}, &Error{Code: "case_unreadable", Message: fmt.Sprintf("suite %q (%s): can't inspect repository boundary: %v", alias, relFile, err)}
+		return PluginSearchBoundary{}, "", &Error{Code: "case_unreadable", Message: fmt.Sprintf("suite %q (%s): can't inspect repository boundary: %v", alias, relFile, err)}
 	} else if found {
-		return PluginSearchBoundary{Kind: PluginBoundaryRepository, Path: repoRoot}, nil
+		return PluginSearchBoundary{Kind: PluginBoundaryRepository, Path: repoRoot}, realHome, nil
 	}
-	return PluginSearchBoundary{Kind: PluginBoundarySuite, Path: realSuiteDir}, nil
+	return PluginSearchBoundary{Kind: PluginBoundarySuite, Path: realSuiteDir}, realHome, nil
 }
 
-func firstNonSymlinkAnchor(realPlanDir, relFile string, isFileSuite bool) (string, error) {
-	parts := strings.Split(filepath.ToSlash(relFile), "/")
-	if isFileSuite && len(parts) > 0 {
-		parts = parts[:len(parts)-1]
+func firstNonSymlinkAnchor(planDir, suiteDir string) (string, error) {
+	cleanPlan := filepath.Clean(planDir)
+	cleanSuite := filepath.Clean(suiteDir)
+	common := commonDirPrefix(cleanPlan, cleanSuite)
+	realCommon, err := home.RealPath(common)
+	if err != nil {
+		return "", err
 	}
-	cur := realPlanDir
-	for _, part := range parts {
+	rel, err := filepath.Rel(common, cleanSuite)
+	if err != nil {
+		return "", err
+	}
+	if rel == "." {
+		return realCommon, nil
+	}
+	cur := realCommon
+	for _, part := range strings.Split(filepath.ToSlash(rel), "/") {
 		if part == "" || part == "." {
-			continue
-		}
-		if part == ".." {
-			cur = filepath.Dir(cur)
 			continue
 		}
 		next := filepath.Join(cur, part)
@@ -252,6 +254,20 @@ func firstNonSymlinkAnchor(realPlanDir, relFile string, isFileSuite bool) (strin
 		cur = next
 	}
 	return cur, nil
+}
+
+func commonDirPrefix(a, b string) string {
+	aParts := strings.Split(filepath.ToSlash(a), "/")
+	bParts := strings.Split(filepath.ToSlash(b), "/")
+	n := min(len(aParts), len(bParts))
+	i := 0
+	for i < n && aParts[i] == bParts[i] {
+		i++
+	}
+	if i <= 1 {
+		return "/"
+	}
+	return filepath.FromSlash(strings.Join(aParts[:i], "/"))
 }
 
 func evalspanBoundaryPaths(realHome string, getenv func(string) string) ([]string, error) {
@@ -359,7 +375,20 @@ func (r sourceReader) isEligibleGitRoot(dir string) (bool, error) {
 }
 
 func hasEnclosingManifest(dir string) (bool, error) {
-	_, err := os.Lstat(filepath.Join(dir, ".claude-plugin", "plugin.json"))
+	pluginDir := filepath.Join(dir, ".claude-plugin")
+	dirInfo, err := os.Lstat(pluginDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf(".claude-plugin: %w", err)
+	}
+	if dirInfo.Mode()&os.ModeSymlink != 0 {
+		if _, err := withinFolder(dir, ".claude-plugin", "plugin"); err != nil {
+			return false, err
+		}
+	}
+	_, err = os.Lstat(filepath.Join(pluginDir, "plugin.json"))
 	if err == nil {
 		return true, nil
 	}
@@ -369,7 +398,7 @@ func hasEnclosingManifest(dir string) (bool, error) {
 	return false, fmt.Errorf(".claude-plugin/plugin.json: %w", err)
 }
 
-func (r sourceReader) findEnclosingPlugin(caseDir string, boundary PluginSearchBoundary) ([]Plugin, *PluginSelection, error) {
+func (r sourceReader) findEnclosingPlugin(caseDir, realHome string, boundary PluginSearchBoundary) ([]Plugin, *PluginSelection, error) {
 	realCaseDir, err := home.RealPath(caseDir)
 	if err != nil {
 		return nil, nil, fmt.Errorf("can't resolve case folder: %w", err)
@@ -381,6 +410,23 @@ func (r sourceReader) findEnclosingPlugin(caseDir string, boundary PluginSearchB
 			SearchBoundary: &b,
 			Reason:         fmt.Sprintf("case folder resolves outside the %s search boundary %s", b.Kind, b.Path),
 		}, nil
+	}
+	if b.Kind != PluginBoundarySourceRoot {
+		for cur := realCaseDir; ; cur = filepath.Dir(cur) {
+			if cur != "/" && (realHome == "" || !isSameOrAncestor(cur, realHome)) {
+				ok, err := r.isEligibleGitRoot(cur)
+				if err != nil {
+					return nil, nil, err
+				}
+				if ok {
+					b = PluginSearchBoundary{Kind: PluginBoundaryRepository, Path: cur}
+					break
+				}
+			}
+			if cur == b.Path || filepath.Dir(cur) == cur {
+				break
+			}
+		}
 	}
 	for cur := realCaseDir; ; cur = filepath.Dir(cur) {
 		found, err := hasEnclosingManifest(cur)
@@ -571,7 +617,7 @@ func isSameOrAncestor(dir, target string) bool {
 	return err == nil && (rel == "." || filepath.IsLocal(rel))
 }
 
-func (r sourceReader) readPluginEvalsCase(alias, where, caseDir, sourcePrefix string, boundary PluginSearchBoundary) (Case, []SuiteSource, []os.FileInfo, []string, error) {
+func (r sourceReader) readPluginEvalsCase(alias, where, caseDir, sourcePrefix, realHome string, boundary PluginSearchBoundary) (Case, []SuiteSource, []os.FileInfo, []string, error) {
 	fail := func(format string, args ...any) (Case, []SuiteSource, []os.FileInfo, []string, error) {
 		return Case{}, nil, nil, nil, &Error{Code: "case_invalid", Message: where + ": " + fmt.Sprintf(format, args...)}
 	}
@@ -869,7 +915,7 @@ func (r sourceReader) readPluginEvalsCase(alias, where, caseDir, sourcePrefix st
 		pluginSelection = &PluginSelection{Status: PluginSelectionDeclaredNone}
 	default:
 		var err error
-		pluginInfos, pluginSelection, err = r.findEnclosingPlugin(caseDir, boundary)
+		pluginInfos, pluginSelection, err = r.findEnclosingPlugin(caseDir, realHome, boundary)
 		if err != nil {
 			return fail("%s: %v", at, err)
 		}

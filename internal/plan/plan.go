@@ -271,8 +271,16 @@ func (p *Plan) Select(cases, targets, skills, agents, tags []string) error {
 	hasCaseSkills := false
 	hasCaseAgents := false
 	for _, c := range p.Cases {
-		if c.SkillName != "" || (len(c.PluginInfos) > 0 && !c.IsSkillFree()) {
+		if c.SkillName != "" {
 			hasCaseSkills = true
+		}
+		if !hasCaseSkills && !c.IsSkillFree() {
+			for _, pl := range c.PluginInfos {
+				if len(pl.Skills) > 0 {
+					hasCaseSkills = true
+					break
+				}
+			}
 		}
 		for _, ch := range c.Checks {
 			if ch.Info().Actor != "" {
@@ -338,6 +346,14 @@ func (p *Plan) Select(cases, targets, skills, agents, tags []string) error {
 					}
 				}
 				p.Cases = selected
+			} else {
+				var selected []Case
+				for _, c := range p.Cases {
+					if !c.IsSkillFree() {
+						selected = append(selected, c)
+					}
+				}
+				p.Cases = selected
 			}
 		}
 	}
@@ -362,6 +378,14 @@ func (p *Plan) Select(cases, targets, skills, agents, tags []string) error {
 				var selected []Case
 				for _, c := range p.Cases {
 					if caseMatchesAgent(c, p.Targets, agents) {
+						selected = append(selected, c)
+					}
+				}
+				p.Cases = selected
+			} else {
+				var selected []Case
+				for _, c := range p.Cases {
+					if !c.IsSkillFree() {
 						selected = append(selected, c)
 					}
 				}

@@ -638,7 +638,7 @@ func (r sourceReader) inspectPluginDir(entry, selection, realDir string, info os
 
 func (r sourceReader) readPluginManifest(realDir string, require bool) (pluginManifest, error) {
 	if _, err := os.Lstat(filepath.Join(realDir, ".claude-plugin", "plugin.json")); err != nil {
-		if errors.Is(err, fs.ErrNotExist) || (!require && errors.Is(err, syscall.ENOTDIR)) {
+		if errors.Is(err, fs.ErrNotExist) {
 			if require {
 				return pluginManifest{}, errors.New(".claude-plugin/plugin.json: no such file")
 			}

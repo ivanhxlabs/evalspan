@@ -124,11 +124,11 @@ type savedFake struct {
 }
 
 type savedSuite struct {
-	Alias          string   `json:"alias"`
-	Format         string   `json:"format"`
-	File           string   `json:"file"`
-	SourceRoot     string   `json:"sourceRoot,omitempty" added:"313"`
-	SkillFreeCases []string `json:"skillFreeCases,omitempty" added:"313"`
+	Alias          string    `json:"alias"`
+	Format         string    `json:"format"`
+	File           string    `json:"file"`
+	SourceRoot     *string   `json:"sourceRoot,omitempty" added:"313" nullable:"no"`
+	SkillFreeCases *[]string `json:"skillFreeCases,omitempty" added:"313" nullable:"no"`
 }
 
 type savedTarget struct {
@@ -408,6 +408,7 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 	}
 	listedSuites := make(map[string]bool, len(saved.Suites))
 	suiteFormats := make(map[string]string, len(saved.Suites))
+	suiteHasSourceRoot := make(map[string]bool, len(saved.Suites))
 	foldedSuites := make(map[string]bool, len(saved.Suites))
 	for _, s := range saved.Suites {
 		if !plan.ValidName(s.Alias) {
@@ -417,16 +418,22 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 		if listedSuites[s.Alias] || foldedSuites[folded] {
 			return nil, fmt.Errorf("saved plan has duplicate suite alias %q", s.Alias)
 		}
-		if s.SourceRoot != "" {
+		if s.SourceRoot != nil {
 			if s.Format != "plugin-evals" {
 				return nil, fmt.Errorf("saved plan suite %q has sourceRoot on format %q", s.Alias, s.Format)
 			}
-			if strings.TrimSpace(s.SourceRoot) == "" || strings.ContainsRune(s.SourceRoot, 0) || filepath.IsAbs(s.SourceRoot) {
+			if strings.TrimSpace(*s.SourceRoot) == "" || strings.ContainsRune(*s.SourceRoot, 0) || filepath.IsAbs(*s.SourceRoot) {
 				return nil, fmt.Errorf("saved plan suite %q has invalid sourceRoot", s.Alias)
 			}
+			suiteHasSourceRoot[s.Alias] = true
 		}
-		if len(s.SkillFreeCases) > 0 && s.Format != "plugin-evals" {
-			return nil, fmt.Errorf("saved plan suite %q has skillFreeCases on format %q", s.Alias, s.Format)
+		if s.SkillFreeCases != nil {
+			if s.Format != "plugin-evals" {
+				return nil, fmt.Errorf("saved plan suite %q has skillFreeCases on format %q", s.Alias, s.Format)
+			}
+			if len(*s.SkillFreeCases) == 0 {
+				return nil, fmt.Errorf("saved plan suite %q skillFreeCases must not be empty", s.Alias)
+			}
 		}
 		listedSuites[s.Alias] = true
 		suiteFormats[s.Alias] = s.Format
@@ -486,7 +493,7 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 			c.History = history
 		}
 		if c.PluginSelection != nil {
-			if err := validateSavedPluginSelection(ref, suiteFormats[c.Suite], c.Plugins, c.PluginSelection); err != nil {
+			if err := validateSavedPluginSelection(ref, suiteFormats[c.Suite], suiteHasSourceRoot[c.Suite], c.Plugins, c.PluginSelection); err != nil {
 				return nil, err
 			}
 		}
@@ -578,8 +585,11 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 		if suitePlanned[s.Alias] < 1 && emptySuite == "" {
 			emptySuite = s.Alias
 		}
-		seenSkillFree := make(map[string]bool, len(s.SkillFreeCases))
-		for _, name := range s.SkillFreeCases {
+		if s.SkillFreeCases == nil {
+			continue
+		}
+		seenSkillFree := make(map[string]bool, len(*s.SkillFreeCases))
+		for _, name := range *s.SkillFreeCases {
 			if strings.TrimSpace(name) == "" || strings.ContainsRune(name, 0) {
 				return nil, fmt.Errorf("saved plan suite %q has invalid skillFreeCases entry %q", s.Alias, name)
 			}
@@ -595,8 +605,12 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 			if len(sc.Plugins) > 0 {
 				return nil, fmt.Errorf("saved plan suite %q skillFreeCases cannot include case %q with declared plugins", s.Alias, name)
 			}
-			if sc.PluginSelection != nil && sc.PluginSelection.Status != plan.PluginSelectionConfirmedSkillFree {
-				return nil, fmt.Errorf("saved plan suite %q skillFreeCases lists case %q with pluginSelection status %q", s.Alias, name, sc.PluginSelection.Status)
+			if sc.PluginSelection == nil || sc.PluginSelection.Status != plan.PluginSelectionConfirmedSkillFree {
+				status := ""
+				if sc.PluginSelection != nil {
+					status = sc.PluginSelection.Status
+				}
+				return nil, fmt.Errorf("saved plan suite %q skillFreeCases lists case %q with pluginSelection status %q", s.Alias, name, status)
 			}
 			skillFreeByRef[ref] = true
 		}
@@ -662,7 +676,7 @@ func parseSavedPlan(data []byte) (*savedPlan, error) {
 	}, nil
 }
 
-func validateSavedPluginSelection(caseRef, format string, plugins []string, ps *plan.PluginSelection) error {
+func validateSavedPluginSelection(caseRef, format string, suiteHasSourceRoot bool, plugins []string, ps *plan.PluginSelection) error {
 	if format != "plugin-evals" {
 		return fmt.Errorf("saved plan case %q has pluginSelection on format %q", caseRef, format)
 	}
@@ -676,6 +690,12 @@ func validateSavedPluginSelection(caseRef, format string, plugins []string, ps *
 		case plan.PluginBoundaryRepository, plan.PluginBoundarySourceRoot, plan.PluginBoundarySuite:
 		default:
 			return fmt.Errorf("saved plan case %q has invalid pluginSelection searchBoundary kind %q", caseRef, ps.SearchBoundary.Kind)
+		}
+		if suiteHasSourceRoot && ps.SearchBoundary.Kind != plan.PluginBoundarySourceRoot {
+			return fmt.Errorf("saved plan case %q pluginSelection searchBoundary kind %q conflicts with suite sourceRoot", caseRef, ps.SearchBoundary.Kind)
+		}
+		if !suiteHasSourceRoot && ps.SearchBoundary.Kind == plan.PluginBoundarySourceRoot {
+			return fmt.Errorf("saved plan case %q pluginSelection searchBoundary kind %q requires suite sourceRoot", caseRef, ps.SearchBoundary.Kind)
 		}
 		if !validInventoryPath(ps.SearchBoundary.Path) {
 			return fmt.Errorf("saved plan case %q has invalid pluginSelection searchBoundary path %q", caseRef, ps.SearchBoundary.Path)

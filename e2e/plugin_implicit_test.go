@@ -1009,3 +1009,376 @@ esac
 		})
 	}
 }
+
+func TestPluginEvalsImplicitBoundaryFilterAndSavedStrictnessEdgeCases(t *testing.T) {
+	t.Parallel()
+	s := newSandbox(t)
+	replay := s.newReplayAdapter("replay", answerEvents("Port Amsel"), "", 0)
+	replay.register("replay")
+
+	mkdirRel := func(rel string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(s.dir, rel), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeGitDir := func(rel string) {
+		s.writeFile(rel+"/.git/HEAD", "ref: refs/heads/main\n", 0o600)
+		mkdirRel(rel + "/.git/objects")
+		mkdirRel(rel + "/.git/refs")
+	}
+	writeSimpleCase := func(rel, name, extra string) {
+		s.writeFile(rel, `schema_version: "1.1"
+name: `+name+`
+runs: 1
+`+extra+`execution:
+  prompt: Answer Veloria.
+graders:
+  - name: answer
+    type: regex
+    pattern: Port Amsel
+`, 0o600)
+	}
+
+	writeGitDir("nested/repo")
+	s.writeFile("nested/repo/.claude-plugin/plugin.json", `{"name":"outer-plugin"}`, 0o600)
+	writeGitDir("nested/repo/evals/subrepo")
+	writeSimpleCase("nested/repo/evals/subrepo/c1/case.yaml", "inner-unres", "")
+	s.writeFile("nested/repo/evals/subrepo/inner/.claude-plugin/plugin.json", `{"name":"inner-plugin"}`, 0o600)
+	writeSimpleCase("nested/repo/evals/subrepo/inner/c2/case.yaml", "inner-inf", "")
+	nestedFolderPlan := s.writePlan("nested/repo/plan-folder.json", `{
+  "version": 1,
+  "suites": {"pe": {"format": "plugin-evals", "file": "evals"}},
+  "targets": {"main": {"adapter": "replay", "model": "replay-model-1", "turnLimit": "use-time-limit"}}
+}`)
+	var pvNested implicitPluginPreview
+	decodeData(t, mustPreview(t, s, nestedFolderPlan), &pvNested)
+	subrepoReal := filepath.Join(s.dir, "nested/repo/evals/subrepo")
+	byCase := map[string]struct {
+		status   string
+		kind     string
+		boundary string
+		plugins  int
+		plugin   string
+	}{}
+	for i, cs := range pvNested.Cases {
+		entry := struct {
+			status   string
+			kind     string
+			boundary string
+			plugins  int
+			plugin   string
+		}{
+			status:  cs.PluginSelection.Status,
+			plugins: len(pvNested.Pairings[i].Plugins),
+		}
+		if cs.PluginSelection.SearchBoundary != nil {
+			entry.kind = cs.PluginSelection.SearchBoundary.Kind
+			entry.boundary = cs.PluginSelection.SearchBoundary.Path
+		}
+		if len(pvNested.Pairings[i].Plugins) > 0 {
+			entry.plugin = pvNested.Pairings[i].Plugins[0].Name
+		}
+		byCase[cs.Case] = entry
+	}
+	if got := byCase["pe:inner-unres"]; got.status != "unresolved" || got.kind != "repository" || got.boundary != subrepoReal || got.plugins != 0 {
+		t.Fatalf("nested git case must stop at nested repo, got %+v (want boundary %s)", got, subrepoReal)
+	}
+	if got := byCase["pe:inner-inf"]; got.status != "inferred" || got.kind != "repository" || got.boundary != subrepoReal || got.plugin != "inner-plugin" {
+		t.Fatalf("inferred case inside nested repo must report nested repo boundary, got %+v (want boundary %s)", got, subrepoReal)
+	}
+
+	nestedOverridePlan := s.writePlan("nested/repo/plan-sr.json", `{
+  "version": 1,
+  "suites": {"pe": {"format": "plugin-evals", "file": "evals/subrepo/c1/case.yaml", "sourceRoot": "."}},
+  "targets": {"main": {"adapter": "replay", "model": "replay-model-1", "turnLimit": "use-time-limit"}}
+}`)
+	var pvOverride implicitPluginPreview
+	decodeData(t, mustPreview(t, s, nestedOverridePlan), &pvOverride)
+	if pvOverride.Cases[0].PluginSelection.Status != "inferred" || pvOverride.Cases[0].PluginSelection.SearchBoundary.Kind != "sourceRoot" || pvOverride.Pairings[0].Plugins[0].Name != "outer-plugin" {
+		t.Fatalf("explicit sourceRoot must override nested git boundary: %+v", pvOverride)
+	}
+
+	writeGitDir("symnested/repo")
+	s.writeFile("symnested/repo/.claude-plugin/plugin.json", `{"name":"outer-sym"}`, 0o600)
+	writeGitDir("symnested/repo/sub")
+	writeSimpleCase("symnested/repo/sub/evals/c1/case.yaml", "sym-inner", "")
+	if err := os.Symlink(filepath.Join(s.dir, "symnested/repo/sub/evals"), filepath.Join(s.dir, "symnested/repo/evals-link")); err != nil {
+		t.Fatal(err)
+	}
+	symNestedPlan := s.writePlan("symnested/repo/plan.json", `{
+  "version": 1,
+  "suites": {"pe": {"format": "plugin-evals", "file": "evals-link/c1/case.yaml"}},
+  "targets": {"main": {"adapter": "replay", "model": "replay-model-1", "turnLimit": "use-time-limit"}}
+}`)
+	var pvSymNested implicitPluginPreview
+	decodeData(t, mustPreview(t, s, symNestedPlan), &pvSymNested)
+	if pvSymNested.Cases[0].PluginSelection.Status != "unresolved" || pvSymNested.Cases[0].PluginSelection.SearchBoundary.Path != filepath.Join(s.dir, "symnested/repo/sub") || len(pvSymNested.Pairings[0].Plugins) != 0 {
+		t.Fatalf("intra-repo symlink into nested git repo must stop at nested repo: %+v", pvSymNested)
+	}
+
+	writeGitDir("symplan/repo")
+	s.writeFile("symplan/repo/.claude-plugin/plugin.json", `{"name":"symplan-plugin"}`, 0o600)
+	writeSimpleCase("symplan/repo/evals/c1/case.yaml", "rel-case", "")
+	writeGitDir("symplan/outside")
+	s.writeFile("symplan/outside/.claude-plugin/plugin.json", `{"name":"outside-plugin"}`, 0o600)
+	writeSimpleCase("symplan/outside/c2/case.yaml", "escaped-case", "")
+	if err := os.Symlink(filepath.Join(s.dir, "symplan/outside/c2"), filepath.Join(s.dir, "symplan/repo/evals/escaped-link")); err != nil {
+		t.Fatal(err)
+	}
+	mkdirRel("symplan/other/plans")
+	if err := os.Symlink(filepath.Join(s.dir, "symplan/other/plans"), filepath.Join(s.dir, "symplan/repo/plans")); err != nil {
+		t.Fatal(err)
+	}
+	symPlanOK := s.writePlan("symplan/repo/plans/plan-ok.json", `{
+  "version": 1,
+  "suites": {"pe": {"format": "plugin-evals", "file": "../evals/c1"}},
+  "targets": {"main": {"adapter": "replay", "model": "replay-model-1", "turnLimit": "use-time-limit"}}
+}`)
+	var pvSymPlan implicitPluginPreview
+	decodeData(t, mustPreview(t, s, symPlanOK), &pvSymPlan)
+	if pvSymPlan.Cases[0].PluginSelection.Status != "inferred" || pvSymPlan.Cases[0].PluginSelection.SearchBoundary.Path != filepath.Join(s.dir, "symplan/repo") || pvSymPlan.Pairings[0].Plugins[0].Name != "symplan-plugin" {
+		t.Fatalf("symlinked planDir with .. suite file must infer repo plugin: %+v", pvSymPlan)
+	}
+	symPlanEsc := s.writePlan("symplan/repo/plans/plan-esc.json", `{
+  "version": 1,
+  "suites": {"pe": {"format": "plugin-evals", "file": "../evals/escaped-link"}},
+  "targets": {"main": {"adapter": "replay", "model": "replay-model-1", "turnLimit": "use-time-limit"}}
+}`)
+	var pvSymPlanEsc implicitPluginPreview
+	decodeData(t, mustPreview(t, s, symPlanEsc), &pvSymPlanEsc)
+	if pvSymPlanEsc.Cases[0].PluginSelection.Status != "unresolved" || pvSymPlanEsc.Cases[0].PluginSelection.SearchBoundary.Path != filepath.Join(s.dir, "symplan/repo") || len(pvSymPlanEsc.Pairings[0].Plugins) != 0 {
+		t.Fatalf("symlinked planDir with escaping suite symlink must stop at repo: %+v", pvSymPlanEsc)
+	}
+
+	writeGitDir("dangdir/repo")
+	s.writeFile("dangdir/repo/.claude-plugin/plugin.json", `{"name":"outer-valid"}`, 0o600)
+	writeSimpleCase("dangdir/repo/sub/evals/c1/case.yaml", "dang-case", "")
+	if err := os.Symlink(filepath.Join(s.dir, "dangdir/missing-target"), filepath.Join(s.dir, "dangdir/repo/sub/.claude-plugin")); err != nil {
+		t.Fatal(err)
+	}
+	dangPlan := s.writePlan("dangdir/repo/plan.json", `{
+  "version": 1,
+  "suites": {"pe": {"format": "plugin-evals", "file": "sub/evals/c1/case.yaml"}},
+  "targets": {"main": {"adapter": "replay", "model": "replay-model-1", "turnLimit": "use-time-limit"}}
+}`)
+	envDang, resDang := s.runJSON("preview", dangPlan)
+	expectError(t, envDang, resDang, 2, "case_invalid")
+
+	mkdirRel("dangdir/outside-meta")
+	if err := os.Remove(filepath.Join(s.dir, "dangdir/repo/sub/.claude-plugin")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(s.dir, "dangdir/outside-meta"), filepath.Join(s.dir, "dangdir/repo/sub/.claude-plugin")); err != nil {
+		t.Fatal(err)
+	}
+	envEscDir, resEscDir := s.runJSON("preview", dangPlan)
+	expectError(t, envEscDir, resEscDir, 2, "case_invalid")
+
+	s.writeFile("dangdir/repo/sub/real-meta/plugin.json", `{"name":"internal-link-plugin"}`, 0o600)
+	if err := os.Remove(filepath.Join(s.dir, "dangdir/repo/sub/.claude-plugin")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("real-meta", filepath.Join(s.dir, "dangdir/repo/sub/.claude-plugin")); err != nil {
+		t.Fatal(err)
+	}
+	var pvIntLink implicitPluginPreview
+	decodeData(t, mustPreview(t, s, dangPlan), &pvIntLink)
+	if pvIntLink.Cases[0].PluginSelection.Status != "inferred" || pvIntLink.Pairings[0].Plugins[0].Name != "internal-link-plugin" {
+		t.Fatalf("internal .claude-plugin symlink must succeed: %+v", pvIntLink)
+	}
+
+	s.writeFile("declreg/badplug/.claude-plugin", "not-a-dir\n", 0o600)
+	writeSimpleCase("declreg/c1/case.yaml", "decl-reg", "plugins:\n  - ../badplug\n")
+	declRegPlan := s.writePlan("declreg/plan.json", `{
+  "version": 1,
+  "suites": {"pe": {"format": "plugin-evals", "file": "c1/case.yaml"}},
+  "targets": {"main": {"adapter": "replay", "model": "replay-model-1", "turnLimit": "use-time-limit"}}
+}`)
+	envDeclReg, resDeclReg := s.runJSON("preview", declRegPlan)
+	expectError(t, envDeclReg, resDeclReg, 2, "case_invalid")
+	if err := os.Remove(filepath.Join(s.dir, "declreg/badplug/.claude-plugin")); err != nil {
+		t.Fatal(err)
+	}
+	var pvDeclOK implicitPluginPreview
+	decodeData(t, mustPreview(t, s, declRegPlan), &pvDeclOK)
+	if pvDeclOK.Cases[0].PluginSelection.Status != "declared" || pvDeclOK.Pairings[0].Plugins[0].Name != "badplug" {
+		t.Fatalf("declared plugin without .claude-plugin must succeed: %+v", pvDeclOK)
+	}
+
+	s.writeFile("flt/plug/.claude-plugin/plugin.json", `{"name":"flt-plug"}`, 0o600)
+	s.writeFile("flt/plug/skills/alpha/SKILL.md", "---\nname: alpha\n---\nAlpha.\n", 0o600)
+	s.writeFile("flt/plug/agents/verifier.md", "---\nname: verifier\n---\nVerifier.\n", 0o600)
+	writeSimpleCase("flt/plug/evals/sf/case.yaml", "sf-only", "")
+	writeSimpleCase("flt/plug/evals/none/case.yaml", "none-only", "plugins: []\n")
+	writeSimpleCase("flt/plug/evals/inf/case.yaml", "inf-only", "")
+
+	sfOnlySkillPlan := s.writePlan("flt/sf-skill.json", `{
+  "version": 1,
+  "suites": {"pe": {"format": "plugin-evals", "file": "plug/evals/sf/case.yaml", "sourceRoot": "plug", "skillFreeCases": ["sf-only"]}},
+  "targets": {"t1": {"adapter": "replay", "model": "replay-model-1", "turnLimit": "use-time-limit", "skills": {"alpha": {"path": "plug/skills/alpha", "files": []}}}}
+}`)
+	envSFSkill, resSFSkill := s.runJSON("preview", sfOnlySkillPlan, "--skill", "alpha")
+	expectError(t, envSFSkill, resSFSkill, 2, "selection_empty")
+
+	noneOnlySkillPlan := s.writePlan("flt/none-skill.json", `{
+  "version": 1,
+  "suites": {"pe": {"format": "plugin-evals", "file": "plug/evals/none/case.yaml", "sourceRoot": "plug"}},
+  "targets": {"t1": {"adapter": "replay", "model": "replay-model-1", "turnLimit": "use-time-limit", "skills": {"alpha": {"path": "plug/skills/alpha", "files": []}}}}
+}`)
+	envNoneSkill, resNoneSkill := s.runJSON("preview", noneOnlySkillPlan, "--skill", "alpha")
+	expectError(t, envNoneSkill, resNoneSkill, 2, "selection_empty")
+
+	sfOnlyAgentPlan := s.writePlan("flt/sf-agent.json", `{
+  "version": 1,
+  "suites": {"pe": {"format": "plugin-evals", "file": "plug/evals/sf/case.yaml", "sourceRoot": "plug", "skillFreeCases": ["sf-only"]}},
+  "targets": {"t1": {"adapter": "replay", "model": "replay-model-1", "turnLimit": "use-time-limit", "agents": {"verifier": {"definition": "plug/agents/verifier.md", "allow": ["Read"]}}}}
+}`)
+	envSFAgent, resSFAgent := s.runJSON("preview", sfOnlyAgentPlan, "--agent", "verifier")
+	expectError(t, envSFAgent, resSFAgent, 2, "selection_empty")
+
+	infOnlyPlan := s.writePlan("flt/inf-only.json", `{
+  "version": 1,
+  "suites": {"pe": {"format": "plugin-evals", "file": "plug/evals/inf/case.yaml", "sourceRoot": "plug"}},
+  "targets": {"t1": {"adapter": "replay", "model": "replay-model-1", "turnLimit": "use-time-limit", "skills": {"alpha": {"path": "plug/skills/alpha", "files": []}}, "agents": {"verifier": {"definition": "plug/agents/verifier.md", "allow": ["Read"]}}}}
+}`)
+	if env, res := s.runJSON("preview", infOnlyPlan, "--skill", "alpha"); res.exit != 0 || !env.OK {
+		t.Fatalf("inferred control --skill alpha failed: %+v", res)
+	}
+	if env, res := s.runJSON("preview", infOnlyPlan, "--agent", "verifier"); res.exit != 0 || !env.OK {
+		t.Fatalf("inferred control --agent verifier failed: %+v", res)
+	}
+
+	s.writeFile("flt/agplug/.claude-plugin/plugin.json", `{"name":"ag-only-plug"}`, 0o600)
+	s.writeFile("flt/agplug/agents/verifier.md", "---\nname: verifier\n---\nVerifier.\n", 0o600)
+	writeSimpleCase("flt/agplug/evals/c1/case.yaml", "ag-case", "")
+	s.writeFile("flt/nat/suite.json", `{"version":1,"evals":[{"id":1,"prompt":"Answer Veloria.","checks":[{"name":"a","type":"regex","pattern":"Port Amsel"}]}]}`, 0o600)
+	agPlusNatPlan := s.writePlan("flt/ag-nat.json", `{
+  "version": 1,
+  "suites": {
+    "pe": {"format": "plugin-evals", "file": "agplug/evals/c1/case.yaml", "sourceRoot": "agplug"},
+    "nat": {"format": "evalspan", "file": "nat/suite.json"}
+  },
+  "targets": {
+    "t1": {
+      "adapter": "replay",
+      "model": "replay-model-1",
+      "turnLimit": "use-time-limit",
+      "skills": {"alpha": {"path": "plug/skills/alpha", "files": []}},
+      "agents": {"verifier": {"definition": "agplug/agents/verifier.md", "allow": ["Read"]}}
+    }
+  }
+}`)
+	envAgNat, resAgNat := s.runJSON("preview", agPlusNatPlan, "--skill", "alpha")
+	if resAgNat.exit != 0 || !envAgNat.OK {
+		t.Fatalf("agents-only plugin must not break --skill on sibling native case: %+v", resAgNat)
+	}
+	var pvAgNat implicitPluginPreview
+	decodeData(t, envAgNat, &pvAgNat)
+	foundNat := false
+	for _, c := range pvAgNat.Cases {
+		if c.Case == "nat:1" {
+			foundNat = true
+			break
+		}
+	}
+	if !foundNat {
+		t.Fatalf("native case missing from --skill alpha preview: %+v", pvAgNat.Cases)
+	}
+	envAgNatMiss, resAgNatMiss := s.runJSON("preview", agPlusNatPlan, "--skill", "missing")
+	expectError(t, envAgNatMiss, resAgNatMiss, 2, "selection_empty")
+
+	sfRun := s.runAnswering("y\n", "--json", "1", "run", sfOnlySkillPlan)
+	if sfRun.exit != 0 {
+		t.Fatalf("sfOnly run: exit=%d\n%s%s", sfRun.exit, sfRun.stdout, sfRun.stderr)
+	}
+	batchID := decodeResult(t, sfRun.stdout).Batch
+	savedPlanPath := filepath.Join(s.env["EVALSPAN_HOME"], "batches", batchID, "plan.json")
+	savedBytes, err := os.ReadFile(savedPlanPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkTamper := func(name string, mutate func(map[string]any)) {
+		t.Helper()
+		var m map[string]any
+		if err := json.Unmarshal(savedBytes, &m); err != nil {
+			t.Fatal(err)
+		}
+		mutate(m)
+		out, err := json.MarshalIndent(m, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(savedPlanPath, append(out, '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if bad := s.run("--json", "1", "show", batchID); bad.exit == 0 {
+			t.Fatalf("%s: tampered plan.json must fail show: %s", name, bad.stdout)
+		}
+	}
+	checkTamper("skillFreeCases without pluginSelection", func(m map[string]any) {
+		delete(m["cases"].([]any)[0].(map[string]any), "pluginSelection")
+	})
+	checkTamper("searchBoundary sourceRoot without suite.sourceRoot", func(m map[string]any) {
+		delete(m["suites"].([]any)[0].(map[string]any), "sourceRoot")
+	})
+	checkTamper("suite.sourceRoot with repository searchBoundary", func(m map[string]any) {
+		m["cases"].([]any)[0].(map[string]any)["pluginSelection"].(map[string]any)["searchBoundary"].(map[string]any)["kind"] = "repository"
+	})
+	checkTamper("empty skillFreeCases array on plugin-evals suite", func(m map[string]any) {
+		m["suites"].([]any)[0].(map[string]any)["skillFreeCases"] = []any{}
+		m["cases"].([]any)[0].(map[string]any)["pluginSelection"].(map[string]any)["status"] = "inferred"
+	})
+	if err := os.WriteFile(savedPlanPath, savedBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if okShow := s.run("--json", "1", "show", batchID); okShow.exit != 0 {
+		t.Fatalf("restored plan.json must pass show: %s%s", okShow.stdout, okShow.stderr)
+	}
+
+	natPlan := s.writePlan("flt/nat-only.json", `{
+  "version": 1,
+  "suites": {"nat": {"format": "evalspan", "file": "nat/suite.json"}},
+  "targets": {"t1": {"adapter": "replay", "model": "replay-model-1"}}
+}`)
+	natRun := s.runAnswering("y\n", "--json", "1", "run", natPlan)
+	if natRun.exit != 0 {
+		t.Fatalf("nat run: exit=%d\n%s%s", natRun.exit, natRun.stdout, natRun.stderr)
+	}
+	natBatchID := decodeResult(t, natRun.stdout).Batch
+	natSavedPath := filepath.Join(s.env["EVALSPAN_HOME"], "batches", natBatchID, "plan.json")
+	natSavedBytes, err := os.ReadFile(natSavedPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		key  string
+		val  any
+	}{
+		{"native empty sourceRoot", "sourceRoot", ""},
+		{"native empty skillFreeCases", "skillFreeCases", []any{}},
+	} {
+		var m map[string]any
+		if err := json.Unmarshal(natSavedBytes, &m); err != nil {
+			t.Fatal(err)
+		}
+		m["suites"].([]any)[0].(map[string]any)[tc.key] = tc.val
+		out, err := json.MarshalIndent(m, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(natSavedPath, append(out, '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if bad := s.run("--json", "1", "show", natBatchID); bad.exit == 0 {
+			t.Fatalf("%s: tampered native plan.json must fail show: %s", tc.name, bad.stdout)
+		}
+	}
+	if err := os.WriteFile(natSavedPath, natSavedBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if okNat := s.run("--json", "1", "show", natBatchID); okNat.exit != 0 {
+		t.Fatalf("restored native plan.json must pass show: %s%s", okNat.stdout, okNat.stderr)
+	}
+}
