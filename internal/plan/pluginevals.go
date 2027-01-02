@@ -215,17 +215,43 @@ func (r sourceReader) resolvePluginSearchBoundary(alias, relFile, suiteDir, plan
 	if err != nil {
 		return PluginSearchBoundary{}, &Error{Code: "case_unreadable", Message: fmt.Sprintf("suite %q (%s): can't resolve plan folder: %v", alias, relFile, err)}
 	}
-	logicalSuitePath := filepath.Clean(filepath.Join(realPlanDir, relFile))
-	logicalSuiteDir := logicalSuitePath
-	if isFileSuite {
-		logicalSuiteDir = filepath.Dir(logicalSuitePath)
+	anchorDir, err := firstNonSymlinkAnchor(realPlanDir, relFile, isFileSuite)
+	if err != nil {
+		return PluginSearchBoundary{}, &Error{Code: "case_unreadable", Message: fmt.Sprintf("suite %q (%s): can't inspect suite path: %v", alias, relFile, err)}
 	}
-	if repoRoot, found, err := r.findEnclosingGitRoot(logicalSuiteDir, realHome); err != nil {
+	if repoRoot, found, err := r.findEnclosingGitRoot(anchorDir, realHome); err != nil {
 		return PluginSearchBoundary{}, &Error{Code: "case_unreadable", Message: fmt.Sprintf("suite %q (%s): can't inspect repository boundary: %v", alias, relFile, err)}
 	} else if found {
 		return PluginSearchBoundary{Kind: PluginBoundaryRepository, Path: repoRoot}, nil
 	}
 	return PluginSearchBoundary{Kind: PluginBoundarySuite, Path: realSuiteDir}, nil
+}
+
+func firstNonSymlinkAnchor(realPlanDir, relFile string, isFileSuite bool) (string, error) {
+	parts := strings.Split(filepath.ToSlash(relFile), "/")
+	if isFileSuite && len(parts) > 0 {
+		parts = parts[:len(parts)-1]
+	}
+	cur := realPlanDir
+	for _, part := range parts {
+		if part == "" || part == "." {
+			continue
+		}
+		if part == ".." {
+			cur = filepath.Dir(cur)
+			continue
+		}
+		next := filepath.Join(cur, part)
+		info, err := os.Lstat(next)
+		if err != nil {
+			return "", err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return cur, nil
+		}
+		cur = next
+	}
+	return cur, nil
 }
 
 func evalspanBoundaryPaths(realHome string, getenv func(string) string) ([]string, error) {
@@ -249,8 +275,8 @@ func evalspanBoundaryPaths(realHome string, getenv func(string) string) ([]strin
 	return out, nil
 }
 
-func (r sourceReader) findEnclosingGitRoot(logicalStart, realHome string) (string, bool, error) {
-	for cur := logicalStart; ; cur = filepath.Dir(cur) {
+func (r sourceReader) findEnclosingGitRoot(anchorDir, realHome string) (string, bool, error) {
+	for cur := anchorDir; ; cur = filepath.Dir(cur) {
 		realCur, err := home.RealPath(cur)
 		if err != nil {
 			return "", false, err
@@ -258,20 +284,12 @@ func (r sourceReader) findEnclosingGitRoot(logicalStart, realHome string) (strin
 		if realCur == "/" || (realHome != "" && isSameOrAncestor(realCur, realHome)) {
 			return "", false, nil
 		}
-		skipSelfLink := false
-		if cur == logicalStart {
-			if linfo, lerr := os.Lstat(cur); lerr == nil && linfo.Mode()&os.ModeSymlink != 0 {
-				skipSelfLink = true
-			}
+		ok, err := r.isEligibleGitRoot(cur)
+		if err != nil {
+			return "", false, err
 		}
-		if !skipSelfLink {
-			ok, err := r.isEligibleGitRoot(cur)
-			if err != nil {
-				return "", false, err
-			}
-			if ok {
-				return realCur, true, nil
-			}
+		if ok {
+			return realCur, true, nil
 		}
 		if filepath.Dir(cur) == cur {
 			return "", false, nil
@@ -288,8 +306,16 @@ func (r sourceReader) isEligibleGitRoot(dir string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	resolved := gitPath
 	if info.Mode()&os.ModeSymlink != 0 {
-		info, err = os.Stat(gitPath)
+		resolved, err = home.RealPath(gitPath)
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		info, err = os.Lstat(resolved)
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 			return false, nil
 		}
@@ -303,15 +329,19 @@ func (r sourceReader) isEligibleGitRoot(dir string) (bool, error) {
 	if !info.Mode().IsRegular() {
 		return false, nil
 	}
-	if r.isSignIn(info) {
-		return false, nil
-	}
-	f, err := fileio.OpenRegularPath(gitPath)
+	f, err := fileio.OpenRegularPath(resolved)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return false, nil
 		}
 		return false, err
+	}
+	openedInfo, err := f.Stat()
+	if err != nil {
+		return false, errors.Join(err, f.Close())
+	}
+	if r.isSignIn(openedInfo) {
+		return false, f.Close()
 	}
 	const limit = 64 << 10
 	data, err := io.ReadAll(io.LimitReader(f, limit+1))

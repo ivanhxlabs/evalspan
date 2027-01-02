@@ -474,6 +474,32 @@ graders:
 		t.Fatalf("linked worktree boundary = %+v", pvWT)
 	}
 
+	s.writeFile("wt/sym-linked/.claude-plugin/plugin.json", `{"name":"sym-worktree-plugin"}`, 0o600)
+	s.writeFile("wt/sym-linked/skills/wt-skill/SKILL.md", "---\nname: wt-skill\n---\nWT.\n", 0o600)
+	s.writeFile("wt/sym-linked/evals/c1/case.yaml", `schema_version: "1.1"
+name: sym-wt-case
+runs: 1
+execution:
+  prompt: Answer Veloria.
+graders:
+  - name: answer
+    type: regex
+    pattern: Port Amsel
+`, 0o600)
+	if err := os.Symlink(filepath.Join(s.dir, "wt/linked/.git"), filepath.Join(s.dir, "wt/sym-linked/.git")); err != nil {
+		t.Fatal(err)
+	}
+	symWTPlan := s.writePlan("sym-wt.json", `{
+  "version": 1,
+  "suites": {"pe": {"format": "plugin-evals", "file": "wt/sym-linked/evals/c1/case.yaml"}},
+  "targets": {"main": {"adapter": "replay", "model": "replay-model-1", "turnLimit": "use-time-limit"}}
+}`)
+	var pvSymWT implicitPluginPreview
+	decodeData(t, mustPreview(t, s, symWTPlan), &pvSymWT)
+	if pvSymWT.Cases[0].PluginSelection.Status != "inferred" || pvSymWT.Cases[0].PluginSelection.SearchBoundary.Kind != "repository" || pvSymWT.Pairings[0].Plugins[0].Name != "sym-worktree-plugin" {
+		t.Fatalf("symlinked .git worktree boundary = %+v", pvSymWT)
+	}
+
 	s.writeFile("norepo/.claude-plugin/plugin.json", `{broken-in-plan-dir`, 0o600)
 	s.writeFile("norepo/evals/c1/case.yaml", `schema_version: "1.1"
 name: no-repo-case
@@ -570,6 +596,20 @@ graders:
 	if pvEsc.Cases[0].PluginSelection.Status != "unresolved" || pvEsc.Cases[0].PluginSelection.SearchBoundary.Kind != "repository" || pvEsc.Cases[0].PluginSelection.SearchBoundary.Path != symRepo {
 		t.Fatalf("symlink leaving ceiling must stop immediately: %+v", pvEsc.Cases[0].PluginSelection)
 	}
+	if err := os.Symlink(outsideRepo, filepath.Join(symRepo, "evals/outside-dir-link")); err != nil {
+		t.Fatal(err)
+	}
+	escapedDirPlan := s.writePlan("escaped-dir-sym.json", `{
+  "version": 1,
+  "suites": {"pe": {"format": "plugin-evals", "file": "symrepo/evals/outside-dir-link/cases/escaped/case.yaml"}},
+  "targets": {"main": {"adapter": "replay", "model": "replay-model-1", "turnLimit": "use-time-limit"}}
+}`)
+	var pvEscDir implicitPluginPreview
+	decodeData(t, mustPreview(t, s, escapedDirPlan), &pvEscDir)
+	if pvEscDir.Cases[0].PluginSelection.Status != "unresolved" || pvEscDir.Cases[0].PluginSelection.SearchBoundary.Kind != "repository" || pvEscDir.Cases[0].PluginSelection.SearchBoundary.Path != symRepo {
+		t.Fatalf("intermediate symlink leaving ceiling must stop at repo: %+v", pvEscDir.Cases[0].PluginSelection)
+	}
+
 	insideLinkPlan := s.writePlan("inside-sym.json", `{
   "version": 1,
   "suites": {"pe": {"format": "plugin-evals", "file": "symrepo/evals/inside-link/case.yaml"}},
