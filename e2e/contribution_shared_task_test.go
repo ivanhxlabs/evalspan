@@ -26,7 +26,7 @@ func TestContributionSharedTaskMatchesPairedCase(t *testing.T) {
   },
   "comparisons": [{
     "candidate": "cand", "change": "skill-availability", "baseline": {"removeSkill": "alpha"},
-    "sharedTasks": {"geo:7": "What is the capital of Veloria?"}
+    "sharedTasks": {"geo:7": "Name the city on the blue card."}
   }]
 }`)
 	run := func(prompt, skillName string) map[string]string {
@@ -68,4 +68,10 @@ func TestContributionSharedTaskMatchesPairedCase(t *testing.T) {
 	checkExcluded(original["other"], "candidate target")
 	checkExcluded(run(geography, "beta")["cand"], "run settings changed")
 	checkExcluded(run(translation, "beta")["cand"], "run settings changed")
+	s.writeFile("skills/alpha/SKILL.md", "---\nname: alpha\n---\nName the city on the blue card.\n", 0600)
+	other := run(geography, "alpha")
+	cross, _ := contributionCompare(t, s, baseline, other["cand"], "skill-availability")
+	if cross.Contribution.Verified || cross.Contribution.Delta != nil || cross.Counts.Gains != 0 {
+		t.Errorf("distinct shared task was never scanned for the new instructions: %+v", cross.Contribution)
+	}
 }

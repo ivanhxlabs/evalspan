@@ -203,7 +203,7 @@ func (c *casePairCheck) checkFileInventory(base, candidate *sideCaseData) {
 				exclusion = fmt.Sprintf("%s workspace contained a SKILL.md; absence of skill %q cannot be verified", label, skill.Name)
 			case files.Copies[skill.SHA256]:
 				exclusion = fmt.Sprintf("%s contained text matching the instructions for skill %q; absence cannot be verified", label, skill.Name)
-			case !files.Complete || !files.covers(skill.SHA256, with):
+			case !files.Complete || !inventoryCovers(t.trial, skill.SHA256, with):
 				gap = fmt.Sprintf("cannot verify absence of skill %q: incomplete %s file inventory", skill.Name, label)
 			case builtIn && (!spec.DeniesReads || t.obs.deniedReads == nil || !deniedPathCovered(skill.RealPath, *t.obs.deniedReads)):
 				gap = fmt.Sprintf("%s cannot establish that reads of the original skill %q were denied", label, skill.Name)
@@ -229,16 +229,17 @@ func (c *casePairCheck) inventoryGap(gap string) {
 	c.disclosures = append(c.disclosures, gap)
 }
 
-func (f *FileInventory) covers(digest string, with *sideCaseData) bool {
+func inventoryCovers(baseline Trial, digest string, with *sideCaseData) bool {
+	f := baseline.FileInventory
 	if _, checked := f.Copies[digest]; checked {
 		return true
 	}
-	if !f.WorkspaceEmpty {
+	if !f.WorkspaceEmpty || with.savedCase.EnvNames != nil && len(*with.savedCase.EnvNames) != 0 {
 		return false
 	}
 	for _, t := range with.countable {
 		other := t.trial.FileInventory
-		if other == nil || !other.Complete || !other.WorkspaceEmpty {
+		if baseline.Asked != t.trial.Asked || other == nil || !other.Complete || !other.WorkspaceEmpty {
 			return false
 		}
 		if present, checked := other.Copies[digest]; !checked || present {
