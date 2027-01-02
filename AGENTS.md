@@ -12,6 +12,12 @@
 
 ## Agent skills
 
+### Verification scope
+
+Before updating the feature map or dispatching a verifier, separate criteria about observable EvalSpan behavior from other work. Use `verify-evalspan` only for those product criteria and for reproducing CLI bugs. If the skill cannot reach a product criterion, report it as unverified.
+
+Verify other deliverables directly: read back GitHub changes and check event history, check documents against their sources and links, or run the affected tooling. Report that evidence separately. Do not add product recipes, dispatch the app verifier or create a commit just to verify non-product work. Required repository and platform checks still apply.
+
 ### Issue tracker
 
 For EvalSpan issues and specs, use GitHub Issues. The first release is the exception: its spec is a file, because it outgrew an issue. See `docs/agents/issue-tracker.md`.
