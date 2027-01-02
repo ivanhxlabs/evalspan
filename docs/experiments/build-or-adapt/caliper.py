@@ -27,6 +27,10 @@ def require(ok, message):
         raise RuntimeError(message)
 
 
+def check_binary(path, digest):
+    require(hashlib.sha256(path.read_bytes()).hexdigest() == digest, f'wrong {path.name} binary')
+
+
 def harness(folder, args):
     folder = Path(folder)
     config = json.loads((folder / 'config').read_text())
@@ -164,8 +168,7 @@ def run(root, row, installed, variant=''):
 
 if __name__ == '__main__':
     require(ROOT.parent == Path('/tmp').resolve(), 'use a disposable build directly under /tmp')
-    require(hashlib.sha256((ROOT / 'caliper').read_bytes()).hexdigest() ==
-            '6e51950a7a09c51cd12b86de7f1784c9331d9e1c8855e8cfe4cea2534e1f4573', 'wrong Caliper binary')
+    check_binary(ROOT / 'caliper', '6e51950a7a09c51cd12b86de7f1784c9331d9e1c8855e8cfe4cea2534e1f4573')
     os.umask(0o077)
     root = Path(tempfile.mkdtemp(dir=ROOT))
     print(root, flush=True)
@@ -179,8 +182,7 @@ if __name__ == '__main__':
             run(root, cases[i], False, 'ban')
     elif sys.argv[1:] == ['claude']:
         exe = Path(shutil.which('claude')).resolve(strict=True)
-        require(hashlib.sha256(exe.read_bytes()).hexdigest() ==
-                '5f81f57bc35bb9b1ca03ba6c05706eb03bfafe1292b66a9ac62322734a368fc6', 'wrong Claude binary')
+        check_binary(exe, '5f81f57bc35bb9b1ca03ba6c05706eb03bfafe1292b66a9ac62322734a368fc6')
         for i in [12, 21, 22, 31, 41, 42, 61, 62, 63]:
             run(root, cases[i], str(exe))
     else:
