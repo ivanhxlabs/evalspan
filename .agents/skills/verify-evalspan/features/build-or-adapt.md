@@ -82,7 +82,7 @@ For #336 only, use `launch` and `doctor` in each checkout. Both see **today's tr
 v=.agents/skills/verify-evalspan/scripts/verify.sh
 r=repos/ivanhxlabs/evalspan
 f=$RUN/fixtures
-gh api "$r/issues/comments/8304247408" --jq '.body' > "$f/order.txt"
+gh api "$r/issues/comments/8304247408" --jq '.created_at, .body' > "$f/order.txt"
 gh api "$r/milestones/5" --jq '[.title,.created_at,.due_on,.open_issues,.closed_issues]' > "$f/milestone.json"
 gh api graphql --paginate --slurp -f query='query($endCursor:String){
   repository(owner:"ivanhxlabs",name:"evalspan"){issues(first:60,after:$endCursor){
@@ -127,7 +127,16 @@ if needed != members or graph[310]:
 
 1. Check #334's decision on #330 and the merge of #347 for #335 before sequencing. Compare #117 and the checkout's preview proposal with the handoff: account for merged work (#328/#329), remaining gaps and spec PR triggers. Require a replan if the decision changes. Check the experiment tree for changes against the supplied baseline.
 2. Compare the milestone and graph with the approved list. At handoff, expect 17 members including #340 and its open prerequisites, no cycle and no open blocker on #310. Trace the examples, installed readback, safety and bundle gates to #340. Check parents, distinct #170–#173 proofs and deferred work against the original issues. Later closures can change the open graph; report drift separately.
-3. For history, read `gh api "$r/issues/events?per_page=100&page=$page"` from page 1 back through #336's claim. Record UTC time, event, issue number and label or milestone for the interval through the handoff. Check for removals, parent changes, closures and relabeling, distinguishing new tickets from existing ones. Compare with any pre-change snapshot and maintainer agreement available. A current roster alone proves neither consent nor absence of past changes.
+3. For history, set `page=1` and record each page, incrementing `page` until the evidence covers #336's claim through the handoff. Missing either endpoint leaves history inconclusive. Check for removals, parent changes, closures and relabeling, distinguishing new tickets from existing ones. Compare with any pre-change snapshot and maintainer agreement available. A current roster alone proves neither consent nor absence of past changes.
+
+   ```sh
+   gh api "$r/issues/events?per_page=100&page=$page" \
+     --jq '.[] | [.created_at, .event, .issue.number, .label.name, .milestone.title] | @tsv' > "$f/events-$page.tsv" &&
+     "$v" exec "$RUN" "tracker-history-$page" -- /bin/cat "$f/events-$page.tsv"
+   ```
+
+   Use the UTC timestamp from `planning-record` as the upper bound. Comments need not appear in the issue event feed.
+
 4. Check the handoff for gate owners, unresolved risks, privacy, launch and platform requirements, installed Claude Code and Pi rather than claimed parity, no deadline or paid testing approval, and revisit triggers including attribution and subjective checks after #341. Report future decisions and private evidence as out of reach. Clean up each run.
 
 ## Gotchas
