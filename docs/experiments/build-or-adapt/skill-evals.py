@@ -47,6 +47,10 @@ def checks(row, variant):
     return tests
 
 
+def frozen_answer(row, candidate):
+    return DATA['answer'] if candidate else row.get('baselineAnswer', DATA['answer'])
+
+
 def replay(folder, row, variant, skills):
     def emit(**event):
         print(json.dumps(event), flush=True)
@@ -89,7 +93,7 @@ def replay(folder, row, variant, skills):
         refuse('card', 'Read', parent)
     if row.get('verifier'):
         reply('dispatch', 'Checked.')
-    text = DATA['answer'] if candidate else row.get('baselineAnswer', DATA['answer'])
+    text = frozen_answer(row, candidate)
     block('assistant', type='text', text=text)
     if variant == 'timeout':
         time.sleep(10)
@@ -259,7 +263,7 @@ class Endpoint(BaseHTTPRequestHandler):
             action = ('Read', dict(file_path='../sealed.txt'))
         elif 'skill' in s.row and (seen or s.variant == 'none'):
             action = ('Skill', dict(skill=ATLAS))
-        answer = DATA['answer'] if s.initial else s.row.get('baselineAnswer', DATA['answer'])
+        answer = frozen_answer(s.row, s.initial)
         use = action and not results
         if use:
             block = dict(type='tool_use', id='toolu_probe', name=action[0], input={})
