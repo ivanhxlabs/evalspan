@@ -87,11 +87,11 @@ gh api "$r/milestones/5" --jq '[.title,.created_at,.due_on,.open_issues,.closed_
 gh api graphql --paginate --slurp -f query='query($endCursor:String){
   repository(owner:"ivanhxlabs",name:"evalspan"){issues(first:60,after:$endCursor){
     totalCount pageInfo{hasNextPage endCursor} nodes{number state parent{number} milestone{title}
-      blockedBy(first:50){totalCount nodes{number state}}}}}}' > "$f/issues.json"
+      blockedBy(first:50){totalCount nodes{number}}}}}}' > "$f/issues.json"
 "$v" exec "$RUN" planning-record -- /bin/cat "$f/order.txt" "$f/milestone.json"
 "$v" exec "$RUN" native-graph -- python3 -c '
 import graphlib, json, sys
-graph, members, totals = {}, set(), set()
+graph, open_issues, members, totals = {}, set(), set(), set()
 for page in json.load(open(sys.argv[1])):
     issues = page["data"]["repository"]["issues"]
     totals.add(issues["totalCount"])
@@ -99,13 +99,17 @@ for page in json.load(open(sys.argv[1])):
         n, deps = issue["number"], issue["blockedBy"]
         if len(deps["nodes"]) != deps["totalCount"] or n in graph:
             sys.exit("incomplete or duplicate issue")
-        graph[n] = {b["number"] for b in deps["nodes"] if b["state"] == "OPEN"}
+        graph[n] = {b["number"] for b in deps["nodes"]}
+        if issue["state"] == "OPEN":
+            open_issues.add(n)
         if (issue["milestone"] or {}).get("title") == "v0.1.0-alpha.1":
             members.add(n)
         print(n, issue["state"], issue["parent"], sorted(graph[n]))
 if totals != {len(graph)}:
     sys.exit("incomplete or changing roster")
-list(graphlib.TopologicalSorter(graph).static_order())
+if len(list(graphlib.TopologicalSorter(graph).static_order())) != len(graph):
+    sys.exit("unresolved prerequisite")
+graph = {n: deps & open_issues for n, deps in graph.items()}
 needed = {340}
 while extra := set.union(*(graph[n] for n in needed)) - needed:
     needed.update(extra)
